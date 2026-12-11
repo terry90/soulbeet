@@ -200,7 +200,7 @@ fn fnv_write_u64(hash: &mut u64, value: u64) {
     fnv_write_bytes(hash, &value.to_le_bytes());
 }
 
-fn fingerprint_pending(pending: &[DiscoveryTrack]) -> u64 {
+pub(crate) fn fingerprint_pending(pending: &[DiscoveryTrack]) -> u64 {
     let mut h = FNV_OFFSET_BASIS;
     fnv_write_u64(&mut h, pending.len() as u64);
     for dt in pending {
@@ -253,7 +253,7 @@ fn fingerprint_definition(def: &ContextualMixDefinition) -> u64 {
     h
 }
 
-fn fingerprint_deleted(deleted: &HashSet<String>) -> u64 {
+pub(crate) fn fingerprint_deleted(deleted: &HashSet<String>) -> u64 {
     let mut ids: Vec<&str> = deleted.iter().map(String::as_str).collect();
     ids.sort_unstable();
     let mut h = FNV_OFFSET_BASIS;
@@ -575,14 +575,14 @@ fn canonical_slug(raw: &str) -> Result<String, Failure> {
 }
 
 /// Normalizes a Subsonic/DB rating into `1..=5` (`0` means unrated -> `None`).
-fn normalized_rating(raw: Option<u8>) -> Option<u8> {
+pub(crate) fn normalized_rating(raw: Option<u8>) -> Option<u8> {
     raw.filter(|&r| (1..=5).contains(&r))
 }
 
 /// True when `path` sits inside a staged `Discovery/` directory (delegates to the shared
 /// path classifier so owned albums titled `Discovery`, such as
 /// `Daft Punk/Discovery/01 One More Time.flac`, are never misclassified as staged).
-fn is_staged_discovery_path(path: &str) -> bool {
+pub(crate) fn is_staged_discovery_path(path: &str) -> bool {
     shared::recommendation::is_discovery_path(path)
 }
 
@@ -1166,7 +1166,8 @@ pub(crate) async fn upsert_mix_definition_in(
     days_of_week.sort_unstable();
     days_of_week.dedup();
 
-    if let Some(ref rules) = req.selection_rules {
+    let mut selection_rules = req.selection_rules;
+    if let Some(ref mut rules) = selection_rules {
         if let Some((start, end)) = rules.year_range {
             if start > end {
                 return Err(Failure::new(
@@ -1212,9 +1213,34 @@ pub(crate) async fn upsert_mix_definition_in(
                 ));
             }
         }
+        if let Some(ref accent) = rules.accent {
+            let trimmed = accent.trim();
+            if trimmed.len() > 24 {
+                return Err(Failure::new(
+                    FailureCode::InvalidInput,
+                    Stage::Input,
+                    RetryAdvice::NotRetryable,
+                    "Invalid selection_rules.accent: must be at most 24 characters",
+                ));
+            }
+            rules.accent = (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase());
+        }
+        if let Some(ref vibe) = rules.vibe {
+            rules.vibe = Some(crate::core::vibe::validate_and_normalize_vibe_filter(vibe)?);
+        }
     }
 
-    let slug = canonical_slug(&req.slug)?;
+    let slug = if req.slug.trim().is_empty() {
+        let base_title = req
+            .custom_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("custom_mix");
+        crate::core::vibe::derive_unique_custom_slug(db, &ctx.user_id, base_title).await?
+    } else {
+        canonical_slug(&req.slug)?
+    };
     if is_taste_island_slug(&slug) {
         return Err(Failure::new(
             FailureCode::InvalidInput,
@@ -1308,7 +1334,7 @@ pub(crate) async fn upsert_mix_definition_in(
         offline_priority: req.offline_priority,
         target_tracks: req.target_tracks.clamp(5, 200),
         sync_to_navidrome: req.sync_to_navidrome,
-        selection_rules: req.selection_rules,
+        selection_rules,
     };
 
     let saved = ContextualMixDefinitionRow::upsert_in(db, &def)
@@ -1817,7 +1843,7 @@ impl SeasonalMatchers {
 
 /// Pure-Rust deterministic 64-bit FNV-1a hash with SplitMix64 finalizer so daily track ordering
 /// rotates cleanly across calendar dates while remaining stable within the same day and user.
-fn daily_track_hash(user_id: &str, mix_slug: &str, date_key: &str, song_id: &str) -> u64 {
+pub(crate) fn daily_track_hash(user_id: &str, mix_slug: &str, date_key: &str, song_id: &str) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
     for part in [user_id, mix_slug, date_key, song_id] {
         fnv_write_bytes(&mut hash, part.as_bytes());
@@ -1951,7 +1977,7 @@ fn catalog_song_duration_s(song: &CatalogSong) -> Option<u32> {
     (song.duration > 0).then(|| u32::try_from(song.duration).unwrap_or(u32::MAX))
 }
 
-fn catalog_song_to_mix_track(
+pub(crate) fn catalog_song_to_mix_track(
     song: &CatalogSong,
     mix_slug: &str,
     matched_genre: Option<String>,
@@ -2413,14 +2439,16 @@ fn build_seasonal_mix_tracks(
 }
 
 /// Builds a Smart Rule mix (`kind == Moment && selection_rules.is_some()`) directly over
-/// `CatalogSong` with adaptive `forgotten_gems` thresholds and adaptive `fresh_arrivals`
-/// bulk-import exclusion + per-album capping for unmodified built-in definitions.
+/// `CatalogSong` with adaptive `forgotten_gems` thresholds, adaptive `fresh_arrivals`
+/// bulk-import exclusion + per-album capping for unmodified built-in definitions, and live
+/// `VibeFilter` evaluation when `selection_rules.vibe` is present.
 fn build_smart_rule_mix_tracks(
     user_id: &str,
     def: &ContextualMixDefinition,
     catalog: Option<&UserCatalog>,
     pending: &[DiscoveryTrack],
     recently_deleted: &HashSet<String>,
+    sonic: Option<&SonicSnapshot>,
     now: chrono::DateTime<Utc>,
 ) -> Vec<ContextualMixTrack> {
     let target = def.target_tracks as usize;
@@ -2463,6 +2491,8 @@ fn build_smart_rule_mix_tracks(
 
             let mut matched = Vec::new();
             let mut fallback = Vec::new();
+            let mut catalog_analyzed_count = 0u64;
+            let mut catalog_full_count = 0u64;
             for song in cat.songs.iter() {
                 if recently_deleted.contains(&song.id)
                     || matches!(song.rating, 1 | 2)
@@ -2471,6 +2501,12 @@ fn build_smart_rule_mix_tracks(
                     || is_staged_discovery_path(&song.path)
                 {
                     continue;
+                }
+                if let Some(meta) = sonic.and_then(|snap| snap.get_meta(&song.id)) {
+                    catalog_analyzed_count += 1;
+                    if meta.semantic.is_some() {
+                        catalog_full_count += 1;
+                    }
                 }
                 if !matches_selection_rules(song, &effective_rules, now) {
                     continue;
@@ -2524,61 +2560,112 @@ fn build_smart_rule_mix_tracks(
                 }
             }
 
-            sort_owned_candidates(
-                &mut matched,
-                effective_rules.sort_order,
-                user_id,
-                &def.slug,
-                &date_key,
-            );
-            sort_owned_candidates(
-                &mut fallback,
-                effective_rules.sort_order,
-                user_id,
-                &def.slug,
-                &date_key,
-            );
-
-            let ordered = if strict_match {
-                matched
-            } else {
-                matched.into_iter().chain(fallback).collect()
-            };
-
-            for (song, matched_genre) in ordered {
-                if owned_tracks.len() >= owned_target {
-                    break;
-                }
-                let artist_count = artist_counts
-                    .get(song.artist_key.as_str())
-                    .copied()
-                    .unwrap_or(0);
-                if artist_count >= MAX_TRACKS_PER_ARTIST {
-                    continue;
-                }
-                let album_key = if is_builtin_fresh_arrivals {
-                    canonical_album_name(&song.album).map(|alb| (song.artist_key.as_str(), alb))
+            if let Some(ref vibe_filter) = effective_rules.vibe {
+                let candidate_pool: Vec<(&CatalogSong, Option<String>)> = if strict_match {
+                    matched
                 } else {
-                    None
+                    matched.into_iter().chain(fallback).collect()
                 };
-                if let Some(ref ak) = album_key {
-                    if album_counts.get(ak).copied().unwrap_or(0) >= 2 {
+                let inputs: Vec<soulbeet::engine::vibe_filter::VibeTrackInput<'_>> =
+                    candidate_pool
+                        .iter()
+                        .map(|(song, _)| crate::core::vibe::catalog_song_to_vibe_input(song))
+                        .collect();
+                let tier = soulbeet::engine::vibe_filter::determine_audio_tier(
+                    catalog_analyzed_count,
+                    catalog_full_count,
+                );
+                let vibe_matches = soulbeet::engine::vibe_filter::evaluate_vibe_candidates(
+                    &inputs,
+                    vibe_filter,
+                    tier,
+                    now,
+                    |id| sonic.and_then(|s| s.get_meta(id)),
+                );
+                let matched_styles: HashMap<usize, Option<String>> = vibe_matches
+                    .iter()
+                    .map(|m| (m.index, m.matched_style.clone()))
+                    .collect();
+                let seed = daily_track_hash(user_id, &def.slug, &date_key, "vibe_living_mix");
+                let ordered_indices =
+                    soulbeet::engine::vibe_filter::select_and_order_vibe_tracks(
+                        &inputs,
+                        vibe_matches,
+                        owned_target,
+                        seed,
+                        sonic,
+                    );
+                for idx in ordered_indices {
+                    let (song, theme_hit) = &candidate_pool[idx];
+                    if !seen_keys.insert(song.track_key.clone()) {
                         continue;
                     }
+                    *artist_counts.entry(song.artist_key.clone()).or_insert(0) += 1;
+                    let style = matched_styles
+                        .get(&idx)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| theme_hit.clone());
+                    owned_tracks.push(catalog_song_to_mix_track(song, &def.slug, style, None));
                 }
-                if !seen_keys.insert(song.track_key.clone()) {
-                    continue;
-                }
-                *artist_counts.entry(song.artist_key.clone()).or_insert(0) += 1;
-                if let Some(ak) = album_key {
-                    *album_counts.entry(ak).or_insert(0) += 1;
-                }
-                owned_tracks.push(catalog_song_to_mix_track(
-                    song,
+            } else {
+                sort_owned_candidates(
+                    &mut matched,
+                    effective_rules.sort_order,
+                    user_id,
                     &def.slug,
-                    matched_genre,
-                    None,
-                ));
+                    &date_key,
+                );
+                sort_owned_candidates(
+                    &mut fallback,
+                    effective_rules.sort_order,
+                    user_id,
+                    &def.slug,
+                    &date_key,
+                );
+
+                let ordered = if strict_match {
+                    matched
+                } else {
+                    matched.into_iter().chain(fallback).collect()
+                };
+
+                for (song, matched_genre) in ordered {
+                    if owned_tracks.len() >= owned_target {
+                        break;
+                    }
+                    let artist_count = artist_counts
+                        .get(song.artist_key.as_str())
+                        .copied()
+                        .unwrap_or(0);
+                    if artist_count >= MAX_TRACKS_PER_ARTIST {
+                        continue;
+                    }
+                    let album_key = if is_builtin_fresh_arrivals {
+                        canonical_album_name(&song.album)
+                            .map(|alb| (song.artist_key.as_str(), alb))
+                    } else {
+                        None
+                    };
+                    if let Some(ref ak) = album_key {
+                        if album_counts.get(ak).copied().unwrap_or(0) >= 2 {
+                            continue;
+                        }
+                    }
+                    if !seen_keys.insert(song.track_key.clone()) {
+                        continue;
+                    }
+                    *artist_counts.entry(song.artist_key.clone()).or_insert(0) += 1;
+                    if let Some(ak) = album_key {
+                        *album_counts.entry(ak).or_insert(0) += 1;
+                    }
+                    owned_tracks.push(catalog_song_to_mix_track(
+                        song,
+                        &def.slug,
+                        matched_genre,
+                        None,
+                    ));
+                }
             }
         }
     }
@@ -2659,8 +2746,20 @@ fn build_contextual_mix_tracks(
 ) -> Vec<ContextualMixTrack> {
     if def.kind == ContextualMixKind::Seasonal {
         build_seasonal_mix_tracks(user_id, def, catalog, pending, recently_deleted, now)
-    } else if def.selection_rules.is_some() {
-        build_smart_rule_mix_tracks(user_id, def, catalog, pending, recently_deleted, now)
+    } else if def
+        .selection_rules
+        .as_ref()
+        .is_some_and(MixSelectionRules::has_selection_filters)
+    {
+        build_smart_rule_mix_tracks(
+            user_id,
+            def,
+            catalog,
+            pending,
+            recently_deleted,
+            sonic,
+            now,
+        )
     } else {
         build_vibe_moment_mix_tracks(user_id, def, catalog, pending, recently_deleted, sonic, now)
     }
@@ -2706,8 +2805,16 @@ async fn cached_contextual_mix_tracks(
     sonic_snapshot: &mut Option<(u64, Option<Arc<SonicSnapshot>>)>,
     now: chrono::DateTime<Utc>,
 ) -> Arc<Vec<ContextualMixTrack>> {
-    let is_vibe_moment =
-        def.kind == ContextualMixKind::Moment && def.selection_rules.is_none();
+    let is_vibe_moment = def.kind == ContextualMixKind::Moment
+        && !def
+            .selection_rules
+            .as_ref()
+            .is_some_and(MixSelectionRules::has_selection_filters);
+    let has_vibe_rules = def
+        .selection_rules
+        .as_ref()
+        .is_some_and(|r| r.vibe.is_some());
+    let uses_sonic = is_vibe_moment || has_vibe_rules;
 
     let Some(catalog) = catalog else {
         return Arc::new(build_contextual_mix_tracks(
@@ -2721,7 +2828,7 @@ async fn cached_contextual_mix_tracks(
         ));
     };
 
-    let sonic_mix_plan_epoch = if is_vibe_moment {
+    let sonic_mix_plan_epoch = if uses_sonic {
         crate::core::sonic::SONIC.mix_plan_epoch()
     } else {
         0
@@ -2743,7 +2850,7 @@ async fn cached_contextual_mix_tracks(
         MixPlanLookup::Miss(token) => token,
     };
 
-    let tracks = if is_vibe_moment {
+    let tracks = if uses_sonic {
         let cached_snap = match sonic_snapshot {
             Some((epoch, snap)) if *epoch == sonic_mix_plan_epoch => Some(snap.clone()),
             _ => None,
@@ -2756,7 +2863,7 @@ async fn cached_contextual_mix_tracks(
         let built = tokio::task::spawn_blocking(move || {
             let snap = cached_snap
                 .unwrap_or_else(|| acquire_sonic_snapshot(catalog_owned.as_ref(), &deleted_owned));
-            let tracks = build_vibe_moment_mix_tracks(
+            let tracks = build_contextual_mix_tracks(
                 &user_id_owned,
                 &def_owned,
                 Some(catalog_owned.as_ref()),
@@ -3782,7 +3889,11 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
                     (1, 0)
                 } else if def.hour_window.is_some() || !def.days_of_week.is_empty() {
                     (2, 0)
-                } else if def.selection_rules.is_none() {
+                } else if !def
+                    .selection_rules
+                    .as_ref()
+                    .is_some_and(MixSelectionRules::has_selection_filters)
+                {
                     (3, 0)
                 } else if let Some((start_year, _)) =
                     def.selection_rules.as_ref().and_then(|r| r.year_range)

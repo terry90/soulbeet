@@ -77,7 +77,10 @@ data class MediaPlaybackUiState(
     val sourceLabel: String? = null,
     val offlineOnly: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
-    val audioQualityProfile: FfiAudioQualityProfile = FfiAudioQualityProfile.CellularOpus160,
+    val qualityProfileKey: String = OfflineSyncWorker.PROFILE_AUTO,
+    val isUnmeteredNetwork: Boolean = true,
+    val audioQualityProfile: FfiAudioQualityProfile = FfiAudioQualityProfile.LosslessFlac,
+    val sleepTimer: SleepTimerState = SleepTimerState(),
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val replayGainPreampDb: Float = 0.0f,
     val endlessEnabled: Boolean = true,
@@ -299,6 +302,28 @@ class SoulbeetMediaRepository {
 
     fun setAudioQualityProfile(profile: FfiAudioQualityProfile) {
         _playbackState.update { it.copy(audioQualityProfile = profile) }
+    }
+
+    fun setQualityProfileKey(profileKey: String) {
+        _playbackState.update { prev ->
+            prev.copy(
+                qualityProfileKey = profileKey,
+                audioQualityProfile = resolveEffectiveAudioQuality(profileKey, prev.isUnmeteredNetwork),
+            )
+        }
+    }
+
+    fun setIsUnmeteredNetwork(isUnmetered: Boolean) {
+        _playbackState.update { prev ->
+            prev.copy(
+                isUnmeteredNetwork = isUnmetered,
+                audioQualityProfile = resolveEffectiveAudioQuality(prev.qualityProfileKey, isUnmetered),
+            )
+        }
+    }
+
+    fun updateSleepTimer(sleepTimer: SleepTimerState) {
+        _playbackState.update { it.copy(sleepTimer = sleepTimer) }
     }
 
     fun setReplayGainMode(mode: ReplayGainMode) {

@@ -1,8 +1,10 @@
 package org.soulbeet.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,8 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.IncomingIntentRouter
 import org.soulbeet.app.ui.SoulbeetApp
 
 /**
@@ -37,15 +42,54 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) {
             requestNotificationPermissionIfNeeded()
+            handleIncomingIntent(intent)
         }
         setContent {
-            SoulbeetApp(viewModel = viewModel)
+            SoulbeetApp(
+                viewModel = viewModel,
+                onLaunchCustomTab = ::launchAuthCustomTab,
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onActivityResumed()
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        val route = IncomingIntentRouter.parseIntent(incoming) ?: return
+        viewModel.handleIncomingRoute(route)
+    }
+
+    private fun launchAuthCustomTab(url: String) {
+        val uri = Uri.parse(url)
+        val toolbarColors = CustomTabColorSchemeParams.Builder()
+            .setToolbarColor(0xFF0F0518.toInt())
+            .build()
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(toolbarColors)
+            .setShowTitle(true)
+            .build()
+        try {
+            customTabsIntent.launchUrl(this, uri)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            runCatching { startActivity(fallback) }
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

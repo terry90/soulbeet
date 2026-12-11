@@ -19,6 +19,8 @@ pub mod events;
 pub mod folder_policy;
 pub mod globals;
 #[cfg(feature = "server")]
+pub mod handoff;
+#[cfg(feature = "server")]
 pub mod healthz;
 #[cfg(feature = "server")]
 pub mod import_queue;

@@ -61,6 +61,9 @@ object AutoCustomActions {
     const val ACTION_ENQUEUE_LAST: String = "org.soulbeet.media.action.ENQUEUE_LAST"
     const val ACTION_REPLACE_UPCOMING: String = "org.soulbeet.media.action.REPLACE_UPCOMING"
     const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
+    const val ACTION_SET_SLEEP_TIMER: String = "org.soulbeet.media.action.SET_SLEEP_TIMER"
+    const val ACTION_EXTEND_SLEEP_TIMER: String = "org.soulbeet.media.action.EXTEND_SLEEP_TIMER"
+    const val ACTION_CANCEL_SLEEP_TIMER: String = "org.soulbeet.media.action.CANCEL_SLEEP_TIMER"
 
     const val EXTRA_IS_ENDLESS: String = AutoBrowseTree.EXTRA_IS_ENDLESS
     const val EXTRA_REASON_LABEL: String = AutoBrowseTree.EXTRA_REASON_LABEL
@@ -73,6 +76,8 @@ object AutoCustomActions {
     const val EXTRA_START_INDEX: String = "org.soulbeet.extra.START_INDEX"
     const val EXTRA_EXPECTED_COUNT: String = "org.soulbeet.extra.EXPECTED_COUNT"
     const val EXTRA_ERROR_MESSAGE: String = "org.soulbeet.extra.ERROR_MESSAGE"
+    const val EXTRA_SLEEP_MINUTES: String = "org.soulbeet.extra.SLEEP_MINUTES"
+    const val EXTRA_SLEEP_END_OF_TRACK: String = "org.soulbeet.extra.SLEEP_END_OF_TRACK"
 
     val COMMAND_KEEP_DISCOVERY: SessionCommand = SessionCommand(ACTION_KEEP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_DROP_DISCOVERY: SessionCommand = SessionCommand(ACTION_DROP_DISCOVERY, Bundle.EMPTY)
@@ -88,6 +93,9 @@ object AutoCustomActions {
     val COMMAND_ENQUEUE_LAST: SessionCommand = SessionCommand(ACTION_ENQUEUE_LAST, Bundle.EMPTY)
     val COMMAND_REPLACE_UPCOMING: SessionCommand = SessionCommand(ACTION_REPLACE_UPCOMING, Bundle.EMPTY)
     val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
+    val COMMAND_SET_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
+    val COMMAND_EXTEND_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
+    val COMMAND_CANCEL_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
 
     val ALL_SESSION_COMMANDS: List<SessionCommand> = listOf(
         COMMAND_KEEP_DISCOVERY,
@@ -104,6 +112,9 @@ object AutoCustomActions {
         COMMAND_ENQUEUE_LAST,
         COMMAND_REPLACE_UPCOMING,
         COMMAND_PREPARE_PINNED_SHUFFLE,
+        COMMAND_SET_SLEEP_TIMER,
+        COMMAND_EXTEND_SLEEP_TIMER,
+        COMMAND_CANCEL_SLEEP_TIMER,
     )
 
     /**

@@ -205,6 +205,20 @@ fn recent_artists(listens: &[Listen]) -> Vec<PlayedArtist> {
 
 /// Artists climbing from their all-time rank to a higher recent rank; one new
 /// to the all-time list scores 1.
+pub(crate) fn compute_momentum_artists(
+    top: &[PlayedArtist],
+    recent: &[PlayedArtist],
+) -> Vec<MomentumArtist> {
+    momentum_artists(top, recent)
+}
+
+/// Distinct top tracks per play: 1 when every play is a different track.
+pub(crate) fn compute_repeat_ratio(top_tracks: &[PlayedTrack]) -> f64 {
+    repeat_ratio(top_tracks)
+}
+
+/// Artists climbing from their all-time rank to a higher recent rank; one new
+/// to the all-time list scores 1.
 fn momentum_artists(top: &[PlayedArtist], recent: &[PlayedArtist]) -> Vec<MomentumArtist> {
     let all_time_rank: HashMap<String, usize> = top
         .iter()

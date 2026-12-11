@@ -10,7 +10,7 @@ use views::{
     leave_login, ActivityPage, AlbumDetailPage, ArtistDetailPage, DashboardPage, DiscoverPage,
     HomePage, LibraryPage, LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage,
     MixDetailPage, NotFoundPage, PlaylistDetailPage, ReturnTo, SearchPage, SearchRouteQuery,
-    SettingsPage, SsoLinkResultPage, StudioShell,
+    SettingsPage, ShareCapturePage, ShareCaptureQuery, SsoLinkResultPage, StudioShell,
 };
 
 #[cfg(any(feature = "web", test))]
@@ -64,6 +64,8 @@ pub enum Route {
             SettingsPage { tab: Option<String> },
             #[route("/settings/sso/:code")]
             SsoLinkResultPage { code: String },
+            #[route("/share-capture?:..query")]
+            ShareCapturePage { query: ShareCaptureQuery },
             #[route("/:..segments")]
             NotFoundPage { segments: Vec<String> },
 }
@@ -386,6 +388,14 @@ fn AuthGuard() -> Element {
     use_effect(use_reactive(&current, move |route| {
         match (auth.is_logged_in(), &route) {
             (false, r) if is_login_route(r) => {}
+            (false, Route::ShareCapturePage { .. }) => {
+                let target = route.to_string();
+                if let Some(return_to) = ReturnTo::from_accepted_path(&target) {
+                    nav.replace(Route::LoginReturnPage { return_to });
+                } else {
+                    nav.replace(Route::LoginPage {});
+                }
+            }
             (false, _) => {
                 nav.replace(Route::LoginPage {});
             }
@@ -553,6 +563,12 @@ mod tests {
                     tab: Some("library".into()),
                 },
             ),
+            (
+                "/share-capture",
+                Route::ShareCapturePage {
+                    query: ShareCaptureQuery::default(),
+                },
+            ),
         ] {
             let parsed: Route = path.parse().unwrap();
             assert_eq!(parsed, expected, "path={path}");
@@ -599,6 +615,27 @@ mod tests {
     }
 
     #[test]
+    fn share_capture_route_roundtrips_and_survives_login_return() {
+        let route = Route::ShareCapturePage {
+            query: ShareCaptureQuery {
+                title: Some("Digital Love".into()),
+                text: Some("Check out https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc&utm=1".into()),
+                url: Some("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc&utm=1".into()),
+            },
+        };
+        let encoded = route.to_string();
+        let reparsed: Route = encoded.parse().unwrap();
+        assert_eq!(reparsed, route, "encoded={encoded}");
+
+        // AuthGuard wraps `/share-capture?...` into `/login/return?return_to=...` safely.
+        let return_to = ReturnTo::from_accepted_path(&encoded).expect("accepted share target");
+        let login_route = Route::LoginReturnPage { return_to };
+        let login_str = login_route.to_string();
+        let parsed_login: Route = login_str.parse().unwrap();
+        assert_eq!(return_to_of(&parsed_login), Some(encoded.as_str()));
+    }
+
+    #[test]
     fn auth_guard_marks_redirect_pending_only_when_auth_and_route_mismatch() {
         let login_routes = [
             Route::LoginPage {},
@@ -622,6 +659,13 @@ mod tests {
         let protected_routes = [
             Route::HomePage {},
             Route::SettingsPage { tab: None },
+            Route::ShareCapturePage {
+                query: ShareCaptureQuery {
+                    title: Some("Digital Love".into()),
+                    text: None,
+                    url: Some("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT".into()),
+                },
+            },
             Route::SsoLinkResultPage {
                 code: "linked".into(),
             },

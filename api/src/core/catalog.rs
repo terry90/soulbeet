@@ -536,6 +536,7 @@ pub(crate) fn invalidate_user_catalog_cache(user_id: &str) {
         state.entries.retain(|(uid, _), _| uid != user_id);
     }
     crate::core::contextual::invalidate_mix_plan_cache(user_id);
+    crate::core::vibe::invalidate_your_sound_cache(user_id);
 }
 
 /// Drops all cached catalog snapshots and mix plans across all users.
@@ -548,6 +549,7 @@ pub(crate) fn invalidate_all_user_catalog_caches() {
         state.entries.clear();
     }
     crate::core::contextual::invalidate_all_mix_plan_caches();
+    crate::core::vibe::invalidate_all_your_sound_caches();
 }
 
 /// Records `song_ids` as recently deleted from disk for `user_id` so Contextual Mixes, Endless,

@@ -123,16 +123,19 @@ pub enum SsoError {
     Conflict,
     /// Single sign-on is not configured
     Disabled,
+    /// The account still uses the default password and must change it in Web first
+    PasswordChangeRequired,
 }
 
 impl SsoError {
-    const ALL: [SsoError; 6] = [
+    const ALL: [SsoError; 7] = [
         SsoError::Failed,
         SsoError::Denied,
         SsoError::NotRegistered,
         SsoError::AccountExists,
         SsoError::Conflict,
         SsoError::Disabled,
+        SsoError::PasswordChangeRequired,
     ];
 
     pub fn code(self) -> &'static str {
@@ -143,6 +146,7 @@ impl SsoError {
             SsoError::AccountExists => "account_exists",
             SsoError::Conflict => "conflict",
             SsoError::Disabled => "disabled",
+            SsoError::PasswordChangeRequired => "password_change_required",
         }
     }
 
@@ -181,6 +185,10 @@ impl SsoError {
             }
             SsoError::Conflict => "This username is linked to another single sign-on identity.",
             SsoError::Disabled => "Single sign-on is not configured on this server.",
+            SsoError::PasswordChangeRequired => {
+                "This account still uses the default password. Sign in on Soulbeet Web to set a \
+                 new password first, then try again."
+            }
         }
     }
 }

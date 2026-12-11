@@ -1191,6 +1191,27 @@ pub struct MixSelectionRules {
     /// Primary ordering before daily deterministic tier jitter.
     #[serde(default)]
     pub sort_order: MixSortOrder,
+    /// Optional visual accent token for custom Living Mix cards (e.g. `"leaf"`, `"accent"`, `"gold"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// Optional mood, energy, pace, and style filter saved from Play a Mood or Living Mixes Studio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibe: Option<crate::vibe::VibeFilter>,
+}
+
+impl MixSelectionRules {
+    /// Returns `true` when any structured selection filter is configured (excluding visual-only
+    /// metadata like `accent`).
+    pub fn has_selection_filters(&self) -> bool {
+        self.year_range.is_some()
+            || self.min_rating.is_some()
+            || self.min_play_count.is_some()
+            || self.max_play_count.is_some()
+            || self.not_played_days.is_some()
+            || self.added_within_days.is_some()
+            || self.vibe.is_some()
+            || self.strict_match
+    }
 }
 
 /// Extensible, data-driven contextual mix definition (seasonal pack or moment/mood mix).
@@ -3049,5 +3070,33 @@ mod tests {
         let roundtrip: ContextualMixSummary = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, island);
         assert!(roundtrip.same_display_content(&island));
+    }
+
+    #[test]
+    fn selection_rules_visual_accent_alone_does_not_trigger_smart_rule_mode() {
+        let visual_only = MixSelectionRules {
+            accent: Some("leaf".into()),
+            ..Default::default()
+        };
+        assert!(!visual_only.has_selection_filters());
+
+        let with_vibe = MixSelectionRules {
+            accent: Some("leaf".into()),
+            vibe: Some(crate::vibe::VibeFilter::default()),
+            ..Default::default()
+        };
+        assert!(with_vibe.has_selection_filters());
+
+        let with_strict = MixSelectionRules {
+            strict_match: true,
+            ..Default::default()
+        };
+        assert!(with_strict.has_selection_filters());
+
+        let with_year = MixSelectionRules {
+            year_range: Some((1990, 1999)),
+            ..Default::default()
+        };
+        assert!(with_year.has_selection_filters());
     }
 }

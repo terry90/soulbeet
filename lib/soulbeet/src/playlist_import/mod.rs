@@ -5,6 +5,7 @@
 
 pub mod deezer;
 pub mod listenbrainz;
+pub mod share_url;
 pub mod spotify;
 pub mod youtube_music;
 

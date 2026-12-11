@@ -11,9 +11,9 @@ use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
     DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
-    NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel, SecurityStatusPanel,
-    SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow, SettingsSection,
-    Toggle, UserManager,
+    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel,
+    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow,
+    SettingsSection, Toggle, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconLibrary, IconLoader,
@@ -343,6 +343,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                         },
                         SettingsTab::Account => rsx! {
                             AccountPanel { sso_notice }
+                            LinkDevicePanel {}
                             ConnectedAppsPanel {}
                         },
                         SettingsTab::Users => rsx! {

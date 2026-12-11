@@ -1056,6 +1056,40 @@ class MediaControllerBridge(
         return active.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY)
     }
 
+    fun setSleepTimerMinutes(minutes: Int) {
+        val args = Bundle().apply {
+            putInt(AutoCustomActions.EXTRA_SLEEP_MINUTES, minutes.coerceAtLeast(1))
+            putBoolean(AutoCustomActions.EXTRA_SLEEP_END_OF_TRACK, false)
+        }
+        withControllerOrQueue { active ->
+            active.sendCustomCommand(AutoCustomActions.COMMAND_SET_SLEEP_TIMER, args)
+        }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        val args = Bundle().apply {
+            putBoolean(AutoCustomActions.EXTRA_SLEEP_END_OF_TRACK, true)
+        }
+        withControllerOrQueue { active ->
+            active.sendCustomCommand(AutoCustomActions.COMMAND_SET_SLEEP_TIMER, args)
+        }
+    }
+
+    fun extendSleepTimer(minutes: Int = 5) {
+        val args = Bundle().apply {
+            putInt(AutoCustomActions.EXTRA_SLEEP_MINUTES, minutes.coerceAtLeast(1))
+        }
+        withControllerOrQueue { active ->
+            active.sendCustomCommand(AutoCustomActions.COMMAND_EXTEND_SLEEP_TIMER, args)
+        }
+    }
+
+    fun cancelSleepTimer() {
+        withControllerOrQueue { active ->
+            active.sendCustomCommand(AutoCustomActions.COMMAND_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
+        }
+    }
+
     /**
      * Dispatches a MediaSession custom action and suspends until [SessionResult] completes.
      * Returns `true` if the session handled the command with `RESULT_SUCCESS`, or `false` if no

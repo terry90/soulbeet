@@ -12,6 +12,7 @@ pub mod download;
 pub mod endless;
 pub mod folder;
 pub mod guard;
+pub mod handoff;
 pub mod library_care;
 pub mod library_import;
 pub mod navidrome;
@@ -20,9 +21,11 @@ pub mod playlists;
 pub mod search;
 pub mod settings;
 pub mod share;
+pub mod share_capture;
 pub mod sso;
 pub mod system;
 pub mod user;
+pub mod vibe;
 
 pub use airdcpp::*;
 pub use auth::*;
@@ -36,6 +39,7 @@ pub use download::*;
 pub use endless::*;
 pub use folder::*;
 pub use guard::*;
+pub use handoff::*;
 pub use library_care::*;
 pub use library_import::*;
 pub use navidrome::*;
@@ -44,9 +48,11 @@ pub use playlists::*;
 pub use search::*;
 pub use settings::*;
 pub use share::*;
+pub use share_capture::*;
 pub use sso::*;
 pub use system::*;
 pub use user::*;
+pub use vibe::*;
 
 pub fn server_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     ServerFnError::ServerError {

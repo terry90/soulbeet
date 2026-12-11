@@ -1335,3 +1335,219 @@ pub fn IconEyeOff(#[props(default = 18)] size: u32, #[props(default)] class: Str
         }
     }
 }
+
+#[component]
+pub fn IconQrCode(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
+            path { d: "M14 14h3v3h-3z" }
+            path { d: "M20 14v3h-1" }
+            path { d: "M14 20h6v-1" }
+        }
+    }
+}
+
+#[component]
+pub fn IconGlobe(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "M3 12h18" }
+            path { d: "M12 3a14 14 0 0 1 0 18" }
+            path { d: "M12 3a14 14 0 0 0 0 18" }
+        }
+    }
+}
+
+#[component]
+pub fn IconKeyRound(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "7.5", cy: "15.5", r: "4.5" }
+            path { d: "m21 2-9.6 9.6" }
+            path { d: "m15.5 7.5 3 3L22 7l-3-3" }
+        }
+    }
+}
+
+#[component]
+pub fn IconAlertTriangle(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" }
+            path { d: "M12 9v4" }
+            path { d: "M12 17h.01" }
+        }
+    }
+}
+
+#[component]
+pub fn IconSun(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "12", cy: "12", r: "4" }
+            path { d: "M12 2v2" }
+            path { d: "M12 20v2" }
+            path { d: "m4.93 4.93 1.41 1.41" }
+            path { d: "m17.66 17.66 1.41 1.41" }
+            path { d: "M2 12h2" }
+            path { d: "M20 12h2" }
+            path { d: "m6.34 17.66-1.41 1.41" }
+            path { d: "m19.07 4.93-1.41 1.41" }
+        }
+    }
+}
+
+#[component]
+pub fn IconCloudRain(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" }
+            path { d: "M16 14v6" }
+            path { d: "M8 14v6" }
+            path { d: "M12 16v6" }
+        }
+    }
+}
+
+#[component]
+pub fn IconCloudLightning(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" }
+            path { d: "m13 12-3 5h4l-3 5" }
+        }
+    }
+}
+
+#[component]
+pub fn IconSnowflake(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            line { x1: "2", x2: "22", y1: "12", y2: "12" }
+            line { x1: "12", x2: "12", y1: "2", y2: "22" }
+            path { d: "m20 16-4-4 4-4" }
+            path { d: "m4 8 4 4-4 4" }
+            path { d: "m16 4-4 4-4-4" }
+            path { d: "m8 20 4-4 4 4" }
+        }
+    }
+}
+
+#[component]
+pub fn IconTrendingUp(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            polyline { points: "22 7 13.5 15.5 8.5 10.5 2 17" }
+            polyline { points: "16 7 22 7 22 13" }
+        }
+    }
+}

@@ -3,13 +3,14 @@
 use dioxus::prelude::*;
 use shared::client::{DeleteGuardPreview, TrackLyrics};
 use shared::endless::EndlessFeel;
+use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile};
 
 use crate::{
     classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
-    use_player, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2,
-    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
-    RepeatMode, StarStrip, StarStripSize,
+    use_player, CoverArtMode, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo,
+    IconListMusic, IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio,
+    IconRefreshCw, IconShare2, IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown,
+    IconTrash2, IconX, PlayerTrack, RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -125,6 +126,16 @@ pub fn StudioRightDrawer(
     #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
     #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
     #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
+    #[props(default)] sound_profile: Option<TrackSoundProfile>,
+    #[props(default)] sound_profile_loading: bool,
+    #[props(default)] sound_profile_error: Option<String>,
+    #[props(default)] sound_profile_offline: bool,
+    #[props(default)] cover_art_mode: CoverArtMode,
+    #[props(default)] on_retry_sound_profile: Option<EventHandler<String>>,
+    #[props(default)] on_play_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
+    #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
     // Hooks MUST run unconditionally before any early return (Dioxus 0.7 Rules of Hooks).
     let player = use_player();
@@ -233,6 +244,16 @@ pub fn StudioRightDrawer(
                             on_album_click,
                             on_share,
                             on_fix_metadata,
+                            sound_profile,
+                            sound_profile_loading,
+                            sound_profile_error,
+                            sound_profile_offline,
+                            cover_art_mode,
+                            on_retry_sound_profile,
+                            on_play_similar,
+                            on_play_next_similar,
+                            on_drift_from_here,
+                            on_jump_to_style,
                         }
                     },
                 }
@@ -248,6 +269,16 @@ fn QueueTabBody(
     #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
     #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
     #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
+    #[props(default)] sound_profile: Option<TrackSoundProfile>,
+    #[props(default)] sound_profile_loading: bool,
+    #[props(default)] sound_profile_error: Option<String>,
+    #[props(default)] sound_profile_offline: bool,
+    #[props(default)] cover_art_mode: CoverArtMode,
+    #[props(default)] on_retry_sound_profile: Option<EventHandler<String>>,
+    #[props(default)] on_play_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
+    #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
     let player = use_player();
     let state = player.snapshot();
@@ -729,6 +760,16 @@ fn InspectorTabBody(
     #[props(default)] on_album_click: Option<EventHandler<String>>,
     #[props(default)] on_share: Option<EventHandler<PlayerTrack>>,
     #[props(default)] on_fix_metadata: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] sound_profile: Option<TrackSoundProfile>,
+    #[props(default)] sound_profile_loading: bool,
+    #[props(default)] sound_profile_error: Option<String>,
+    #[props(default)] sound_profile_offline: bool,
+    #[props(default)] cover_art_mode: CoverArtMode,
+    #[props(default)] on_retry_sound_profile: Option<EventHandler<String>>,
+    #[props(default)] on_play_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
+    #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
+    #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
     let Some(track) = track else {
         return rsx! {
@@ -887,6 +928,29 @@ fn InspectorTabBody(
                     p { class: "text-[13px] text-beet-text-primary leading-relaxed",
                         {track.reason_label.as_deref().unwrap_or("Picked for you by Soulbeet Discovery to try out.")}
                     }
+                }
+            }
+
+            // Track Sound Profile & "Sounds Like This"
+            if !track.is_discovery
+                && !track.id.is_empty()
+                && (sound_profile.is_some()
+                    || sound_profile_loading
+                    || sound_profile_error.is_some()
+                    || on_drift_from_here.is_some())
+            {
+                TrackSoundProfileSection {
+                    track: track.clone(),
+                    profile: sound_profile,
+                    loading: sound_profile_loading,
+                    error: sound_profile_error,
+                    offline_mode: sound_profile_offline,
+                    cover_mode: cover_art_mode,
+                    on_retry: on_retry_sound_profile,
+                    on_play_similar,
+                    on_play_next_similar,
+                    on_drift_from_here,
+                    on_jump_to_style,
                 }
             }
 

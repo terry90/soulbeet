@@ -2200,6 +2200,9 @@ pub struct DesktopStudio {
     pub core_error: Signal<Option<String>>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
+    pub discover_panel: Signal<ui::DiscoverSubPanel>,
+    pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
+    pub vibe_editing_mix: Signal<Option<shared::recommendation::ContextualMixDefinition>>,
     pub selected_playlist_id: Signal<Option<String>>,
     pub selected_album_id: Signal<Option<String>>,
     pub selected_artist_id: Signal<Option<String>>,
@@ -2246,6 +2249,12 @@ pub struct DesktopStudio {
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
+    pub inspector_sound_profile: Signal<Option<shared::vibe::TrackSoundProfile>>,
+    pub inspector_sound_profile_song_id: Signal<Option<String>>,
+    pub inspector_sound_profile_loading: Signal<bool>,
+    pub inspector_sound_profile_error: Signal<Option<String>>,
+    pub inspector_sound_profile_offline: Signal<bool>,
+    pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub status_toast: Signal<Option<String>>,
     pub library_revision: Signal<u64>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
@@ -6580,6 +6589,297 @@ impl DesktopStudio {
         });
     }
 
+    /// Fetches human-translated Track Sound Profile & "Sounds Like This" tracks.
+    /// Uses `/api/vibe/track-profile/{song_id}` when online, and falls back cleanly to
+    /// `client-core`'s synced local `track_sonic_meta` + `track_sonic_neighbors` SQLite tables
+    /// when `offline_only` is active or the server is unreachable.
+    pub fn fetch_track_sound_profile(&mut self, song_id: String, offline_only: bool) {
+        let clean = song_id.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        let req_counter = self.sound_profile_req_id.peek().clone();
+        let next_req = req_counter.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        if self
+            .inspector_sound_profile
+            .peek()
+            .as_ref()
+            .is_some_and(|p| p.song_id != clean)
+        {
+            self.inspector_sound_profile.set(None);
+        }
+        self.inspector_sound_profile_song_id
+            .set(Some(clean.clone()));
+        self.inspector_sound_profile_error.set(None);
+        self.inspector_sound_profile_loading.set(true);
+
+        let cfg = self.config.peek().clone();
+        let core_opt = self.core.peek().clone();
+        let client = self.http_client();
+        let mut studio = *self;
+
+        spawn(async move {
+            let mut resolved: Option<(shared::vibe::TrackSoundProfile, bool)> = None;
+            let mut last_err: Option<String> = None;
+
+            if !offline_only && !cfg.offline_only {
+                if let Some(base) = cfg
+                    .soulbeet_base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let auth = cfg.soulbeet_auth();
+                    match crate::vibe_api::fetch_track_sound_profile(
+                        &client,
+                        base,
+                        auth.as_ref(),
+                        &clean,
+                        6,
+                    )
+                    .await
+                    {
+                        Ok(prof) => {
+                            resolved = Some((prof, false));
+                        }
+                        Err(err) => {
+                            last_err = Some(err);
+                        }
+                    }
+                }
+            }
+
+            if resolved.is_none() {
+                if let Some(ref core) = core_opt {
+                    match crate::vibe_api::build_offline_track_sound_profile(
+                        core,
+                        &clean,
+                        6,
+                        offline_only || cfg.offline_only,
+                    )
+                    .await
+                    {
+                        Ok(prof) => {
+                            resolved = Some((prof, true));
+                        }
+                        Err(err) => {
+                            if last_err.is_none() {
+                                last_err = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if req_counter.load(Ordering::SeqCst) != next_req {
+                return;
+            }
+            match resolved {
+                Some((prof, is_offline)) => {
+                    studio.inspector_sound_profile.set(Some(prof));
+                    studio.inspector_sound_profile_offline.set(is_offline);
+                    studio.inspector_sound_profile_error.set(None);
+                }
+                None => {
+                    studio.inspector_sound_profile.set(None);
+                    studio.inspector_sound_profile_offline.set(offline_only);
+                    studio.inspector_sound_profile_error.set(Some(
+                        last_err.unwrap_or_else(|| "Could not load sound profile.".to_string()),
+                    ));
+                }
+            }
+            studio.inspector_sound_profile_loading.set(false);
+        });
+    }
+
+    pub fn play_similar_track(
+        &mut self,
+        player: PlayerContext,
+        sim: shared::vibe::SimilarLibraryTrack,
+        enqueue_next: bool,
+    ) {
+        let core_opt = self.core.peek().clone();
+        let mut studio = *self;
+        spawn(async move {
+            let mut cached_ids: HashSet<String> = HashSet::new();
+            let mut pt = None;
+            if let Some(ref core) = core_opt {
+                if let Ok(off) = core.list_offline_tracks().await {
+                    cached_ids = off.into_iter().map(|e| e.track_id).collect();
+                }
+                if let Ok(Some(local)) = core.get_track(&sim.song_id).await {
+                    let mut mapped =
+                        local_track_to_player_track(&local, &cached_ids, &HashMap::new());
+                    mapped.reason_label = Some(sim.match_reason.clone());
+                    pt = Some(mapped);
+                }
+            }
+            let track = pt.unwrap_or_else(|| {
+                crate::vibe_api::similar_track_to_desktop_player_track(&sim, &cached_ids)
+            });
+            let title = track.title.clone();
+            if enqueue_next {
+                player.enqueue_next(track);
+                studio.status_toast.set(Some(format!("Playing \"{title}\" next")));
+            } else {
+                player.play_track(track);
+            }
+        });
+    }
+
+    pub fn drift_from_track(
+        &mut self,
+        player: PlayerContext,
+        track: PlayerTrack,
+        similar: Vec<shared::vibe::SimilarLibraryTrack>,
+    ) {
+        if similar.is_empty() {
+            self.start_local_radio(player, track);
+            return;
+        }
+        let core_opt = self.core.peek().clone();
+        let mut studio = *self;
+        spawn(async move {
+            let seed_id = track.id.trim().to_string();
+            let mut cached_ids: HashSet<String> = HashSet::new();
+            let mut local_map: HashMap<String, LocalTrack> = HashMap::new();
+            if let Some(ref core) = core_opt {
+                if let Ok(off) = core.list_offline_tracks().await {
+                    cached_ids = off.into_iter().map(|e| e.track_id).collect();
+                }
+                let ids: Vec<String> = similar.iter().map(|s| s.song_id.clone()).collect();
+                if let Ok(list) = core.get_tracks_by_ids(&ids).await {
+                    for t in list {
+                        local_map.insert(t.id.clone(), t);
+                    }
+                }
+            }
+            let similar_tracks: Vec<PlayerTrack> = similar
+                .iter()
+                .filter(|s| s.song_id.trim() != seed_id)
+                .map(|s| {
+                    if let Some(local) = local_map.get(&s.song_id) {
+                        let mut pt =
+                            local_track_to_player_track(local, &cached_ids, &HashMap::new());
+                        pt.reason_label = Some(s.match_reason.clone());
+                        pt
+                    } else {
+                        crate::vibe_api::similar_track_to_desktop_player_track(s, &cached_ids)
+                    }
+                })
+                .collect();
+
+            if similar_tracks.is_empty() {
+                studio.start_local_radio(player, track);
+                return;
+            }
+            let is_current = !seed_id.is_empty()
+                && player
+                    .current_track()
+                    .is_some_and(|cur| cur.id.trim() == seed_id);
+            if is_current {
+                let count = similar_tracks.len();
+                player.replace_upcoming(similar_tracks);
+                studio.status_toast.set(Some(format!(
+                    "Drifting from {} ({count} similar tracks queued)",
+                    track.title
+                )));
+            } else {
+                let mut queue = Vec::with_capacity(similar_tracks.len() + 1);
+                queue.push(track.clone());
+                queue.extend(similar_tracks);
+                let count = queue.len();
+                player.play_queue(queue, 0);
+                studio.status_toast.set(Some(format!(
+                    "Drifting from {} ({count} tracks)",
+                    track.title
+                )));
+            }
+        });
+    }
+
+    pub fn play_contextual_mix_by_slug(&mut self, player: PlayerContext, slug: String) {
+        let cfg = self.config.peek().clone();
+        if cfg.offline_only || player.offline_only() {
+            self.status_toast.set(Some(
+                "Disable Offline Only mode to stream a Living Mix from your server.".into(),
+            ));
+            return;
+        }
+        let Some(base) = cfg
+            .soulbeet_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            self.status_toast
+                .set(Some("Connect a Soulbeet server to play Living Mixes.".into()));
+            return;
+        };
+        let auth = cfg.soulbeet_auth();
+        let client = self.http_client();
+        let core_opt = self.core.peek().clone();
+        let mut studio = *self;
+        spawn(async move {
+            match crate::vibe_api::fetch_contextual_mix_playlist(&client, &base, auth.as_ref(), &slug).await {
+                Ok(pl) => {
+                    let cached_ids: HashSet<String> = if let Some(ref core) = core_opt {
+                        core.list_offline_tracks()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|e| e.track_id)
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
+                    let tracks: Vec<PlayerTrack> = pl
+                        .tracks
+                        .iter()
+                        .map(|t| crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids))
+                        .collect();
+                    if tracks.is_empty() {
+                        studio.status_toast.set(Some(
+                            "No matching songs in this Living Mix yet.".into(),
+                        ));
+                    } else {
+                        let count = tracks.len();
+                        let title = ui::format_mix_title(&pl.summary);
+                        player.play_queue(tracks, 0);
+                        player.set_playback_source(
+                            Some(pl.summary.slug.clone()),
+                            pl.summary.navidrome_playlist_id.clone(),
+                        );
+                        studio
+                            .status_toast
+                            .set(Some(format!("Playing {title} ({count} songs)")));
+                    }
+                }
+                Err(err) => {
+                    studio
+                        .status_toast
+                        .set(Some(format!("Could not load mix: {err}")));
+                }
+            }
+        });
+    }
+
+    pub fn refresh_contextual_mixes_after_mutation(&self) {
+        let core_opt = self.core.peek().clone();
+        let mut studio = *self;
+        spawn(async move {
+            if let Some(ref core) = core_opt {
+                let _ = core.sync_contextual_mixes_if_stale(true).await;
+                if let Ok(mixes) = core.fetch_contextual_mixes().await {
+                    studio.contextual_mixes.set(mixes);
+                }
+            }
+            let next_rev = studio.library_revision.peek().wrapping_add(1);
+            studio.library_revision.set(next_rev);
+        });
+    }
+
     pub fn publish_connect_snapshot(&self, player: PlayerContext) {
         if self.controlled_device_id.peek().is_some() {
             return;
@@ -8750,6 +9050,16 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let resume_on_endless_append = use_signal(|| false);
     let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let radio_req_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let discover_panel = use_signal(|| ui::DiscoverSubPanel::ForYou);
+    let vibe_initial_filter = use_signal(|| None::<shared::vibe::VibeFilter>);
+    let vibe_editing_mix =
+        use_signal(|| None::<shared::recommendation::ContextualMixDefinition>);
+    let inspector_sound_profile = use_signal(|| None::<shared::vibe::TrackSoundProfile>);
+    let inspector_sound_profile_song_id = use_signal(|| None::<String>);
+    let inspector_sound_profile_loading = use_signal(|| false);
+    let inspector_sound_profile_error = use_signal(|| None::<String>);
+    let inspector_sound_profile_offline = use_signal(|| false);
+    let sound_profile_req_id = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     let (mini_snap_tx_raw, _) = use_hook(|| watch::channel(MiniPlayerSnapshot::default()));
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
@@ -8826,6 +9136,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         core_error,
         http_client,
         active_section,
+        discover_panel,
+        vibe_initial_filter,
+        vibe_editing_mix,
         selected_playlist_id,
         selected_album_id,
         selected_artist_id,
@@ -8872,6 +9185,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         guard_modal_track,
         guard_preview,
         guard_loading,
+        inspector_sound_profile,
+        inspector_sound_profile_song_id,
+        inspector_sound_profile_loading,
+        inspector_sound_profile_error,
+        inspector_sound_profile_offline,
+        sound_profile_req_id,
         status_toast,
         library_revision,
         mpv_cmd_tx,

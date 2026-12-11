@@ -25,7 +25,8 @@ use shared::download::{ArchivalUpgradeJob, DownloadProgress};
 use shared::endless::EndlessFeel;
 use shared::events::{DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
-use shared::recommendation::{ContextualMixSummary, UserCultureProfile};
+use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
+use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
 use ui::PlaybackStatus;
 use ui::{
@@ -201,6 +202,13 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let inspector_guard_song_id = use_signal(|| None::<String>);
     let inspector_guard_loading = use_signal(|| false);
     let guard_preview_req_id = use_signal(|| 0u64);
+    let inspector_sound_profile = use_signal(|| None::<TrackSoundProfile>);
+    let inspector_sound_profile_song_id = use_signal(|| None::<String>);
+    let inspector_sound_profile_loading = use_signal(|| false);
+    let inspector_sound_profile_error = use_signal(|| None::<String>);
+    let sound_profile_req_id = use_signal(|| 0u64);
+    let vibe_initial_filter = use_signal(|| None::<VibeFilter>);
+    let vibe_editing_mix = use_signal(|| None::<ContextualMixDefinition>);
     let transfer_gen = use_signal(|| 0u64);
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
@@ -303,6 +311,13 @@ pub fn WebStudioProvider(children: Element) -> Element {
         inspector_guard_song_id,
         inspector_guard_loading,
         guard_preview_req_id,
+        inspector_sound_profile,
+        inspector_sound_profile_song_id,
+        inspector_sound_profile_loading,
+        inspector_sound_profile_error,
+        sound_profile_req_id,
+        vibe_initial_filter,
+        vibe_editing_mix,
         transfer_gen,
         radio_req_gen,
         search_query_override,
@@ -683,15 +698,16 @@ pub fn WebStudioProvider(children: Element) -> Element {
     });
 
     // Reactively refresh Track Inspector household protection whenever Inspector is open
-    // (covers `I` hotkey, Inspector tab switch, Command Palette, and track changes).
+    // (covers `I` hotkey, Inspector tab switch, Command Palette, track changes, and online recovery).
     use_effect(move || {
         let mut studio = studio;
         let tab = (studio.drawer_tab)();
         let inspected = (studio.inspected_track)();
         let current = player_ctx.current_track();
+        let offline = player_ctx.offline_only();
         let target = inspected.or(current);
 
-        if tab != Some(DrawerTab::Inspector) {
+        if tab != Some(DrawerTab::Inspector) || offline {
             return;
         }
         let Some(track) = target else {
@@ -701,7 +717,12 @@ pub fn WebStudioProvider(children: Element) -> Element {
             return;
         }
         if studio.inspector_guard_song_id.peek().as_deref() != Some(track.id.as_str()) {
-            studio.fetch_guard_preview(auth, track.id);
+            studio.fetch_guard_preview(auth, track.id.clone());
+        }
+        if studio.inspector_sound_profile_song_id.peek().as_deref() != Some(track.id.as_str())
+            || studio.inspector_sound_profile_error.peek().is_some()
+        {
+            studio.fetch_sound_profile(auth, track.id);
         }
     });
 

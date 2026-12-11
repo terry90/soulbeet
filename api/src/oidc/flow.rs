@@ -136,6 +136,119 @@ impl Start {
             None => format!("{}{OIDC_LOGIN_PATH}?{MOVED_QUERY}", self.callback),
         }
     }
+
+    /// The same native sign-in started at the callback's address, preserving
+    /// `native_redirect`, `code_challenge`, and `client_state` across the move.
+    pub(super) fn native_login_url(
+        &self,
+        native_redirect: &NativeRedirect,
+        code_challenge: &str,
+        client_state: &str,
+    ) -> String {
+        let mut url = url::Url::parse(&format!("{}{OIDC_LOGIN_PATH}", self.callback))
+            .expect("BaseUrl plus OIDC_LOGIN_PATH is always a valid URL");
+        url.query_pairs_mut()
+            .append_pair("moved", "true")
+            .append_pair("native_redirect", &native_redirect.as_url())
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("client_state", client_state);
+        url.into()
+    }
+}
+
+/// Strictly allowlisted callback destination for native Android and Desktop OIDC sign-in.
+/// Any URI outside these two exact shapes is rejected with HTTP 400 before redirecting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum NativeRedirect {
+    /// Android Chrome Custom Tab callback: exact `"soulbeet://auth/callback"`.
+    AndroidCustomScheme,
+    /// Desktop RFC 8252 loopback callback: `"http://127.0.0.1:<port>/callback"`, `port >= 1024`.
+    DesktopLoopback { port: u16 },
+}
+
+impl NativeRedirect {
+    pub(super) const ANDROID_URI: &'static str = "soulbeet://auth/callback";
+
+    pub(super) fn parse(raw: &str) -> Result<Self, &'static str> {
+        if raw == Self::ANDROID_URI {
+            return Ok(Self::AndroidCustomScheme);
+        }
+        if raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b' ' | b'#' | b'?' | b'@' | b'\\'))
+        {
+            return Err("Invalid native redirect address.");
+        }
+        let parsed = url::Url::parse(raw).map_err(|_| "Invalid native redirect address.")?;
+        if parsed.scheme() != "http"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed.path() != "/callback"
+        {
+            return Err("Native redirect address is not allowed.");
+        }
+        let Some(url::Host::Ipv4(ip)) = parsed.host() else {
+            return Err("Native redirect address must use 127.0.0.1.");
+        };
+        if ip != std::net::Ipv4Addr::LOCALHOST {
+            return Err("Native redirect address must use 127.0.0.1.");
+        }
+        let Some(port) = parsed.port() else {
+            return Err("Native redirect address must include a port.");
+        };
+        if port < 1024 {
+            return Err("Native redirect port must be 1024 or higher.");
+        }
+        let canonical = format!("http://127.0.0.1:{port}/callback");
+        if raw != canonical {
+            return Err("Native redirect address is not in canonical form.");
+        }
+        Ok(Self::DesktopLoopback { port })
+    }
+
+    pub(super) fn as_url(&self) -> String {
+        match self {
+            Self::AndroidCustomScheme => Self::ANDROID_URI.to_string(),
+            Self::DesktopLoopback { port } => format!("http://127.0.0.1:{port}/callback"),
+        }
+    }
+
+    /// Callback URL delivering the short-lived single-use handoff code and client state.
+    pub(super) fn success_location(&self, code: &str, client_state: &str) -> String {
+        let mut url = url::Url::parse(&self.as_url()).expect("NativeRedirect is a valid URL");
+        url.query_pairs_mut()
+            .append_pair("code", code)
+            .append_pair("state", client_state);
+        url.into()
+    }
+
+    /// Callback URL delivering a structured error code and client state so the native app
+    /// closes the browser tab cleanly and shows a clear message.
+    pub(super) fn error_location(&self, error: SsoError, client_state: &str) -> String {
+        let mut url = url::Url::parse(&self.as_url()).expect("NativeRedirect is a valid URL");
+        url.query_pairs_mut()
+            .append_pair("error", error.code())
+            .append_pair("state", client_state);
+        url.into()
+    }
+}
+
+/// Validates a PKCE S256 code challenge (base64url of SHA-256 = exact 43 unpadded chars).
+pub(super) fn valid_code_challenge(raw: &str) -> bool {
+    raw.len() == 43
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Validates an opaque client state token (16..=128 RFC 3986 unreserved characters).
+pub(super) fn valid_client_state(raw: &str) -> bool {
+    (16..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
 /// What a flow was started for.
@@ -146,6 +259,13 @@ pub(super) enum Purpose {
     /// Link the identity to this account, which started the flow from a
     /// session and must still be signed in when the flow ends
     Link { user_id: String },
+    /// Sign in for an Android or Desktop app, returning a short-lived PKCE-bound
+    /// single-use handoff code to `native_redirect` instead of setting a web session.
+    NativeSignIn {
+        native_redirect: NativeRedirect,
+        client_challenge: String,
+        client_state: String,
+    },
 }
 
 /// 256 random bits, base64url: a state, nonce or PKCE verifier (RFC 7636
@@ -745,5 +865,80 @@ mod tests {
         let strict = Start::for_request_with_proxy(None, None, &h, &uri, false, false).unwrap();
         assert_eq!(strict.callback.to_string(), "http://192.168.1.5:9765");
         assert!(!strict.session.secure());
+    }
+
+    #[test]
+    fn native_redirect_strictly_allowlists_android_scheme_and_loopback_ports() {
+        assert_eq!(
+            NativeRedirect::parse("soulbeet://auth/callback").unwrap(),
+            NativeRedirect::AndroidCustomScheme
+        );
+        assert_eq!(
+            NativeRedirect::parse("http://127.0.0.1:45678/callback").unwrap(),
+            NativeRedirect::DesktopLoopback { port: 45678 }
+        );
+        assert_eq!(
+            NativeRedirect::parse("http://127.0.0.1:1024/callback").unwrap(),
+            NativeRedirect::DesktopLoopback { port: 1024 }
+        );
+
+        for evil in [
+            "",
+            "soulbeet://auth/callback/",
+            "soulbeet://auth/callback?x=1",
+            "soulbeet://auth/callback#frag",
+            "soulbeet://evil/callback",
+            "https://evil.example/callback",
+            "https://127.0.0.1:45678/callback",
+            "http://127.0.0.1:80/callback",
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1:1023/callback",
+            "http://127.0.0.1/callback",
+            "http://localhost:45678/callback",
+            "http://127.0.0.2:45678/callback",
+            "http://[::1]:45678/callback",
+            "http://user@127.0.0.1:45678/callback",
+            "http://127.0.0.1:45678/other",
+            "http://127.0.0.1:45678/callback/",
+            "http://127.0.0.1:45678/foo/../callback",
+            "http://127.0.0.1:45678/callback?foo=bar",
+            "http://2130706433:45678/callback",
+            "http://127.0.0.1:45678/callback\n",
+        ] {
+            assert!(NativeRedirect::parse(evil).is_err(), "must reject {evil:?}");
+        }
+    }
+
+    #[test]
+    fn native_login_url_preserves_native_params_across_pinned_move() {
+        let pin = BaseUrl::parse("https://music.example.com").unwrap();
+        let h = headers(&[("host", "192.168.1.5:9765")]);
+        let start = Start::for_request(
+            Some(&pin),
+            None,
+            &h,
+            &Uri::from_static(OIDC_LOGIN_PATH),
+            false,
+        )
+        .unwrap();
+        assert!(start.elsewhere);
+
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        let state = "native-state-1234567890";
+        let moved = start.native_login_url(
+            &NativeRedirect::DesktopLoopback { port: 49152 },
+            challenge,
+            state,
+        );
+        let parsed = url::Url::parse(&moved).unwrap();
+        assert_eq!(parsed.origin().ascii_serialization(), "https://music.example.com");
+        assert_eq!(parsed.path(), OIDC_LOGIN_PATH);
+        assert_eq!(query_param(&parsed, "moved").as_deref(), Some("true"));
+        assert_eq!(
+            query_param(&parsed, "native_redirect").as_deref(),
+            Some("http://127.0.0.1:49152/callback")
+        );
+        assert_eq!(query_param(&parsed, "code_challenge").as_deref(), Some(challenge));
+        assert_eq!(query_param(&parsed, "client_state").as_deref(), Some(state));
     }
 }

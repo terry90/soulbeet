@@ -98,9 +98,11 @@ pub fn handle_acquire_event(
     player: PlayerContext,
     ev: AcquireAndPlayEvent,
 ) {
-    let (key, existing_job_id, existing_mbid, existing_catalog_id) = {
+    let (key, existing_job_id, existing_mbid, existing_catalog_id, existing_auto_play) = {
         let states = studio.acquire_states.read();
-        resolve_acquire_event_key(&states, &ev)
+        let (k, job, mbid, cid) = resolve_acquire_event_key(&states, &ev);
+        let auto_play = states.get(&k).map_or(true, |s| s.auto_play);
+        (k, job, mbid, cid, auto_play)
     };
     let recording_mbid = ev
         .recording_mbid
@@ -116,28 +118,33 @@ pub fn handle_acquire_event(
             already_owned,
             ..
         } => {
-            studio.acquire_states.write().remove(&key);
+            let removed = studio.acquire_states.write().remove(&key);
+            let should_auto_play = removed.map_or(existing_auto_play, |s| s.auto_play);
             if already_owned {
                 return;
             }
-            if let Some(song_id) = navidrome_song_id {
-                let cover = studio
-                    .navidrome_info()
-                    .map(|_| web_cover_art_url(&song_id, 256));
-                let mut pt = PlayerTrack {
-                    id: song_id.clone(),
-                    title: ev.title.clone(),
-                    artist: ev.artist.clone(),
-                    cover_art_url: cover,
-                    cover_art_id: Some(song_id),
-                    codec_badge: codec,
-                    ..Default::default()
-                };
-                studio.apply_curation_overrides(&mut pt);
-                player.play_track(pt);
-                studio.show_toast(format!("Ready: playing \"{}\"", ev.title));
+            if should_auto_play {
+                if let Some(song_id) = navidrome_song_id {
+                    let cover = studio
+                        .navidrome_info()
+                        .map(|_| web_cover_art_url(&song_id, 256));
+                    let mut pt = PlayerTrack {
+                        id: song_id.clone(),
+                        title: ev.title.clone(),
+                        artist: ev.artist.clone(),
+                        cover_art_url: cover,
+                        cover_art_id: Some(song_id),
+                        codec_badge: codec,
+                        ..Default::default()
+                    };
+                    studio.apply_curation_overrides(&mut pt);
+                    player.play_track(pt);
+                    studio.show_toast(format!("Ready: playing \"{}\"", ev.title));
+                } else {
+                    studio.show_toast(format!("Acquired \"{}\"", ev.title));
+                }
             } else {
-                studio.show_toast(format!("Acquired \"{}\"", ev.title));
+                studio.show_toast(format!("Added \"{}\" to your library", ev.title));
             }
         }
         AcquireAndPlayStage::NeedsManualChoice {
@@ -164,6 +171,7 @@ pub fn handle_acquire_event(
                     title: ev.title,
                     badge,
                     manual_choice: Some((search_id, results)),
+                    auto_play: existing_auto_play,
                 },
             );
         }
@@ -180,6 +188,7 @@ pub fn handle_acquire_event(
                         title: ev.title,
                         badge,
                         manual_choice: None,
+                        auto_play: existing_auto_play,
                     },
                 );
             }

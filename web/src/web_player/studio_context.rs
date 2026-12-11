@@ -18,9 +18,11 @@ use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::library_care::BackfillJobStatus;
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::recommendation::{
-    ContextualMixSummary, ContextualMixTrack, SeedRadioRequest, UserCultureProfile,
+    ContextualMixDefinition, ContextualMixSummary, ContextualMixTrack, SeedRadioRequest,
+    UserCultureProfile,
 };
 use shared::replaygain::ReplayGainInfo;
+use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     format_candidate_reason, friendly_error, web_cover_art_url, AcquireStageBadge, Auth,
     ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
@@ -111,6 +113,13 @@ pub struct WebStudioContext {
     pub inspector_guard_song_id: Signal<Option<String>>,
     pub inspector_guard_loading: Signal<bool>,
     pub guard_preview_req_id: Signal<u64>,
+    pub inspector_sound_profile: Signal<Option<TrackSoundProfile>>,
+    pub inspector_sound_profile_song_id: Signal<Option<String>>,
+    pub inspector_sound_profile_loading: Signal<bool>,
+    pub inspector_sound_profile_error: Signal<Option<String>>,
+    pub sound_profile_req_id: Signal<u64>,
+    pub vibe_initial_filter: Signal<Option<VibeFilter>>,
+    pub vibe_editing_mix: Signal<Option<ContextualMixDefinition>>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub transfer_gen: Signal<u64>,
     pub radio_req_gen: Signal<u64>,
@@ -255,6 +264,14 @@ impl WebStudioContext {
         self.shortcuts_modal_open.set(false);
         self.inspector_guard_preview.set(None);
         self.inspector_guard_song_id.set(None);
+        let next_sp_req = self.sound_profile_req_id.peek().wrapping_add(1);
+        self.sound_profile_req_id.set(next_sp_req);
+        self.inspector_sound_profile.set(None);
+        self.inspector_sound_profile_song_id.set(None);
+        self.inspector_sound_profile_loading.set(false);
+        self.inspector_sound_profile_error.set(None);
+        self.vibe_initial_filter.set(None);
+        self.vibe_editing_mix.set(None);
         self.mixes_valid_until_unix_ms.set(None);
         self.mixes_last_local_clock.set(None);
         let next_session = self.session_gen.peek().wrapping_add(1);
@@ -1180,6 +1197,135 @@ impl WebStudioContext {
         });
     }
 
+    pub fn fetch_sound_profile(&mut self, auth: Auth, song_id: String) {
+        let clean = song_id.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        let next_req = self.sound_profile_req_id.peek().wrapping_add(1);
+        self.sound_profile_req_id.set(next_req);
+        if self
+            .inspector_sound_profile
+            .peek()
+            .as_ref()
+            .is_some_and(|p| p.song_id != clean)
+        {
+            self.inspector_sound_profile.set(None);
+        }
+        self.inspector_sound_profile_song_id
+            .set(Some(clean.clone()));
+        self.inspector_sound_profile_error.set(None);
+        self.inspector_sound_profile_loading.set(true);
+        let mut studio = *self;
+        spawn(async move {
+            let result = auth
+                .call(api::get_track_sound_profile(clean.clone(), Some(6)))
+                .await;
+            if *studio.sound_profile_req_id.peek() != next_req {
+                return;
+            }
+            match result {
+                Ok(profile) => {
+                    studio.inspector_sound_profile.set(Some(profile));
+                    studio.inspector_sound_profile_error.set(None);
+                }
+                Err(e) => {
+                    studio.inspector_sound_profile.set(None);
+                    studio
+                        .inspector_sound_profile_error
+                        .set(Some(friendly_error(&e)));
+                }
+            }
+            studio.inspector_sound_profile_loading.set(false);
+        });
+    }
+
+    pub fn player_track_from_similar(&self, t: &SimilarLibraryTrack) -> PlayerTrack {
+        let cover_id = t
+            .cover_art_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| t.song_id.clone());
+        let cover = self
+            .navidrome_info()
+            .as_ref()
+            .map(|_| web_cover_art_url(&cover_id, 256));
+        let mut pt = PlayerTrack {
+            id: t.song_id.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            cover_art_url: cover,
+            cover_art_id: Some(cover_id),
+            duration_secs: t.duration_s,
+            starred: t.starred,
+            rating: t.rating.unwrap_or(0).min(5),
+            suffix: t.suffix.clone(),
+            content_type: t.content_type.clone(),
+            reason_label: Some(t.match_reason.clone()),
+            origin: QueueItemOrigin::Manual,
+            ..Default::default()
+        };
+        self.apply_curation_overrides(&mut pt);
+        pt
+    }
+
+    pub fn drift_from_track(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        similar: Vec<SimilarLibraryTrack>,
+    ) {
+        if similar.is_empty() {
+            self.start_radio(auth, player, track);
+            return;
+        }
+        let seed_id = track.id.trim().to_string();
+        let similar_tracks: Vec<PlayerTrack> = similar
+            .iter()
+            .filter(|s| s.song_id.trim() != seed_id)
+            .map(|s| self.player_track_from_similar(s))
+            .collect();
+        if similar_tracks.is_empty() {
+            self.start_radio(auth, player, track);
+            return;
+        }
+        let is_current = !seed_id.is_empty()
+            && player
+                .current_track()
+                .is_some_and(|cur| cur.id.trim() == seed_id);
+        if is_current {
+            let count = similar_tracks.len();
+            player.replace_upcoming(similar_tracks);
+            if player.remote_device_id().is_none() {
+                self.show_toast(format!(
+                    "Drifting from {} ({count} similar tracks queued)",
+                    track.title
+                ));
+            }
+        } else {
+            let mut queue = Vec::with_capacity(similar_tracks.len() + 1);
+            queue.push(track.clone());
+            queue.extend(similar_tracks);
+            let count = queue.len();
+            player.play_queue(queue, 0);
+            if player.remote_device_id().is_none() {
+                self.show_toast(format!(
+                    "Drifting from {} ({count} tracks)",
+                    track.title
+                ));
+            }
+        }
+    }
+
+    pub fn trigger_contextual_mixes_refresh(&mut self) {
+        let next_tick = self.contextual_mixes_refresh_tick.peek().wrapping_add(1);
+        self.contextual_mixes_refresh_tick.set(next_tick);
+        let next_rev = self.mixes_rev.peek().wrapping_add(1);
+        self.mixes_rev.set(next_rev);
+    }
+
     pub fn start_radio(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if player.offline_only() {
             self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
@@ -1354,6 +1500,17 @@ impl WebStudioContext {
         req: AcquireAndPlayRequest,
         catalog_id: Option<String>,
     ) {
+        self.trigger_acquire(auth, player, req, catalog_id, true);
+    }
+
+    pub fn trigger_acquire(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        req: AcquireAndPlayRequest,
+        catalog_id: Option<String>,
+        auto_play: bool,
+    ) {
         if player.offline_only() {
             self.show_toast("Disable Offline Only mode to acquire catalog tracks.");
             return;
@@ -1385,6 +1542,7 @@ impl WebStudioContext {
                 title: title.clone(),
                 badge: AcquireStageBadge::Acquiring { label: None },
                 manual_choice: None,
+                auto_play,
             },
         );
 
@@ -1397,27 +1555,36 @@ impl WebStudioContext {
                         ..
                     } => {
                         studio.acquire_states.write().remove(&key);
-                        let cover = studio
-                            .navidrome_info()
-                            .map(|_| web_cover_art_url(&navidrome_song_id, 256));
-                        let mut pt = PlayerTrack {
-                            id: navidrome_song_id.clone(),
-                            title: title.clone(),
-                            artist: artist.clone(),
-                            album,
-                            cover_art_url: cover,
-                            cover_art_id: Some(navidrome_song_id),
-                            duration_secs: duration_s,
-                            codec_badge: codec,
-                            ..Default::default()
-                        };
-                        studio.apply_curation_overrides(&mut pt);
-                        player.play_track(pt);
+                        if auto_play {
+                            let cover = studio
+                                .navidrome_info()
+                                .map(|_| web_cover_art_url(&navidrome_song_id, 256));
+                            let mut pt = PlayerTrack {
+                                id: navidrome_song_id.clone(),
+                                title: title.clone(),
+                                artist: artist.clone(),
+                                album,
+                                cover_art_url: cover,
+                                cover_art_id: Some(navidrome_song_id),
+                                duration_secs: duration_s,
+                                codec_badge: codec,
+                                ..Default::default()
+                            };
+                            studio.apply_curation_overrides(&mut pt);
+                            player.play_track(pt);
+                        } else {
+                            studio.show_toast(format!("\"{title}\" is already in your library."));
+                        }
                     }
                     AcquireAndPlayInitialStatus::Started { job_id, .. } => {
                         if let Some(slot) = studio.acquire_states.write().get_mut(&key) {
                             slot.request_id = resp.request_id;
                             slot.job_id = Some(job_id);
+                        }
+                        if !auto_play {
+                            studio.show_toast(
+                                "Added to downloads. It will appear in your library shortly.",
+                            );
                         }
                     }
                 },
@@ -1435,6 +1602,7 @@ impl WebStudioContext {
                                 message: Some(friendly_error(&e)),
                             },
                             manual_choice: None,
+                            auto_play,
                         },
                     );
                 }

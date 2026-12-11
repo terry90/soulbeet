@@ -9,15 +9,16 @@ use shared::recommendation::UpdateCultureProfileRequest;
 use shared::system::NavidromeStatus;
 use ui::{
     format_rolling_profile_label, friendly_error, normalize_mix_slug, partition_discover_mixes,
-    use_player, ArtFallbackKind, CoverImage, IconCheck, IconChevronRight, IconLoader, IconPause,
-    IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal, IconSparkles, IconThumbsDown,
-    Modal, TasteDnaBar,
+    use_player, ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight,
+    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal,
+    IconSparkles, IconThumbsDown, Modal, TasteDnaBar,
 };
 
 use super::discover_cards::{
     DailyMixCard, MixSheetPreviewModal, MomentSleeveCard, RollingMiniSleeve,
     SeasonalSpotlightStrip, TimeCapsulesHubCard, VaultSleeveCard,
 };
+use super::discover_vibe::{WebLivingMixesView, WebPlayAMoodView, WebYourSoundView};
 use crate::auth::use_auth;
 use crate::web_player::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_with_context, local_browser_hour,
@@ -590,6 +591,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
         .map(|m| m.slug.clone())
         .collect();
 
+    let active_panel = DiscoverSubPanel::from_query(panel.as_deref());
+
     rsx! {
         div { class: "space-y-7 sm:space-y-8 min-w-0",
             // 0. Consolidated Discover Header
@@ -630,6 +633,36 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             }
                             span { class: "hidden sm:inline",
                                 if is_generating { "Refreshing..." } else { "Refresh" }
+                            }
+                        }
+                    }
+                }
+
+                // Sub-navigation strip synced via `/discover?panel=...`
+                nav {
+                    aria_label: "Discover sections",
+                    class: "flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5",
+                    for tab in DiscoverSubPanel::ALL.iter().copied() {
+                        {
+                            let is_active = active_panel == tab;
+                            let tab_cls = if is_active {
+                                "inline-flex items-center justify-center min-h-[38px] sm:min-h-[34px] px-3.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[12.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                            } else {
+                                "inline-flex items-center justify-center min-h-[38px] sm:min-h-[34px] px-3.5 rounded-full bg-beet-surface-low border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-default text-[12.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                            };
+                            rsx! {
+                                button {
+                                    key: "disc-tab-{tab.label()}",
+                                    r#type: "button",
+                                    aria_current: if is_active { Some("page") } else { None },
+                                    class: "{tab_cls}",
+                                    onclick: move |_| {
+                                        nav.replace(Route::DiscoverPage {
+                                            panel: tab.query_value().map(str::to_string),
+                                        });
+                                    },
+                                    "{tab.label()}"
+                                }
                             }
                         }
                     }
@@ -697,7 +730,13 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                 }
             }
 
-            if awaiting_initial_mixes {
+            if active_panel == DiscoverSubPanel::PlayAMood {
+                WebPlayAMoodView {}
+            } else if active_panel == DiscoverSubPanel::LivingMixes {
+                WebLivingMixesView {}
+            } else if active_panel == DiscoverSubPanel::YourSound {
+                WebYourSoundView {}
+            } else if awaiting_initial_mixes {
                 {render_discover_loading_skeleton()}
             } else {
                 div { class: "space-y-8 min-w-0",

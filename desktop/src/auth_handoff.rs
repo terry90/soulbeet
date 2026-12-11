@@ -1,0 +1,875 @@
+//! Desktop native browser sign-in (loopback callback) and QR/manual pairing-code
+//! redemption helpers.
+//!
+//! Uses `127.0.0.1:0` IPv4 loopback exclusively, S256 verifier/challenge binding,
+//! and single-round-trip `NativeAuthExchangeResponse` redemption so Desktop signs
+//! in and receives Navidrome bootstrap coordinates in one step.
+
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use shared::client::ClientBootstrap;
+use shared::handoff::{
+    normalize_manual_code, parse_pairing_uri, NativeAuthExchangeResponse, NativeExchangeRequest,
+    RedeemPairingRequest,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+use crate::desktop_state::{try_build_desktop_http_client, DesktopAuthKind, DesktopConfig};
+
+const LOOPBACK_CALLBACK_PATH: &str = "/callback";
+const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_CALLBACK_REQUEST_BYTES: usize = 8 * 1024;
+
+/// Public login options returned by `GET /api/auth/options`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct DesktopLoginOptions {
+    #[serde(default)]
+    pub sso_provider: Option<String>,
+    #[serde(default)]
+    pub proxy_auth_enabled: bool,
+}
+
+/// Generated S256 verifier, challenge, and opaque state for a browser sign-in attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserAuthParams {
+    pub code_verifier: String,
+    pub code_challenge: String,
+    pub client_state: String,
+}
+
+/// Generates a random 32-byte verifier (43 chars base64url), its S256 challenge
+/// (43 chars base64url), and a random 24-byte opaque state (32 chars base64url).
+pub fn generate_browser_auth_params() -> BrowserAuthParams {
+    let mut verifier_bytes = [0u8; 32];
+    rand::fill(&mut verifier_bytes);
+    let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
+
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    let code_challenge = URL_SAFE_NO_PAD.encode(digest);
+
+    let mut state_bytes = [0u8; 24];
+    rand::fill(&mut state_bytes);
+    let client_state = URL_SAFE_NO_PAD.encode(state_bytes);
+
+    BrowserAuthParams {
+        code_verifier,
+        code_challenge,
+        client_state,
+    }
+}
+
+/// Returns `true` when `raw_url` uses cleartext `http://` to a non-local host.
+pub fn is_cleartext_non_local_http(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".home.arpa")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let oct = v4.octets();
+                let is_tailscale = oct[0] == 100 && (64..=127).contains(&oct[1]);
+                !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_tailscale)
+            }
+            std::net::IpAddr::V6(v6) => {
+                !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00)
+            }
+        };
+    }
+    true
+}
+
+/// Normalizes a server base URL entered by the user.
+pub fn normalize_server_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Enter your Soulbeet server address first.".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        "Enter a full server address starting with https:// or http://.".to_string()
+    })?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => {
+            return Err(
+                "Server address must start with https:// or http://.".to_string(),
+            );
+        }
+    }
+    if parsed.host_str().is_none() {
+        return Err("Enter a valid server address.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Fetches public sign-in options (`GET {base}/api/auth/options`) to detect whether
+/// browser sign-in is configured on the server.
+pub async fn fetch_login_options(base_url: &str) -> Result<DesktopLoginOptions, String> {
+    let base = normalize_server_url(base_url)?;
+    let client =
+        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
+    let url = format!("{base}/api/auth/options");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Server did not return sign-in options (HTTP {}).",
+            resp.status().as_u16()
+        ));
+    }
+    resp.json::<DesktopLoginOptions>()
+        .await
+        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())
+}
+
+/// Maps server error codes returned on the native browser callback redirect to clear messages.
+pub fn browser_sign_in_error_message(code: &str) -> &'static str {
+    match code.trim() {
+        "denied" => "Browser sign-in was cancelled or refused by your account provider.",
+        "not_registered" => {
+            "No Soulbeet account is linked to this browser sign-in. Sign in with your password first, then link your account in Web Settings."
+        }
+        "account_exists" => {
+            "A Soulbeet account with this username already exists. Sign in with its password first, then link browser sign-in in Web Settings."
+        }
+        "conflict" => "This username is already linked to another sign-in identity.",
+        "disabled" => "Browser sign-in is not configured on this server.",
+        "password_change_required" => {
+            "This account still uses the default password. Change it in Soulbeet Web first, then sign in here."
+        }
+        _ => "Browser sign-in could not be completed. Check your server and try again.",
+    }
+}
+
+/// Builds the browser login URL pointing at Soulbeet's existing server sign-in endpoint.
+pub fn build_native_browser_login_url(
+    base_url: &str,
+    loopback_port: u16,
+    code_challenge: &str,
+    client_state: &str,
+) -> Result<String, String> {
+    let base = normalize_server_url(base_url)?;
+    let mut url = url::Url::parse(&format!("{base}/api/auth/oidc/login"))
+        .map_err(|_| "Enter a valid server address.".to_string())?;
+    let native_redirect = format!("http://127.0.0.1:{loopback_port}{LOOPBACK_CALLBACK_PATH}");
+    url.query_pairs_mut()
+        .append_pair("native_redirect", &native_redirect)
+        .append_pair("code_challenge", code_challenge)
+        .append_pair("client_state", client_state);
+    Ok(url.to_string())
+}
+
+/// Opens an `http://` or `https://` URL in the user's default system browser without
+/// passing arguments through a shell.
+pub fn open_system_browser(raw_url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(raw_url).map_err(|_| "Invalid sign-in URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Refusing to open non-HTTP URL in browser.".to_string());
+    }
+    let url_str = parsed.as_str();
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("Could not open your browser: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("Could not open your browser: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let launched = std::process::Command::new("xdg-open")
+            .arg(url_str)
+            .spawn()
+            .or_else(|_| std::process::Command::new("gio").args(["open", url_str]).spawn());
+        launched.map_err(|e| format!("Could not open your browser: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Binds an ephemeral IPv4 loopback TCP listener (`127.0.0.1:0`) for browser sign-in return.
+pub async fn bind_loopback_listener() -> Result<(TcpListener, u16), String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Could not start local sign-in callback listener: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Could not inspect local callback port: {e}"))?
+        .port();
+    Ok((listener, port))
+}
+
+fn callback_html_page(success: bool, heading: &str, detail: &str) -> String {
+    let accent = if success { "#00E58D" } else { "#FF668C" };
+    let badge = if success { "CONNECTED" } else { "SIGN-IN CANCELLED" };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soulbeet Desktop</title>
+<style>
+  body {{
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0F0518;
+    color: #F6F2FB;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 24px;
+    box-sizing: border-box;
+  }}
+  .card {{
+    width: min(440px, 100%);
+    background: #1C0D2E;
+    border: 1px solid rgba(216, 194, 245, 0.16);
+    border-radius: 18px;
+    padding: 28px;
+    text-align: center;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  }}
+  .pill {{
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 4px 10px;
+    border-radius: 999px;
+    color: {accent};
+    border: 1px solid {accent};
+    margin-bottom: 14px;
+  }}
+  h1 {{
+    margin: 0 0 10px;
+    font-size: 20px;
+    line-height: 1.3;
+  }}
+  p {{
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #C7B9DC;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="pill">{badge}</div>
+    <h1>{heading}</h1>
+    <p>{detail}</p>
+  </div>
+</body>
+</html>"#
+    )
+}
+
+async fn write_http_response(
+    stream: &mut tokio::net::TcpStream,
+    status_line: &str,
+    content_type: &str,
+    body: &str,
+) {
+    let resp = format!(
+        "HTTP/1.1 {status_line}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+}
+
+async fn read_callback_request_head(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let read_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+    while buf.len() < MAX_CALLBACK_REQUEST_BYTES {
+        let remaining = MAX_CALLBACK_REQUEST_BYTES - buf.len();
+        let limit = remaining.min(chunk.len());
+        match tokio::time::timeout_at(read_deadline, stream.read(&mut chunk[..limit])).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Ok(Err(_)) => return None,
+            Err(_) => break,
+        }
+    }
+
+    if !buf.windows(2).any(|w| w == b"\r\n") {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Waits for the single-use browser callback on `http://127.0.0.1:<port>/callback`,
+/// ignoring unrelated probes such as `/favicon.ico` and stray mismatched-state requests,
+/// validating `state == expected_state`, and returning the one-time handoff `code`.
+pub async fn await_loopback_callback(
+    listener: TcpListener,
+    expected_state: &str,
+    cancel_rx: oneshot::Receiver<()>,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + LOOPBACK_TIMEOUT;
+    tokio::pin!(cancel_rx);
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(
+                "Timed out waiting for browser sign-in. Click Sign in with Browser to try again."
+                    .to_string(),
+            );
+        }
+
+        let accept_res = tokio::select! {
+            _ = &mut cancel_rx => {
+                return Err("Browser sign-in cancelled.".to_string());
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err("Timed out waiting for browser sign-in. Click Sign in with Browser to try again.".to_string());
+            }
+            accepted = listener.accept() => accepted,
+        };
+
+        let (mut stream, _) =
+            accept_res.map_err(|e| format!("Local sign-in listener error: {e}"))?;
+
+        let Some(req_text) = read_callback_request_head(&mut stream).await else {
+            continue;
+        };
+        let first_line = req_text.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let target = parts.next().unwrap_or("");
+
+        if method != "GET" {
+            write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", "Method Not Allowed")
+                .await;
+            continue;
+        }
+
+        let Ok(parsed_target) = url::Url::parse(&format!("http://127.0.0.1{target}")) else {
+            write_http_response(&mut stream, "400 Bad Request", "text/plain", "Bad Request").await;
+            continue;
+        };
+
+        if parsed_target.path() != LOOPBACK_CALLBACK_PATH {
+            write_http_response(&mut stream, "404 Not Found", "text/plain", "Not Found").await;
+            continue;
+        }
+
+        let mut code: Option<String> = None;
+        let mut error: Option<String> = None;
+        let mut state: Option<String> = None;
+        for (k, v) in parsed_target.query_pairs() {
+            match k.as_ref() {
+                "code" => code = Some(v.into_owned()),
+                "error" => error = Some(v.into_owned()),
+                "state" => state = Some(v.into_owned()),
+                _ => {}
+            }
+        }
+
+        if state.as_deref() != Some(expected_state) {
+            let html = callback_html_page(
+                false,
+                "Sign-in verification failed",
+                "This browser tab did not match the active Soulbeet sign-in request. Return to Soulbeet Desktop and try again.",
+            );
+            write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
+                .await;
+            continue;
+        }
+
+        if let Some(err_code) = error {
+            let msg = browser_sign_in_error_message(&err_code);
+            let html = callback_html_page(
+                false,
+                "Could not complete sign-in",
+                "You can close this tab and return to Soulbeet Desktop.",
+            );
+            write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
+            return Err(msg.to_string());
+        }
+
+        if let Some(handoff_code) = code.filter(|c| !c.trim().is_empty()) {
+            let html = callback_html_page(
+                true,
+                "You're signed in to Soulbeet",
+                "You can close this tab and return to Soulbeet Desktop.",
+            );
+            write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
+            return Ok(handoff_code);
+        }
+
+        let html = callback_html_page(
+            false,
+            "Sign-in was incomplete",
+            "You can close this tab and return to Soulbeet Desktop to try again.",
+        );
+        write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
+            .await;
+        return Err("The server did not return a sign-in code. Try signing in again.".to_string());
+    }
+}
+
+fn extract_server_error_message(status: reqwest::StatusCode, body: &str, fallback: &str) -> String {
+    let trimmed = body.trim();
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(msg) = json
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return msg.to_string();
+        }
+    }
+    if !trimmed.is_empty() && trimmed.len() <= 240 && !trimmed.starts_with('<') {
+        return trimmed.to_string();
+    }
+    format!("{fallback} (HTTP {}).", status.as_u16())
+}
+
+fn resolve_exchange_bootstrap(
+    base_url: &str,
+    mut resp: NativeAuthExchangeResponse,
+) -> NativeAuthExchangeResponse {
+    if let Some(ref mut nav) = resp.bootstrap.navidrome {
+        nav.base_url = client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base_url));
+    }
+    resp
+}
+
+/// Exchanges a single-use browser sign-in code and verifier for a Desktop session and bootstrap.
+pub async fn exchange_native_handoff_code(
+    base_url: &str,
+    code: &str,
+    code_verifier: &str,
+    device_name: &str,
+) -> Result<NativeAuthExchangeResponse, String> {
+    let base = normalize_server_url(base_url)?;
+    let client =
+        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
+    let payload = NativeExchangeRequest {
+        code: code.to_string(),
+        code_verifier: code_verifier.to_string(),
+        device_name: Some(device_name.to_string()),
+        platform: Some("desktop".to_string()),
+    };
+    let resp = client
+        .post(format!("{base}/api/auth/handoff/exchange"))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(extract_server_error_message(
+            status,
+            &body,
+            "Could not complete browser sign-in",
+        ));
+    }
+    let exchanged: NativeAuthExchangeResponse = resp
+        .json()
+        .await
+        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())?;
+    Ok(resolve_exchange_bootstrap(&base, exchanged))
+}
+
+/// Runs the full Desktop browser sign-in flow: binds loopback listener, opens system
+/// browser, waits for callback (cancelable via `cancel_rx`), and exchanges the handoff code.
+pub async fn run_desktop_browser_sign_in(
+    base_url: &str,
+    device_name: &str,
+    cancel_rx: oneshot::Receiver<()>,
+) -> Result<(String, NativeAuthExchangeResponse), String> {
+    let base = normalize_server_url(base_url)?;
+    let params = generate_browser_auth_params();
+    let (listener, port) = bind_loopback_listener().await?;
+    let login_url = build_native_browser_login_url(
+        &base,
+        port,
+        &params.code_challenge,
+        &params.client_state,
+    )?;
+    open_system_browser(&login_url)?;
+
+    let code = await_loopback_callback(listener, &params.client_state, cancel_rx).await?;
+    let exchanged =
+        exchange_native_handoff_code(&base, &code, &params.code_verifier, device_name).await?;
+    Ok((base, exchanged))
+}
+
+/// Redeems either a full `soulbeet://pair?...` link or an 8-character pairing code
+/// (`XXXX-XXXX`) in one round-trip for a Desktop session and bootstrap.
+pub async fn redeem_pairing_input(
+    server_url_hint: &str,
+    raw_code_or_uri: &str,
+    device_name: &str,
+) -> Result<(String, NativeAuthExchangeResponse), String> {
+    let trimmed_input = raw_code_or_uri.trim();
+    if trimmed_input.is_empty() {
+        return Err("Enter your 8-character pairing code or paste a pairing link.".to_string());
+    }
+
+    let (server_url, payload) = if let Some(parsed) = parse_pairing_uri(trimmed_input) {
+        (
+            parsed.server_url,
+            RedeemPairingRequest {
+                token: Some(parsed.token),
+                manual_code: None,
+                device_name: Some(device_name.to_string()),
+                platform: Some("desktop".to_string()),
+            },
+        )
+    } else if trimmed_input.starts_with("soulbeet://") {
+        return Err(
+            "That pairing link looks incomplete or malformed. Generate a fresh code in Web Settings."
+                .to_string(),
+        );
+    } else {
+        let base = normalize_server_url(server_url_hint)?;
+        let normalized = normalize_manual_code(trimmed_input).ok_or_else(|| {
+            "Enter all 8 characters of your pairing code (for example, K7P4-M9X2).".to_string()
+        })?;
+        (
+            base,
+            RedeemPairingRequest {
+                token: None,
+                manual_code: Some(normalized),
+                device_name: Some(device_name.to_string()),
+                platform: Some("desktop".to_string()),
+            },
+        )
+    };
+
+    let client =
+        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
+    let resp = client
+        .post(format!("{server_url}/api/auth/pairing/redeem"))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(extract_server_error_message(
+            status,
+            &body,
+            "Could not pair this computer",
+        ));
+    }
+    let exchanged: NativeAuthExchangeResponse = resp
+        .json()
+        .await
+        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())?;
+    let resolved = resolve_exchange_bootstrap(&server_url, exchanged);
+    Ok((server_url, resolved))
+}
+
+/// Applies a verified `NativeAuthExchangeResponse` onto `DesktopConfig` cleanly.
+pub fn apply_native_exchange_to_config(
+    mut base_cfg: DesktopConfig,
+    server_url: String,
+    resp: NativeAuthExchangeResponse,
+) -> (DesktopConfig, ClientBootstrap) {
+    base_cfg.soulbeet_base_url = Some(server_url);
+    base_cfg.auth_kind = DesktopAuthKind::Bearer;
+    base_cfg.auth_token = Some(resp.auth_token);
+    base_cfg.navidrome = None;
+    (base_cfg, resp.bootstrap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_browser_auth_params_match_server_validators() {
+        let p = generate_browser_auth_params();
+        assert_eq!(p.code_verifier.len(), 43);
+        assert_eq!(p.code_challenge.len(), 43);
+        assert_eq!(p.client_state.len(), 32);
+
+        // S256(code_verifier) == code_challenge
+        let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(p.code_verifier.as_bytes()));
+        assert_eq!(p.code_challenge, expected_challenge);
+
+        let url = build_native_browser_login_url(
+            "https://music.example.com/",
+            43123,
+            &p.code_challenge,
+            &p.client_state,
+        )
+        .unwrap();
+        assert!(url.starts_with("https://music.example.com/api/auth/oidc/login?"));
+        assert!(url.contains("native_redirect=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback"));
+        assert!(url.contains(&format!("code_challenge={}", p.code_challenge)));
+        assert!(url.contains(&format!("client_state={}", p.client_state)));
+    }
+
+    #[test]
+    fn cleartext_http_detector_distinguishes_local_and_public_hosts() {
+        assert!(!is_cleartext_non_local_http("https://music.example.com"));
+        assert!(!is_cleartext_non_local_http("http://localhost:8080"));
+        assert!(!is_cleartext_non_local_http("http://127.0.0.1:8080"));
+        assert!(!is_cleartext_non_local_http("http://192.168.1.42:8080"));
+        assert!(!is_cleartext_non_local_http("http://100.88.1.5:8080"));
+        assert!(!is_cleartext_non_local_http("http://music.home.arpa"));
+        assert!(is_cleartext_non_local_http("http://music.example.com"));
+        assert!(is_cleartext_non_local_http("http://203.0.113.10:8080"));
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_ignores_favicon_verifies_state_and_returns_code() {
+        let (listener, port) = bind_loopback_listener().await.unwrap();
+        let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            await_loopback_callback(listener, "expected-state-1234567890", cancel_rx).await
+        });
+
+        let client = reqwest::Client::new();
+        // Browser favicon probe must return 404 without terminating the callback listener.
+        let fav = client
+            .get(format!("http://127.0.0.1:{port}/favicon.ico"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fav.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let cb = client
+            .get(format!(
+                "http://127.0.0.1:{port}/callback?code=handoff-xyz&state=expected-state-1234567890"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cb.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            cb.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            cb.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        let html = cb.text().await.unwrap();
+        assert!(html.contains("You're signed in to Soulbeet"));
+
+        let code = server_task.await.unwrap().unwrap();
+        assert_eq!(code, "handoff-xyz");
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_rejects_state_mismatch_and_handles_errors_and_cancel() {
+        // Stray state mismatch or missing state gets 400 without killing the listener,
+        // and the real callback that arrives afterward still succeeds.
+        let (listener, port) = bind_loopback_listener().await.unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            await_loopback_callback(listener, "good-state-1234567890", rx).await
+        });
+        let wrong_state = reqwest::get(format!(
+            "http://127.0.0.1:{port}/callback?code=abc&state=wrong-state"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(wrong_state.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let missing_state = reqwest::get(format!("http://127.0.0.1:{port}/callback?code=abc"))
+            .await
+            .unwrap();
+        assert_eq!(missing_state.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let real_cb = reqwest::get(format!(
+            "http://127.0.0.1:{port}/callback?code=real-code&state=good-state-1234567890"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(real_cb.status(), reqwest::StatusCode::OK);
+        assert_eq!(task.await.unwrap().unwrap(), "real-code");
+
+        // Fragmented TCP segments across the request line and headers are reassembled cleanly.
+        let (listener, port) = bind_loopback_listener().await.unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            await_loopback_callback(listener, "frag-state-1234567890", rx).await
+        });
+        let mut raw = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        raw.write_all(b"GET /callback?code=split-").await.unwrap();
+        raw.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        raw.write_all(b"code&state=frag-state-1234567890 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        raw.flush().await.unwrap();
+        let mut resp_bytes = Vec::new();
+        raw.read_to_end(&mut resp_bytes).await.unwrap();
+        let resp_text = String::from_utf8_lossy(&resp_bytes);
+        assert!(resp_text.starts_with("HTTP/1.1 200 OK"), "{resp_text}");
+        assert_eq!(task.await.unwrap().unwrap(), "split-code");
+
+        // Provider denial error
+        let (listener, port) = bind_loopback_listener().await.unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            await_loopback_callback(listener, "good-state-1234567890", rx).await
+        });
+        let resp = reqwest::get(format!(
+            "http://127.0.0.1:{port}/callback?error=denied&state=good-state-1234567890"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let err = task.await.unwrap().unwrap_err();
+        assert!(err.contains("cancelled or refused"), "{err}");
+
+        // Explicit cancellation
+        let (listener, _port) = bind_loopback_listener().await.unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            await_loopback_callback(listener, "good-state-1234567890", rx).await
+        });
+        let _ = tx.send(());
+        let err = task.await.unwrap().unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn pairing_redeem_and_handoff_exchange_parse_mock_server_responses() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+
+        let mock_resp = NativeAuthExchangeResponse {
+            auth_token: "jwt-token-abc".to_string(),
+            auth_kind: "bearer".to_string(),
+            user_id: "u-1".to_string(),
+            username: "alice".to_string(),
+            role: "user".to_string(),
+            password_change_required: false,
+            bootstrap: ClientBootstrap {
+                user_id: "u-1".to_string(),
+                username: "alice".to_string(),
+                is_admin: false,
+                navidrome: Some(shared::client::NavidromeSessionInfo {
+                    base_url: "/api/navidrome-proxy".to_string(),
+                    username: "alice".to_string(),
+                    subsonic_salt: "salt1".to_string(),
+                    subsonic_token: "tok1".to_string(),
+                    api_version: "1.16.1".to_string(),
+                    client_name: "Soulbeet".to_string(),
+                    server_version: None,
+                }),
+                capabilities: shared::client::ServerCapabilities {
+                    acquire_and_play: true,
+                    connect_ws: true,
+                    lyrics_fetch: true,
+                    discovery: true,
+                    multi_listener_guard: true,
+                    sonic_analysis: false,
+                },
+                promote_threshold: 4,
+                auto_delete_enabled: false,
+                discovery_enabled: true,
+                active_culture_profile: None,
+                active_seasonal_packs: Vec::new(),
+            },
+        };
+        let mock_body = serde_json::to_string(&mock_resp).unwrap();
+
+        let body_clone = mock_body.clone();
+        let mock_server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 4096];
+                let _ = stream.read(&mut req_buf).await;
+                write_http_response(&mut stream, "200 OK", "application/json", &body_clone).await;
+            }
+        });
+
+        // 1. Pairing code redemption resolves root-relative Navidrome proxy URL.
+        let (resolved_base, redeemed) = redeem_pairing_input(&base, "k7p4-m9x2", "Linux Box")
+            .await
+            .unwrap();
+        assert_eq!(resolved_base, base);
+        assert_eq!(redeemed.auth_token, "jwt-token-abc");
+        assert_eq!(
+            redeemed.bootstrap.navidrome.as_ref().unwrap().base_url,
+            format!("{base}/api/navidrome-proxy")
+        );
+
+        // 2. Native OIDC handoff exchange resolves similarly.
+        let exchanged =
+            exchange_native_handoff_code(&base, "code-1", "verifier-1", "Linux Box")
+                .await
+                .unwrap();
+        assert_eq!(exchanged.username, "alice");
+        let (cfg, boot) =
+            apply_native_exchange_to_config(DesktopConfig::default(), resolved_base, exchanged);
+        assert_eq!(cfg.auth_kind, DesktopAuthKind::Bearer);
+        assert_eq!(cfg.auth_token.as_deref(), Some("jwt-token-abc"));
+        assert!(boot.navidrome.is_some());
+
+        mock_server.await.unwrap();
+    }
+}

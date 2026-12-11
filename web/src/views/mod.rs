@@ -3,6 +3,7 @@ mod dashboard;
 mod detail_views;
 mod discover;
 mod discover_cards;
+mod discover_vibe;
 mod home;
 mod library;
 mod login;
@@ -10,6 +11,7 @@ mod mix_detail;
 mod not_found;
 mod search;
 mod settings;
+mod share_capture;
 mod studio_shell;
 
 pub use activity::ActivityPage;
@@ -25,6 +27,7 @@ pub use mix_detail::MixDetailPage;
 pub use not_found::NotFoundPage;
 pub use search::{SearchPage, SearchRouteQuery};
 pub use settings::SettingsPage;
+pub use share_capture::{ShareCapturePage, ShareCaptureQuery};
 pub(crate) use settings::{SettingsTab, SsoLinkNotice, SsoLinkResultPage};
 #[cfg(test)]
 pub(crate) use studio_shell::navidrome_banner;

@@ -4,8 +4,10 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -48,6 +50,13 @@ class SoulbeetApplication : Application() {
             initializeCoreFromPreferences()
         }
 
+        SoulbeetWidgetUpdater.startObserving(
+            context = applicationContext,
+            scope = appScope,
+            isConfiguredFlow = preferencesStore.configFlow.map { it.isConfigured },
+            repository = SoulbeetMediaRepository.shared,
+        )
+
         appScope.launch {
             SoulbeetCoreProvider.awaitOrNull()
         }
@@ -57,7 +66,7 @@ class SoulbeetApplication : Application() {
         val snapshot = preferencesStore.getSnapshot()
         SoulbeetMediaRepository.shared.setOfflineOnly(snapshot.offlineOnly)
         SoulbeetMediaRepository.shared.setLibrarySecondaryAction(snapshot.librarySecondaryAction)
-        SoulbeetMediaRepository.shared.setAudioQualityProfile(snapshot.toQualityProfile())
+        SoulbeetMediaRepository.shared.setQualityProfileKey(snapshot.qualityProfileKey)
         SoulbeetMediaRepository.shared.setReplayGainMode(
             ReplayGainMode.fromStorageKey(snapshot.replayGainMode),
         )
@@ -87,6 +96,7 @@ class SoulbeetApplication : Application() {
         runCatching {
             SoulbeetWorkScheduler.schedulePeriodicSync(
                 context = this,
+                wifiOnlyAutoCache = snapshot.wifiOnlyAutoCache,
                 qualityProfile = snapshot.qualityProfileKey,
             )
         }

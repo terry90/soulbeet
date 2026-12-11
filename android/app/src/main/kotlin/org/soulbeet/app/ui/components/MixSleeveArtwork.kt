@@ -666,6 +666,59 @@ internal fun mixSleeveSpecFor(slug: String): MixSleeveSpec = when (normalizeMixS
     )
 }
 
+internal fun mixSleeveSpecFor(slug: String, accentOverride: String?): MixSleeveSpec {
+    val base = mixSleeveSpecFor(slug)
+    val token = accentOverride?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return base
+    return when (token) {
+        "leaf", "mint" -> base.copy(
+            gradientStart = Color(0xFF0D2B24),
+            gradientMid = Color(0xFF151430),
+            gradientEnd = Color(0xFF100820),
+            gradientMidStop = 0.56f,
+            borderColor = Color(0x6600E58D),
+            pillBackground = Color(0x2600E58D),
+            pillForeground = Color(0xFF00E58D),
+        )
+        "accent", "magenta" -> base.copy(
+            gradientStart = Color(0xFF32103D),
+            gradientMid = Color(0xFF1E0C35),
+            gradientEnd = Color(0xFF110722),
+            gradientMidStop = 0.56f,
+            borderColor = Color(0x66F472F4),
+            pillBackground = Color(0x26F472F4),
+            pillForeground = Color(0xFFF472F4),
+        )
+        "gold", "amber" -> base.copy(
+            gradientStart = Color(0xFF342113),
+            gradientMid = Color(0xFF22112A),
+            gradientEnd = Color(0xFF130820),
+            gradientMidStop = 0.56f,
+            borderColor = Color(0x66FFD166),
+            pillBackground = Color(0x26FFD166),
+            pillForeground = Color(0xFFFFD166),
+        )
+        "sky" -> base.copy(
+            gradientStart = Color(0xFF10253F),
+            gradientMid = Color(0xFF171538),
+            gradientEnd = Color(0xFF110921),
+            gradientMidStop = 0.56f,
+            borderColor = Color(0x667DD3FC),
+            pillBackground = Color(0x267DD3FC),
+            pillForeground = Color(0xFF7DD3FC),
+        )
+        "coral" -> base.copy(
+            gradientStart = Color(0xFF361522),
+            gradientMid = Color(0xFF220E2E),
+            gradientEnd = Color(0xFF130820),
+            gradientMidStop = 0.56f,
+            borderColor = Color(0x66FB7185),
+            pillBackground = Color(0x26FB7185),
+            pillForeground = Color(0xFFFB7185),
+        )
+        else -> base
+    }
+}
+
 @Composable
 fun rememberIsReducedMotionEnabled(): Boolean {
     val context = LocalContext.current
@@ -713,8 +766,10 @@ fun MixSleeveBackdrop(
     modifier: Modifier = Modifier,
     layout: MixSleeveLayout = MixSleeveLayout.WIDE,
     isActive: Boolean = false,
+    accentOverride: String? = null,
 ) {
-    val spec = remember(slug) { mixSleeveSpecFor(slug) }
+    val spec = remember(slug, accentOverride) { mixSleeveSpecFor(slug, accentOverride) }
+    val hasCustomAccent = !accentOverride.isNullOrBlank()
     val reducedMotion = rememberIsReducedMotionEnabled()
     val shouldAnimate = isAnimationAllowed(isActive = isActive, reducedMotion = reducedMotion)
     val elapsedMsState = remember(spec.motif, layout) { mutableLongStateOf(0L) }
@@ -763,6 +818,19 @@ fun MixSleeveBackdrop(
                         start = Offset.Zero,
                         end = Offset(size.width, size.height),
                     )
+                    val customAccentGlow = if (hasCustomAccent) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                spec.pillForeground.copy(alpha = 0.34f),
+                                spec.pillForeground.copy(alpha = 0.08f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.25f, size.height * 0.22f),
+                            radius = maxOf(size.width, size.height) * 0.92f,
+                        )
+                    } else {
+                        null
+                    }
                     val isSquare = layout == MixSleeveLayout.SQUARE
                     val watermarkLabel = spec.decadeWatermark
                     val watermarkLayout = watermarkLabel?.let { label ->
@@ -813,6 +881,9 @@ fun MixSleeveBackdrop(
                     onDrawBehind {
                         val elapsedMs = elapsedMsState.longValue
                         drawRect(brush = baseBrush)
+                        if (customAccentGlow != null) {
+                            drawRect(brush = customAccentGlow)
+                        }
                         drawAnimatedMixMotif(
                             cache = animCache,
                             elapsedMs = elapsedMs,

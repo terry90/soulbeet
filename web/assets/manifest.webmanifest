@@ -7,6 +7,15 @@
   "display": "standalone",
   "background_color": "#0f0518",
   "theme_color": "#0f0518",
+  "share_target": {
+    "action": "/share-capture",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "icons": [
     {
       "src": "/icon-192.png",

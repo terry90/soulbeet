@@ -2,9 +2,11 @@ pub mod discogs400;
 pub mod features;
 pub mod index;
 pub mod islands;
+pub mod moodtheme;
 pub mod worker;
 
 pub use discogs400::{discogs_display_label, discogs_parent_genre};
+pub use moodtheme::{moodtheme_display_label, moodtheme_raw_label};
 pub use features::{
     bpm_compatibility, decode_f16_le, dot_product, dot_product_f32, encode_f16_le,
     f16_bits_to_f32, f32_to_f16_bits, file_key, l2_normalize, CamelotKey, CamelotMode,

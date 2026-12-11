@@ -106,6 +106,11 @@ fun SettingsSheet(
     onToggleEndlessIncludeDiscovery: (Boolean) -> Unit = {},
     onSelectCacheQuota: (Long) -> Unit,
     onClearUnpinnedCache: () -> Unit,
+    onToggleAutoPinDriveMix: (Boolean) -> Unit = {},
+    onToggleAutoPinStarred: (Boolean) -> Unit = {},
+    onToggleAutoPinWeeklyRadar: (Boolean) -> Unit = {},
+    onToggleAutoPinActiveSeasonal: (Boolean) -> Unit = {},
+    onToggleWifiOnlyAutoCache: (Boolean) -> Unit = {},
     onToggleAcceptShares: (Boolean) -> Unit,
     onRetryAcceptShares: () -> Unit,
     onOpenShareHistory: () -> Unit,
@@ -114,6 +119,7 @@ fun SettingsSheet(
     onSubmitChangePassword: (currentPassword: String, newPassword: String) -> Unit,
     onTriggerSync: () -> Unit,
     onDrainOutbox: () -> Unit,
+    onRetryFailedOutbox: () -> Unit = onDrainOutbox,
     onSignOut: () -> Unit,
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
@@ -234,26 +240,53 @@ fun SettingsSheet(
 
             // 3. Audio Quality Profile
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val activeQualityKey = state.config.qualityProfileKey
+                val isAutoQuality = activeQualityKey != OfflineSyncWorker.PROFILE_LOSSLESS_FLAC &&
+                    activeQualityKey != OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
+                val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
+                val isOpus = activeQualityKey == OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
+                val networkStatusLabel = if (state.playback.isUnmeteredNetwork) {
+                    "Wi-Fi (Lossless active)"
+                } else {
+                    "Cellular (Opus 160 active)"
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = colors.leafText)
-                    Text("Streaming & Cache Quality", style = type.body, color = colors.textPrimary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Streaming & Cache Quality", style = type.body, color = colors.textPrimary)
+                        Text(
+                            text = when {
+                                isAutoQuality -> "Auto: Lossless on Wi-Fi, Opus 160 on cellular · $networkStatusLabel"
+                                isFlac -> "Always stream and cache Lossless FLAC"
+                                else -> "Always stream and cache Opus 160 kbps"
+                            },
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val isFlac = state.config.qualityProfileKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
                     SegmentedOptionChip(
-                        label = "Opus 160 kbps",
-                        selected = !isFlac,
+                        label = "Auto",
+                        selected = isAutoQuality,
+                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SegmentedOptionChip(
+                        label = "Opus 160",
+                        selected = isOpus,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
                         modifier = Modifier.weight(1f),
                     )
                     SegmentedOptionChip(
-                        label = "Lossless FLAC",
+                        label = "Lossless",
                         selected = isFlac,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
                         modifier = Modifier.weight(1f),
@@ -580,10 +613,10 @@ fun SettingsSheet(
 
                 val quotaOptions = remember {
                     listOf(
-                        512L * 1024L * 1024L to "512 MB",
                         1L * 1024L * 1024L * 1024L to "1 GB",
                         2L * 1024L * 1024L * 1024L to "2 GB",
-                        5L * 1024L * 1024L * 1024L to "5 GB",
+                        4L * 1024L * 1024L * 1024L to "4 GB",
+                        8L * 1024L * 1024L * 1024L to "8 GB",
                     )
                 }
                 Row(
@@ -596,6 +629,58 @@ fun SettingsSheet(
                             selected = effectiveMaxBytes == bytes,
                             onClick = { onSelectCacheQuota(bytes) },
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Auto-Download on Wi-Fi toggles
+                Surface(
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Auto-Download for Offline Listening",
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        AutoPinToggleRow(
+                            title = "Drive Mix",
+                            subtitle = "Keep your daily driving mix ready offline",
+                            checked = state.config.autoPinDriveMix,
+                            onCheckedChange = onToggleAutoPinDriveMix,
+                        )
+                        AutoPinToggleRow(
+                            title = "Starred Tracks",
+                            subtitle = "Always cache songs you star",
+                            checked = state.config.autoPinStarred,
+                            onCheckedChange = onToggleAutoPinStarred,
+                        )
+                        AutoPinToggleRow(
+                            title = "Weekly Radar",
+                            subtitle = "Cache your weekly discovery picks",
+                            checked = state.config.autoPinWeeklyRadar,
+                            onCheckedChange = onToggleAutoPinWeeklyRadar,
+                        )
+                        AutoPinToggleRow(
+                            title = "Seasonal Mixes",
+                            subtitle = "Cache active seasonal collections",
+                            checked = state.config.autoPinActiveSeasonal,
+                            onCheckedChange = onToggleAutoPinActiveSeasonal,
+                        )
+                        HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                        AutoPinToggleRow(
+                            title = "Wi-Fi Only Auto-Downloads",
+                            subtitle = "Pause automatic offline downloads on cellular",
+                            checked = state.config.wifiOnlyAutoCache,
+                            onCheckedChange = onToggleWifiOnlyAutoCache,
                         )
                     }
                 }
@@ -849,6 +934,9 @@ fun SettingsSheet(
                                 text = if (state.isSyncing) "Syncing…" else "Sync Now",
                                 style = type.bodySm,
                                 color = colors.leafText,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         OutlinedButton(
@@ -863,6 +951,26 @@ fun SettingsSheet(
                                 text = "Sync Changes",
                                 style = type.bodySm,
                                 color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (outbox != null && outbox.deadLetterCount > 0uL) {
+                        OutlinedButton(
+                            onClick = onRetryFailedOutbox,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Retry Failed (${outbox.deadLetterCount})",
+                                style = type.bodySm,
+                                color = colors.crimsonText,
                             )
                         }
                     }
@@ -1112,6 +1220,52 @@ private fun ChangePasswordDialog(
             }
         },
     )
+}
+
+@Composable
+private fun AutoPinToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = type.bodySm,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = type.bodySm,
+                color = colors.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.leafInk,
+                checkedTrackColor = colors.leafSolid,
+                uncheckedThumbColor = colors.textMuted,
+                uncheckedTrackColor = colors.surfaceLow,
+            ),
+        )
+    }
 }
 
 @Composable

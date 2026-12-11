@@ -222,19 +222,17 @@ use crate::server_fns::discovery::LiveDiscovery;
 #[cfg(feature = "server")]
 use crate::AuthSession;
 
-/// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
-/// never the plaintext password), curation settings, active discovery context, and capabilities.
-///
-/// Uses `NAVIDROME_PUBLIC_URL` when set (direct-to-Navidrome mode). When unset, returns
-/// `"/api/navidrome-proxy"` so clients proxy Subsonic requests through Soulbeet with zero
-/// CORS configuration or extra exposed ports.
-#[get("/api/client/bootstrap", auth: AuthSession)]
-pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
-    let settings = UserSettings::get(&auth.0.user_id)
+/// Builds a `ClientBootstrap` payload for `user`, shared by `GET /api/client/bootstrap`
+/// and single-round-trip device handoff exchanges (QR pairing and native OIDC).
+#[cfg(feature = "server")]
+pub(crate) async fn build_client_bootstrap_for_user(
+    user: &crate::auth::UserCtx,
+) -> Result<ClientBootstrap, ServerFnError> {
+    let settings = UserSettings::get(&user.user_id)
         .await
         .map_err(server_error)?;
 
-    let navidrome = match crate::services::navidrome_client_for_user(&auth.0.user_id).await {
+    let navidrome = match crate::services::navidrome_client_for_user(&user.user_id).await {
         Ok(client) => {
             let version_check = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
@@ -245,7 +243,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
                 Ok(Err(ref e)) if e.is_wrong_credentials() => {
                     tracing::warn!(
                         "Navidrome credentials rejected during client bootstrap for user {}: {}",
-                        auth.0.user_id,
+                        user.user_id,
                         e
                     );
                     None
@@ -256,7 +254,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
                         Ok(Err(e)) => {
                             tracing::warn!(
                                 "Navidrome server_version probe failed during bootstrap for user {}: {}",
-                                auth.0.user_id,
+                                user.user_id,
                                 e
                             );
                             None
@@ -264,7 +262,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
                         Err(_) => {
                             tracing::warn!(
                                 "Navidrome server_version probe timed out during bootstrap for user {}",
-                                auth.0.user_id
+                                user.user_id
                             );
                             None
                         }
@@ -293,7 +291,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
 
     let active_culture_profile = crate::core::contextual::get_culture_profile_in(
         &crate::db::DB,
-        &auth.0.user_id,
+        &user.user_id,
     )
     .await
     .ok()
@@ -311,7 +309,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
             &crate::db::DB,
             &ServerNavidrome,
             crate::config::CONFIG.navidrome_music_path(),
-            &auth.0,
+            user,
             chrono::Utc::now(),
         );
         match tokio::time::timeout(std::time::Duration::from_secs(3), seasonal_fut).await {
@@ -319,7 +317,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
             Ok(Err(e)) => {
                 tracing::warn!(
                     "Could not load active seasonal packs during bootstrap for user {}: {}",
-                    auth.0.user_id,
+                    user.user_id,
                     crate::core::logged(&e)
                 );
                 Vec::new()
@@ -327,7 +325,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
             Err(_) => {
                 tracing::warn!(
                     "Timed out loading active seasonal packs during bootstrap for user {}",
-                    auth.0.user_id
+                    user.user_id
                 );
                 Vec::new()
             }
@@ -337,9 +335,9 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     };
 
     Ok(ClientBootstrap {
-        user_id: auth.0.user_id.clone(),
-        username: auth.0.username.clone(),
-        is_admin: auth.0.role.is_admin(),
+        user_id: user.user_id.clone(),
+        username: user.username.clone(),
+        is_admin: user.role.is_admin(),
         navidrome,
         capabilities: ServerCapabilities {
             acquire_and_play,
@@ -355,6 +353,17 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
         active_culture_profile,
         active_seasonal_packs,
     })
+}
+
+/// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
+/// never the plaintext password), curation settings, active discovery context, and capabilities.
+///
+/// Uses `NAVIDROME_PUBLIC_URL` when set (direct-to-Navidrome mode). When unset, returns
+/// `"/api/navidrome-proxy"` so clients proxy Subsonic requests through Soulbeet with zero
+/// CORS configuration or extra exposed ports.
+#[get("/api/client/bootstrap", auth: AuthSession)]
+pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
+    build_client_bootstrap_for_user(&auth.0).await
 }
 
 /// Fetches structured (synced) lyrics for `song_id` via OpenSubsonic `getLyricsBySongId`

@@ -627,6 +627,37 @@ fn StudioShellContent() -> Element {
                     on_toggle_endless: move |enabled| studio.toggle_endless(auth, player, enabled),
                     on_change_endless_feel: move |feel| studio.set_endless_feel(auth, player, feel),
                     on_refresh_endless: move |_| studio.refresh_endless(player),
+                    sound_profile: (studio.inspector_sound_profile)(),
+                    sound_profile_loading: (studio.inspector_sound_profile_loading)(),
+                    sound_profile_error: (studio.inspector_sound_profile_error)(),
+                    sound_profile_offline: offline_only,
+                    cover_art_mode: ui::CoverArtMode::Web,
+                    on_retry_sound_profile: Some(EventHandler::new(move |song_id: String| {
+                        studio.fetch_sound_profile(auth, song_id);
+                    })),
+                    on_play_similar: Some(EventHandler::new(move |sim: shared::vibe::SimilarLibraryTrack| {
+                        let pt = studio.player_track_from_similar(&sim);
+                        player.play_track(pt);
+                    })),
+                    on_play_next_similar: Some(EventHandler::new(move |sim: shared::vibe::SimilarLibraryTrack| {
+                        let pt = studio.player_track_from_similar(&sim);
+                        let title = pt.title.clone();
+                        player.enqueue_next(pt);
+                        studio.show_toast(format!("Playing \"{title}\" next"));
+                    })),
+                    on_drift_from_here: Some(EventHandler::new(move |(track, similar)| {
+                        studio.drift_from_track(auth, player, track, similar);
+                    })),
+                    on_jump_to_style: Some(EventHandler::new(move |style: String| {
+                        studio.vibe_editing_mix.set(None);
+                        studio.vibe_initial_filter.set(Some(shared::vibe::VibeFilter {
+                            styles: vec![style],
+                            ..Default::default()
+                        }));
+                        nav.push(Route::DiscoverPage {
+                            panel: Some("mood".to_string()),
+                        });
+                    })),
                 }
             }
 
@@ -1091,6 +1122,48 @@ fn build_palette_commands(
             keywords: vec!["triage".into(), "radar".into(), "seasonal".into()],
         },
         PaletteCommand {
+            id: "discover.mood".into(),
+            label: "Play a Mood".into(),
+            subtitle: Some("Shape a live mood mix from your library".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "mood".into(),
+                "vibe".into(),
+                "mixer".into(),
+                "tempo".into(),
+                "energy".into(),
+            ],
+        },
+        PaletteCommand {
+            id: "discover.living_mixes".into(),
+            label: "Living Mixes Studio".into(),
+            subtitle: Some("Schedule, mute, edit & duplicate living mixes".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "living".into(),
+                "mixes".into(),
+                "schedule".into(),
+                "weather".into(),
+                "studio".into(),
+            ],
+        },
+        PaletteCommand {
+            id: "discover.your_sound".into(),
+            label: "Your Sound".into(),
+            subtitle: Some("Listening style, rising artists, favorite eras & sounds".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "portrait".into(),
+                "taste".into(),
+                "eras".into(),
+                "rising".into(),
+                "stats".into(),
+            ],
+        },
+        PaletteCommand {
             id: "nav.search".into(),
             label: "Go to Search".into(),
             subtitle: Some("Unified library + catalog Acquire & Play".into()),
@@ -1396,6 +1469,21 @@ fn execute_palette_command(
     match cmd_id {
         "nav.home" => navigate_to_section(nav, StudioNavSection::Home),
         "nav.discover" => navigate_to_section(nav, StudioNavSection::Discover),
+        "discover.mood" => {
+            nav.push(Route::DiscoverPage {
+                panel: Some("mood".to_string()),
+            });
+        }
+        "discover.living_mixes" => {
+            nav.push(Route::DiscoverPage {
+                panel: Some("mixes".to_string()),
+            });
+        }
+        "discover.your_sound" => {
+            nav.push(Route::DiscoverPage {
+                panel: Some("sound".to_string()),
+            });
+        }
         "nav.search" => navigate_to_section(nav, StudioNavSection::Search),
         "nav.library" => navigate_to_section(nav, StudioNavSection::Library),
         "nav.library_care" => {
@@ -1770,6 +1858,7 @@ mod tests {
                         message: Some("Pick a source".into()),
                     },
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
             (
@@ -1785,6 +1874,7 @@ mod tests {
                         message: Some("No match found".into()),
                     },
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
             (
@@ -1798,6 +1888,7 @@ mod tests {
                     title: "Track 3".into(),
                     badge: ui::AcquireStageBadge::Importing,
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
         ]
