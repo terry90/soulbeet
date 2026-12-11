@@ -612,6 +612,8 @@ pub fn StudioTopBar(
     #[props(default)] active_transfers_count: usize,
     #[props(default)] needs_attention_count: usize,
     #[props(default)] culture_badge: Option<String>,
+    #[props(default)] culture_tooltip: Option<String>,
+    #[props(default)] on_open_culture: Option<EventHandler<()>>,
     #[props(default)] hide_search_bar: bool,
 ) -> Element {
     let settings_active = active == StudioNavSection::Settings;
@@ -664,8 +666,19 @@ pub fn StudioTopBar(
                     }
                 }
                 if let Some(badge) = culture_badge.as_deref().filter(|b| !b.is_empty()) {
-                    span { class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
-                        "{badge}"
+                    if let Some(open_culture) = on_open_culture {
+                        button {
+                            r#type: "button",
+                            title: culture_tooltip.as_deref().unwrap_or("Open Taste & Weather"),
+                            aria_label: culture_tooltip.as_deref().unwrap_or("Open Taste & Weather"),
+                            class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle hover:bg-beet-surface-high hover:border-beet-border-default hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary transition-colors cursor-pointer shrink-0",
+                            onclick: move |_| open_culture.call(()),
+                            "{badge}"
+                        }
+                    } else {
+                        span { class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary shrink-0",
+                            "{badge}"
+                        }
                     }
                 }
 
@@ -766,9 +779,9 @@ pub fn StudioMobileNav(
 ) -> Element {
     let tabs = [
         StudioNavSection::Home,
+        StudioNavSection::Discover,
         StudioNavSection::Search,
         StudioNavSection::Library,
-        StudioNavSection::Discover,
         StudioNavSection::Activity,
     ];
 
@@ -1014,8 +1027,17 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        for label in ["Home", "Search", "Library", "Discover", "Activity"] {
-            assert!(html.contains(label), "missing tab {label}: {html}");
+        let ordered_labels = ["Home", "Discover", "Search", "Library", "Activity"];
+        let mut last_idx = 0usize;
+        for label in ordered_labels {
+            let idx = html
+                .find(label)
+                .unwrap_or_else(|| panic!("missing tab {label}: {html}"));
+            assert!(
+                idx >= last_idx,
+                "expected tab {label} after index {last_idx} to match desktop sidebar order: {html}"
+            );
+            last_idx = idx;
         }
         assert!(!html.contains("Settings"), "Settings should move to TopBar on mobile: {html}");
         assert!(html.contains("bg-beet-gold"), "{html}");

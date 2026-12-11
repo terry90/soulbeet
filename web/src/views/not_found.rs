@@ -43,7 +43,9 @@ pub fn NotFoundPage(segments: Vec<String>) -> Element {
                     "Return Home"
                 }
                 Link {
-                    to: Route::SearchPage {},
+                    to: Route::SearchPage {
+                        query: crate::views::SearchRouteQuery::default(),
+                    },
                     class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium transition-colors cursor-pointer",
                     "Open Search"
                 }

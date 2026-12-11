@@ -105,7 +105,7 @@ pub fn SetupView() -> Element {
                             form_error.set(None);
                             mode.set(SetupMode::TokenOrNavidrome);
                         },
-                        "Token / Direct Navidrome"
+                        "Direct Server Connection"
                     }
                 }
 
@@ -163,7 +163,7 @@ pub fn SetupView() -> Element {
                             }
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Signs in via /api/auth/login and automatically bootstraps scoped Navidrome OpenSubsonic credentials."
+                            "Signs into your Soulbeet server and connects your music library automatically."
                         }
                     } else {
                         div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
@@ -175,7 +175,7 @@ pub fn SetupView() -> Element {
                                     "autocorrect": "off",
                                     spellcheck: "false",
                                     value: "{auth_token}",
-                                    placeholder: "Bearer token or auth_token cookie value",
+                                    placeholder: "Access token or session value",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
                                     oninput: move |evt| auth_token.set(evt.value()),
                                 }
@@ -213,7 +213,7 @@ pub fn SetupView() -> Element {
                         div { class: "pt-4 border-t border-beet-border-subtle space-y-3",
                             div { class: "flex items-center justify-between",
                                 h2 { class: "text-[13px] font-semibold text-beet-text-primary",
-                                    "Navidrome OpenSubsonic (Optional Direct Override)"
+                                    "Direct Music Server Connection (Optional)"
                                 }
                                 span { class: "tabular-nums-mono text-[10px] uppercase tracking-wider text-beet-text-tertiary",
                                     "Direct Stream & Sync"
@@ -248,27 +248,27 @@ pub fn SetupView() -> Element {
                                     }
                                 }
                                 label { class: "block space-y-1",
-                                    span { class: "text-[12px] text-beet-text-secondary", "Subsonic Token (md5)" }
+                                    span { class: "text-[12px] text-beet-text-secondary", "Server Token" }
                                     input {
                                         r#type: "password",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
                                         spellcheck: "false",
                                         value: "{nav_token}",
-                                        placeholder: "Subsonic t= token",
+                                        placeholder: "Music server token",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
                                         oninput: move |evt| nav_token.set(evt.value()),
                                     }
                                 }
                                 label { class: "block space-y-1",
-                                    span { class: "text-[12px] text-beet-text-secondary", "Subsonic Salt" }
+                                    span { class: "text-[12px] text-beet-text-secondary", "Server Salt" }
                                     input {
                                         r#type: "text",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
                                         spellcheck: "false",
                                         value: "{nav_salt}",
-                                        placeholder: "Subsonic s= salt",
+                                        placeholder: "Music server salt",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
                                         oninput: move |evt| nav_salt.set(evt.value()),
                                     }
@@ -282,7 +282,7 @@ pub fn SetupView() -> Element {
                 div { class: "flex items-center justify-between gap-3 pt-2",
                     div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary",
                         IconMusic { size: 15, class: "text-beet-leaf-text".to_string() }
-                        span { "Gapless libmpv · ReplayGain · 0600 Config" }
+                        span { "Gapless Playback · Volume Leveling · Private Local Config" }
                     }
                     button {
                         r#type: "button",

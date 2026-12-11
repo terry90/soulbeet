@@ -131,7 +131,13 @@ pub fn DiscoveryOverview() -> Element {
 
             if nav_status == NavidromeStatus::NotLinked {
                 div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
-                    "Your account is not connected to Navidrome yet. Use Connect Navidrome in Settings → Users for discovery playlists and rating sync."
+                    "Your account is not connected to your music server yet. Connect it in "
+                    a {
+                        href: "/settings?tab=account",
+                        class: "underline font-semibold hover:brightness-110",
+                        "Settings > Account & Apps"
+                    }
+                    " for discovery playlists and rating sync."
                 }
             } else if matches!(nav_status, NavidromeStatus::InvalidCredentials | NavidromeStatus::Unknown) {
                 div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
@@ -149,7 +155,13 @@ pub fn DiscoveryOverview() -> Element {
                     if !cfg.enabled {
                         rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-[13px] text-beet-text-secondary",
-                                "Discovery is not enabled. Turn it on in Settings → Library."
+                                "Discovery is not enabled. Turn it on in "
+                                a {
+                                    href: "/settings?tab=discovery",
+                                    class: "underline font-semibold text-beet-text-primary hover:text-beet-leaf-text",
+                                    "Settings > Discovery & Taste"
+                                }
+                                "."
                             }
                         }
                     } else {

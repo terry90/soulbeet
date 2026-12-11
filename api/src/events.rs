@@ -210,6 +210,14 @@ pub fn broadcast_discovery_progress(user: &UserId, progress: DiscoveryProgress) 
     send_user_event_now(user, DownloadEvent::DiscoveryProgress(Box::new(progress)));
 }
 
+/// Pushes live Library Care backfill progress to all connected WebSockets for `user`.
+pub fn broadcast_library_care_progress(
+    user: &UserId,
+    status: shared::library_care::BackfillJobStatus,
+) {
+    send_user_event_now(user, DownloadEvent::LibraryCareProgress(Box::new(status)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,223 @@
+//! Multi-Listener Household Delete Protection batch preview & confirm modal for Duplicate Cleanup.
+
+use dioxus::prelude::*;
+use shared::library_care::BatchDeletePreview;
+
+use crate::{
+    classify_guard_mode, protection_kind_label, GuardModalMode, IconLoader, IconShieldAlert,
+    IconShieldCheck, IconTrash2, Modal,
+};
+
+use super::format_bytes;
+
+/// Displays the live Multi-Listener Delete Guard preview across selected duplicate copies
+/// before any file is removed. Protected and blocked tracks are always left untouched.
+#[component]
+pub fn BatchDeleteGuardModal(
+    preview: BatchDeletePreview,
+    #[props(default)] busy: bool,
+    #[props(default)] error: Option<String>,
+    on_confirm: EventHandler<()>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let can_confirm = preview.deletable_count > 0 && !busy;
+
+    rsx! {
+        Modal {
+            on_close: move |_| {
+                if !busy {
+                    on_cancel.call(());
+                }
+            },
+            max_width_class: Some("max-w-xl".to_string()),
+            header: rsx! {
+                div { class: "flex items-center gap-3",
+                    div {
+                        class: if preview.deletable_count > 0 {
+                            "w-9 h-9 rounded-[8px] bg-beet-crimson-surface text-beet-crimson-text flex items-center justify-center shrink-0"
+                        } else {
+                            "w-9 h-9 rounded-[8px] bg-beet-gold-surface text-beet-gold flex items-center justify-center shrink-0"
+                        },
+                        if preview.deletable_count > 0 {
+                            IconTrash2 { size: 18 }
+                        } else {
+                            IconShieldAlert { size: 18 }
+                        }
+                    }
+                    div { class: "min-w-0",
+                        h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
+                            "Review Duplicate Removal"
+                        }
+                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
+                            "Household Delete Protection checked every selected copy."
+                        }
+                    }
+                }
+            },
+            footer: rsx! {
+                div { class: "flex flex-wrap items-center justify-between gap-3 w-full",
+                    p { class: "tabular-nums-mono text-[12px] text-beet-text-secondary",
+                        if preview.deletable_count > 0 {
+                            "Reclaims ~{format_bytes(preview.reclaimable_bytes)}"
+                        } else {
+                            "No copies can be removed"
+                        }
+                    }
+                    div { class: "flex items-center gap-2 ml-auto",
+                        button {
+                            r#type: "button",
+                            disabled: busy,
+                            class: "min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer",
+                            onclick: move |_| on_cancel.call(()),
+                            "Cancel"
+                        }
+                        if preview.deletable_count > 0 {
+                            button {
+                                r#type: "button",
+                                disabled: !can_confirm,
+                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-crimson-solid text-beet-text-primary hover:brightness-110 disabled:opacity-50 text-[13px] font-semibold transition-[filter] cursor-pointer",
+                                onclick: move |_| on_confirm.call(()),
+                                if busy {
+                                    IconLoader { size: 14 }
+                                    span { "Removing..." }
+                                } else {
+                                    IconTrash2 { size: 14 }
+                                    span {
+                                        if preview.deletable_count == 1 {
+                                            "Remove 1 Copy"
+                                        } else {
+                                            "Remove {preview.deletable_count} Copies"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+
+            div { class: "space-y-4",
+                // Summary metrics
+                div { class: "grid grid-cols-3 gap-2",
+                    div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
+                        p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
+                            "Will Remove"
+                        }
+                        p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-crimson-text whitespace-nowrap",
+                            "{preview.deletable_count}"
+                        }
+                    }
+                    div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
+                        p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
+                            "Protected"
+                        }
+                        p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-gold whitespace-nowrap",
+                            "{preview.protected_count + preview.blocked_count}"
+                        }
+                    }
+                    div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
+                        p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
+                            "Space Saved"
+                        }
+                        p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-leaf-text whitespace-nowrap",
+                            "{format_bytes(preview.reclaimable_bytes)}"
+                        }
+                    }
+                }
+
+                if preview.protected_count + preview.blocked_count > 0 {
+                    div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 p-3 flex items-start gap-2.5 text-[12px] text-beet-gold",
+                        IconShieldAlert { size: 16, class: "shrink-0 mt-0.5".to_string() }
+                        p { class: "leading-relaxed",
+                            "Protected copies are used by another household listener or cannot be deleted right now. They will stay untouched."
+                        }
+                    }
+                }
+
+                if let Some(err) = error.as_deref().filter(|s| !s.is_empty()) {
+                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3 text-[12px] text-beet-crimson-text",
+                        "{err}"
+                    }
+                }
+
+                // Per-copy list
+                div { class: "space-y-2",
+                    for entry in preview.entries.iter() {
+                        {
+                            let mode = classify_guard_mode(&entry.guard);
+                            let format_label = match (entry.format.as_deref(), entry.bitrate_kbps) {
+                                (Some(fmt), Some(br)) if br > 0 => format!("{} {br} kbps", fmt.to_ascii_uppercase()),
+                                (Some(fmt), _) => fmt.to_ascii_uppercase(),
+                                _ => "Audio".to_string(),
+                            };
+                            let (pill_cls, pill_label) = match mode {
+                                GuardModalMode::PermanentDelete => (
+                                    "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
+                                    "Will remove",
+                                ),
+                                GuardModalMode::ListenerProtected => (
+                                    "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
+                                    "Kept safe",
+                                ),
+                                _ => (
+                                    "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
+                                    "Skipped",
+                                ),
+                            };
+                            rsx! {
+                                div {
+                                    key: "{entry.song_id}",
+                                    class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-3 space-y-1.5",
+                                    div { class: "flex items-start justify-between gap-2 min-w-0",
+                                        div { class: "min-w-0 flex-1",
+                                            p { class: "text-[13px] font-semibold text-beet-text-primary truncate",
+                                                "{entry.title}"
+                                            }
+                                            p { class: "text-[12px] text-beet-text-secondary truncate",
+                                                "{entry.artist} · {entry.album}"
+                                            }
+                                        }
+                                        span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold shrink-0 {pill_cls}",
+                                            if mode == GuardModalMode::PermanentDelete {
+                                                IconTrash2 { size: 10 }
+                                            } else {
+                                                IconShieldCheck { size: 10 }
+                                            }
+                                            "{pill_label}"
+                                        }
+                                    }
+                                    div { class: "flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums-mono text-beet-text-tertiary",
+                                        span { "{format_label} · {format_bytes(entry.file_size_bytes)}" }
+                                        if !entry.guard.own_playlists.is_empty() && mode == GuardModalMode::PermanentDelete {
+                                            span { class: "text-beet-gold",
+                                                "In {entry.guard.own_playlists.len()} of your playlists"
+                                            }
+                                        }
+                                    }
+                                    if !entry.guard.other_listeners.is_empty() {
+                                        div { class: "pt-1 space-y-1",
+                                            for (idx, prot) in entry.guard.other_listeners.iter().enumerate() {
+                                                div {
+                                                    key: "{idx}",
+                                                    class: "flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] bg-beet-surface-high text-[11px] min-w-0",
+                                                    span { class: "text-beet-text-secondary truncate min-w-0", "{prot.summary}" }
+                                                    span { class: "tabular-nums-mono uppercase text-beet-gold shrink-0",
+                                                        "{protection_kind_label(prot.kind)}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if let Some(reason) = entry.guard.block_reason.as_deref() {
+                                        if mode != GuardModalMode::PermanentDelete {
+                                            p { class: "text-[11px] text-beet-text-secondary", "{reason}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

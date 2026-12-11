@@ -232,10 +232,10 @@ pub async fn verify_desktop_config(
                 body.trim()
             ));
         }
-        let mut bootstrap: ClientBootstrap = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid bootstrap response from Soulbeet: {e}"))?;
+        let mut bootstrap: ClientBootstrap = resp.json().await.map_err(|e| {
+            tracing::warn!("Invalid bootstrap response from Soulbeet: {e}");
+            "Received an unexpected response from your Soulbeet server.".to_string()
+        })?;
         if let Some(ref mut nav) = bootstrap.navidrome {
             nav.base_url =
                 client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base));
@@ -245,7 +245,10 @@ pub async fn verify_desktop_config(
 
     if let Some(ref nav) = cfg.navidrome {
         let mut url = url::Url::parse(&format!("{}/rest/ping", nav.normalized_base_url()))
-            .map_err(|e| format!("Invalid Navidrome URL: {e}"))?;
+            .map_err(|e| {
+                tracing::warn!("Invalid music server URL: {e}");
+                "Please enter a valid music server URL.".to_string()
+            })?;
         url.query_pairs_mut()
             .append_pair("u", &nav.username)
             .append_pair("t", &nav.subsonic_token)
@@ -253,21 +256,21 @@ pub async fn verify_desktop_config(
             .append_pair("v", &nav.api_version)
             .append_pair("c", &nav.client_name)
             .append_pair("f", "json");
-        let resp = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach Navidrome: {e}"))?;
+        let resp = client.get(url).send().await.map_err(|e| {
+            tracing::warn!("Could not reach music server: {e}");
+            "Could not reach your music server.".to_string()
+        })?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "Navidrome returned HTTP {}",
-                resp.status().as_u16()
-            ));
+            let code = resp.status().as_u16();
+            tracing::warn!("Music server returned HTTP {code}");
+            return Err(
+                "Could not connect to your music server. Check the URL and try again.".to_string(),
+            );
         }
-        let val: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid Navidrome ping JSON: {e}"))?;
+        let val: serde_json::Value = resp.json().await.map_err(|e| {
+            tracing::warn!("Invalid music server ping JSON: {e}");
+            "Received an unexpected response from your music server.".to_string()
+        })?;
         let ok = val
             .pointer("/subsonic-response/status")
             .and_then(|v| v.as_str())
@@ -276,13 +279,16 @@ pub async fn verify_desktop_config(
             let msg = val
                 .pointer("/subsonic-response/error/message")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Navidrome rejected Subsonic credentials");
-            return Err(msg.to_string());
+                .unwrap_or("Music server sign-in failed. Check your username and credentials.");
+            tracing::warn!("Music server rejected credentials: {msg}");
+            return Err(
+                "Music server sign-in failed. Check your username and credentials.".to_string(),
+            );
         }
         return Ok(None);
     }
 
-    Err("Enter a Soulbeet server or direct Navidrome credentials.".to_string())
+    Err("Enter your Soulbeet server or direct music server details.".to_string())
 }
 
 /// Persistent desktop preferences & server credentials stored in platform config dir
@@ -5589,7 +5595,7 @@ impl DesktopStudio {
                 match res {
                     Ok(_) => {
                         studio.status_toast.set(Some(format!(
-                            "Kept file for other listeners — unstarred & hidden \"{}\"",
+                            "Kept file for other listeners: unstarred & hidden \"{}\"",
                             track.title
                         )));
                         studio.bump_library();
@@ -6379,7 +6385,7 @@ impl DesktopStudio {
                     studio.status_toast.set(Some(if total == 0 {
                         format!("Pinned \"{label}\" (already cached offline)")
                     } else {
-                        format!("Pinned \"{label}\" — caching {total} tracks…")
+                        format!("Pinned \"{label}\", caching {total} tracks...")
                     }));
                     studio.refresh_cache_and_playlists().await;
                     if !core.is_offline_only() {
@@ -6434,7 +6440,7 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
             self.lyrics_error
-                .set(Some("Offline Only mode active — cannot fetch remote lyrics.".into()));
+                .set(Some("Offline Only mode is active; cannot fetch remote lyrics.".into()));
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {

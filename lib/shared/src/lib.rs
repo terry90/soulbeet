@@ -8,6 +8,7 @@ pub mod endless;
 pub mod events;
 pub mod failure;
 pub mod gdstudio;
+pub mod library_care;
 pub mod library_import;
 pub mod metadata;
 pub mod navidrome;

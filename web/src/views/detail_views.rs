@@ -55,7 +55,11 @@ pub(crate) fn DetailBackPill(
                 if has_in_app_back {
                     nav.go_back();
                 } else {
-                    nav.push(fallback_route.clone().unwrap_or(Route::LibraryPage {}));
+                    nav.push(
+                        fallback_route
+                            .clone()
+                            .unwrap_or(Route::LibraryPage { tab: None }),
+                    );
                 }
             },
             IconChevronLeft { size: 15 }
@@ -274,7 +278,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     studio.playlists.write().retain(|p| p.id != pid);
                     studio.refresh_playlists();
                     studio.show_toast("Playlist deleted");
-                    nav.push(Route::LibraryPage {});
+                    nav.push(Route::LibraryPage { tab: None });
                 }
                 Err(err) => {
                     studio.show_toast(format!("Could not delete playlist: {}", friendly_error(&err)));
@@ -926,7 +930,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
         let current_album = target_id();
         let deleted = studio.deleted_album_ids.read();
         if deleted.iter().any(|d| d == &current_album) {
-            nav.replace(Route::LibraryPage {});
+            nav.replace(Route::LibraryPage { tab: None });
         }
     });
 
@@ -1763,8 +1767,11 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer",
                                         onclick: move |_| {
-                                            studio.search_query_override.set(Some(art_name_search.clone()));
-                                            nav.push(Route::SearchPage {});
+                                            nav.push(Route::SearchPage {
+                                                query: crate::views::SearchRouteQuery::with_query(
+                                                    art_name_search.clone(),
+                                                ),
+                                            });
                                         },
                                         IconSearch { size: 14 }
                                         span { "Search Catalog" }

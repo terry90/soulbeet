@@ -59,7 +59,7 @@ pub fn proxy_login_failure_message(error: &ServerFnError) -> String {
             message,
             ..
         } if !message.trim().is_empty() => message.clone(),
-        _ => "Reverse proxy sign-in failed. Try again or sign in with your password.".to_string(),
+        _ => "Single sign-on failed. Try again or sign in with your password.".to_string(),
     }
 }
 
@@ -168,7 +168,7 @@ mod tests {
         );
         assert_eq!(
             proxy_login_failure_message(&server_error(500, "database locked")),
-            "Reverse proxy sign-in failed. Try again or sign in with your password."
+            "Single sign-on failed. Try again or sign in with your password."
         );
     }
 }

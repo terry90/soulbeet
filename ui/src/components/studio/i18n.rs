@@ -11,9 +11,9 @@ use shared::recommendation::{
 /// a staged discovery track.
 pub const DISCOVERY_PREVIEW_BADGE_LABEL: &str = "Preview";
 
-/// Tooltip explaining why plays of staged discovery tracks are not scrobbled.
+/// Tooltip explaining why plays of discovery preview tracks are not added to listening history.
 pub const DISCOVERY_PREVIEW_BADGE_TOOLTIP: &str =
-    "Discovery preview: plays are not scrobbled until you keep this track";
+    "Discovery preview: plays are not added to your history until you keep this track";
 
 /// Label for the one-click resume pill shown when browser autoplay policy blocks reload resume.
 pub const AUTOPLAY_BLOCKED_RESUME_LABEL: &str = "Resume playback";
@@ -194,11 +194,11 @@ pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
         }
         _ => match summary.kind {
             ContextualMixKind::Seasonal => {
-                "Seasonal discovery blend isolated from your core taste profile.".to_string()
+                "Seasonal discovery blend tuned to your taste without shifting your usual recommendations.".to_string()
             }
             ContextualMixKind::Moment => {
                 format!(
-                    "{}% library favorites blended with fresh contextual picks.",
+                    "{}% library favorites blended with fresh picks for the moment.",
                     summary.owned_pct
                 )
             }
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(format_mix_title(&removed_diwali), "Diwali");
         assert_eq!(
             format_mix_subtitle(&removed_diwali),
-            "Seasonal discovery blend isolated from your core taste profile."
+            "Seasonal discovery blend tuned to your taste without shifting your usual recommendations."
         );
     }
 

@@ -13,7 +13,7 @@ use ui::{
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
 use crate::auth::use_auth;
 use crate::navidrome_web::{fetch_album_tracks, fetch_playlist_tracks};
-use crate::views::{SettingsTab, SettingsTabRequest};
+use crate::views::SettingsTab;
 use crate::web_player::use_studio;
 use crate::Route;
 
@@ -271,35 +271,35 @@ pub(crate) fn compute_setup_checklist(
     let beets_item = match health.importer.level {
         HealthLevel::Ready => SetupChecklistItem {
             id: "beets",
-            label: "Beets importer ready",
+            label: "Library tagging & import ready",
             state: ChecklistState::Ready,
             summary: "Ready to tag and organize imported music.".to_string(),
             detail: None,
-            cta_label: "Inspect Beets",
+            cta_label: "Inspect Importer",
             target_tab: SettingsTab::System,
         },
         HealthLevel::Checking => SetupChecklistItem {
             id: "beets",
-            label: "Beets importer ready",
+            label: "Library tagging & import ready",
             state: ChecklistState::Checking,
-            summary: "Checking beets configuration...".to_string(),
+            summary: "Checking library importer setup...".to_string(),
             detail: None,
-            cta_label: "Inspect Beets",
+            cta_label: "Inspect Importer",
             target_tab: SettingsTab::System,
         },
         HealthLevel::Degraded => {
             let first = health.importer.issues.first();
             SetupChecklistItem {
                 id: "beets",
-                label: "Beets importer ready",
+                label: "Library tagging & import ready",
                 state: ChecklistState::Attention,
                 summary: first
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Beets reported configuration warnings.".to_string()),
+                    .unwrap_or_else(|| "Library importer reported configuration warnings.".to_string()),
                 detail: first
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Inspect Beets",
+                cta_label: "Inspect Importer",
                 target_tab: SettingsTab::System,
             }
         }
@@ -310,15 +310,15 @@ pub(crate) fn compute_setup_checklist(
                 .or_else(|| health.importer.issues.first());
             SetupChecklistItem {
                 id: "beets",
-                label: "Beets importer ready",
+                label: "Library tagging & import ready",
                 state: ChecklistState::Broken,
                 summary: blocking
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Beets importer is broken.".to_string()),
+                    .unwrap_or_else(|| "Library importer needs attention.".to_string()),
                 detail: blocking
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Fix Beets",
+                cta_label: "Fix Importer",
                 target_tab: SettingsTab::System,
             }
         }
@@ -329,7 +329,7 @@ pub(crate) fn compute_setup_checklist(
             id: "storage",
             label: "Storage paths healthy",
             state: ChecklistState::Ready,
-            summary: "Data directory and DOWNLOAD_PATH verified.".to_string(),
+            summary: "Library and download folders are writable and ready.".to_string(),
             detail: None,
             cta_label: "Inspect Storage",
             target_tab: SettingsTab::System,
@@ -338,7 +338,7 @@ pub(crate) fn compute_setup_checklist(
             id: "storage",
             label: "Storage paths healthy",
             state: ChecklistState::Checking,
-            summary: "Checking /data filesystem and DOWNLOAD_PATH...".to_string(),
+            summary: "Checking library and download storage folders...".to_string(),
             detail: None,
             cta_label: "Inspect Storage",
             target_tab: SettingsTab::System,
@@ -351,7 +351,7 @@ pub(crate) fn compute_setup_checklist(
                 state: ChecklistState::Attention,
                 summary: first
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Storage mount warning detected.".to_string()),
+                    .unwrap_or_else(|| "Storage folder warning detected.".to_string()),
                 detail: first
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
@@ -370,7 +370,7 @@ pub(crate) fn compute_setup_checklist(
                 state: ChecklistState::Broken,
                 summary: blocking
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "DOWNLOAD_PATH is unreachable or unwritable.".to_string()),
+                    .unwrap_or_else(|| "Download folder is unreachable or unwritable.".to_string()),
                 detail: blocking
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
@@ -512,7 +512,7 @@ pub(crate) fn AdminSetupChecklistCard(
 
             div { class: "flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-beet-border-subtle",
                 p { class: "text-[12px] text-beet-text-tertiary",
-                    "Already have MP3 or FLAC files under /music? Import them into your beets database anytime."
+                    "Already have MP3 or FLAC files under /music? Import them into your library anytime."
                 }
                 button {
                     r#type: "button",
@@ -623,7 +623,6 @@ pub fn HomePage() -> Element {
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
-    let SettingsTabRequest(mut requested_tab) = use_context();
     let mut import_modal_open = use_signal(|| false);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
 
@@ -780,9 +779,10 @@ pub fn HomePage() -> Element {
             if show_admin_checklist {
                 AdminSetupChecklistCard {
                     checklist: setup_checklist,
-                    on_open_tab: move |tab| {
-                        requested_tab.set(Some(tab));
-                        nav.push(Route::SettingsPage {});
+                    on_open_tab: move |tab: SettingsTab| {
+                        nav.push(Route::SettingsPage {
+                            tab: Some(tab.id().to_string()),
+                        });
                     },
                     on_import_library: move |_| {
                         import_modal_open.set(true);
@@ -805,7 +805,7 @@ pub fn HomePage() -> Element {
                             "Jump Back In"
                         }
                         Link {
-                            to: Route::LibraryPage {},
+                            to: Route::LibraryPage { tab: None },
                             class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
                             span { "Open Library" }
                             IconArrowRight { size: 13 }
@@ -944,7 +944,7 @@ pub fn HomePage() -> Element {
                                 }
                             }
                             Link {
-                                to: Route::DiscoverPage {},
+                                to: Route::DiscoverPage { panel: None },
                                 class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-[12px] font-semibold text-beet-accent-text hover:brightness-110 transition-[filter] shrink-0",
                                 span { "Review" }
                                 IconArrowRight { size: 13 }
@@ -975,7 +975,7 @@ pub fn HomePage() -> Element {
                                     "Right Now"
                                 }
                                 Link {
-                                    to: Route::DiscoverPage {},
+                                    to: Route::DiscoverPage { panel: None },
                                     class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
                                     span { "Explore Discover" }
                                     IconArrowRight { size: 13 }
@@ -1036,7 +1036,7 @@ pub fn HomePage() -> Element {
                                     "Daily Mixes"
                                 }
                                 Link {
-                                    to: Route::DiscoverPage {},
+                                    to: Route::DiscoverPage { panel: None },
                                     class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
                                     span { "See all" }
                                     IconArrowRight { size: 13 }
@@ -1140,7 +1140,9 @@ pub fn HomePage() -> Element {
                         }
                         div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
                             Link {
-                                to: Route::SearchPage {},
+                                to: Route::SearchPage {
+                                    query: crate::views::SearchRouteQuery::default(),
+                                },
                                 class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105",
                                 "Search & Acquire"
                             }
@@ -1154,9 +1156,11 @@ pub fn HomePage() -> Element {
                                 }
                             }
                             Link {
-                                to: Route::DiscoverPage {},
+                                to: Route::DiscoverPage {
+                                    panel: Some("taste".to_string()),
+                                },
                                 class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium",
-                                "Configure Taste DNA"
+                                "Configure Taste & Weather"
                             }
                         }
                     }
@@ -1166,7 +1170,9 @@ pub fn HomePage() -> Element {
             LibraryImportModal {
                 open: import_modal_open,
                 on_started: move |_| {
-                    nav.push(Route::ActivityPage {});
+                    nav.push(Route::ActivityPage {
+                        tab: Some("imports".to_string()),
+                    });
                 },
             }
         }

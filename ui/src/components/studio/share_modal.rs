@@ -32,8 +32,7 @@ pub fn format_share_entry_summary(entry: &ShareResultEntryDto) -> String {
     match entry.status.as_str() {
         "shared" => {
             let mode_detail = match entry.link_mode.as_deref() {
-                Some("hardlink") => "hardlink, 0 B used",
-                Some("reflink") => "reflink, 0 B used",
+                Some("hardlink") | Some("reflink") => "no extra storage used",
                 Some("copy") => "copy",
                 Some(other) => other,
                 None => "linked",
@@ -119,8 +118,9 @@ fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
     let mut parts = Vec::new();
     if summary.shared > 0 {
         let mode_label = match summary.link_modes.as_slice() {
-            [only] if only == "hardlink" => " (hardlink, 0 B used)".to_string(),
-            [only] if only == "reflink" => " (reflink, 0 B used)".to_string(),
+            [only] if only == "hardlink" || only == "reflink" => {
+                " (no extra storage used)".to_string()
+            }
             [only] if only == "copy" => " (copy)".to_string(),
             [] => String::new(),
             modes => format!(" ({})", modes.join(", ")),
@@ -146,26 +146,26 @@ pub fn format_scan_status(scan: &str) -> (&'static str, String) {
     match scan.trim() {
         "completed" => (
             "text-beet-leaf-text",
-            "Navidrome library scan completed. Shared tracks are ready.".to_string(),
+            "Library updated. Shared tracks are ready to play.".to_string(),
         ),
         "no_scan_account" => (
             "text-beet-gold",
-            "Shared on disk. Navidrome will detect the new tracks on its next scan (no admin scan account configured)."
+            "Shared cleanly. New tracks will appear on the next scheduled library refresh."
                 .to_string(),
         ),
         "timed_out" => (
             "text-beet-gold",
-            "Navidrome scan is still running in the background. Tracks will appear shortly."
+            "Library refresh is still running in the background. Shared tracks will appear shortly."
                 .to_string(),
         ),
         "failed" => (
             "text-beet-crimson-text",
-            "Shared on disk, but the Navidrome scan failed. Run a manual scan in Navidrome."
+            "Shared cleanly, though automatic library refresh could not finish. Refresh your library in Settings > System & Health."
                 .to_string(),
         ),
         other => (
             "text-beet-text-tertiary",
-            format!("Navidrome scan status: {other}"),
+            format!("Library refresh status: {other}"),
         ),
     }
 }
@@ -727,7 +727,7 @@ mod tests {
     fn formats_single_share_outcomes_clearly() {
         assert_eq!(
             format_share_entry_summary(&sample_entry("bob", "shared", Some("hardlink"), None)),
-            "Shared with bob (hardlink, 0 B used)"
+            "Shared with bob (no extra storage used)"
         );
         assert_eq!(
             format_share_entry_summary(&sample_entry(
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(sums.len(), 2);
         assert_eq!(
             format_recipient_batch_line(&sums[0]),
-            "bob: 2 tracks shared (hardlink, 0 B used), 1 already in library"
+            "bob: 2 tracks shared (no extra storage used), 1 already in library"
         );
         assert_eq!(format_recipient_batch_line(&sums[1]), "carol: 1 failed");
     }
@@ -770,11 +770,11 @@ mod tests {
     fn formats_scan_status_into_human_friendly_copy() {
         let (cls, msg) = format_scan_status("completed");
         assert_eq!(cls, "text-beet-leaf-text");
-        assert!(msg.contains("completed"));
+        assert!(msg.contains("Library updated"));
 
         let (cls, msg) = format_scan_status("no_scan_account");
         assert_eq!(cls, "text-beet-gold");
-        assert!(msg.contains("next scan"));
+        assert!(msg.contains("scheduled library refresh"));
         assert!(!msg.contains("no_scan_account"));
 
         let (cls, msg) = format_scan_status("timed_out");
@@ -783,10 +783,10 @@ mod tests {
 
         let (cls, msg) = format_scan_status("failed");
         assert_eq!(cls, "text-beet-crimson-text");
-        assert!(msg.contains("manual scan"));
+        assert!(msg.contains("System & Health"));
 
         let (cls, msg) = format_scan_status("custom_state");
         assert_eq!(cls, "text-beet-text-tertiary");
-        assert_eq!(msg, "Navidrome scan status: custom_state");
+        assert_eq!(msg, "Library refresh status: custom_state");
     }
 }

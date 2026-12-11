@@ -176,9 +176,90 @@ pub struct AvailableBackends {
     pub importer: Vec<BackendInfo>,
 }
 
+/// Plain-English severity level for one item in the System Readiness checklist.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessSeverity {
+    #[default]
+    Ready,
+    Optional,
+    Attention,
+    ActionNeeded,
+}
+
+impl ReadinessSeverity {
+    /// Combines severities across readiness checks, treating `Optional` as informational
+    /// so optional add-ons never degrade overall readiness from `Ready`.
+    pub fn worst_actionable(severities: impl IntoIterator<Item = Self>) -> Self {
+        let mut overall = Self::Ready;
+        for sev in severities {
+            if sev != Self::Optional && sev > overall {
+                overall = sev;
+            }
+        }
+        overall
+    }
+}
+
+/// One plain-English status check in the System Readiness checklist.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReadinessCheckItem {
+    pub id: String,
+    pub title: String,
+    pub severity: ReadinessSeverity,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_route: Option<String>,
+    #[serde(default)]
+    pub admin_only_fix: bool,
+    /// Optional server-side detail populated strictly for admins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technical_detail: Option<String>,
+}
+
+/// Unified plain-English readiness summary returned by `GET /api/system/readiness`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SystemReadiness {
+    pub overall: ReadinessSeverity,
+    pub checks: Vec<ReadinessCheckItem>,
+    pub checked_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_severity_treats_optional_as_non_degrading() {
+        assert_eq!(
+            ReadinessSeverity::worst_actionable([
+                ReadinessSeverity::Ready,
+                ReadinessSeverity::Optional,
+            ]),
+            ReadinessSeverity::Ready
+        );
+        assert_eq!(
+            ReadinessSeverity::worst_actionable([
+                ReadinessSeverity::Ready,
+                ReadinessSeverity::Optional,
+                ReadinessSeverity::Attention,
+            ]),
+            ReadinessSeverity::Attention
+        );
+        assert_eq!(
+            ReadinessSeverity::worst_actionable([
+                ReadinessSeverity::Attention,
+                ReadinessSeverity::ActionNeeded,
+            ]),
+            ReadinessSeverity::ActionNeeded
+        );
+    }
 
     #[test]
     fn importer_health_defaults_to_checking_and_finds_the_blocking_issue() {

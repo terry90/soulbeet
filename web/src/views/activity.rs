@@ -19,14 +19,15 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use ui::{
     dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, use_player,
-    AcquireStageBadge, Chevron, ChoicesLoader, IconClock, IconDisc3, IconDownload, IconLibrary,
-    IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconTrash2, IconX, InlineTransfers,
-    JobDiagnosticsPanel, LibraryImportModal, MatchPicker, MatchPickerFailure, TrackRow,
-    TrackRowState,
+    Chevron, ChoicesLoader, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic,
+    IconPause, IconPlay, IconRefreshCw, IconTrash2, IconX, InlineTransfers, JobDiagnosticsPanel,
+    LibraryImportModal, MatchPicker, MatchPickerFailure,
 };
 
 use crate::auth::use_auth;
+use crate::views::studio_shell::build_acquire_transfer_rows;
 use crate::web_player::{use_studio, ManualChoiceModalState};
+use crate::Route;
 
 const DEFAULT_VISIBLE_BATCHES: usize = 5;
 const EXPANDED_ITEMS_PAGE_SIZE: u32 = 50;
@@ -50,6 +51,16 @@ impl ActivityTab {
             Self::Imports => "imports",
             Self::Upgrades => "upgrades",
             Self::History => "history",
+        }
+    }
+
+    fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "transfers" => Some(Self::Transfers),
+            "imports" => Some(Self::Imports),
+            "upgrades" => Some(Self::Upgrades),
+            "history" => Some(Self::History),
+            _ => None,
         }
     }
 
@@ -598,12 +609,12 @@ fn link_mode_badge(mode: LinkMode) -> (&'static str, &'static str, &'static str)
         LinkMode::Hardlink => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
             "Linked",
-            "Shared without duplicating disk space (hardlink)",
+            "Shared without using extra storage",
         ),
         LinkMode::Reflink => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
             "Instant copy",
-            "Copy-on-write clone (reflink)",
+            "Instant space-saving copy",
         ),
         LinkMode::Copy => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
@@ -650,11 +661,33 @@ fn format_share_timestamp(raw: &str) -> String {
 }
 
 #[component]
-pub fn ActivityPage() -> Element {
+pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
-    let mut active_tab = use_signal(ActivityTab::default);
+    let nav = use_navigator();
+    let mut active_tab = use_signal(|| {
+        tab.as_deref()
+            .and_then(ActivityTab::from_slug)
+            .unwrap_or_default()
+    });
+    use_effect(use_reactive(&tab, move |next_param| {
+        let resolved = next_param
+            .as_deref()
+            .and_then(ActivityTab::from_slug)
+            .unwrap_or_default();
+        if *active_tab.peek() != resolved {
+            active_tab.set(resolved);
+        }
+    }));
+    let mut select_activity_tab = move |next_tab: ActivityTab| {
+        if *active_tab.peek() != next_tab {
+            active_tab.set(next_tab);
+        }
+        nav.replace(Route::ActivityPage {
+            tab: Some(next_tab.id().to_string()),
+        });
+    };
     let mut refreshing_upgrades = use_signal(|| false);
 
     // Existing Library Import batches state
@@ -1162,7 +1195,7 @@ pub fn ActivityPage() -> Element {
                                     aria_selected: if selected { "true" } else { "false" },
                                     aria_controls: selected.then(|| format!("activity-panel-{}", tab.id())),
                                     class: "flex-1 sm:flex-initial shrink-0 inline-flex items-center justify-center gap-1 sm:gap-2 h-9 px-2 sm:px-3 rounded-[8px] border text-[12px] sm:text-[13px] font-medium transition-colors cursor-pointer {tab_cls}",
-                                    onclick: move |_| active_tab.set(tab),
+                                    onclick: move |_| select_activity_tab(tab),
                                     onkeydown: move |evt: Event<KeyboardData>| {
                                         let next_idx = match evt.key() {
                                             Key::ArrowRight => Some((idx + 1) % tab_count),
@@ -1173,7 +1206,7 @@ pub fn ActivityPage() -> Element {
                                         };
                                         if let Some(target_idx) = next_idx {
                                             evt.prevent_default();
-                                            active_tab.set(ActivityTab::ALL[target_idx]);
+                                            select_activity_tab(ActivityTab::ALL[target_idx]);
                                         }
                                     },
                                     span { class: "hidden sm:inline-flex items-center",
@@ -1207,107 +1240,71 @@ pub fn ActivityPage() -> Element {
                 aria_labelledby: "activity-tab-{current_tab.id()}",
                 class: "space-y-6 md:space-y-8",
                 match current_tab {
-                    ActivityTab::Transfers => rsx! {
-                        // 1. Live Transfers (inline grouped album cards, Needs Attention, and Match Picker)
-                        section { class: "space-y-3",
-                            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                "Live Transfers"
-                            }
-                            InlineTransfers {
-                                downloads: studio.downloads,
-                                extra_needs_attention: acquire_needs_attention,
-                                loaded: (studio.downloads_loaded)(),
-                            }
-                        }
-
-                        // 2. Live Acquire & Play Pipelines (shown whenever tracked items exist)
-                        if !acquire_items.is_empty() {
+                    ActivityTab::Transfers => {
+                        let unified_acquire_rows =
+                            build_acquire_transfer_rows(&studio.acquire_states.read());
+                        let failed_acquire_jobs: Vec<(String, String)> = acquire_items
+                            .iter()
+                            .filter_map(|(k, item)| {
+                                item.job_id.as_ref().map(|jid| (k.clone(), jid.clone()))
+                            })
+                            .collect();
+                        rsx! {
+                            // Unified Live Transfers & Instant Play items
                             section { class: "space-y-3",
-                                div { class: "flex items-center gap-2",
-                                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                        "Acquire & Play Pipelines"
-                                    }
-                                    span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
-                                        "{acquire_items.len()}"
-                                    }
+                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
+                                    "Live Transfers"
                                 }
-
-                                div { class: "space-y-1",
-                                    for (map_key, item) in acquire_items.iter() {
-                                        {
+                                InlineTransfers {
+                                    downloads: studio.downloads,
+                                    acquire_items: unified_acquire_rows,
+                                    on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
+                                        let found = studio.acquire_states.peek().get(&key).cloned();
+                                        if let Some(item) = found {
+                                            if let Some((search_id, groups)) = item.manual_choice {
+                                                studio.manual_choice_modal.set(Some(ManualChoiceModalState {
+                                                    recording_mbid: item.recording_mbid,
+                                                    catalog_id: item.catalog_id,
+                                                    artist: item.artist,
+                                                    title: item.title,
+                                                    search_id,
+                                                    groups,
+                                                }));
+                                            }
+                                        }
+                                    })),
+                                    on_retry_acquire: Some(EventHandler::new(move |key: String| {
+                                        let found = studio.acquire_states.peek().get(&key).cloned();
+                                        if let Some(item) = found {
                                             let retry_req = AcquireAndPlayRequest {
-                                                artist: item.artist.clone(),
-                                                title: item.title.clone(),
+                                                artist: item.artist,
+                                                title: item.title,
                                                 album: None,
-                                                recording_mbid: item.recording_mbid.clone(),
+                                                recording_mbid: item.recording_mbid,
                                                 release_mbid: None,
                                                 duration_s: None,
                                                 prefer_fast: true,
                                             };
-                                            let manual = item.manual_choice.clone();
-                                            let mbid = item.recording_mbid.clone();
-                                            let cid = item.catalog_id.clone();
-                                            let cid_retry = item.catalog_id.clone();
-                                            let a = item.artist.clone();
-                                            let t = item.title.clone();
-                                            let failed = matches!(item.badge, AcquireStageBadge::Failed { .. });
-                                            let key_for_dismiss = map_key.clone();
-                                            rsx! {
-                                                div {
-                                                    key: "act-acq-{map_key}",
-                                                    class: "space-y-1",
-                                                    div { class: "flex items-center gap-2",
-                                                        div { class: "flex-1 min-w-0",
-                                                            TrackRow {
-                                                                title: item.title.clone(),
-                                                                artist: item.artist.clone(),
-                                                                state: TrackRowState::UnownedCatalog {
-                                                                    acquiring_stage: Some(item.badge.clone()),
-                                                                },
-                                                                on_acquire: move |_| {
-                                                                    studio.trigger_acquire_and_play(
-                                                                        auth,
-                                                                        player,
-                                                                        retry_req.clone(),
-                                                                        cid_retry.clone(),
-                                                                    );
-                                                                },
-                                                                on_pick_source: move |_| {
-                                                                    if let Some((search_id, groups)) = manual.clone() {
-                                                                        studio.manual_choice_modal.set(Some(ManualChoiceModalState {
-                                                                            recording_mbid: mbid.clone(),
-                                                                            catalog_id: cid.clone(),
-                                                                            artist: a.clone(),
-                                                                            title: t.clone(),
-                                                                            search_id,
-                                                                            groups,
-                                                                        }));
-                                                                    }
-                                                                },
-                                                            }
-                                                        }
-                                                        if failed {
-                                                            button {
-                                                                r#type: "button",
-                                                                aria_label: format!("Dismiss failed acquisition for {}", item.title),
-                                                                title: "Dismiss failed row",
-                                                                class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
-                                                                onclick: move |_| {
-                                                                    studio.dismiss_acquire_state(&key_for_dismiss);
-                                                                },
-                                                                IconX { size: 16 }
-                                                            }
-                                                        }
-                                                    }
-                                                    if let Some(ref job_id) = item.job_id {
-                                                        div { class: "px-3 pb-1",
-                                                            JobDiagnosticsPanel {
-                                                                key: "{job_id}",
-                                                                job_id: job_id.clone(),
-                                                                failed,
-                                                            }
-                                                        }
-                                                    }
+                                            studio.trigger_acquire_and_play(
+                                                auth,
+                                                player,
+                                                retry_req,
+                                                item.catalog_id,
+                                            );
+                                        }
+                                    })),
+                                    on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
+                                        studio.dismiss_acquire_state(&key);
+                                    })),
+                                    loaded: (studio.downloads_loaded)(),
+                                }
+                                if !failed_acquire_jobs.is_empty() {
+                                    div { class: "space-y-2 pt-1",
+                                        for (key, job_id) in failed_acquire_jobs {
+                                            div { key: "diag-{key}",
+                                                JobDiagnosticsPanel {
+                                                    job_id,
+                                                    failed: true,
                                                 }
                                             }
                                         }
@@ -2023,7 +2020,7 @@ pub fn ActivityPage() -> Element {
                                                                                         "Track is already lossless"
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::SkippedUnmatched => {
-                                                                                        "Track lacks a MusicBrainz ID for safe replacement"
+                                                                                        "Could not match this track reliably enough to upgrade safely"
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::SkippedNotKept => {
                                                                                         "Keep this Discovery track before upgrading"

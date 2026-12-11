@@ -148,11 +148,11 @@ impl AudioTelemetry {
         if let Some(bps) = self.bitrate_bps.filter(|&b| b >= 1_000) {
             parts.push(format!("{} kbps", (bps + 500) / 1_000));
         }
-        parts.push(format!("RG {}", self.replaygain_mode.label()));
+        parts.push(format!("Volume: {}", self.replaygain_mode.label()));
         parts.push(if self.is_local_cache {
-            "libmpv local cache".to_string()
+            "Cached offline".to_string()
         } else {
-            "libmpv direct stream".to_string()
+            "Direct stream".to_string()
         });
         parts.join(" · ")
     }
@@ -1015,7 +1015,7 @@ mod tests {
             Some("FLAC · 24/96")
         );
         assert!(flac_hires.format_signal_chain().contains("2840 kbps"));
-        assert!(flac_hires.format_signal_chain().contains("libmpv local cache"));
+        assert!(flac_hires.format_signal_chain().contains("Cached offline"));
 
         let flac_cd = AudioTelemetry {
             codec_name: Some("flac".into()),

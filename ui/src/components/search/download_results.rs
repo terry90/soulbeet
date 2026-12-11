@@ -48,7 +48,7 @@ impl SourceSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            SourceSort::BestMatch => "Best Score",
+            SourceSort::BestMatch => "Recommended",
             SourceSort::Fastest => "Fastest",
             SourceSort::MostTracks => "Most Tracks",
             SourceSort::FreeSlot => "Free Slot",
@@ -703,7 +703,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                     // Technical metadata & peer health strip
                     div { class: "mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums-mono text-beet-text-tertiary",
                         span { class: "uppercase tracking-wide",
-                            "{album.quality} · Score {album.score:.2}"
+                            "{album.quality}"
                         }
                         if let Some(size) = total_size_label {
                             span { class: "text-beet-border-strong", "·" }
@@ -1873,14 +1873,14 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
-        // Sort pills ("Best Score", not "Best Match", so the top-card "Best match" badge stays unique)
-        for label in ["Best Score", "Fastest", "Most Tracks", "Free Slot", "Lossless"] {
+        // Sort pills include "Recommended" plus the top candidate's "Best match" badge.
+        for label in ["Recommended", "Fastest", "Most Tracks", "Free Slot", "Lossless"] {
             assert!(html.contains(label), "missing sort pill {label}: {html}");
         }
         assert_eq!(
-            html.to_ascii_lowercase().matches("best match").count(),
+            html.matches("Best match").count(),
             1,
-            "expected exactly one 'Best match' occurrence (the top candidate badge): {html}"
+            "expected exactly one 'Best match' top candidate badge: {html}"
         );
         // Coverage pills (complete + incomplete)
         assert!(html.contains("16/16 tracks"), "{html}");

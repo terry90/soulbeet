@@ -3,25 +3,87 @@
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
-use shared::download::DownloadableItem;
+use shared::download::{AcquireAndPlayRequest, DownloadableItem};
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
 use ui::{
-    format_mix_title, friendly_error, use_player, AddToPlaylistModal, AlbumDeleteGuardModal,
-    CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconLoader, IconPlay, IconX,
-    Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
-    ShareModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav, StudioNavSection,
-    StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar, WhatsNew,
+    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
+    AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
+    CreateEditPlaylistModal, Downloads, DrawerTab, IconLoader, IconPlay, IconX, Modal,
+    MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
+    ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
+    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
+    TrackRetagModal, UndoSnackbar, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
-use crate::views::{SettingsTab, SettingsTabRequest, SsoLinkNotice};
+use crate::views::{SearchRouteQuery, SsoLinkNotice};
 use crate::web_player::{
-    clear_persisted_web_session, is_remote_connect_device_active, use_studio,
+    clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
     ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
 };
 use crate::Route;
+
+/// Converts tracked `AcquireTrackState` entries into unified `AcquireTransferRow` cards
+/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
+pub(crate) fn build_acquire_transfer_rows(
+    states: &std::collections::HashMap<String, AcquireTrackState>,
+) -> Vec<AcquireTransferRow> {
+    states
+        .iter()
+        .map(|(key, item)| {
+            let (stage_label, needs_attention, is_failed, status_detail) = match &item.badge {
+                AcquireStageBadge::Acquiring { label } => (
+                    "Acquiring".to_string(),
+                    false,
+                    false,
+                    label
+                        .clone()
+                        .filter(|l| !l.trim().is_empty())
+                        .or_else(|| Some("Finding and downloading the best available copy.".to_string())),
+                ),
+                AcquireStageBadge::Importing => (
+                    "Organizing".to_string(),
+                    false,
+                    false,
+                    Some("Checking tags and adding to your library.".to_string()),
+                ),
+                AcquireStageBadge::Indexing => (
+                    "Adding to library".to_string(),
+                    false,
+                    false,
+                    Some("Waiting for your music library to pick up the new track.".to_string()),
+                ),
+                AcquireStageBadge::NeedsManualChoice { .. } => (
+                    "Choose Source".to_string(),
+                    true,
+                    false,
+                    Some("We were not sure which version matched best. Pick one to play.".to_string()),
+                ),
+                AcquireStageBadge::Failed { message } => (
+                    "Failed".to_string(),
+                    false,
+                    true,
+                    message
+                        .clone()
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| Some("Could not download this track automatically.".to_string())),
+                ),
+            };
+            AcquireTransferRow {
+                key: key.clone(),
+                title: item.title.clone(),
+                artist: item.artist.clone(),
+                stage_label,
+                needs_attention,
+                is_failed,
+                can_pick_source: item.manual_choice.is_some(),
+                status_detail,
+            }
+        })
+        .collect()
+}
 
 /// In-app navigation stack provided by `StudioShellContent` so detail views can use
 /// history-aware back navigation and fall back to Library when opened via a direct deep link.
@@ -93,6 +155,31 @@ pub(crate) fn set_web_oled_mode(mut oled: Signal<bool>, enabled: bool) {
     apply_oled_attr(enabled);
 }
 
+/// Dioxus 0.7's `#[route("/path?:param")]` macro formats `None` query params with a trailing `?`
+/// (e.g. `/settings?`). Strip an empty trailing `?` cleanly via `history.replaceState` while
+/// preserving router history state so address-bar URLs stay clean (`/settings`, `/library`, etc.).
+#[cfg(feature = "web")]
+fn strip_dangling_query_mark() {
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let loc = win.location();
+    let (Ok(href), Ok(search), Ok(pathname), Ok(hash), Ok(history)) = (
+        loc.href(),
+        loc.search(),
+        loc.pathname(),
+        loc.hash(),
+        win.history(),
+    ) else {
+        return;
+    };
+    if search.is_empty() && (href.ends_with('?') || href.contains("?#")) {
+        let state = history.state().unwrap_or(wasm_bindgen::JsValue::NULL);
+        let clean = format!("{pathname}{hash}");
+        let _ = history.replace_state_with_url(&state, "", Some(&clean));
+    }
+}
+
 #[component]
 pub fn StudioShell() -> Element {
     let auth = use_auth();
@@ -116,28 +203,52 @@ fn StudioShellContent() -> Element {
     // Install global keyboard shortcuts (Space, Arrows, /, S, 1-5, P, X, L, Q, I, R, M, Ctrl+K, Esc)
     use_studio_shortcuts();
 
-    // Track in-app navigation history for detail view back pills & auto-close right drawer on route change.
+    // Track in-app navigation history for detail view back pills & auto-close right drawer on
+    // route change strictly in overlay mode (< xl). On xl+ desktop, the docked drawer persists!
+    let is_overlay_viewport = use_is_overlay_viewport();
     let mut back_history = use_signal(|| vec![route.clone()]);
     use_context_provider(|| StudioBackHistory(back_history));
 
     let mut prev_route = use_signal(|| route.clone());
-    if *prev_route.peek() != route {
-        prev_route.set(route.clone());
+    use_effect(use_reactive(&route, move |current_route| {
+        #[cfg(feature = "web")]
+        strip_dangling_query_mark();
+        if *prev_route.peek() == current_route {
+            return;
+        }
+        let old_route = prev_route.peek().clone();
+        prev_route.set(current_route.clone());
+        let same_page_query_change =
+            std::mem::discriminant(&old_route) == std::mem::discriminant(&current_route)
+                && matches!(
+                    current_route,
+                    Route::DiscoverPage { .. }
+                        | Route::SearchPage { .. }
+                        | Route::LibraryPage { .. }
+                        | Route::ActivityPage { .. }
+                        | Route::SettingsPage { .. }
+                );
         {
             let mut stack = back_history.write();
-            if stack.len() >= 2 && stack[stack.len() - 2] == route {
+            if same_page_query_change {
+                if let Some(last) = stack.last_mut() {
+                    *last = current_route.clone();
+                } else {
+                    stack.push(current_route.clone());
+                }
+            } else if stack.len() >= 2 && stack[stack.len() - 2] == current_route {
                 stack.pop();
-            } else if stack.last() != Some(&route) {
-                stack.push(route.clone());
+            } else if stack.last() != Some(&current_route) {
+                stack.push(current_route.clone());
                 if stack.len() > 50 {
                     stack.remove(0);
                 }
             }
         }
-        if studio.drawer_tab.peek().is_some() {
+        if *is_overlay_viewport.peek() && studio.drawer_tab.peek().is_some() {
             studio.drawer_tab.set(None);
         }
-    }
+    }));
 
     // Shell-scoped 3.5s auto-dismiss for status toasts so route transitions never orphan a toast.
     use_effect(move || {
@@ -202,12 +313,10 @@ fn StudioShellContent() -> Element {
     // Contexts expected by existing Search & Settings views
     let search_reset = use_signal(|| 0);
     let search_prefill = use_signal(|| None::<(String, String)>);
-    let settings_tab_request = use_signal(|| None::<SettingsTab>);
     let sso_link_notice = use_signal(|| None::<api::auth::SsoLinkResult>);
     let oled_mode = use_signal(load_oled_mode);
     use_context_provider(|| SearchReset(search_reset));
     use_context_provider(|| SearchPrefill(search_prefill));
-    use_context_provider(|| SettingsTabRequest(settings_tab_request));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
     use_context_provider(|| OledMode(oled_mode));
 
@@ -250,7 +359,7 @@ fn StudioShellContent() -> Element {
     let offline_only = player.offline_only();
     let active_transfers = studio.active_transfers_count();
     let needs_attention = studio.needs_attention_count();
-    let extra_needs_attention = studio.acquire_needs_attention_count();
+    let acquire_transfer_rows = build_acquire_transfer_rows(&studio.acquire_states.read());
     let acquiring_in_flight = studio.has_active_acquisitions();
 
     let overlaid_mixes = {
@@ -346,7 +455,8 @@ fn StudioShellContent() -> Element {
     let current_share_modal = studio.share_modal.read().clone();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_toast = studio.toast_notice.read().clone();
-    let hide_topbar_search = matches!(route, Route::SearchPage {});
+    let current_retag_song_id = (studio.retag_modal_song_id)();
+    let hide_topbar_search = matches!(route, Route::SearchPage { .. });
     let page_title = route_page_title(&route);
 
     rsx! {
@@ -419,6 +529,12 @@ fn StudioShellContent() -> Element {
                         active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention,
                         culture_badge,
+                        culture_tooltip: Some("Open Taste & Weather".to_string()),
+                        on_open_culture: Some(EventHandler::new(move |_| {
+                            nav.push(Route::DiscoverPage {
+                                panel: Some("taste".to_string()),
+                            });
+                        })),
                         hide_search_bar: hide_topbar_search,
                     }
 
@@ -503,6 +619,11 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
+                    on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {
+                        if !track.id.is_empty() && !track.is_discovery {
+                            studio.retag_modal_song_id.set(Some(track.id));
+                        }
+                    })),
                     on_toggle_endless: move |enabled| studio.toggle_endless(auth, player, enabled),
                     on_change_endless_feel: move |feel| studio.set_endless_feel(auth, player, feel),
                     on_refresh_endless: move |_| studio.refresh_endless(player),
@@ -523,7 +644,7 @@ fn StudioShellContent() -> Element {
                         studio.inspected_track.set(None);
                         studio.drawer_tab.set(Some(DrawerTab::Inspector));
                         if let Some(cur) = player.current_track() {
-                            if !cur.id.is_empty() {
+                            if !cur.id.is_empty() && !cur.is_discovery {
                                 studio.fetch_guard_preview(auth, cur.id);
                             }
                         }
@@ -794,18 +915,78 @@ fn StudioShellContent() -> Element {
                     }
                 },
                 on_search_query: move |q| {
-                    studio.search_query_override.set(Some(q));
-                    nav.push(Route::SearchPage {});
+                    nav.push(Route::SearchPage {
+                        query: SearchRouteQuery::with_query(q),
+                    });
                 },
                 on_close: move |_| studio.cmdk_open.set(false),
             }
 
-            // Legacy / Deep Downloads & Beets Conflict Resolution Drawer
+            // Keyboard Shortcuts Modal (`?`)
+            ShortcutsModal {
+                is_open: (studio.shortcuts_modal_open)(),
+                on_close: move |_| studio.shortcuts_modal_open.set(false),
+            }
+
+            // Track Metadata Fix / Retag & Rematch Modal (from Track Inspector or Library Care)
+            if let Some(song_id) = current_retag_song_id {
+                TrackRetagModal {
+                    key: "retag-{song_id}",
+                    song_id,
+                    on_close: move |_| studio.retag_modal_song_id.set(None),
+                    on_saved: Some(EventHandler::new(move |_| {
+                        let next_rev = studio.library_rev.peek().wrapping_add(1);
+                        studio.library_rev.set(next_rev);
+                        studio.show_toast("Track details updated");
+                    })),
+                }
+            }
+
+            // Unified Active Transfers & Instant Play Drawer
             Downloads {
                 is_open: studio.downloads_drawer_open,
                 downloads: studio.downloads,
                 return_focus_to: studio.downloads_toggle_ref,
-                extra_needs_attention,
+                acquire_items: acquire_transfer_rows,
+                on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
+                    let found = studio.acquire_states.peek().get(&key).cloned();
+                    if let Some(item) = found {
+                        if let Some((search_id, groups)) = item.manual_choice {
+                            studio.downloads_drawer_open.set(false);
+                            studio.manual_choice_modal.set(Some(ManualChoiceModalState {
+                                recording_mbid: item.recording_mbid,
+                                catalog_id: item.catalog_id,
+                                artist: item.artist,
+                                title: item.title,
+                                search_id,
+                                groups,
+                            }));
+                        }
+                    }
+                })),
+                on_retry_acquire: Some(EventHandler::new(move |key: String| {
+                    let found = studio.acquire_states.peek().get(&key).cloned();
+                    if let Some(item) = found {
+                        let req = AcquireAndPlayRequest {
+                            artist: item.artist,
+                            title: item.title,
+                            album: None,
+                            recording_mbid: item.recording_mbid,
+                            release_mbid: None,
+                            duration_s: None,
+                            prefer_fast: true,
+                        };
+                        studio.trigger_acquire_and_play(auth, player, req, item.catalog_id);
+                    }
+                })),
+                on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
+                    studio.acquire_states.write().remove(&key);
+                })),
+                on_open_activity: Some(EventHandler::new(move |_| {
+                    nav.push(Route::ActivityPage {
+                        tab: Some("transfers".to_string()),
+                    });
+                })),
                 loaded: (studio.downloads_loaded)(),
             }
 
@@ -833,15 +1014,15 @@ fn StudioShellContent() -> Element {
 fn route_page_title(route: &Route) -> &'static str {
     match route {
         Route::HomePage {} => "Home · Soulbeet",
-        Route::DiscoverPage {} => "Discover · Soulbeet",
-        Route::SearchPage {} => "Search · Soulbeet",
-        Route::LibraryPage {} | Route::DashboardPage {} => "Library · Soulbeet",
+        Route::DiscoverPage { .. } => "Discover · Soulbeet",
+        Route::SearchPage { .. } => "Search · Soulbeet",
+        Route::LibraryPage { .. } | Route::DashboardPage {} => "Library · Soulbeet",
         Route::MixDetailPage { .. } => "Mix · Soulbeet",
         Route::PlaylistDetailPage { .. } => "Playlist · Soulbeet",
         Route::AlbumDetailPage { .. } => "Album · Soulbeet",
         Route::ArtistDetailPage { .. } => "Artist · Soulbeet",
-        Route::ActivityPage {} => "Activity · Soulbeet",
-        Route::SettingsPage {} | Route::SsoLinkResultPage { .. } => "Settings · Soulbeet",
+        Route::ActivityPage { .. } => "Activity · Soulbeet",
+        Route::SettingsPage { .. } | Route::SsoLinkResultPage { .. } => "Settings · Soulbeet",
         Route::NotFoundPage { .. } => "Not Found · Soulbeet",
         _ => "Soulbeet",
     }
@@ -850,15 +1031,15 @@ fn route_page_title(route: &Route) -> &'static str {
 fn route_to_section(route: &Route) -> StudioNavSection {
     match route {
         Route::HomePage {} => StudioNavSection::Home,
-        Route::DiscoverPage {} | Route::MixDetailPage { .. } => StudioNavSection::Discover,
-        Route::SearchPage {} => StudioNavSection::Search,
-        Route::LibraryPage {}
+        Route::DiscoverPage { .. } | Route::MixDetailPage { .. } => StudioNavSection::Discover,
+        Route::SearchPage { .. } => StudioNavSection::Search,
+        Route::LibraryPage { .. }
         | Route::DashboardPage {}
         | Route::PlaylistDetailPage { .. }
         | Route::AlbumDetailPage { .. }
         | Route::ArtistDetailPage { .. } => StudioNavSection::Library,
-        Route::ActivityPage {} => StudioNavSection::Activity,
-        Route::SettingsPage {} | Route::SsoLinkResultPage { .. } => StudioNavSection::Settings,
+        Route::ActivityPage { .. } => StudioNavSection::Activity,
+        Route::SettingsPage { .. } | Route::SsoLinkResultPage { .. } => StudioNavSection::Settings,
         _ => StudioNavSection::Home,
     }
 }
@@ -869,19 +1050,21 @@ fn navigate_to_section(nav: Navigator, section: StudioNavSection) {
             nav.push(Route::HomePage {});
         }
         StudioNavSection::Discover => {
-            nav.push(Route::DiscoverPage {});
+            nav.push(Route::DiscoverPage { panel: None });
         }
         StudioNavSection::Search => {
-            nav.push(Route::SearchPage {});
+            nav.push(Route::SearchPage {
+                query: SearchRouteQuery::default(),
+            });
         }
         StudioNavSection::Library => {
-            nav.push(Route::LibraryPage {});
+            nav.push(Route::LibraryPage { tab: None });
         }
         StudioNavSection::Activity => {
-            nav.push(Route::ActivityPage {});
+            nav.push(Route::ActivityPage { tab: None });
         }
         StudioNavSection::Settings => {
-            nav.push(Route::SettingsPage {});
+            nav.push(Route::SettingsPage { tab: None });
         }
     }
 }
@@ -902,7 +1085,7 @@ fn build_palette_commands(
         PaletteCommand {
             id: "nav.discover".into(),
             label: "Go to Discover".into(),
-            subtitle: Some("Triage deck, seasonal steering & Taste DNA".into()),
+            subtitle: Some("New picks, seasonal mixes & your taste".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["triage".into(), "radar".into(), "seasonal".into()],
@@ -918,15 +1101,29 @@ fn build_palette_commands(
         PaletteCommand {
             id: "nav.library".into(),
             label: "Go to Library".into(),
-            subtitle: Some("Playlists, albums, starred & stats".into()),
+            subtitle: Some("Playlists, albums, starred, care & stats".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["playlists".into(), "albums".into(), "starred".into()],
         },
         PaletteCommand {
+            id: "nav.library_care".into(),
+            label: "Go to Library Care".into(),
+            subtitle: Some("Cover art, lyrics, duplicates, lossless upgrades & tags".into()),
+            category: PaletteCategory::Navigation,
+            shortcut: None,
+            keywords: vec![
+                "care".into(),
+                "duplicates".into(),
+                "artwork".into(),
+                "lyrics".into(),
+                "retag".into(),
+            ],
+        },
+        PaletteCommand {
             id: "nav.activity".into(),
             label: "Go to Activity".into(),
-            subtitle: Some("Downloads, Acquire & Play & archival FLAC upgrades".into()),
+            subtitle: Some("Transfers, imports & lossless upgrades".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["downloads".into(), "flac".into(), "upgrades".into()],
@@ -934,15 +1131,23 @@ fn build_palette_commands(
         PaletteCommand {
             id: "nav.settings".into(),
             label: "Go to Settings".into(),
-            subtitle: Some("Folders, Navidrome, users & config".into()),
+            subtitle: Some("Playback, library quality, discovery & connections".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["config".into(), "navidrome".into()],
+            keywords: vec!["config".into(), "readiness".into()],
+        },
+        PaletteCommand {
+            id: "ui.shortcuts".into(),
+            label: "Show keyboard shortcuts".into(),
+            subtitle: Some("Playback, navigation, curation & panels".into()),
+            category: PaletteCategory::Navigation,
+            shortcut: Some("?".into()),
+            keywords: vec!["keys".into(), "help".into(), "hotkeys".into()],
         },
         PaletteCommand {
             id: "auth.logout".into(),
             label: "Sign Out".into(),
-            subtitle: Some("Flush pending curation and end session".into()),
+            subtitle: Some("Save your changes and sign out".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["logout".into(), "account".into(), "exit".into()],
@@ -998,7 +1203,7 @@ fn build_palette_commands(
         PaletteCommand {
             id: "drawer.inspector".into(),
             label: "Toggle Track Inspector".into(),
-            subtitle: Some("Provenance, signal chain & delete guard".into()),
+            subtitle: Some("Audio quality, why it was picked & track actions".into()),
             category: PaletteCategory::Playback,
             shortcut: Some("I".into()),
             keywords: vec!["info".into(), "guard".into(), "codec".into()],
@@ -1193,8 +1398,14 @@ fn execute_palette_command(
         "nav.discover" => navigate_to_section(nav, StudioNavSection::Discover),
         "nav.search" => navigate_to_section(nav, StudioNavSection::Search),
         "nav.library" => navigate_to_section(nav, StudioNavSection::Library),
+        "nav.library_care" => {
+            nav.push(Route::LibraryPage {
+                tab: Some("care".to_string()),
+            });
+        }
         "nav.activity" => navigate_to_section(nav, StudioNavSection::Activity),
         "nav.settings" => navigate_to_section(nav, StudioNavSection::Settings),
+        "ui.shortcuts" => studio.shortcuts_modal_open.set(true),
         "playlist.new" => studio.open_create_playlist("", Vec::new()),
         "play.toggle" => player.toggle_play_pause(),
         "play.next" => player.next(),
@@ -1294,7 +1505,7 @@ fn ManualSourceChoiceModal(
                         "Pick a source for “{state.title}”"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{state.artist} · automatic match was below confidence threshold"
+                        "{state.artist} · we were not sure which version matched best"
                     }
                 }
             },
@@ -1319,7 +1530,7 @@ fn ManualSourceChoiceModal(
                                         "{group.title}"
                                     }
                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "{group.source} · {group.quality} · Score {group.score:.2}"
+                                        "{group.source} · {group.quality}"
                                     }
                                 }
                             }
@@ -1328,7 +1539,13 @@ fn ManualSourceChoiceModal(
                                     {
                                         let item_c = item.clone();
                                         let sid = state.search_id.clone();
-                                        let match_pct = format!("{:.0}", item.match_score * 100.0);
+                                        let match_label = if item.match_score >= 0.92 {
+                                            Some("Exact match")
+                                        } else if item.match_score >= 0.80 {
+                                            Some("Close match")
+                                        } else {
+                                            None
+                                        };
                                         rsx! {
                                             div {
                                                 key: "{item.id}",
@@ -1338,7 +1555,11 @@ fn ManualSourceChoiceModal(
                                                         "{item.title}"
                                                     }
                                                     p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary",
-                                                        "{item.quality} · Match {match_pct}%"
+                                                        if let Some(lbl) = match_label {
+                                                            "{item.quality} · {lbl}"
+                                                        } else {
+                                                            "{item.quality}"
+                                                        }
                                                     }
                                                 }
                                                 button {
@@ -1370,7 +1591,6 @@ fn ManualSourceChoiceModal(
 #[component]
 fn ImporterBanner() -> Element {
     let health = ui::use_system_health();
-    let SettingsTabRequest(mut requested_tab) = use_context();
 
     let importer = health.importer();
     let Some(issue) = importer.blocking_issue() else {
@@ -1380,12 +1600,13 @@ fn ImporterBanner() -> Element {
     rsx! {
         StatusBanner {
             dot_class: ui::importer_chip(importer.level).0,
-            label: "BEETS",
+            label: "IMPORTER",
             message: issue.title.clone(),
             Link {
                 class: ui::STATUS_ACTION_CLASS,
-                to: Route::SettingsPage {},
-                onclick: move |_| requested_tab.set(Some(SettingsTab::System)),
+                to: Route::SettingsPage {
+                    tab: Some("system".to_string()),
+                },
                 "Fix in System"
             }
         }
@@ -1418,7 +1639,6 @@ pub(crate) fn navidrome_banner(status: NavidromeStatus) -> Option<(&'static str,
 #[component]
 fn NavidromeBanner() -> Element {
     let auth = use_auth();
-    let SettingsTabRequest(mut requested_tab) = use_context();
     let mut settings = ui::use_settings();
     let health = ui::use_system_health();
     let status = auth.navidrome_status();
@@ -1460,8 +1680,9 @@ fn NavidromeBanner() -> Element {
             if connect {
                 Link {
                     class: ui::STATUS_ACTION_CLASS,
-                    to: Route::SettingsPage {},
-                    onclick: move |_| requested_tab.set(Some(SettingsTab::Account)),
+                    to: Route::SettingsPage {
+                        tab: Some("account".to_string()),
+                    },
                     "Connect"
                 }
             }
@@ -1598,20 +1819,25 @@ mod tests {
     fn route_page_title_uses_soulbeet_casing_for_all_views() {
         assert_eq!(route_page_title(&Route::HomePage {}), "Home · Soulbeet");
         assert_eq!(
-            route_page_title(&Route::DiscoverPage {}),
+            route_page_title(&Route::DiscoverPage { panel: None }),
             "Discover · Soulbeet"
         );
-        assert_eq!(route_page_title(&Route::SearchPage {}), "Search · Soulbeet");
         assert_eq!(
-            route_page_title(&Route::LibraryPage {}),
+            route_page_title(&Route::SearchPage {
+                query: SearchRouteQuery::default()
+            }),
+            "Search · Soulbeet"
+        );
+        assert_eq!(
+            route_page_title(&Route::LibraryPage { tab: None }),
             "Library · Soulbeet"
         );
         assert_eq!(
-            route_page_title(&Route::ActivityPage {}),
+            route_page_title(&Route::ActivityPage { tab: None }),
             "Activity · Soulbeet"
         );
         assert_eq!(
-            route_page_title(&Route::SettingsPage {}),
+            route_page_title(&Route::SettingsPage { tab: None }),
             "Settings · Soulbeet"
         );
     }

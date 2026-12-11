@@ -169,6 +169,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let drawer_tab = use_signal(|| None::<DrawerTab>);
     let cmdk_open = use_signal(|| false);
+    let shortcuts_modal_open = use_signal(|| false);
+    let retag_modal_song_id = use_signal(|| None::<String>);
+    let library_care_backfill = use_signal(|| None::<shared::library_care::BackfillJobStatus>);
     let toast_notice = use_signal(|| None::<String>);
     let toast_gen = use_signal(|| 0u64);
     let playlists = use_signal(Vec::<SubsonicPlaylistSummary>::new);
@@ -195,6 +198,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let lyrics_error = use_signal(|| None::<String>);
     let seek_revision = use_signal(|| 0u64);
     let inspector_guard_preview = use_signal(|| None::<DeleteGuardPreview>);
+    let inspector_guard_song_id = use_signal(|| None::<String>);
     let inspector_guard_loading = use_signal(|| false);
     let guard_preview_req_id = use_signal(|| 0u64);
     let transfer_gen = use_signal(|| 0u64);
@@ -269,6 +273,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
         inspected_track,
         drawer_tab,
         cmdk_open,
+        shortcuts_modal_open,
+        retag_modal_song_id,
+        library_care_backfill,
         toast_notice,
         toast_gen,
         playlists,
@@ -293,6 +300,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         lyrics_req_id,
         lyrics_error,
         inspector_guard_preview,
+        inspector_guard_song_id,
         inspector_guard_loading,
         guard_preview_req_id,
         transfer_gen,
@@ -671,6 +679,29 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     studio.fetch_lyrics_for(auth, track);
                 }
             }
+        }
+    });
+
+    // Reactively refresh Track Inspector household protection whenever Inspector is open
+    // (covers `I` hotkey, Inspector tab switch, Command Palette, and track changes).
+    use_effect(move || {
+        let mut studio = studio;
+        let tab = (studio.drawer_tab)();
+        let inspected = (studio.inspected_track)();
+        let current = player_ctx.current_track();
+        let target = inspected.or(current);
+
+        if tab != Some(DrawerTab::Inspector) {
+            return;
+        }
+        let Some(track) = target else {
+            return;
+        };
+        if track.is_discovery || track.id.is_empty() {
+            return;
+        }
+        if studio.inspector_guard_song_id.peek().as_deref() != Some(track.id.as_str()) {
+            studio.fetch_guard_preview(auth, track.id);
         }
     });
 

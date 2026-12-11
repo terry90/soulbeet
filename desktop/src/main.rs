@@ -23,9 +23,9 @@ use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
     IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
-    PaletteCategory, PaletteCommand, PlayerTrack, ShareModalTarget, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    UndoSnackbar,
+    PaletteCategory, PaletteCommand, PlayerTrack, ShareModalTarget, ShortcutsModal,
+    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
+    StudioTopBar, UndoSnackbar,
 };
 
 use crate::assets::StudioAssets;
@@ -117,6 +117,7 @@ fn DesktopShell() -> Element {
     let lyrics_loading = (studio.lyrics_loading)();
     let lyrics_error = studio.lyrics_error.read().clone();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
+    let mut shortcuts_open = use_signal(|| false);
 
     let palette_commands = build_palette_commands(
         offline_only,
@@ -156,14 +157,20 @@ fn DesktopShell() -> Element {
                     const role = active ? active.getAttribute("role") : null;
                     const lowerRole = role ? role.toLowerCase() : "";
                     const editable = !!(active && active.isContentEditable);
-                    const dialogOpen = !!document.querySelector('dialog[open], [role="dialog"]:not([inert])');
+                    const dialogOpen = !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([inert])');
                     const ctrlOrMeta = !!(evt.ctrlKey || evt.metaKey);
                     const key = evt.key || "";
 
                     const handled = (ctrlOrMeta && key.toLowerCase() === "k")
                         || key === "Escape"
                         || (!ctrlOrMeta && !evt.altKey && (
-                            key === " " || key === "ArrowLeft" || key === "ArrowRight"
+                            key === " "
+                            || key === "ArrowLeft"
+                            || key === "ArrowRight"
+                            || key === "ArrowUp"
+                            || key === "ArrowDown"
+                            || key === "/"
+                            || key === "?"
                             || "sSpPxXlLqQiIrRmM12345".includes(key)
                         ));
                     if (!handled) return;
@@ -189,7 +196,24 @@ fn DesktopShell() -> Element {
                         }
                     }
 
-                    if (key === " " || key === "ArrowLeft" || key === "ArrowRight" || isCmdK) {
+                    if (key === "/") {
+                        evt.preventDefault();
+                        const searchEl = document.querySelector('input[type="search"], input[data-search-input="true"]');
+                        if (searchEl && typeof searchEl.focus === "function") {
+                            searchEl.focus();
+                            return;
+                        }
+                    }
+
+                    if (
+                        key === " "
+                        || key === "ArrowLeft"
+                        || key === "ArrowRight"
+                        || key === "ArrowUp"
+                        || key === "ArrowDown"
+                        || key === "?"
+                        || isCmdK
+                    ) {
                         evt.preventDefault();
                     }
                     dioxus.send({
@@ -238,7 +262,9 @@ fn DesktopShell() -> Element {
                     continue;
                 }
                 if key == "Escape" {
-                    if *st.cmdk_open.peek() {
+                    if *shortcuts_open.peek() {
+                        shortcuts_open.set(false);
+                    } else if *st.cmdk_open.peek() {
                         st.cmdk_open.set(false);
                     } else if st.share_modal.peek().is_some() {
                         if !*st.share_submitting.peek() {
@@ -256,7 +282,17 @@ fn DesktopShell() -> Element {
                 }
 
                 match key {
+                    "?" => shortcuts_open.toggle(),
+                    "/" => st.active_section.set(StudioNavSection::Search),
                     " " => player.toggle_play_pause(),
+                    "ArrowUp" => {
+                        let cur = player.state_signal().peek().volume;
+                        player.set_volume((cur + 0.05).clamp(0.0, 1.0));
+                    }
+                    "ArrowDown" => {
+                        let cur = player.state_signal().peek().volume;
+                        player.set_volume((cur - 0.05).clamp(0.0, 1.0));
+                    }
                     "ArrowLeft" => {
                         if shift {
                             player.previous();
@@ -347,10 +383,17 @@ fn DesktopShell() -> Element {
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.active_section.set(StudioNavSection::Activity),
+                        on_open_settings: Some(EventHandler::new(move |_| {
+                            studio.active_section.set(StudioNavSection::Settings);
+                        })),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
                         active_transfers_count: total_active_badge,
                         needs_attention_count: needs_attention_badge,
-                        culture_badge: Some(format!("RG {}", cfg.replaygain.label().to_uppercase())),
+                        culture_badge: Some(format!("Volume: {}", cfg.replaygain.label())),
+                        culture_tooltip: Some("Open Playback & Volume Settings".to_string()),
+                        on_open_culture: Some(EventHandler::new(move |_| {
+                            studio.active_section.set(StudioNavSection::Settings);
+                        })),
                     }
 
                     main { class: "flex-1 overflow-y-auto studio-scrollbar",
@@ -598,6 +641,7 @@ fn DesktopShell() -> Element {
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
                         "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
                         "nav.settings" => studio.active_section.set(StudioNavSection::Settings),
+                        "ui.shortcuts" => shortcuts_open.set(true),
                         "play.toggle" => player.toggle_play_pause(),
                         "play.next" => player.next(),
                         "play.prev" => player.previous(),
@@ -629,6 +673,12 @@ fn DesktopShell() -> Element {
                 })),
                 on_close: move |_| studio.cmdk_open.set(false),
             }
+
+            // Keyboard Shortcuts Reference Modal (`?`)
+            ShortcutsModal {
+                is_open: shortcuts_open(),
+                on_close: move |_| shortcuts_open.set(false),
+            }
         }
     }
 }
@@ -652,8 +702,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "nav.discover".into(),
-            label: "Go to Discover & Triage".into(),
-            subtitle: Some("Pending discovery queue & seasonal packs".into()),
+            label: "Go to Discover".into(),
+            subtitle: Some("New picks to review & seasonal mixes".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["radar".into(), "seasonal".into(), "triage".into()],
@@ -661,9 +711,9 @@ fn build_palette_commands(
         PaletteCommand {
             id: "nav.search".into(),
             label: "Go to Search".into(),
-            subtitle: Some("0ms local SQLite FTS5 & MusicBrainz".into()),
+            subtitle: Some("Instant library search & music catalog".into()),
             category: PaletteCategory::Navigation,
-            shortcut: None,
+            shortcut: Some("/".into()),
             keywords: vec!["find".into(), "catalog".into()],
         },
         PaletteCommand {
@@ -676,8 +726,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "nav.activity".into(),
-            label: "Go to Activity & Outbox".into(),
-            subtitle: Some("Offline mutation outbox & Connect status".into()),
+            label: "Go to Activity".into(),
+            subtitle: Some("Pending offline changes & multi-device status".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["outbox".into(), "sync".into()],
@@ -685,10 +735,18 @@ fn build_palette_commands(
         PaletteCommand {
             id: "nav.settings".into(),
             label: "Go to Settings".into(),
-            subtitle: Some("libmpv ReplayGain, OLED mode & server config".into()),
+            subtitle: Some("Volume leveling, OLED mode & server config".into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["audio".into(), "mpv".into(), "oled".into()],
+            keywords: vec!["audio".into(), "oled".into()],
+        },
+        PaletteCommand {
+            id: "ui.shortcuts".into(),
+            label: "Show keyboard shortcuts".into(),
+            subtitle: Some("Playback, navigation, curation & panels".into()),
+            category: PaletteCategory::Navigation,
+            shortcut: Some("?".into()),
+            keywords: vec!["keys".into(), "help".into(), "hotkeys".into()],
         },
         PaletteCommand {
             id: "play.toggle".into(),
@@ -728,11 +786,11 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "play.replaygain".into(),
-            label: format!("Cycle ReplayGain (Current: {})", rg.label()),
-            subtitle: Some("Track → Album → Off".into()),
+            label: format!("Cycle Volume Leveling (Current: {})", rg.label()),
+            subtitle: Some("Track -> Album -> Off".into()),
             category: PaletteCategory::Playback,
             shortcut: None,
-            keywords: vec!["loudness".into(), "mpv".into()],
+            keywords: vec!["loudness".into(), "replaygain".into()],
         },
         PaletteCommand {
             id: "mode.offline".into(),
@@ -748,11 +806,11 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "sync.now".into(),
-            label: "Sync Library & Flush Outbox".into(),
-            subtitle: Some("Delta sync Navidrome & Soulbeet discovery".into()),
+            label: "Sync Library Now".into(),
+            subtitle: Some("Refresh your library, discovery picks & pending changes".into()),
             category: PaletteCategory::Curation,
             shortcut: None,
-            keywords: vec!["refresh".into(), "delta".into()],
+            keywords: vec!["refresh".into(), "sync".into()],
         },
         PaletteCommand {
             id: "drawer.queue".into(),
@@ -773,7 +831,7 @@ fn build_palette_commands(
         PaletteCommand {
             id: "drawer.inspector".into(),
             label: "Toggle Track Inspector".into(),
-            subtitle: Some("libmpv signal chain & multi-listener guard".into()),
+            subtitle: Some("Audio details & track info".into()),
             category: PaletteCategory::Curation,
             shortcut: Some("I".into()),
             keywords: vec!["codec".into(), "flac".into()],
@@ -1135,9 +1193,8 @@ pub(crate) fn format_share_entry_summary(entry: &ShareTrackEntry) -> String {
     match entry.status.as_str() {
         "shared" => {
             let mode_detail = match entry.link_mode.as_deref() {
-                Some("hardlink") => "hardlink, 0 B used",
-                Some("reflink") => "reflink, 0 B used",
-                Some("copy") => "copy",
+                Some("hardlink") | Some("reflink") => "no extra storage used",
+                Some("copy") => "copied",
                 Some(other) => other,
                 None => "linked",
             };
@@ -1222,11 +1279,23 @@ pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> St
     let mut parts = Vec::new();
     if summary.shared > 0 {
         let mode_label = match summary.link_modes.as_slice() {
-            [only] if only == "hardlink" => " (hardlink, 0 B used)".to_string(),
-            [only] if only == "reflink" => " (reflink, 0 B used)".to_string(),
-            [only] if only == "copy" => " (copy)".to_string(),
+            [only] if only == "hardlink" || only == "reflink" => {
+                " (no extra storage used)".to_string()
+            }
+            [only] if only == "copy" => " (copied)".to_string(),
             [] => String::new(),
-            modes => format!(" ({})", modes.join(", ")),
+            modes => {
+                let labels: Vec<&str> = modes
+                    .iter()
+                    .map(|m| match m.as_str() {
+                        "hardlink" => "linked",
+                        "reflink" => "instant copy",
+                        "copy" => "copied",
+                        other => other,
+                    })
+                    .collect();
+                format!(" ({})", labels.join(", "))
+            }
         };
         let noun = if summary.shared == 1 {
             "track"
@@ -1823,15 +1892,15 @@ mod share_modal_tests {
     fn formats_single_share_outcomes_clearly() {
         assert_eq!(
             format_share_entry_summary(&sample_entry("bob", "shared", Some("hardlink"), None)),
-            "Shared with bob (hardlink, 0 B used)"
+            "Shared with bob (no extra storage used)"
         );
         assert_eq!(
             format_share_entry_summary(&sample_entry("eva", "shared", Some("reflink"), None)),
-            "Shared with eva (reflink, 0 B used)"
+            "Shared with eva (no extra storage used)"
         );
         assert_eq!(
             format_share_entry_summary(&sample_entry("frank", "shared", Some("copy"), None)),
-            "Shared with frank (copy)"
+            "Shared with frank (copied)"
         );
         assert_eq!(
             format_share_entry_summary(&sample_entry(
@@ -1867,7 +1936,7 @@ mod share_modal_tests {
         assert_eq!(sums.len(), 2);
         assert_eq!(
             format_recipient_batch_line(&sums[0]),
-            "bob: 2 tracks shared (hardlink, 0 B used), 1 already in library"
+            "bob: 2 tracks shared (no extra storage used), 1 already in library"
         );
         assert_eq!(sums[0].warnings, vec!["Scan delayed".to_string()]);
         assert_eq!(format_recipient_batch_line(&sums[1]), "carol: 1 failed");

@@ -2,6 +2,7 @@
 //! migration, and re-tag/re-match.
 
 pub mod audit;
+pub mod backfill_job;
 pub mod cow;
 pub mod extras;
 pub mod inspect;

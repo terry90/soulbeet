@@ -82,15 +82,15 @@ pub(crate) fn link_mode_badge(mode: &str) -> (&'static str, String) {
     match mode.trim().to_ascii_lowercase().as_str() {
         "hardlink" => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "hardlink".to_string(),
+            "Linked".to_string(),
         ),
         "reflink" => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "reflink".to_string(),
+            "Instant copy".to_string(),
         ),
         "copy" => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "copy".to_string(),
+            "Copied".to_string(),
         ),
         other if !other.is_empty() => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
@@ -98,7 +98,7 @@ pub(crate) fn link_mode_badge(mode: &str) -> (&'static str, String) {
         ),
         _ => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "linked".to_string(),
+            "Linked".to_string(),
         ),
     }
 }
@@ -1021,10 +1021,10 @@ pub fn SettingsView() -> Element {
     let endless_cfg = cfg.endless_settings();
     let endless_feel_desc = match endless_cfg.feel {
         EndlessFeel::Tight => {
-            "Stays close to the active track's sonic texture, tempo, and mood."
+            "Stays close to the current track's sound, tempo, and mood."
         }
         EndlessFeel::Balanced => {
-            "Blends similar sonic neighbors with gradual artist and genre drift."
+            "Blends similar-sounding tracks with a gradual drift across artists and genres."
         }
         EndlessFeel::Adventurous => {
             "Branches wider across related artists, tags, and deeper library cuts."
@@ -1048,7 +1048,7 @@ pub fn SettingsView() -> Element {
                             "Gapless playback, direct lossless decoding, and ReplayGain volume leveling."
                         }
                         p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary mt-1",
-                            "Backend: libmpv"
+                            "Audio engine: Built-in"
                         }
                     }
                     div { class: "flex items-center gap-2",
@@ -1128,7 +1128,7 @@ pub fn SettingsView() -> Element {
                             "Endless Queue Continuation"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Uses online sonic and graph recommendations with automatic offline SQLite fallback."
+                            "Picks matching songs from your server when online, and keeps working seamlessly from your offline library."
                         }
                     }
                     button {
@@ -1681,10 +1681,10 @@ mod tests {
 
     #[test]
     fn maps_link_mode_badges_cleanly() {
-        assert_eq!(link_mode_badge("hardlink").1, "hardlink");
-        assert_eq!(link_mode_badge("REFLINK").1, "reflink");
-        assert_eq!(link_mode_badge("copy").1, "copy");
-        assert_eq!(link_mode_badge("").1, "linked");
+        assert_eq!(link_mode_badge("hardlink").1, "Linked");
+        assert_eq!(link_mode_badge("REFLINK").1, "Instant copy");
+        assert_eq!(link_mode_badge("copy").1, "Copied");
+        assert_eq!(link_mode_badge("").1, "Linked");
     }
 
     #[test]

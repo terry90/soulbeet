@@ -5,6 +5,7 @@
 //! multi-backend manual source picker (`Download Options`).
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Display, Formatter};
 
 use api::models::folder::Folder;
 use dioxus::dioxus_core::Task;
@@ -12,7 +13,8 @@ use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
 use shared::download::{
-    AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadQuery, DownloadableItem,
+    AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadProgress, DownloadQuery,
+    DownloadState, DownloadableItem,
 };
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider,
@@ -54,6 +56,25 @@ enum SearchFilter {
 }
 
 impl SearchFilter {
+    fn as_slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Tracks => "tracks",
+            Self::Albums => "albums",
+            Self::Artists => "artists",
+        }
+    }
+
+    fn from_slug(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "tracks" => Some(Self::Tracks),
+            "albums" => Some(Self::Albums),
+            "artists" => Some(Self::Artists),
+            _ => None,
+        }
+    }
+
     fn shows_tracks(self) -> bool {
         matches!(self, Self::All | Self::Tracks)
     }
@@ -64,6 +85,210 @@ impl SearchFilter {
 
     fn shows_artists(self) -> bool {
         matches!(self, Self::All | Self::Artists)
+    }
+}
+
+/// Safe URL query struct for `#[route("/search?:..query")]`.
+///
+/// Dioxus 0.7's router runs `percent_decode_str` across the whole query string before handing
+/// it to `From<&str>`. `Display` emits short fixed-enum keys first (`tab`, `mode`, `scope`) and
+/// percent-encodes `q` strictly (so Dioxus's single decode yields intact text even when `q`
+/// contains `&`, `=`, `+`, `?`, `#`, `%`, or Unicode). `From<&str>` also recognizes trailing
+/// known keys so externally formatted URLs like `/search?q=Simon+%26+Garfunkel&tab=tracks`
+/// parse cleanly without truncating at `&`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SearchRouteQuery {
+    pub q: Option<String>,
+    pub tab: Option<String>,
+    pub mode: Option<String>,
+    pub scope: Option<String>,
+}
+
+impl SearchRouteQuery {
+    pub fn with_query(q: impl Into<String>) -> Self {
+        let trimmed = q.into().trim().to_string();
+        Self {
+            q: (!trimmed.is_empty()).then_some(trimmed),
+            ..Self::default()
+        }
+    }
+
+    fn is_valid_tab(v: &str) -> bool {
+        matches!(v, "all" | "tracks" | "albums" | "artists" | "playlists")
+    }
+
+    fn is_valid_mode(v: &str) -> bool {
+        matches!(v, "catalog" | "direct")
+    }
+
+    fn is_valid_scope(v: &str) -> bool {
+        matches!(v, "folders" | "files" | "all" | "library" | "catalog")
+    }
+
+    fn encode_component(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        for b in raw.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'.' | b'_' | b'~') {
+                out.push(*b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    fn normalize_external_plus_spaces(raw: &str) -> String {
+        // External form-urlencoded queries (e.g. `Simon+&+Garfunkel`) use `+` as a space
+        // separator without literal spaces. Preserve intentional `+` like `"AC/DC + Friends"`
+        // (which contains spaces) or `"C++"` (adjacent `+`).
+        if raw.contains(' ') || !raw.contains('+') {
+            return raw.to_string();
+        }
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let chars: Vec<(usize, char)> = raw.char_indices().collect();
+        for (i, &(byte_idx, ch)) in chars.iter().enumerate() {
+            if ch == '+' {
+                let prev_plus = i > 0 && chars[i - 1].1 == '+';
+                let next_plus = i + 1 < chars.len() && chars[i + 1].1 == '+';
+                let at_edge = byte_idx == 0 || byte_idx + 1 == bytes.len();
+                if !prev_plus && !next_plus && !at_edge {
+                    out.push(' ');
+                    continue;
+                }
+            }
+            out.push(ch);
+        }
+        out
+    }
+}
+
+impl From<&str> for SearchRouteQuery {
+    fn from(decoded_query: &str) -> Self {
+        let mut out = Self::default();
+        if decoded_query.trim().is_empty() {
+            return out;
+        }
+        let mut q_parts: Vec<&str> = Vec::new();
+        let mut in_q = false;
+
+        for seg in decoded_query.split('&') {
+            if let Some(v) = seg.strip_prefix("tab=").filter(|v| Self::is_valid_tab(v)) {
+                out.tab = Some(v.to_string());
+                in_q = false;
+                continue;
+            }
+            if let Some(v) = seg.strip_prefix("mode=").filter(|v| Self::is_valid_mode(v)) {
+                out.mode = Some(v.to_string());
+                in_q = false;
+                continue;
+            }
+            if let Some(v) = seg
+                .strip_prefix("scope=")
+                .filter(|v| Self::is_valid_scope(v))
+            {
+                out.scope = Some(v.to_string());
+                in_q = false;
+                continue;
+            }
+            if let Some(rest) = seg.strip_prefix("q=") {
+                q_parts.push(rest);
+                in_q = true;
+            } else if in_q {
+                q_parts.push(seg);
+            }
+        }
+
+        if !q_parts.is_empty() {
+            let joined = q_parts.join("&");
+            let normalized = Self::normalize_external_plus_spaces(&joined);
+            let trimmed = normalized.trim().to_string();
+            if !trimmed.is_empty() {
+                out.q = Some(trimmed);
+            }
+        }
+        out
+    }
+}
+
+impl Display for SearchRouteQuery {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        let mut push_pair = |k: &str, v: &str, f: &mut Formatter<'_>| -> fmt::Result {
+            if !first {
+                f.write_str("&")?;
+            }
+            first = false;
+            write!(f, "{k}={v}")
+        };
+        if let Some(tab) = self.tab.as_deref().filter(|t| !t.is_empty() && *t != "all") {
+            push_pair("tab", tab, f)?;
+        }
+        if let Some(mode) = self
+            .mode
+            .as_deref()
+            .filter(|m| !m.is_empty() && *m != "catalog")
+        {
+            push_pair("mode", mode, f)?;
+        }
+        if let Some(scope) = self
+            .scope
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "folders")
+        {
+            push_pair("scope", scope, f)?;
+        }
+        if let Some(q) = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            let encoded = Self::encode_component(q);
+            push_pair("q", &encoded, f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Derives persistent download state for a catalog track from both local search state and
+/// `studio.downloads`, so returning to `/search?q=...` still reflects active/completed items.
+fn resolve_catalog_track_download_state(
+    local_state: DownloadRowState,
+    folder_missing: bool,
+    downloads: &HashMap<String, DownloadProgress>,
+    artist: &str,
+    title: &str,
+) -> DownloadRowState {
+    if folder_missing {
+        return DownloadRowState::Disabled;
+    }
+    if !matches!(local_state, DownloadRowState::Idle) {
+        return local_state;
+    }
+    let norm_title = fold_search_text(title);
+    let norm_artist = fold_search_text(artist);
+    if norm_title.is_empty() {
+        return local_state;
+    }
+    let mut saw_done = false;
+    for dl in downloads.values() {
+        let haystack = fold_search_text(&dl.item);
+        if !haystack.contains(&norm_title) {
+            continue;
+        }
+        if !norm_artist.is_empty() && !haystack.contains(&norm_artist) {
+            continue;
+        }
+        match dl.state {
+            DownloadState::Queued
+            | DownloadState::InProgress
+            | DownloadState::Completed
+            | DownloadState::ImportQueued(_)
+            | DownloadState::Importing => return DownloadRowState::Downloading,
+            DownloadState::Imported => saw_done = true,
+            _ => {}
+        }
+    }
+    if saw_done {
+        DownloadRowState::Done
+    } else {
+        local_state
     }
 }
 
@@ -299,7 +524,7 @@ async fn sleep_ms(ms: u32) {
 }
 
 #[component]
-pub fn SearchPage() -> Element {
+pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -309,8 +534,21 @@ pub fn SearchPage() -> Element {
     let search_prefill = try_use_context::<SearchPrefill>();
     let auto_dl = try_use_context::<AutoDownloadSignal>();
 
-    let mut search = use_signal(String::new);
-    let mut filter_tab = use_signal(|| SearchFilter::All);
+    let initial_q = query.q.clone().unwrap_or_default();
+    let initial_tab = query
+        .tab
+        .as_deref()
+        .and_then(SearchFilter::from_slug)
+        .unwrap_or(SearchFilter::All);
+    let initial_direct = query.mode.as_deref() == Some("direct");
+    let initial_scope = if query.scope.as_deref() == Some("files") {
+        DirectSearchScope::Files
+    } else {
+        DirectSearchScope::Folders
+    };
+
+    let mut search = use_signal(move || initial_q);
+    let mut filter_tab = use_signal(move || initial_tab);
     let mut has_searched = use_signal(|| false);
 
     // Independent request generations and debounce handles for local vs remote live search
@@ -355,9 +593,9 @@ pub fn SearchPage() -> Element {
     let mut deselect_keys = use_signal(Vec::<String>::new);
 
     // Direct Source Search mode (catalog-free P2P / archive search inside the unified Search bar)
-    let mut direct_mode = use_signal(|| false);
-    let mut direct_scope = use_signal(|| DirectSearchScope::Folders);
-    let mut direct_results_scope = use_signal(|| DirectSearchScope::Folders);
+    let mut direct_mode = use_signal(move || initial_direct);
+    let mut direct_scope = use_signal(move || initial_scope);
+    let mut direct_results_scope = use_signal(move || initial_scope);
     let mut direct_selected_backends = use_signal::<HashSet<String>>(HashSet::new);
     let mut direct_backends_initialized = use_signal(|| false);
     let mut direct_options = use_signal::<Option<SourceChoices>>(|| None);
@@ -811,6 +1049,15 @@ pub fn SearchPage() -> Element {
         }
 
         has_searched.set(true);
+        let tab_slug = filter_tab.peek().as_slug();
+        nav.replace(Route::SearchPage {
+            query: SearchRouteQuery {
+                q: Some(trimmed.clone()),
+                tab: (tab_slug != "all").then(|| tab_slug.to_string()),
+                mode: None,
+                scope: None,
+            },
+        });
         run_local_search(trimmed.clone());
         run_remote_search(trimmed, None);
     };
@@ -936,6 +1183,59 @@ pub fn SearchPage() -> Element {
             remote_loading.set(false);
         }
     };
+
+    // Hydrate Search state from URL query params (supports direct deep links and Back/Forward).
+    let mut last_applied_route_query = use_signal(|| None::<SearchRouteQuery>);
+    use_effect(use_reactive(&query, move |incoming_q| {
+        if last_applied_route_query.peek().as_ref() == Some(&incoming_q) {
+            return;
+        }
+        last_applied_route_query.set(Some(incoming_q.clone()));
+
+        let next_tab = incoming_q
+            .tab
+            .as_deref()
+            .and_then(SearchFilter::from_slug)
+            .unwrap_or(SearchFilter::All);
+        if *filter_tab.peek() != next_tab {
+            filter_tab.set(next_tab);
+        }
+
+        let next_direct = incoming_q.mode.as_deref() == Some("direct");
+        if *direct_mode.peek() != next_direct {
+            direct_mode.set(next_direct);
+        }
+        let next_scope = if incoming_q.scope.as_deref() == Some("files") {
+            DirectSearchScope::Files
+        } else {
+            DirectSearchScope::Folders
+        };
+        if *direct_scope.peek() != next_scope {
+            direct_scope.set(next_scope);
+        }
+
+        if let Some(q_val) = incoming_q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let needs_run = search.peek().trim() != q_val || !*has_searched.peek();
+            search.set(q_val.to_string());
+            if needs_run && !next_direct {
+                has_searched.set(true);
+                run_local_search(q_val.to_string());
+                run_remote_search(q_val.to_string(), None);
+            }
+        } else if !next_direct {
+            let next_local = local_req_id.peek().wrapping_add(1);
+            local_req_id.set(next_local);
+            let next_remote = remote_req_id.peek().wrapping_add(1);
+            remote_req_id.set(next_remote);
+            search.set(String::new());
+            has_searched.set(false);
+            local_hits.set(NavidromeSearchHits::default());
+            remote_results.set(None);
+            active_detail.set(None);
+            local_loading.set(false);
+            remote_loading.set(false);
+        }
+    }));
 
     // Honor Command Palette "Search for <query>" jumps automatically
     use_effect(move || {
@@ -1675,11 +1975,21 @@ pub fn SearchPage() -> Element {
                                                 let was_direct = *direct_mode.peek();
                                                 direct_mode.set(false);
                                                 filter_tab.set(tab);
+                                                let cur_q = search.peek().trim().to_string();
+                                                nav.replace(Route::SearchPage {
+                                                    query: SearchRouteQuery {
+                                                        q: (!cur_q.is_empty()).then_some(cur_q.clone()),
+                                                        tab: (tab != SearchFilter::All)
+                                                            .then(|| tab.as_slug().to_string()),
+                                                        mode: None,
+                                                        scope: None,
+                                                    },
+                                                });
                                                 if active_detail.peek().is_some() {
                                                     active_detail.set(None);
                                                 }
                                                 if was_direct {
-                                                    let q = search.peek().trim().to_string();
+                                                    let q = cur_q;
                                                     let needs_catalog = !q.is_empty()
                                                         && remote_results
                                                             .peek()
@@ -1850,7 +2160,9 @@ pub fn SearchPage() -> Element {
                         div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
                             span { "Configure a music download folder in Settings to enable direct folder downloads." }
                             Link {
-                                to: Route::SettingsPage {},
+                                to: Route::SettingsPage {
+                                    tab: Some("library".to_string()),
+                                },
                                 class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
                                 "Open Settings"
                             }
@@ -1876,39 +2188,6 @@ pub fn SearchPage() -> Element {
                         "{download_error}"
                     }
                 }
-                if let Some(err_notice) = auto_download_error.read().clone() {
-                    div {
-                        class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-crimson-text",
-                        div { class: "min-w-0 flex-1 space-y-0.5",
-                            p { class: "font-semibold leading-snug",
-                                "Auto-download failed for {err_notice.item_label}"
-                            }
-                            p { class: "text-[12px] text-beet-text-primary/90 break-words leading-snug",
-                                "{err_notice.message}"
-                            }
-                        }
-                        div { class: "flex items-center gap-2 shrink-0",
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
-                                onclick: move |_| {
-                                    let q = err_notice.query.clone();
-                                    auto_download_error.set(None);
-                                    open_source_picker(q);
-                                },
-                                IconSlidersHorizontal { size: 13 }
-                                span { "Pick Source" }
-                            }
-                            button {
-                                r#type: "button",
-                                aria_label: "Dismiss download error",
-                                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center text-beet-crimson-text/80 hover:text-beet-crimson-text hover:bg-beet-surface-high/40 transition-colors cursor-pointer",
-                                onclick: move |_| auto_download_error.set(None),
-                                IconX { size: 14 }
-                            }
-                        }
-                    }
-                }
 
                 if in_direct_mode {
                     if !direct_error().is_empty() && direct_options.read().is_none() {
@@ -1923,7 +2202,7 @@ pub fn SearchPage() -> Element {
                                     "Multi-file folder picks queue as an album import. Unmatched releases pause in Activity for 1-click Import as-is or tag edits."
                                 }
                                 DirectSearchScope::Files => {
-                                    "Queues selected files as singletons. Unmatched files pause in Activity for 1-click Import as-is or tag edits."
+                                    "Queues selected files as individual tracks. Unmatched files pause in Activity for 1-click Import as-is or tag edits."
                                 }
                             };
                             let results_key = format!("direct-results-{}", direct_search_gen());
@@ -2107,7 +2386,13 @@ pub fn SearchPage() -> Element {
                                                             let track_for_src = track.clone();
                                                             let track_for_dl = track.clone();
                                                             let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                            let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
+                                                            let eff_state = resolve_catalog_track_download_state(
+                                                                dl_state,
+                                                                folder_missing,
+                                                                &studio.downloads.read(),
+                                                                &track.artist,
+                                                                &track.title,
+                                                            );
                                                             let key = acquire_key(
                                                                 track.mbid.as_deref(),
                                                                 Some(&track.id),
@@ -2520,31 +2805,21 @@ pub fn SearchPage() -> Element {
                                                                                     studio.manual_choice_modal.set(Some(modal));
                                                                                 },
                                                                             }
-                                                                            button {
-                                                                                r#type: "button",
-                                                                                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                                                                                aria_label: "Search sources",
-                                                                                title: "Pick source manually",
-                                                                                onclick: move |evt: MouseEvent| {
-                                                                                    evt.stop_propagation();
-                                                                                    open_source_picker(DownloadQuery::from(track_src.to_track()));
-                                                                                },
-                                                                                IconSlidersHorizontal {
-                                                                                    size: 14,
-                                                                                    class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
-                                                                                }
-                                                                            }
-                                                                            DownloadIcon {
-                                                                                state: eff_state,
+                                                                            AlbumTrackOverflowActions {
+                                                                                track_title: track.title.clone(),
+                                                                                download_state: eff_state,
                                                                                 on_download: move |_| {
                                                                                     handle_auto_download(
                                                                                         track_dl.id.clone(),
                                                                                         DownloadQuery::from(track_dl.to_track()),
                                                                                     );
                                                                                 },
-                                                                                on_pick_source: Some(EventHandler::new(move |_| {
+                                                                                on_pick_source: move |_| {
+                                                                                    open_source_picker(DownloadQuery::from(track_src.to_track()));
+                                                                                },
+                                                                                on_pick_source_badge: move |_| {
                                                                                     open_source_picker(DownloadQuery::from(track_src_pick.to_track()));
-                                                                                })),
+                                                                                },
                                                                             }
                                                                         }
                                                                         if in_flight {
@@ -3061,7 +3336,13 @@ pub fn SearchPage() -> Element {
                                                         let track_for_src = track.clone();
                                                         let track_for_dl = track.clone();
                                                         let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                        let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
+                                                        let eff_state = resolve_catalog_track_download_state(
+                                                            dl_state,
+                                                            folder_missing,
+                                                            &studio.downloads.read(),
+                                                            &track.artist,
+                                                            &track.title,
+                                                        );
                                                         let key = acquire_key(
                                                             track.mbid.as_deref(),
                                                             Some(&track.id),
@@ -3817,6 +4098,81 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
     }
 }
 
+#[component]
+fn AlbumTrackOverflowActions(
+    track_title: String,
+    download_state: DownloadRowState,
+    on_download: EventHandler<()>,
+    on_pick_source: EventHandler<()>,
+    on_pick_source_badge: EventHandler<()>,
+) -> Element {
+    let mut menu_open = use_signal(|| false);
+    let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
+    let has_folder = !matches!(download_state, DownloadRowState::Disabled);
+    let show_badge = !matches!(
+        download_state,
+        DownloadRowState::Idle | DownloadRowState::Disabled
+    );
+
+    rsx! {
+        if show_badge {
+            DownloadIcon {
+                state: download_state,
+                on_download,
+                on_pick_source: Some(on_pick_source_badge),
+            }
+        }
+        div { class: "relative",
+            button {
+                r#type: "button",
+                aria_haspopup: "menu",
+                aria_expanded: if menu_open() { "true" } else { "false" },
+                aria_label: format!("More options for {track_title}"),
+                title: "More options",
+                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                onmounted: move |evt| trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                onclick: move |evt: MouseEvent| {
+                    evt.stop_propagation();
+                    menu_open.toggle();
+                },
+                IconMoreHorizontal { size: 15 }
+            }
+            if menu_open() {
+                StudioMenu {
+                    aria_label: format!("More options for {track_title}"),
+                    popover_class: "absolute right-0 top-full mt-1 z-50 w-52".to_string(),
+                    trigger_el: trigger_el.read().clone(),
+                    on_close: move |_| menu_open.set(false),
+                    if has_folder {
+                        button {
+                            r#type: "button",
+                            role: "menuitem",
+                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                            onclick: move |_| {
+                                menu_open.set(false);
+                                on_download.call(());
+                            },
+                            IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
+                            span { "Download to library" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "menuitem",
+                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                        onclick: move |_| {
+                            menu_open.set(false);
+                            on_pick_source.call(());
+                        },
+                        IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
+                        span { "Pick source manually" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Props, PartialEq, Clone)]
 struct AcquireActionPillProps {
     stage: Option<AcquireStageBadge>,
@@ -4128,7 +4484,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                         "{d}"
                                                     }
                                                 }
-                                                div { class: "flex items-center gap-0.5 shrink-0",
+                                                div { class: "flex items-center gap-1 shrink-0",
                                                     AcquireActionPill {
                                                         stage,
                                                         manual_choice,
@@ -4140,26 +4496,12 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                         on_acquire: move |_| props.on_track_acquire.call(track_acq.clone()),
                                                         on_pick_source: props.on_track_pick_acquire,
                                                     }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                                                        aria_label: "Search sources",
-                                                        title: "Pick source manually",
-                                                        onclick: move |evt: MouseEvent| {
-                                                            evt.stop_propagation();
-                                                            props.on_track_search_sources.call(track_src.clone());
-                                                        },
-                                                        IconSlidersHorizontal {
-                                                            size: 13,
-                                                            class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
-                                                        }
-                                                    }
-                                                    DownloadIcon {
-                                                        state: eff_state,
+                                                    AlbumTrackOverflowActions {
+                                                        track_title: track.title.clone(),
+                                                        download_state: eff_state,
                                                         on_download: move |_| props.on_track_download.call(track_dl.clone()),
-                                                        on_pick_source: Some(EventHandler::new(move |_| {
-                                                            props.on_track_search_sources.call(track_src_pick.clone());
-                                                        })),
+                                                        on_pick_source: move |_| props.on_track_search_sources.call(track_src.clone()),
+                                                        on_pick_source_badge: move |_| props.on_track_search_sources.call(track_src_pick.clone()),
                                                     }
                                                 }
                                                 if in_flight {

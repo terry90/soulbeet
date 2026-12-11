@@ -19,7 +19,6 @@ use super::discover_cards::{
     SeasonalSpotlightStrip, TimeCapsulesHubCard, VaultSleeveCard,
 };
 use crate::auth::use_auth;
-use crate::views::{SettingsTab, SettingsTabRequest};
 use crate::web_player::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_with_context, local_browser_hour,
     local_browser_weekday, use_studio,
@@ -193,12 +192,11 @@ fn render_discover_loading_skeleton() -> Element {
 }
 
 #[component]
-pub fn DiscoverPage() -> Element {
+pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
-    let SettingsTabRequest(mut requested_tab) = use_context();
 
     let mut deck_cursor = use_signal(|| 0usize);
     let mut daily_tab = use_signal(|| DailyMixTab::Core);
@@ -207,6 +205,22 @@ pub fn DiscoverPage() -> Element {
     let mut langs_input = use_signal(String::new);
     let mut weather_city_input = use_signal(String::new);
     let mut ratio_pct = use_signal(|| 45u8);
+
+    // Open Taste & Weather directly when navigated via `/discover?panel=taste` (e.g. top-bar culture pill).
+    // Subscribe to `studio.culture_loaded` so cold-loading `/discover?panel=taste` hydrates the real profile.
+    use_effect(use_reactive(&panel, move |p| {
+        let _ = (studio.culture_loaded)();
+        if p.as_deref() == Some("taste") {
+            let culture = studio.culture_profile.peek().clone();
+            country_input.set(culture.home_country.clone().unwrap_or_default());
+            langs_input.set(culture.preferred_languages.join(", "));
+            weather_city_input.set(culture.weather_city.clone().unwrap_or_default());
+            ratio_pct.set((culture.local_culture_ratio.clamp(0.0, 1.0) * 100.0).round() as u8);
+            if *active_modal.peek() != Some(ActiveDiscoverModal::TasteAndWeather) {
+                active_modal.set(Some(ActiveDiscoverModal::TasteAndWeather));
+            }
+        }
+    }));
     let mut saving_culture = use_signal(|| false);
     let mut toggling_live_loc = use_signal(|| false);
     let mut live_loc_reset_gen = use_signal(|| 0u32);
@@ -456,6 +470,7 @@ pub fn DiscoverPage() -> Element {
                 Ok(updated) => {
                     studio.culture_profile.set(updated);
                     active_modal.set(None);
+                    nav.replace(Route::DiscoverPage { panel: None });
                     studio.show_toast("Taste & Weather settings saved");
                     let gen = studio.next_contextual_mixes_gen();
                     let live_location = *studio.live_weather_location.peek();
@@ -625,8 +640,9 @@ pub fn DiscoverPage() -> Element {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-accent-surface border border-beet-accent-solid/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
                         span { "Connect your Navidrome account to refresh Discovery playlists and sync your library." }
                         Link {
-                            to: Route::SettingsPage {},
-                            onclick: move |_| requested_tab.set(Some(SettingsTab::Account)),
+                            to: Route::SettingsPage {
+                                tab: Some("account".to_string()),
+                            },
                             class: "font-semibold underline underline-offset-2 hover:brightness-110 shrink-0",
                             "Open Account Settings"
                         }
@@ -635,8 +651,9 @@ pub fn DiscoverPage() -> Element {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2.5 text-[12px] text-beet-text-secondary",
                         span { "Discovery generation is currently turned off in your Discovery settings." }
                         Link {
-                            to: Route::SettingsPage {},
-                            onclick: move |_| requested_tab.set(Some(SettingsTab::Discovery)),
+                            to: Route::SettingsPage {
+                                tab: Some("discovery".to_string()),
+                            },
                             class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
                             "Enable in Settings"
                         }
@@ -1069,7 +1086,10 @@ pub fn DiscoverPage() -> Element {
             // Modal 1: Taste & Weather
             if active_modal() == Some(ActiveDiscoverModal::TasteAndWeather) {
                 Modal {
-                    on_close: move |_| active_modal.set(None),
+                    on_close: move |_| {
+                        active_modal.set(None);
+                        nav.replace(Route::DiscoverPage { panel: None });
+                    },
                     max_width_class: Some("max-w-xl".to_string()),
                     header: rsx! {
                         div { class: "min-w-0",
@@ -1086,7 +1106,10 @@ pub fn DiscoverPage() -> Element {
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-4 rounded-full bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| active_modal.set(None),
+                                onclick: move |_| {
+                                    active_modal.set(None);
+                                    nav.replace(Route::DiscoverPage { panel: None });
+                                },
                                 "Cancel"
                             }
                             button {

@@ -984,6 +984,8 @@ pub enum DownloadEvent {
     },
     /// Live discovery generation progress pushed directly over WebSocket.
     DiscoveryProgress(Box<crate::navidrome::DiscoveryProgress>),
+    /// Live Library Care artwork/lyrics backfill progress pushed over WebSocket.
+    LibraryCareProgress(Box<crate::library_care::BackfillJobStatus>),
 }
 
 /// Request payload for `POST /api/acquire-and-play`.

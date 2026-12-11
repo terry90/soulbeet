@@ -18,7 +18,149 @@ pub use diagnostics::JobDiagnosticsPanel;
 use item::{DiscardHandler, DownloadAlbumCard, DownloadItem};
 pub use picker::{ChoicesLoader, MatchPicker};
 
-use crate::{friendly_error, Auth, IconDownload, IconLoader, IconShieldAlert, IconX};
+use crate::{
+    friendly_error, Auth, IconArrowRight, IconDownload, IconLoader, IconRefreshCw,
+    IconShieldAlert, IconSparkles, IconX,
+};
+
+/// Lightweight UI representation of an active or attention-needing Instant Play (`Acquire & Play`)
+/// request rendered inline inside both the top-bar Transfers drawer and Activity > Transfers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcquireTransferRow {
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub stage_label: String,
+    pub needs_attention: bool,
+    pub is_failed: bool,
+    pub can_pick_source: bool,
+    pub status_detail: Option<String>,
+}
+
+fn sort_acquire_rows(items: &[AcquireTransferRow]) -> Vec<AcquireTransferRow> {
+    let mut rows = items.to_vec();
+    rows.sort_by(|a, b| {
+        let rank = |r: &AcquireTransferRow| -> u8 {
+            if r.needs_attention {
+                0
+            } else if r.is_failed {
+                1
+            } else {
+                2
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    rows
+}
+
+#[component]
+fn AcquireTransfersSection(
+    items: Vec<AcquireTransferRow>,
+    #[props(default)] on_pick_source: Option<EventHandler<String>>,
+    #[props(default)] on_retry: Option<EventHandler<String>>,
+    #[props(default)] on_dismiss: Option<EventHandler<String>>,
+) -> Element {
+    if items.is_empty() {
+        return rsx! {};
+    }
+    let sorted = sort_acquire_rows(&items);
+    rsx! {
+        div { class: "space-y-2",
+            div { class: "flex items-center justify-between gap-2 px-0.5",
+                span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                    IconSparkles { size: 12, class: "text-beet-accent-text".to_string() }
+                    "Instant Play"
+                }
+                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                    "{sorted.len()}"
+                }
+            }
+            for item in sorted {
+                {
+                    let card_cls = if item.needs_attention {
+                        "rounded-[12px] bg-beet-surface border border-beet-gold/45 p-3 space-y-2.5"
+                    } else if item.is_failed {
+                        "rounded-[12px] bg-beet-surface border border-beet-crimson-text/35 p-3 space-y-2.5"
+                    } else {
+                        "rounded-[12px] bg-beet-surface border border-beet-accent/30 p-3 space-y-2.5"
+                    };
+                    let badge_cls = if item.needs_attention {
+                        "bg-beet-gold-surface border border-beet-gold/35 text-beet-gold"
+                    } else if item.is_failed {
+                        "bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text"
+                    } else {
+                        "bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text"
+                    };
+                    let key_pick = item.key.clone();
+                    let key_retry = item.key.clone();
+                    let key_dismiss = item.key.clone();
+                    rsx! {
+                        div {
+                            key: "acq-{item.key}",
+                            class: "{card_cls}",
+                            div { class: "flex items-start justify-between gap-2 min-w-0",
+                                div { class: "min-w-0 flex-1",
+                                    p { class: "text-[13px] font-semibold text-beet-text-primary truncate leading-snug",
+                                        "{item.title}"
+                                    }
+                                    p { class: "text-[12px] text-beet-text-secondary truncate",
+                                        "{item.artist}"
+                                    }
+                                }
+                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full tabular-nums-mono text-[10px] font-semibold shrink-0 {badge_cls}",
+                                    if !item.needs_attention && !item.is_failed {
+                                        IconLoader { size: 10 }
+                                    }
+                                    "{item.stage_label}"
+                                }
+                            }
+                            if let Some(detail) = item.status_detail.as_deref().filter(|d| !d.trim().is_empty()) {
+                                p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
+                                    "{detail}"
+                                }
+                            }
+                            if item.needs_attention || item.is_failed {
+                                div { class: "flex flex-wrap items-center gap-2 pt-0.5",
+                                    if item.can_pick_source {
+                                        if let Some(pick_cb) = on_pick_source {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-gold text-beet-sunken hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                                onclick: move |_| pick_cb.call(key_pick.clone()),
+                                                "Pick source"
+                                            }
+                                        }
+                                    }
+                                    if let Some(retry_cb) = on_retry {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
+                                            onclick: move |_| retry_cb.call(key_retry.clone()),
+                                            IconRefreshCw { size: 12 }
+                                            "Retry"
+                                        }
+                                    }
+                                    if let Some(dismiss_cb) = on_dismiss {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-0 sm:h-8 px-2.5 rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors ml-auto",
+                                            onclick: move |_| dismiss_cb.call(key_dismiss.clone()),
+                                            "Dismiss"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Whether clicking "Clear completed" may remove `file` from the transfers list.
 /// Active in-flight transfers and retryable skipped/failed items needing user
@@ -368,10 +510,18 @@ pub struct DownloadsProps {
     /// opened it.
     #[props(into)]
     pub return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
-    /// Additional items needing attention from outside the downloads map
-    /// (for example Acquire & Play manual source choices).
+    /// Active or attention-needing Instant Play items rendered inline so the drawer never
+    /// shows "No active transfers" beneath an attention banner.
     #[props(default)]
-    pub extra_needs_attention: usize,
+    pub acquire_items: Vec<AcquireTransferRow>,
+    #[props(default)]
+    pub on_pick_acquire_source: Option<EventHandler<String>>,
+    #[props(default)]
+    pub on_retry_acquire: Option<EventHandler<String>>,
+    #[props(default)]
+    pub on_dismiss_acquire: Option<EventHandler<String>>,
+    #[props(default)]
+    pub on_open_activity: Option<EventHandler<()>>,
     /// Whether the initial download snapshot has arrived from the server.
     #[props(default = true)]
     pub loaded: bool,
@@ -383,12 +533,24 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     let downloads_snapshot = props.downloads.read().clone();
     let entries = group_entries(&downloads_snapshot);
 
+    let acquire_in_flight = props
+        .acquire_items
+        .iter()
+        .filter(|a| !a.needs_attention && !a.is_failed)
+        .count();
+    let acquire_needs_attention = props
+        .acquire_items
+        .iter()
+        .filter(|a| a.needs_attention || a.is_failed)
+        .count();
     let processing_count = downloads_snapshot
         .values()
         .filter(|f| row_is_processing(f))
-        .count();
+        .count()
+        + acquire_in_flight;
     let needs_attention_count =
-        entries.iter().filter(|e| e.needs_attention()).count() + props.extra_needs_attention;
+        entries.iter().filter(|e| e.needs_attention()).count() + acquire_needs_attention;
+    let is_truly_empty = entries.is_empty() && props.acquire_items.is_empty();
     let imported_count = downloads_snapshot
         .values()
         .filter(|f| matches!(f.state, DownloadState::Imported) || item::is_already_in_library(f))
@@ -490,7 +652,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-4 py-4 space-y-3",
-            if entries.is_empty() {
+            if is_truly_empty {
               if !props.loaded {
                 div {
                   role: "status",
@@ -504,47 +666,66 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                   subtitle: Some("Downloads you start appear here with live progress."),
                 }
               }
-            }
+            } else {
+              AcquireTransfersSection {
+                items: props.acquire_items.clone(),
+                on_pick_source: props.on_pick_acquire_source,
+                on_retry: props.on_retry_acquire,
+                on_dismiss: props.on_dismiss_acquire,
+              }
 
-            for entry in entries.iter() {
-              match entry {
-                DownloadEntry::AlbumBatch { batch_id, label, rows } => rsx! {
-                  DownloadAlbumCard {
-                    key: "batch-{batch_id}",
-                    batch_id: batch_id.clone(),
-                    label: label.clone(),
-                    rows: rows.clone(),
-                    on_cancel: actions.cancel_download,
-                    on_import: actions.import_again,
-                    on_load_choices: actions.load_choices,
-                    on_discard: Some(actions.discard_import),
-                  }
-                },
-                DownloadEntry::Single(file) => rsx! {
-                  DownloadItem {
-                    key: "{file.item}",
-                    file: (**file).clone(),
-                    on_cancel: actions.cancel_download,
-                    on_import: actions.import_again,
-                    on_load_choices: actions.load_choices,
-                    on_discard: Some(actions.discard_import),
-                  }
-                },
+              for entry in entries.iter() {
+                match entry {
+                  DownloadEntry::AlbumBatch { batch_id, label, rows } => rsx! {
+                    DownloadAlbumCard {
+                      key: "batch-{batch_id}",
+                      batch_id: batch_id.clone(),
+                      label: label.clone(),
+                      rows: rows.clone(),
+                      on_cancel: actions.cancel_download,
+                      on_import: actions.import_again,
+                      on_load_choices: actions.load_choices,
+                      on_discard: Some(actions.discard_import),
+                    }
+                  },
+                  DownloadEntry::Single(file) => rsx! {
+                    DownloadItem {
+                      key: "{file.item}",
+                      file: (**file).clone(),
+                      on_cancel: actions.cancel_download,
+                      on_import: actions.import_again,
+                      on_load_choices: actions.load_choices,
+                      on_discard: Some(actions.discard_import),
+                    }
+                  },
+                }
               }
             }
           }
 
           // Footer
-          div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0",
+          div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0 flex items-center gap-2",
             button {
               r#type: "button",
               disabled: clearable_count == 0,
-              class: "w-full h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
+              class: "flex-1 h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
               onclick: move |_| clear_finished_rows(props.downloads, auth),
               if clearable_count > 0 {
                 "Clear completed ({clearable_count})"
               } else {
                 "Clear completed"
+              }
+            }
+            if let Some(open_activity) = props.on_open_activity {
+              button {
+                r#type: "button",
+                class: "inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer shrink-0",
+                onclick: move |_| {
+                  close_drawer();
+                  open_activity.call(());
+                },
+                span { "Activity" }
+                IconArrowRight { size: 13 }
               }
             }
           }
@@ -554,23 +735,36 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 }
 
 /// Full-width inline transfers list for the Activity view, sharing the exact same
-/// grouped Album Cards, Match Picker, Needs Attention banner, and auth-wrapped actions.
+/// Instant Play cards, grouped Album Cards, Match Picker, Needs Attention banner, and auth-wrapped actions.
 #[component]
 pub fn InlineTransfers(
     downloads: Signal<HashMap<String, DownloadProgress>>,
-    #[props(default)] extra_needs_attention: usize,
+    #[props(default)] acquire_items: Vec<AcquireTransferRow>,
+    #[props(default)] on_pick_acquire_source: Option<EventHandler<String>>,
+    #[props(default)] on_retry_acquire: Option<EventHandler<String>>,
+    #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
     #[props(default = true)] loaded: bool,
 ) -> Element {
     let auth = try_use_context::<Auth>();
     let downloads_snapshot = downloads.read().clone();
     let entries = group_entries(&downloads_snapshot);
 
+    let acquire_in_flight = acquire_items
+        .iter()
+        .filter(|a| !a.needs_attention && !a.is_failed)
+        .count();
+    let acquire_needs_attention = acquire_items
+        .iter()
+        .filter(|a| a.needs_attention || a.is_failed)
+        .count();
     let processing_count = downloads_snapshot
         .values()
         .filter(|f| row_is_processing(f))
-        .count();
+        .count()
+        + acquire_in_flight;
     let needs_attention_count =
-        entries.iter().filter(|e| e.needs_attention()).count() + extra_needs_attention;
+        entries.iter().filter(|e| e.needs_attention()).count() + acquire_needs_attention;
+    let is_truly_empty = entries.is_empty() && acquire_items.is_empty();
     let imported_count = downloads_snapshot
         .values()
         .filter(|f| matches!(f.state, DownloadState::Imported) || item::is_already_in_library(f))
@@ -606,7 +800,7 @@ pub fn InlineTransfers(
                 NeedsAttentionCallout { count: needs_attention_count }
             }
 
-            if entries.is_empty() {
+            if is_truly_empty {
                 if !loaded {
                     div {
                         role: "status",
@@ -622,6 +816,13 @@ pub fn InlineTransfers(
                 }
             } else {
                 div { class: "space-y-3",
+                    AcquireTransfersSection {
+                        items: acquire_items,
+                        on_pick_source: on_pick_acquire_source,
+                        on_retry: on_retry_acquire,
+                        on_dismiss: on_dismiss_acquire,
+                    }
+
                     for entry in entries.iter() {
                         match entry {
                             DownloadEntry::AlbumBatch { batch_id, label, rows } => rsx! {
@@ -959,23 +1160,50 @@ mod tests {
     }
 
     #[test]
-    fn drawer_shows_extra_needs_attention_even_with_zero_download_rows() {
+    fn drawer_shows_acquire_items_and_never_empty_state_when_attention_needed() {
         let mut dom = VirtualDom::new(|| {
             let is_open = use_signal(|| true);
             let downloads = use_signal(HashMap::new);
             let return_focus_to = use_signal(|| None);
+            let acquire_items = vec![
+                AcquireTransferRow {
+                    key: "k1".into(),
+                    title: "Roygbiv".into(),
+                    artist: "Boards of Canada".into(),
+                    stage_label: "Choose Source".into(),
+                    needs_attention: true,
+                    is_failed: false,
+                    can_pick_source: true,
+                    status_detail: Some("We were not sure which version matched best.".into()),
+                },
+                AcquireTransferRow {
+                    key: "k2".into(),
+                    title: "Daydreaming".into(),
+                    artist: "Radiohead".into(),
+                    stage_label: "Failed".into(),
+                    needs_attention: false,
+                    is_failed: true,
+                    can_pick_source: false,
+                    status_detail: Some("No matching source found.".into()),
+                },
+            ];
             rsx! {
                 Downloads {
                     is_open,
                     downloads,
                     return_focus_to,
-                    extra_needs_attention: 2,
+                    acquire_items,
+                    on_pick_acquire_source: Some(EventHandler::new(|_| {})),
+                    on_retry_acquire: Some(EventHandler::new(|_| {})),
                 }
             }
         });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Needs Attention (2)"), "{html}");
+        assert!(!html.contains("No active transfers"), "{html}");
+        assert!(html.contains("Roygbiv"), "{html}");
+        assert!(html.contains("Pick source"), "{html}");
     }
 
     fn kept_skip() -> DownloadProgress {

@@ -23,9 +23,9 @@ pub use login::{LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage
 pub use mix_detail::MixDetailPage;
 #[allow(unused_imports)] // Wired into `Route` in `web/src/main.rs`.
 pub use not_found::NotFoundPage;
-pub use search::SearchPage;
+pub use search::{SearchPage, SearchRouteQuery};
 pub use settings::SettingsPage;
-pub(crate) use settings::{SettingsTab, SettingsTabRequest, SsoLinkNotice, SsoLinkResultPage};
+pub(crate) use settings::{SettingsTab, SsoLinkNotice, SsoLinkResultPage};
 #[cfg(test)]
 pub(crate) use studio_shell::navidrome_banner;
 pub(crate) use studio_shell::{set_web_oled_mode, OledMode};

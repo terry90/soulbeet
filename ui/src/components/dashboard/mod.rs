@@ -202,7 +202,7 @@ pub fn StatsOverview(
         .top_played_artists
         .first()
         .map(|(artist, _)| format!("Top: {artist}"))
-        .unwrap_or_else(|| "No scrobbles yet".to_string());
+        .unwrap_or_else(|| "No plays yet".to_string());
     let top_artist_plays_chip = stats.top_played_artists.first().map(|(_, plays)| {
         if *plays == 1 {
             "1 play".to_string()
@@ -333,7 +333,7 @@ pub fn StatsOverview(
                             if let Some(chip) = top_artist_plays_chip {
                                 "{chip} on #1 artist"
                             } else {
-                                "Scrobble activity"
+                                "Listening activity"
                             }
                         }
                     }

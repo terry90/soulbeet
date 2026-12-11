@@ -168,12 +168,12 @@ pub fn MultiListenerGuardModal(
                 match mode {
                     GuardModalMode::PendingDiscovery => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "This staged discovery track will be removed from your discovery queue and marked as skipped so it won't be recommended again. Your permanent library will not be touched."
+                            "This discovery pick will be removed from your discovery queue and marked as skipped so it won't be recommended again. Your permanent library will not be touched."
                         }
                     },
                     GuardModalMode::PermanentDelete => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently remove the audio file from disk and your Beets library. This cannot be undone."
+                            "Confirming will permanently remove the audio file from your library and storage. This cannot be undone."
                         }
                         if !preview.own_playlists.is_empty() {
                             div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
@@ -408,12 +408,12 @@ pub fn AlbumDeleteGuardModal(
                 match mode {
                     AlbumGuardModalMode::DeleteAll => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from disk and your Beets library. This cannot be undone."
+                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from your library and storage. This cannot be undone."
                         }
                     },
                     AlbumGuardModalMode::PartialDelete => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from disk and your Beets library. Any protected or unavailable tracks will remain untouched on disk."
+                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from your library and storage. Any protected or unavailable tracks will remain untouched."
                         }
                     },
                     AlbumGuardModalMode::ProtectAll => rsx! {
@@ -432,7 +432,7 @@ pub fn AlbumDeleteGuardModal(
                 div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5 text-[13px]",
                     if preview.deletable_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-crimson-text",
-                            span { "Permanent delete from disk & Beets" }
+                            span { "Permanent removal from library & storage" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.deletable_tracks}{size_suffix}"
                             }
@@ -440,7 +440,7 @@ pub fn AlbumDeleteGuardModal(
                     }
                     if preview.pending_discovery_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-text-primary",
-                            span { "Drop from Discovery staging" }
+                            span { "Remove from Discovery picks" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.pending_discovery_tracks}"
                             }

@@ -148,8 +148,8 @@ fn index_line(row: &DownloadProgress) -> Option<(&'static str, &str)> {
         return None;
     }
     Some(match row.index.as_ref()? {
-        IndexState::Waiting => ("text-beet-text-secondary", "Waiting for Navidrome"),
-        IndexState::Listed => ("text-beet-leaf-text", "In Navidrome"),
+        IndexState::Waiting => ("text-beet-text-secondary", "Adding to library"),
+        IndexState::Listed => ("text-beet-leaf-text", "In library"),
         IndexState::Failed(failure) => ("text-beet-gold", failure.message.as_str()),
     })
 }
@@ -725,9 +725,9 @@ pub fn DownloadAlbumCard(
                 }
 
                 if all_navidrome_listed {
-                    div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "In Navidrome" }
+                    div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "In library" }
                 } else if any_navidrome_waiting {
-                    div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "Waiting for Navidrome" }
+                    div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "Adding to library" }
                 }
 
                 // Single shared Match Picker & recovery actions for the album batch
@@ -1230,8 +1230,8 @@ mod tests {
             "Navidrome scanned the library after this import and does not list the file",
         );
         for (index, text) in [
-            (IndexState::Waiting, "Waiting for Navidrome"),
-            (IndexState::Listed, "In Navidrome"),
+            (IndexState::Waiting, "Adding to library"),
+            (IndexState::Listed, "In library"),
             (
                 IndexState::Failed(failure.clone()),
                 failure.message.as_str(),

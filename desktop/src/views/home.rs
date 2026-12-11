@@ -46,7 +46,7 @@ pub fn HomeView() -> Element {
                         "Jump Back In"
                     }
                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
-                        "{data.total_track_count} IN LOCAL MIRROR · {data.cached_track_count} CACHED OFFLINE"
+                        "{data.total_track_count} IN LIBRARY · {data.cached_track_count} CACHED OFFLINE"
                     }
                 }
                 div { class: "flex items-center gap-2",

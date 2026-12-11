@@ -15,6 +15,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::library_care::BackfillJobStatus;
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::recommendation::{
     ContextualMixSummary, ContextualMixTrack, SeedRadioRequest, UserCultureProfile,
@@ -78,6 +79,9 @@ pub struct WebStudioContext {
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
     pub cmdk_open: Signal<bool>,
+    pub shortcuts_modal_open: Signal<bool>,
+    pub retag_modal_song_id: Signal<Option<String>>,
+    pub library_care_backfill: Signal<Option<BackfillJobStatus>>,
     pub toast_notice: Signal<Option<String>>,
     pub toast_gen: Signal<u64>,
     pub playlists: Signal<Vec<SubsonicPlaylistSummary>>,
@@ -104,6 +108,7 @@ pub struct WebStudioContext {
     pub lyrics_req_id: Signal<u64>,
     pub lyrics_error: Signal<Option<String>>,
     pub inspector_guard_preview: Signal<Option<DeleteGuardPreview>>,
+    pub inspector_guard_song_id: Signal<Option<String>>,
     pub inspector_guard_loading: Signal<bool>,
     pub guard_preview_req_id: Signal<u64>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -245,6 +250,11 @@ impl WebStudioContext {
         self.applied_revisions.set(DomainRevisions::default());
         self.dirty_domains.write().clear();
         self.discovery_progress.set(None);
+        self.library_care_backfill.set(None);
+        self.retag_modal_song_id.set(None);
+        self.shortcuts_modal_open.set(false);
+        self.inspector_guard_preview.set(None);
+        self.inspector_guard_song_id.set(None);
         self.mixes_valid_until_unix_ms.set(None);
         self.mixes_last_local_clock.set(None);
         let next_session = self.session_gen.peek().wrapping_add(1);
@@ -711,11 +721,11 @@ impl WebStudioContext {
             return;
         }
         let Some(info) = self.navidrome_info() else {
-            self.search_query_override.set(Some(trimmed));
-            nav.push(crate::Route::SearchPage {});
+            nav.push(crate::Route::SearchPage {
+                query: crate::views::SearchRouteQuery::with_query(trimmed),
+            });
             return;
         };
-        let mut studio = *self;
         spawn(async move {
             if let Ok(hits) = crate::navidrome_web::search_navidrome(&info, &trimmed).await {
                 if let Some(artist) = hits
@@ -730,8 +740,9 @@ impl WebStudioContext {
                     return;
                 }
             }
-            studio.search_query_override.set(Some(trimmed));
-            nav.push(crate::Route::SearchPage {});
+            nav.push(crate::Route::SearchPage {
+                query: crate::views::SearchRouteQuery::with_query(trimmed),
+            });
         });
     }
 
@@ -742,11 +753,11 @@ impl WebStudioContext {
             return;
         }
         let Some(info) = self.navidrome_info() else {
-            self.search_query_override.set(Some(trimmed));
-            nav.push(crate::Route::SearchPage {});
+            nav.push(crate::Route::SearchPage {
+                query: crate::views::SearchRouteQuery::with_query(trimmed),
+            });
             return;
         };
-        let mut studio = *self;
         spawn(async move {
             if let Ok(hits) = crate::navidrome_web::search_navidrome(&info, &trimmed).await {
                 if let Some(album) = hits
@@ -761,8 +772,9 @@ impl WebStudioContext {
                     return;
                 }
             }
-            studio.search_query_override.set(Some(trimmed));
-            nav.push(crate::Route::SearchPage {});
+            nav.push(crate::Route::SearchPage {
+                query: crate::views::SearchRouteQuery::with_query(trimmed),
+            });
         });
     }
 
@@ -1138,6 +1150,15 @@ impl WebStudioContext {
         }
         let next_req = self.guard_preview_req_id.peek().wrapping_add(1);
         self.guard_preview_req_id.set(next_req);
+        if self
+            .inspector_guard_preview
+            .peek()
+            .as_ref()
+            .is_some_and(|p| p.song_id != song_id)
+        {
+            self.inspector_guard_preview.set(None);
+        }
+        self.inspector_guard_song_id.set(Some(song_id.clone()));
         self.inspector_guard_loading.set(true);
         let mut studio = *self;
         spawn(async move {
@@ -1151,6 +1172,8 @@ impl WebStudioContext {
                 }
                 Err(e) => {
                     warn!("Guard preview failed: {e}");
+                    studio.inspector_guard_preview.set(None);
+                    studio.inspector_guard_song_id.set(None);
                 }
             }
             studio.inspector_guard_loading.set(false);

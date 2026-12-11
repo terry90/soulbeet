@@ -17,7 +17,7 @@ pub fn importer_chip(level: HealthLevel) -> (&'static str, &'static str) {
 }
 
 /// What to do about an account that has no Navidrome login yet.
-pub const NOT_LINKED_HINT: &str = "Not connected yet: use Connect Navidrome in Settings > Users";
+pub const NOT_LINKED_HINT: &str = "Not connected yet: use Connect Navidrome in Settings > Account & Apps";
 
 /// The Navidrome chip's hint: why Navidrome is offline when the health check
 /// says so, else what the user's link status says.
@@ -174,13 +174,13 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
                 .collect()
         };
 
-        let (beets_dot, beets_chip) = importer_chip(HealthLevel::Checking);
+        let (importer_dot, importer_chip_label) = importer_chip(HealthLevel::Checking);
         services.extend([
             Service {
-                name: "Beets".to_string(),
+                name: "Library Importer".to_string(),
                 severity: Severity::Checking,
-                dot: beets_dot,
-                label: format!("BEETS {beets_chip}"),
+                dot: importer_dot,
+                label: format!("IMPORTER {importer_chip_label}"),
                 reason: None,
             },
             Service {
@@ -198,17 +198,17 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
         .map(|d| downloader(d, shared::backends::meta(&d.id)))
         .collect();
 
-    let (beets_dot, beets_chip) = importer_chip(health.importer.level);
+    let (importer_dot, importer_chip_label) = importer_chip(health.importer.level);
     let beets = Service {
-        name: "Beets".to_string(),
+        name: "Library Importer".to_string(),
         severity: match health.importer.level {
             HealthLevel::Ready => Severity::Fine,
             HealthLevel::Checking => Severity::Checking,
             HealthLevel::Degraded => Severity::Warning,
             HealthLevel::Broken => Severity::Down,
         },
-        dot: beets_dot,
-        label: format!("BEETS {beets_chip}"),
+        dot: importer_dot,
+        label: format!("IMPORTER {importer_chip_label}"),
         reason: health
             .importer
             .issues
@@ -421,16 +421,16 @@ mod tests {
             !crate::opening_tag(&html, "group/status").contains("open"),
             "{html}"
         );
-        assert_eq!(line(&html), "Soulseek, Beets, Navidrome need attention");
+        assert_eq!(line(&html), "Soulseek, Library Importer, Navidrome need attention");
         for text in [
             "SOULSEEK OFFLINE",
             "slskd did not answer at http://slskd:5030",
-            "BEETS BROKEN",
+            "IMPORTER BROKEN",
             "Cannot determine the Python that runs beet",
             "NAVIDROME NOT LINKED",
             NOT_LINKED_HINT,
         ] {
-            let text = text.replace('>', "&#62;");
+            let text = text.replace('&', "&#38;").replace('>', "&#62;");
             assert!(
                 html.contains(&format!(">{text}</span>")),
                 "{text} in {html}"
@@ -450,7 +450,7 @@ mod tests {
             ..SystemHealth::default()
         };
         let html = render_status(health, NavidromeStatus::Connected);
-        assert_eq!(line(&html), "Beets needs attention");
+        assert_eq!(line(&html), "Library Importer needs attention");
         assert!(html.contains("bg-beet-gold"), "{html}");
     }
 
@@ -481,7 +481,7 @@ mod tests {
         };
         let html = render_status(health.clone(), NavidromeStatus::Connected);
         assert_eq!(line(&html), "All services online");
-        for label in ["SOULSEEK ONLINE", "BEETS READY", "NAVIDROME ONLINE"] {
+        for label in ["SOULSEEK ONLINE", "IMPORTER READY", "NAVIDROME ONLINE"] {
             assert!(
                 html.contains(&format!(">{label}</span>")),
                 "{label} in {html}"
@@ -493,7 +493,7 @@ mod tests {
             ..health
         };
         let html = render_status(checking, NavidromeStatus::Connected);
-        assert_eq!(line(&html), "Checking Beets");
+        assert_eq!(line(&html), "Checking Library Importer");
     }
 
     #[test]
@@ -652,7 +652,7 @@ mod tests {
         assert!(rows.iter().all(|s| s.reason.is_none()));
         assert_eq!(
             rows.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
-            vec!["DOWNLOADERS CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"]
+            vec!["DOWNLOADERS CHECKING", "IMPORTER CHECKING", "NAVIDROME CHECKING"]
         );
 
         let (worst, text) = summary(&rows);
@@ -673,7 +673,7 @@ mod tests {
         assert!(!html.contains("NAVIDROME OFFLINE"), "{html}");
         assert!(!html.contains("NAVIDROME NOT LINKED"), "{html}");
         assert!(!html.contains("needs attention"), "{html}");
-        for label in ["DOWNLOADERS CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"] {
+        for label in ["DOWNLOADERS CHECKING", "IMPORTER CHECKING", "NAVIDROME CHECKING"] {
             assert!(
                 html.contains(&format!(">{label}</span>")),
                 "{label} in {html}"
@@ -698,7 +698,7 @@ mod tests {
         assert!(rows.iter().all(|s| s.severity == Severity::Checking));
         assert_eq!(
             rows.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
-            vec!["SOULSEEK CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"]
+            vec!["SOULSEEK CHECKING", "IMPORTER CHECKING", "NAVIDROME CHECKING"]
         );
         assert_eq!(
             summary(&rows),
