@@ -224,9 +224,9 @@ pub fn Login(props: Props) -> Element {
                   onclick: handle_proxy_login,
                   if proxy_busy {
                     IconLoader { size: 16 }
-                    span { "Signing in with reverse proxy..." }
+                    span { "Signing in with Single Sign-On..." }
                   } else {
-                    "Sign in with reverse proxy"
+                    "Sign in with Single Sign-On"
                   }
                 }
               }
@@ -507,17 +507,17 @@ mod tests {
         };
 
         let disabled_html = render_proxy(false, false, None);
-        assert!(!disabled_html.contains("Sign in with reverse proxy"));
+        assert!(!disabled_html.contains("Sign in with Single Sign-On"));
 
         let enabled_html = render_proxy(true, false, None);
-        assert!(enabled_html.contains("Sign in with reverse proxy"));
+        assert!(enabled_html.contains("Sign in with Single Sign-On"));
         assert!(!enabled_html.contains(api::auth::OIDC_LOGIN_PATH));
 
         let busy_html = render_proxy(true, true, None);
-        assert!(busy_html.contains("Signing in with reverse proxy..."));
+        assert!(busy_html.contains("Signing in with Single Sign-On..."));
 
         let both_html = render_proxy(true, false, Some("Authelia"));
-        assert!(both_html.contains("Sign in with reverse proxy"));
+        assert!(both_html.contains("Sign in with Single Sign-On"));
         assert!(both_html.contains("Sign in with Authelia"));
     }
 

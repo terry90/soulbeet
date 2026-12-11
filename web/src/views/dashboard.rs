@@ -9,7 +9,7 @@ pub fn DashboardPage() -> Element {
     let nav = use_navigator();
 
     use_effect(move || {
-        nav.replace(Route::LibraryPage {});
+        nav.replace(Route::LibraryPage { tab: None });
     });
 
     rsx! {}

@@ -187,7 +187,7 @@ export async function loginViaUi(page: Page, user: TestUser): Promise<void> {
  */
 export async function openSettings(page: Page): Promise<void> {
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings(?:\?|$)/);
 }
 
 /**
@@ -228,7 +228,7 @@ export async function openSoulseekSearch(page: Page): Promise<void> {
   if (new URL(page.url()).pathname !== '/search') {
     await page.getByRole('link', { name: 'Search', exact: true }).click();
   }
-  await expect(page).toHaveURL(/\/search$/);
+  await expect(page).toHaveURL(/\/search(?:\?|$)/);
   await expect(page.locator('#search-query')).toBeVisible();
 }
 

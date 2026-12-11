@@ -9,8 +9,8 @@ use views::navidrome_banner;
 use views::{
     leave_login, ActivityPage, AlbumDetailPage, ArtistDetailPage, DashboardPage, DiscoverPage,
     HomePage, LibraryPage, LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage,
-    MixDetailPage, NotFoundPage, PlaylistDetailPage, ReturnTo, SearchPage, SettingsPage,
-    SsoLinkResultPage, StudioShell,
+    MixDetailPage, NotFoundPage, PlaylistDetailPage, ReturnTo, SearchPage, SearchRouteQuery,
+    SettingsPage, SsoLinkResultPage, StudioShell,
 };
 
 #[cfg(any(feature = "web", test))]
@@ -42,12 +42,12 @@ pub enum Route {
         #[layout(StudioShell)]
             #[route("/")]
             HomePage {},
-            #[route("/discover")]
-            DiscoverPage {},
-            #[route("/search")]
-            SearchPage {},
-            #[route("/library")]
-            LibraryPage {},
+            #[route("/discover?:panel")]
+            DiscoverPage { panel: Option<String> },
+            #[route("/search?:..query")]
+            SearchPage { query: SearchRouteQuery },
+            #[route("/library?:tab")]
+            LibraryPage { tab: Option<String> },
             #[route("/mix/:slug")]
             MixDetailPage { slug: String },
             #[route("/playlist/:id")]
@@ -56,12 +56,12 @@ pub enum Route {
             AlbumDetailPage { id: String },
             #[route("/artist/:id")]
             ArtistDetailPage { id: String },
-            #[route("/activity")]
-            ActivityPage {},
+            #[route("/activity?:tab")]
+            ActivityPage { tab: Option<String> },
             #[route("/dashboard")]
             DashboardPage {},
-            #[route("/settings")]
-            SettingsPage {},
+            #[route("/settings?:tab")]
+            SettingsPage { tab: Option<String> },
             #[route("/settings/sso/:code")]
             SsoLinkResultPage { code: String },
             #[route("/:..segments")]
@@ -518,17 +518,84 @@ mod tests {
     fn studio_routes_parse_and_roundtrip_cleanly() {
         for (path, expected) in [
             ("/", Route::HomePage {}),
-            ("/discover", Route::DiscoverPage {}),
-            ("/search", Route::SearchPage {}),
-            ("/library", Route::LibraryPage {}),
-            ("/activity", Route::ActivityPage {}),
+            ("/discover", Route::DiscoverPage { panel: None }),
+            (
+                "/discover?panel=taste",
+                Route::DiscoverPage {
+                    panel: Some("taste".into()),
+                },
+            ),
+            (
+                "/search",
+                Route::SearchPage {
+                    query: SearchRouteQuery::default(),
+                },
+            ),
+            ("/library", Route::LibraryPage { tab: None }),
+            (
+                "/library?tab=care",
+                Route::LibraryPage {
+                    tab: Some("care".into()),
+                },
+            ),
+            ("/activity", Route::ActivityPage { tab: None }),
+            (
+                "/activity?tab=imports",
+                Route::ActivityPage {
+                    tab: Some("imports".into()),
+                },
+            ),
             ("/dashboard", Route::DashboardPage {}),
-            ("/settings", Route::SettingsPage {}),
+            ("/settings", Route::SettingsPage { tab: None }),
+            (
+                "/settings?tab=library",
+                Route::SettingsPage {
+                    tab: Some("library".into()),
+                },
+            ),
         ] {
             let parsed: Route = path.parse().unwrap();
-            assert_eq!(parsed, expected);
-            assert_eq!(parsed.to_string(), path);
+            assert_eq!(parsed, expected, "path={path}");
+            let reparsed: Route = parsed.to_string().parse().unwrap();
+            assert_eq!(reparsed, expected, "display={parsed}");
         }
+    }
+
+    #[test]
+    fn search_route_roundtrips_special_characters_and_unicode() {
+        for sample in [
+            "Simon & Garfunkel",
+            "AC/DC + Friends",
+            "Björk",
+            "A=B?C#D",
+            "100% Pure & Simple",
+        ] {
+            let route = Route::SearchPage {
+                query: SearchRouteQuery {
+                    q: Some(sample.to_string()),
+                    tab: Some("tracks".to_string()),
+                    mode: None,
+                    scope: None,
+                },
+            };
+            let encoded = route.to_string();
+            let parsed: Route = encoded.parse().unwrap();
+            assert_eq!(parsed, route, "encoded={encoded}");
+        }
+
+        // External form-encoded query with + and %26 also parses cleanly.
+        let external: Route = "/search?q=Simon+%26+Garfunkel&tab=tracks".parse().unwrap();
+        assert_eq!(
+            external,
+            Route::SearchPage {
+                query: SearchRouteQuery {
+                    q: Some("Simon & Garfunkel".into()),
+                    tab: Some("tracks".into()),
+                    mode: None,
+                    scope: None,
+                }
+            }
+        );
     }
 
     #[test]
@@ -554,7 +621,7 @@ mod tests {
 
         let protected_routes = [
             Route::HomePage {},
-            Route::SettingsPage {},
+            Route::SettingsPage { tab: None },
             Route::SsoLinkResultPage {
                 code: "linked".into(),
             },

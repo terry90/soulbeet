@@ -101,6 +101,10 @@ pub struct MissingCoverArtIssue {
     pub folder_id: String,
     pub directory: String,
     pub track_count: usize,
+    /// Representative indexed song id inside this album directory (used internally by Library Care
+    /// backfill; skipped from MCP JSON serialization to keep the existing wire contract identical).
+    #[serde(skip)]
+    pub sample_song_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,12 +163,59 @@ pub(crate) async fn audit_library(
     folder_id: Option<&str>,
     sample_limit: usize,
 ) -> Result<AuditReport, Failure> {
-    if sample_limit == 0 || sample_limit > AUDIT_MAX_SAMPLE {
+    audit_library_with_options(db, navi, music_path, ctx, folder_id, sample_limit, false).await
+}
+
+/// Runs a read-only library health audit for `ctx`.
+///
+/// When `restrict_to_audited_folders` is `true`, even when `folder_id` is `None`, per-song checks
+/// (`missing_in_navidrome`, `missing_mbids`, `missing_lyrics`, and `split_albums`) only include
+/// songs belonging to `ctx`'s audited folders so non-admin users on shared Navidrome libraries
+/// never see issues for another user's files.
+///
+/// All synchronous filesystem calls (`canonicalize`, directory walks, and sidecar discovery) run
+/// inside `tokio::task::spawn_blocking` so large libraries never stall async worker threads.
+pub(crate) async fn audit_library_with_options(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    folder_id: Option<&str>,
+    sample_limit: usize,
+    restrict_to_audited_folders: bool,
+) -> Result<AuditReport, Failure> {
+    audit_library_with_max_sample(
+        db,
+        navi,
+        music_path,
+        ctx,
+        folder_id,
+        sample_limit,
+        AUDIT_MAX_SAMPLE,
+        restrict_to_audited_folders,
+    )
+    .await
+}
+
+/// Internal variant allowing callers such as Library Care backfill selection to collect up to
+/// `max_sample` (e.g. `MAX_BACKFILL_LIMIT`) entries while public audit endpoints keep `AUDIT_MAX_SAMPLE`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn audit_library_with_max_sample(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    folder_id: Option<&str>,
+    sample_limit: usize,
+    max_sample: usize,
+    restrict_to_audited_folders: bool,
+) -> Result<AuditReport, Failure> {
+    if sample_limit == 0 || sample_limit > max_sample {
         return Err(Failure::new(
             FailureCode::InvalidInput,
             Stage::Input,
             RetryAdvice::NotRetryable,
-            format!("sample_limit must be between 1 and {AUDIT_MAX_SAMPLE}"),
+            format!("sample_limit must be between 1 and {max_sample}"),
         ));
     }
 
@@ -183,6 +234,54 @@ pub(crate) async fn audit_library(
         .await
         .map_err(|e| e.failure(Stage::LibraryCheck, e.to_string()))?;
 
+    let recently_deleted =
+        crate::core::catalog::load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let songs: Vec<NativeSong> = if recently_deleted.is_empty() {
+        page.songs
+    } else {
+        page.songs
+            .into_iter()
+            .filter(|s| !recently_deleted.contains(&s.id))
+            .collect()
+    };
+
+    let music_path_buf = music_path.map(Path::to_path_buf);
+    let has_folder_filter = folder_id.is_some();
+
+    tokio::task::spawn_blocking(move || {
+        build_audit_report_blocking(
+            all_user_folders,
+            audited_raw,
+            learned,
+            songs,
+            music_path_buf,
+            has_folder_filter,
+            sample_limit,
+            restrict_to_audited_folders,
+        )
+    })
+    .await
+    .map_err(|e| {
+        Failure::new(
+            FailureCode::SettingsUnreadable,
+            Stage::LibraryCheck,
+            RetryAdvice::SameSourceLater,
+            format!("Library folder scan interrupted: {e}"),
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_audit_report_blocking(
+    all_user_folders: Vec<Folder>,
+    audited_raw: Vec<Folder>,
+    learned: Vec<NavidromeLibraryRow>,
+    songs: Vec<NativeSong>,
+    music_path_buf: Option<PathBuf>,
+    has_folder_filter: bool,
+    sample_limit: usize,
+    restrict_to_audited_folders: bool,
+) -> AuditReport {
     let all_resolved: Vec<ResolvedFolder> = all_user_folders
         .into_iter()
         .map(resolve_folder)
@@ -211,24 +310,19 @@ pub(crate) async fn audit_library(
         .map(|f| f.folder.id.clone())
         .collect();
 
-    let walk_roots = audited_roots.clone();
-    let disk = tokio::task::spawn_blocking(move || walk_folders(&walk_roots))
-        .await
-        .map_err(|e| {
-            Failure::new(
-                FailureCode::SettingsUnreadable,
-                Stage::LibraryCheck,
-                RetryAdvice::SameSourceLater,
-                format!("Library folder scan interrupted: {e}"),
-            )
-        })?;
+    let disk = walk_folders(&audited_roots);
 
-    let music_path_buf = music_path.map(Path::to_path_buf);
     let mut root_cache: HashMap<(i64, String), PathBuf> = HashMap::new();
 
     // Track canonical paths listed by Navidrome and metadata per album directory.
     let mut tracked_paths: HashSet<PathBuf> = HashSet::new();
-    let mut dir_meta: HashMap<PathBuf, (String, Option<String>, Option<String>)> = HashMap::new();
+    struct DirMeta {
+        album: String,
+        artist: Option<String>,
+        album_id: Option<String>,
+        sample_song_id: Option<String>,
+    }
+    let mut dir_meta: HashMap<PathBuf, DirMeta> = HashMap::new();
 
     let mut missing_in_navidrome: Vec<MissingSongIssue> = Vec::new();
     let mut missing_mbids: Vec<MissingMbidIssue> = Vec::new();
@@ -249,7 +343,7 @@ pub(crate) async fn audit_library(
 
     let mut songs_in_scope = 0usize;
 
-    for song in &page.songs {
+    for song in &songs {
         let expected_local = resolve_song_path(
             song,
             music_path_buf.as_deref(),
@@ -289,14 +383,24 @@ pub(crate) async fn audit_library(
                     };
                     let artist = (!artist_raw.trim().is_empty()).then(|| cut(artist_raw));
                     let album_id = (!song.album_id.is_empty()).then(|| song.album_id.clone());
-                    (album, artist, album_id)
+                    let sample_song_id = (!song.id.is_empty()).then(|| song.id.clone());
+                    DirMeta {
+                        album,
+                        artist,
+                        album_id,
+                        sample_song_id,
+                    }
                 });
             }
         }
 
-        // Accumulate album groups across all caller songs so split albums spanning an audited
-        // folder and another folder/library are always caught even when `folder_id` is set.
-        if !song.album.trim().is_empty() {
+        // Accumulate album groups across caller songs so split albums spanning an audited
+        // folder and another folder/library are caught even when `folder_id` is set.
+        // When `restrict_to_audited_folders` is set, only consider songs inside the caller's own
+        // folders so other users' albums on shared Navidrome libraries are never mixed in.
+        let include_in_album_groups =
+            !song.album.trim().is_empty() && (!restrict_to_audited_folders || user_folder_id.is_some());
+        if include_in_album_groups {
             let eff_artist = if !song.album_artist.trim().is_empty() {
                 &song.album_artist
             } else {
@@ -347,16 +451,17 @@ pub(crate) async fn audit_library(
             if let Some(ref fid) = user_folder_id {
                 grp.folders.insert(fid.clone());
             }
-            if folder_id.is_none() || in_audited_folder {
+            if (!has_folder_filter && !restrict_to_audited_folders) || in_audited_folder {
                 grp.touches_audited = true;
             }
         }
 
-        // Scope filter for per-song checks: when `folder_id` is specified, inspect only songs
-        // belonging to that folder.
-        let in_scope = match folder_id {
-            Some(_) => in_audited_folder,
-            None => true,
+        // Scope filter for per-song checks: when `folder_id` or `restrict_to_audited_folders`
+        // is set, inspect only songs belonging to the caller's audited folder(s).
+        let in_scope = if has_folder_filter || restrict_to_audited_folders {
+            in_audited_folder
+        } else {
+            true
         };
         if !in_scope {
             continue;
@@ -440,12 +545,18 @@ pub(crate) async fn audit_library(
         .into_iter()
         .filter(|(_, info)| info.audio_count > 0 && !info.has_art)
         .map(|(dir, info)| {
-            let (album, artist, album_id) = match dir_meta.get(&dir) {
-                Some((al, ar, aid)) => (al.clone(), ar.clone(), aid.clone()),
+            let (album, artist, album_id, sample_song_id) = match dir_meta.get(&dir) {
+                Some(meta) => (
+                    meta.album.clone(),
+                    meta.artist.clone(),
+                    meta.album_id.clone(),
+                    meta.sample_song_id.clone(),
+                ),
                 None => (
                     dir.file_name()
                         .map(|n| cut(&n.to_string_lossy()))
                         .unwrap_or_default(),
+                    None,
                     None,
                     None,
                 ),
@@ -457,6 +568,7 @@ pub(crate) async fn audit_library(
                 folder_id: info.folder_id,
                 directory: cut(&dir.to_string_lossy()),
                 track_count: info.audio_count,
+                sample_song_id,
             }
         })
         .collect();
@@ -514,7 +626,7 @@ pub(crate) async fn audit_library(
         })
         .collect();
 
-    Ok(AuditReport {
+    AuditReport {
         sample_limit,
         folders_audited,
         summary,
@@ -526,7 +638,7 @@ pub(crate) async fn audit_library(
         missing_mbids,
         missing_cover_art,
         missing_lyrics,
-    })
+    }
 }
 
 fn cut(s: &str) -> String {

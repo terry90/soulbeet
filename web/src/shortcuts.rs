@@ -67,7 +67,10 @@ pub fn use_studio_shortcuts() {
                 }
 
                 if key == "Escape" {
-                    if *studio.cmdk_open.peek() {
+                    if *studio.shortcuts_modal_open.peek() {
+                        evt.prevent_default();
+                        studio.shortcuts_modal_open.set(false);
+                    } else if *studio.cmdk_open.peek() {
                         evt.prevent_default();
                         studio.cmdk_open.set(false);
                     } else if *studio.downloads_drawer_open.peek() {
@@ -86,16 +89,28 @@ pub fn use_studio_shortcuts() {
                 }
 
                 match key.as_str() {
+                    "?" => {
+                        evt.prevent_default();
+                        studio.shortcuts_modal_open.toggle();
+                    }
                     "/" => {
                         evt.prevent_default();
                         if let Some(el) = win_for_cb
                             .document()
-                            .and_then(|d| d.query_selector("input[type=\"search\"]").ok().flatten())
+                            .and_then(|d| {
+                                d.query_selector(
+                                    "input[type=\"search\"], input[data-search-input=\"true\"]",
+                                )
+                                .ok()
+                                .flatten()
+                            })
                             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
                         {
                             let _ = el.focus();
                         } else {
-                            nav.push(Route::SearchPage {});
+                            nav.push(Route::SearchPage {
+                                query: crate::views::SearchRouteQuery::default(),
+                            });
                         }
                     }
                     " " => {

@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use shared::system::{AvailableBackends, SystemHealth};
+use shared::system::{AvailableBackends, SystemHealth, SystemReadiness};
 
 #[cfg(feature = "server")]
 use shared::system::BackendInfo;
@@ -16,6 +16,11 @@ use crate::{AdminSession, AuthSession};
 #[get("/api/system/health", auth: AuthSession)]
 pub async fn get_system_health() -> Result<SystemHealth, ServerFnError> {
     Ok(crate::core::health::system_health(&auth.0).await)
+}
+
+#[get("/api/system/readiness", auth: AuthSession)]
+pub async fn get_system_readiness() -> Result<SystemReadiness, ServerFnError> {
+    Ok(crate::core::library_care::gather_system_readiness(&auth.0).await)
 }
 
 #[get("/api/system/backends", _: AuthSession)]

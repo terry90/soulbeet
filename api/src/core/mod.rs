@@ -24,6 +24,7 @@ pub mod index;
 pub mod insights;
 pub mod jobs;
 pub mod library;
+pub mod library_care;
 pub mod library_import;
 pub(crate) mod listenbrainz_feedback;
 pub mod metadata;

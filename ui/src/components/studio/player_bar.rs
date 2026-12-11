@@ -561,10 +561,10 @@ fn ConnectDeviceListBody(
                 if connect_status == ConnectHubStatus::Unavailable {
                     div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-2.5 py-2 space-y-1",
                         p { class: "text-[12px] font-medium text-beet-gold",
-                            "Can't reach the Connect hub (retrying...)"
+                            "Could not connect for multi-device playback. Retrying..."
                         }
                         p { class: "text-[11px] leading-relaxed text-beet-text-secondary",
-                            "If Soulbeet is behind a reverse proxy, enable WebSocket support and forward Host / X-Forwarded-Host (or set PUBLIC_URL)."
+                            "Check Settings > System & Health if multi-device playback stays offline."
                         }
                     }
                 } else {
@@ -883,11 +883,23 @@ pub fn StudioPlayerBar(
     let state = player.snapshot();
     let mut connect_open = use_signal(move || initial_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
+    let mut rating_popover_open = use_signal(|| false);
     let mut last_route_key = use_signal(|| route_key.clone());
     if *last_route_key.peek() != route_key {
         last_route_key.set(route_key.clone());
         if *now_playing_open.peek() {
             now_playing_open.set(false);
+        }
+        if *rating_popover_open.peek() {
+            rating_popover_open.set(false);
+        }
+    }
+    let current_track_id = state.current_track.as_ref().map(|t| t.id.clone());
+    let mut last_rated_track_id = use_signal(|| current_track_id.clone());
+    if *last_rated_track_id.peek() != current_track_id {
+        last_rated_track_id.set(current_track_id);
+        if *rating_popover_open.peek() {
+            rating_popover_open.set(false);
         }
     }
     let mut failed_art = use_signal(|| None::<String>);
@@ -1297,10 +1309,12 @@ pub fn StudioPlayerBar(
                         let track_keep = track.clone();
                         let track_drop = track.clone();
                         let track_star = track.clone();
+                        let track_rate_inline = track.clone();
                         let track_radio = track.clone();
                         let artist_for_click = track.artist.clone();
                         let track_share = track.clone();
                         let is_starred = track.starred;
+                        let rating_open = rating_popover_open();
 
                         rsx! {
                             div { class: "min-w-0 flex-1",
@@ -1308,12 +1322,65 @@ pub fn StudioPlayerBar(
                                     p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                         "{track.title}"
                                     }
-                                    if track.rating > 0 {
-                                        span {
-                                            class: "hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            title: format!("Rated {} out of 5 stars", track.rating),
-                                            IconStar { size: 10, filled: true }
-                                            span { "{track.rating}" }
+                                    div {
+                                        class: "relative hidden sm:inline-flex shrink-0",
+                                        onkeydown: move |evt: KeyboardEvent| {
+                                            if evt.key() == Key::Escape && *rating_popover_open.peek() {
+                                                evt.stop_propagation();
+                                                rating_popover_open.set(false);
+                                            }
+                                        },
+                                        button {
+                                            r#type: "button",
+                                            aria_label: if track.rating > 0 {
+                                                format!("Rated {} out of 5 stars. Click to change rating", track.rating)
+                                            } else {
+                                                format!("Rate {}", track.title)
+                                            },
+                                            aria_expanded: if rating_open { "true" } else { "false" },
+                                            title: if track.rating > 0 {
+                                                format!("Rated {} out of 5 stars (click to edit)", track.rating)
+                                            } else {
+                                                "Rate track (1-5 stars)".to_string()
+                                            },
+                                            class: if track.rating > 0 {
+                                                "inline-flex items-center gap-0.5 min-h-[28px] px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 hover:border-beet-gold/60 text-beet-gold tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors"
+                                            } else {
+                                                "inline-flex items-center justify-center min-w-[28px] min-h-[28px] rounded-[6px] border border-transparent hover:border-beet-border-default hover:bg-beet-surface-high text-beet-text-tertiary hover:text-beet-gold cursor-pointer transition-colors"
+                                            },
+                                            onclick: move |evt| {
+                                                evt.stop_propagation();
+                                                rating_popover_open.toggle();
+                                            },
+                                            IconStar { size: 12, filled: track.rating > 0 }
+                                            if track.rating > 0 {
+                                                span { "{track.rating}" }
+                                            }
+                                        }
+                                        if rating_open {
+                                            div {
+                                                class: "fixed inset-0 z-40",
+                                                onclick: move |evt| {
+                                                    evt.stop_propagation();
+                                                    rating_popover_open.set(false);
+                                                },
+                                            }
+                                            div {
+                                                role: "dialog",
+                                                aria_label: format!("Rate {}", track.title),
+                                                class: "absolute bottom-full left-0 mb-2 z-50 px-2.5 py-2 rounded-[10px] bg-beet-surface-high border border-beet-border-strong shadow-xl flex items-center gap-2 whitespace-nowrap",
+                                                onclick: move |evt| evt.stop_propagation(),
+                                                StarStrip {
+                                                    rating: track.rating,
+                                                    size: StarStripSize::Compact,
+                                                    allow_clear: true,
+                                                    aria_label: format!("Rate {}", track.title),
+                                                    on_rate: move |r| {
+                                                        on_rate.call((track_rate_inline.clone(), r));
+                                                        rating_popover_open.set(false);
+                                                    },
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2399,9 +2466,8 @@ mod tests {
     fn connect_popup_shows_reverse_proxy_hint_when_unavailable() {
         let html = render_connect_popup(ConnectHubStatus::Unavailable);
         assert!(html.contains("OFFLINE"), "{html}");
-        assert!(html.contains("reach the Connect hub (retrying...)"), "{html}");
-        assert!(html.contains("enable WebSocket support"), "{html}");
-        assert!(html.contains("PUBLIC_URL"), "{html}");
+        assert!(html.contains("Could not connect for multi-device playback. Retrying..."), "{html}");
+        assert!(html.contains("System &#38; Health"), "{html}");
     }
 
     #[test]

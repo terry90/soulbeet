@@ -141,6 +141,7 @@ fn is_reactive_sync_event(event: &DownloadEvent) -> bool {
         DownloadEvent::Hello { .. }
             | DownloadEvent::DomainChanged { .. }
             | DownloadEvent::DiscoveryProgress(_)
+            | DownloadEvent::LibraryCareProgress(_)
     )
 }
 

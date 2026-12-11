@@ -533,7 +533,7 @@ pub fn DiscoverView() -> Element {
                     div {
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary flex items-center gap-2",
                             IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
-                            span { "Pending Discovery Triage" }
+                            span { "New Picks to Review" }
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
                             "Press P to Keep, X to Drop (5s Undo), or S to Favorite & Keep. Changes save offline and sync automatically."
@@ -546,7 +546,7 @@ pub fn DiscoverView() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer",
-                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, "Discovery Triage"),
+                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, "New Picks to Review"),
                                     IconPlay { size: 13, filled: true }
                                     span { "Triage All ({visible_tracks.len()})" }
                                 }

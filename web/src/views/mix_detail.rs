@@ -285,7 +285,7 @@ pub fn MixDetailPage(slug: String) -> Element {
             // Back bar
             div { class: "flex items-center justify-between gap-2",
                 DetailBackPill {
-                    fallback_route: Some(Route::DiscoverPage {}),
+                    fallback_route: Some(Route::DiscoverPage { panel: None }),
                     fallback_label: Some("Discover"),
                 }
             }

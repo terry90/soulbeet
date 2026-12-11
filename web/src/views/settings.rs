@@ -17,15 +17,15 @@ use ui::settings::{
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconLibrary, IconLoader,
-    IconRefreshCw, IconSlidersHorizontal, IconSparkles,
+    IconRefreshCw, IconSlidersHorizontal, IconSparkles, SystemReadinessPanel,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
-    General,
     #[default]
+    General,
     Library,
     Discovery,
     Account,
@@ -71,7 +71,7 @@ impl SettingsTab {
         matches!(self, Self::Users | Self::Connections)
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::General => "general",
             Self::Library => "library",
@@ -80,6 +80,19 @@ impl SettingsTab {
             Self::Users => "users",
             Self::Connections => "connections",
             Self::System => "system",
+        }
+    }
+
+    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "general" => Some(Self::General),
+            "library" => Some(Self::Library),
+            "discovery" => Some(Self::Discovery),
+            "account" => Some(Self::Account),
+            "users" => Some(Self::Users),
+            "connections" => Some(Self::Connections),
+            "system" => Some(Self::System),
+            _ => None,
         }
     }
 
@@ -120,70 +133,76 @@ impl SettingsTab {
     }
 }
 
-/// A tab another part of the app wants Settings to open on. The route takes no
-/// parameter, so links set this before navigating.
-#[derive(Clone, Copy)]
-pub(crate) struct SettingsTabRequest(pub Signal<Option<SettingsTab>>);
-
 /// How a single sign-on link that just came back from the provider ended,
 /// until Settings shows it.
 #[derive(Clone, Copy)]
 pub(crate) struct SsoLinkNotice(pub Signal<Option<SsoLinkResult>>);
 
 /// `/settings/sso/<code>`, where the provider's callback ends a link: opens
-/// Settings on the account and shows the outcome there.
+/// Settings on the account tab and shows the outcome there.
 #[component]
 pub fn SsoLinkResultPage(code: String) -> Element {
-    let SettingsTabRequest(mut requested_tab) = use_context();
     let SsoLinkNotice(mut notice) = use_context();
     let nav = use_navigator();
 
     use_effect(move || {
-        requested_tab.set(Some(SettingsTab::Account));
         notice.set(Some(SsoLinkResult::from_code(&code)));
-        nav.replace(crate::Route::SettingsPage {});
+        nav.replace(crate::Route::SettingsPage {
+            tab: Some("account".to_string()),
+        });
     });
 
     rsx! {}
 }
 
+fn resolve_settings_tab(tab_param: Option<&str>, is_admin: bool) -> SettingsTab {
+    let parsed = tab_param
+        .and_then(SettingsTab::from_slug)
+        .unwrap_or_default();
+    if parsed.is_admin_only() && !is_admin {
+        SettingsTab::General
+    } else {
+        parsed
+    }
+}
+
 #[component]
-pub fn SettingsPage() -> Element {
-    let SettingsTabRequest(mut requested_tab) = use_context();
+pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
     let SsoLinkNotice(sso_notice) = use_context();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
-    let mut active_tab = use_signal(|| {
-        let initial = requested_tab.peek().unwrap_or_default();
-        if initial.is_admin_only() && !is_admin {
-            SettingsTab::Library
-        } else {
-            initial
-        }
-    });
+    let mut active_tab = use_signal(|| resolve_settings_tab(tab.as_deref(), is_admin));
     let mut tab_elements =
         use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None, None, None, None, None]));
     let mut studio = crate::web_player::use_studio();
     let nav = use_navigator();
 
-    use_effect(move || {
-        if let Some(tab) = requested_tab() {
-            let resolved = if tab.is_admin_only() && !auth.is_admin() {
-                SettingsTab::Library
-            } else {
-                tab
-            };
-            if *active_tab.peek() != resolved {
-                active_tab.set(resolved);
-            }
-            requested_tab.set(None);
+    // One-way route query -> signal sync so Back/Forward updates the active tab without replace loops.
+    use_effect(use_reactive(&tab, move |next_param| {
+        let resolved = resolve_settings_tab(next_param.as_deref(), auth.is_admin());
+        if *active_tab.peek() != resolved {
+            active_tab.set(resolved);
         }
-    });
+    }));
+
+    let mut select_tab = move |next_tab: SettingsTab| {
+        let resolved = if next_tab.is_admin_only() && !auth.is_admin() {
+            SettingsTab::General
+        } else {
+            next_tab
+        };
+        if *active_tab.peek() != resolved {
+            active_tab.set(resolved);
+        }
+        nav.replace(crate::Route::SettingsPage {
+            tab: Some(resolved.id().to_string()),
+        });
+    };
 
     let active = {
         let cur = active_tab();
         if cur.is_admin_only() && !is_admin {
-            SettingsTab::Library
+            SettingsTab::General
         } else {
             cur
         }
@@ -222,14 +241,14 @@ pub fn SettingsPage() -> Element {
                                 key: "{tab.id()}",
                                 tab,
                                 active: active == tab,
-                                onclick: move |_| active_tab.set(tab),
+                                onclick: move |_| select_tab(tab),
                                 onmounted: move |evt: MountedEvent| {
                                     tab_elements.write()[tab.index()] = Some(evt.data());
                                 },
                                 onkeydown: move |evt: KeyboardEvent| {
                                     if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
                                         evt.prevent_default();
-                                        active_tab.set(next_tab);
+                                        select_tab(next_tab);
                                         if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
                                             spawn(async move {
                                                 let _ = el.set_focus(true).await;
@@ -255,14 +274,14 @@ pub fn SettingsPage() -> Element {
                                 key: "{tab.id()}",
                                 tab,
                                 active: active == tab,
-                                onclick: move |_| active_tab.set(tab),
+                                onclick: move |_| select_tab(tab),
                                 onmounted: move |evt: MountedEvent| {
                                     tab_elements.write()[tab.index()] = Some(evt.data());
                                 },
                                 onkeydown: move |evt: KeyboardEvent| {
                                     if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
                                         evt.prevent_default();
-                                        active_tab.set(next_tab);
+                                        select_tab(next_tab);
                                         if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
                                             spawn(async move {
                                                 let _ = el.set_focus(true).await;
@@ -291,10 +310,14 @@ pub fn SettingsPage() -> Element {
                         SettingsTab::Library => rsx! {
                             LibrarySettingsPanel {
                                 on_import_started: move |_| {
-                                    nav.push(crate::Route::ActivityPage {});
+                                    nav.push(crate::Route::ActivityPage {
+                                        tab: Some("imports".to_string()),
+                                    });
                                 },
                                 on_open_upgrades: move |_| {
-                                    nav.push(crate::Route::ActivityPage {});
+                                    nav.push(crate::Route::ActivityPage {
+                                        tab: Some("upgrades".to_string()),
+                                    });
                                 },
                             }
                             DeletionChecksPanel {}
@@ -314,7 +337,7 @@ pub fn SettingsPage() -> Element {
                                     });
                                 },
                                 on_open_discover: move |_| {
-                                    nav.push(crate::Route::DiscoverPage {});
+                                    nav.push(crate::Route::DiscoverPage { panel: None });
                                 },
                             }
                         },
@@ -335,9 +358,17 @@ pub fn SettingsPage() -> Element {
                             }
                         },
                         SettingsTab::System => rsx! {
-                            ConnectionStatusPanel {}
-                            SonicAnalysisPanel {}
+                            SystemReadinessPanel {
+                                is_admin,
+                                on_navigate_route: move |path: String| {
+                                    if let Ok(target) = path.parse::<crate::Route>() {
+                                        nav.push(target);
+                                    }
+                                },
+                            }
+                            AudioAnalysisPanel {}
                             if is_admin {
+                                ConnectionStatusPanel {}
                                 StorageHealthPanel {}
                                 SecurityStatusPanel {}
                                 RemoteAccessPanel {}
@@ -683,10 +714,10 @@ fn EndlessPlaybackPanel() -> Element {
     let include_discovery = include_disc_sig();
     let feel_desc = match feel {
         EndlessFeel::Tight => {
-            "Stays close to the active track's sonic texture, tempo, and mood."
+            "Stays close to the current track's sound, tempo, and mood."
         }
         EndlessFeel::Balanced => {
-            "Blends similar sonic neighbors with gradual artist and genre drift."
+            "Blends similar-sounding tracks with a gradual drift across artists and genres."
         }
         EndlessFeel::Adventurous => {
             "Branches wider across related artists, tags, and deeper library cuts."
@@ -825,21 +856,21 @@ fn EndlessPlaybackPanel() -> Element {
                     }
                 }
 
-                // Include staged Discovery tracks
+                // Include unreviewed Discovery picks
                 SettingRow {
                     class: dim_cls.to_string(),
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Include Staged Discovery Tracks"
+                            "Include Unreviewed Discovery Picks"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Weave unreviewed Discovery staging tracks into Endless queues alongside your library."
+                            "Weave unreviewed Discovery picks into Endless queues alongside your library."
                         }
                     }
                     Toggle {
                         on: include_discovery,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Include staged Discovery tracks",
+                        aria_label: "Include unreviewed Discovery picks",
                         onclick: move |_| {
                             let next = !include_discovery;
                             include_disc_sig.set(next);
@@ -865,9 +896,9 @@ fn sonic_state_badge(state: SonicIndexerState) -> (&'static str, BadgeTone) {
     }
 }
 
-/// Sonic Audio Analysis status & admin controls panel under Settings > System & Health.
+/// Audio Analysis status & admin controls panel under Settings > System & Health.
 #[component]
-fn SonicAnalysisPanel() -> Element {
+fn AudioAnalysisPanel() -> Element {
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
 
@@ -932,11 +963,11 @@ fn SonicAnalysisPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Sonic Audio Analysis",
+            title: "Audio Analysis",
             header_right: Some(rsx! {
                 button {
                     r#type: "button",
-                    aria_label: "Refresh Sonic status",
+                    aria_label: "Refresh audio analysis status",
                     class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                     onclick: move |_| {
                         let next = poll_tick.peek().wrapping_add(1);
@@ -956,12 +987,12 @@ fn SonicAnalysisPanel() -> Element {
                         SettingRow { stack: true,
                             div { class: "flex items-center gap-2 flex-wrap",
                                 p { class: "text-[14px] font-medium text-beet-text-primary",
-                                    "Sonic embeddings not enabled in this build"
+                                    "Audio analysis is not included in this build"
                                 }
-                                SettingBadge { label: "Optional (:full)", tone: BadgeTone::Muted, mono: true }
+                                SettingBadge { label: "Optional add-on", tone: BadgeTone::Muted, mono: true }
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
-                                "Audio similarity indexing is included in the :full container image. Graph and metadata Endless recommendations remain active on all builds."
+                                "Deep audio matching is available in the full edition of Soulbeet. Endless Playback still works using your library, genres, and related artists."
                             }
                         }
                     } else {
@@ -973,11 +1004,6 @@ fn SonicAnalysisPanel() -> Element {
                                 .checked_div(status.total_tracks)
                                 .unwrap_or(0)
                                 .min(100);
-                            let model_display = if status.model_name.trim().is_empty() {
-                                "discogs-effnet-bsdynamic-1".to_string()
-                            } else {
-                                status.model_name.clone()
-                            };
                             let is_paused = status.paused || status.state == SonicIndexerState::Paused;
                             rsx! {
                                 SettingRow { stack: true,
@@ -989,9 +1015,6 @@ fn SonicAnalysisPanel() -> Element {
                                                     span { class: "text-[12px] text-beet-text-secondary", "({reason})" }
                                                 }
                                             }
-                                        }
-                                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                            "Model: {model_display}"
                                         }
                                     }
 
@@ -1018,7 +1041,13 @@ fn SonicAnalysisPanel() -> Element {
                                     }
 
                                     if let Some(ref err) = status.last_error {
-                                        p { class: "text-[12.5px] text-beet-crimson-text", "Last error: {err}" }
+                                        if is_admin {
+                                            p { class: "text-[12.5px] text-beet-crimson-text", "Last error: {err}" }
+                                        } else {
+                                            p { class: "text-[12.5px] text-beet-text-secondary",
+                                                "Audio analysis hit an issue on a recent track. Your library and playback are unaffected."
+                                            }
+                                        }
                                     }
                                     if let Some(ref err) = control_error() {
                                         p { class: "text-[12.5px] text-beet-crimson-text", "{err}" }
@@ -1053,7 +1082,7 @@ fn SonicAnalysisPanel() -> Element {
                                         div { class: "flex items-center gap-3",
                                             span { class: "text-[12.5px] font-medium text-beet-text-secondary", "Workers" }
                                             SegmentedControl {
-                                                aria_label: "Sonic analysis workers",
+                                                aria_label: "Audio analysis workers",
                                                 value: status.workers.to_string(),
                                                 disabled: control_busy(),
                                                 options: (1u8..=4u8)
@@ -1077,7 +1106,7 @@ fn SonicAnalysisPanel() -> Element {
                     SettingRow {
                         div { class: "flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                             IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
-                            span { "Checking Sonic status..." }
+                            span { "Checking audio analysis status..." }
                         }
                     }
                 }
@@ -1201,8 +1230,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_open_on_library() {
-        assert!(SettingsTab::default() == SettingsTab::Library);
+    fn settings_open_on_general() {
+        assert_eq!(SettingsTab::default(), SettingsTab::General);
+        assert_eq!(resolve_settings_tab(None, false), SettingsTab::General);
+        assert_eq!(resolve_settings_tab(Some("users"), false), SettingsTab::General);
+        assert_eq!(resolve_settings_tab(Some("users"), true), SettingsTab::Users);
+        assert_eq!(resolve_settings_tab(Some("library"), false), SettingsTab::Library);
     }
 
     #[test]

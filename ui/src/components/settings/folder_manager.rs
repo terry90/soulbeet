@@ -391,7 +391,7 @@ pub fn LibrarySettingsPanel(
                             }
                             if current_folder.is_none() {
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-tertiary pt-1",
-                                    "Already have MP3 or FLAC files under your music directory? Save your folder path above first to scan and register or tag them with beets."
+                                    "Already have MP3 or FLAC files under your music directory? Save your folder path above first to scan and organize them."
                                 }
                             }
                         }
@@ -586,7 +586,7 @@ fn LibraryBehaviorForm(
                         div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                             div { class: "min-w-0 flex-1 space-y-1",
                                 p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "Lossy Source Fallback"
+                                    "Use Standard Quality When Lossless Isn't Found"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                     "When lossless sources have no match, control how {names} is used. Never replaces a copy already in your library."
@@ -629,7 +629,7 @@ fn LibraryBehaviorForm(
                                 SettingBadge { label: "Lossless", tone: BadgeTone::Leaf, mono: true }
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Search Soulseek in the background and replace lossy files with spectral-verified FLAC."
+                                "Search in the background and replace standard-quality files with verified lossless FLAC upgrades."
                             }
                         }
                         SegmentedControl {
@@ -684,7 +684,7 @@ fn LibraryBehaviorForm(
                             "Accept Incoming Shares"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Let household members share tracks and albums directly into your personal library via zero-copy hardlinks."
+                            "Let household members share tracks and albums directly into your personal library without using extra storage."
                         }
                     }
                     Toggle {
@@ -711,10 +711,10 @@ fn LibraryBehaviorForm(
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "External Subsonic Client Ratings"
+                            "Sync Ratings from Other Music Apps"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Poll star ratings made in Symfonium, Feishin, or Navidrome Web to keep or remove staged Discovery tracks."
+                            "Sync star ratings made in Symfonium, Feishin, or your music server to keep or remove Discovery picks."
                         }
                     }
                     Toggle {
@@ -748,7 +748,7 @@ fn LibraryBehaviorForm(
                                     "Promote Rating Threshold"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                    "Minimum star rating in an external client that promotes a staged Discovery track into your library."
+                                    "Minimum star rating in another music app that keeps a Discovery pick in your permanent library."
                                 }
                             }
                             SegmentedControl {
@@ -833,12 +833,12 @@ pub fn DiscoverySettingsPanel(
 
     let body = match &*settings_resource.read() {
         None => rsx! {
-            SettingsSection { title: "Discovery Engine",
+            SettingsSection { title: "Music Discovery",
                 SettingList { SettingRow { Loading {} } }
             }
         },
         Some(Err(e)) => rsx! {
-            SettingsSection { title: "Discovery Engine",
+            SettingsSection { title: "Music Discovery",
                 SettingList {
                     SettingRow { stack: true,
                         LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
@@ -972,9 +972,9 @@ fn DiscoverySettingsForm(
 
     rsx! {
         div { class: "space-y-8",
-            // 1. Discovery Engine
+            // 1. Music Discovery
             SettingsSection {
-                title: "Discovery Engine",
+                title: "Music Discovery",
                 header_right: Some(engine_badge),
                 Messages { error: discovery_error() }
                 SettingList {
@@ -984,7 +984,7 @@ fn DiscoverySettingsForm(
                                 "Weekly Discovery Playlists"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Generate fresh mixes from your Navidrome plays and ListenBrainz listens, staged in Discover for quick Keep / Drop triage."
+                                "Generate fresh mixes from your library plays and ListenBrainz listens, ready in Discover to keep or skip."
                             }
                         }
                         Toggle {
@@ -1068,7 +1068,7 @@ fn DiscoverySettingsForm(
                                 "Familiar",
                                 BadgeTone::Gold,
                                 "bg-beet-gold-surface text-beet-gold",
-                                "Close sonic matches and artists right next to your heavy rotation.",
+                                "Close matches in sound and artists right next to your heavy rotation.",
                                 &pl_name_safe,
                                 &tc_safe,
                                 &lt_safe,
@@ -1293,7 +1293,7 @@ fn DiscoverySettingsForm(
                                     "ListenBrainz"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary",
-                                    "Combine your ListenBrainz listening history, collaborative filtering, and artist radio with Navidrome plays."
+                                    "Combine your ListenBrainz listening history and similar-listener picks with plays from your library."
                                 }
                             }
                             if lb_linked {
@@ -1358,7 +1358,7 @@ fn DiscoverySettingsForm(
                                 id: "listenbrainz-publish-feedback-desc",
                                 class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                 if has_lb_token {
-                                    "Publicly sends new stars and 4-5★ ratings as Loved, 1-2★ or dropped tracks as Hated, and clears feedback when removed (when an MBID is available)."
+                                    "Publicly sends new stars and 4-5★ ratings as Loved, 1-2★ or dropped tracks as Hated, and clears feedback when removed (when track info matches MusicBrainz)."
                                 } else {
                                     "Save a ListenBrainz token above to publicly publish likes and dislikes back to ListenBrainz."
                                 }
@@ -1401,7 +1401,7 @@ fn DiscoverySettingsForm(
                                 "Deezer Related Artists & Charts"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Sends the names of artists you play to Deezer to expand recommendation candidates. Deezer has not approved this use."
+                                "Shares the artists you play with Deezer to discover more related music. Deezer has not approved this use."
                             }
                         }
                         Toggle {

@@ -962,7 +962,9 @@ async fn handle_download_event(
         DownloadEvent::DiscoveryProgress(progress) => {
             let _ = events_tx.send(TransferEvent::DiscoveryProgress(progress));
         }
-        DownloadEvent::LibraryImport(_) | DownloadEvent::Build(_) => {}
+        DownloadEvent::LibraryImport(_)
+        | DownloadEvent::Build(_)
+        | DownloadEvent::LibraryCareProgress(_) => {}
     }
 }
 

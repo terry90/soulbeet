@@ -903,6 +903,7 @@ pub(crate) async fn retag_tracks(
     });
 
     for (mut item, moved_to) in updated.into_iter().zip(new_paths) {
+        crate::navidrome_proxy::invalidate_transcode_song(&item.track.song.id);
         let (status, song_id_preserved, latest_song) = match &scan_outcome {
             ScanWaitOutcome::Completed => {
                 match own_navi.get_native_song(&item.track.song.id).await {

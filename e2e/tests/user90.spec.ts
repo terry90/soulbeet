@@ -39,7 +39,7 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await freshSession(context, page, 'user90-broken');
 
   await openServiceStatus(page);
-  await expect(page.getByText('BEETS BROKEN', { exact: true })).toBeVisible({
+  await expect(page.getByText('IMPORTER BROKEN', { exact: true })).toBeVisible({
     timeout: HEALTH_CHANGE_MS,
   });
   const banner = page.getByRole('link', { name: 'Fix in System' }).locator('..');
@@ -59,9 +59,9 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await expect(page.locator('p').filter({ hasText: BROKEN })).toBeVisible();
 
   await banner.getByRole('link', { name: 'Fix in System' }).click();
-  await expect(page).toHaveURL(/\/settings$/);
-  const beetsRow = page.getByRole('heading', { name: 'Beets', exact: true }).locator('..');
-  await expect(beetsRow.getByText(BROKEN, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings(?:\?tab=system)?$/);
+  await expect(page.getByText('Library Tagging & Import', { exact: true })).toBeVisible();
+  await expect(page.getByText('Action needed', { exact: true }).first()).toBeVisible();
 });
 
 test('fixing the config at runtime turns health ready', async ({ context, page }) => {
@@ -69,7 +69,7 @@ test('fixing the config at runtime turns health ready', async ({ context, page }
   await freshSession(context, page, 'user90-fixed');
 
   await openServiceStatus(page);
-  await expect(page.getByText('BEETS READY', { exact: true })).toBeVisible({
+  await expect(page.getByText('IMPORTER READY', { exact: true })).toBeVisible({
     timeout: HEALTH_CHANGE_MS,
   });
   await expect(page.getByRole('link', { name: 'Fix in System' })).toHaveCount(0);

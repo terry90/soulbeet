@@ -325,7 +325,7 @@ pub fn LibraryImportModal(
         (
             LibraryImportMode::EnrichInPlace,
             "Re-tag & Enrich Existing Library",
-            "Re-run beets in place across already-indexed and unindexed tracks to fill missing genres, artwork, lyrics, and ReplayGain without moving files or touching Navidrome ratings.",
+            "Refresh tags across your library to fill missing genres, artwork, lyrics, and volume leveling without moving files or resetting ratings.",
         ),
         (
             LibraryImportMode::TagAndOrganize,

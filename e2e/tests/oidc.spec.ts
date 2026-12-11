@@ -153,7 +153,7 @@ test('links single sign-on from Settings, then signs in with it', async ({ page 
   await page.getByLabel('Password to link single sign-on').fill('not-the-password');
   await link.click();
   await expect(page.getByText('Wrong password.')).toBeVisible();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings(?:\?tab=account)?$/);
   await page.getByLabel('Password to link single sign-on').fill(user.password);
   await link.click();
 
@@ -164,7 +164,7 @@ test('links single sign-on from Settings, then signs in with it', async ({ page 
   const subject = randomUUID();
   const nameAtProvider = uniqueUser('elsewhere').username;
   await approveAtProvider(page, { username: nameAtProvider, subject });
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings(?:\?tab=account)?$/);
   await expect(page.getByText('Single sign-on is linked to this account.')).toBeVisible();
   await expect(page.getByText(`Linked to ${nameAtProvider} at Stub ID.`)).toBeVisible();
   // The link signed the account out elsewhere, and this browser in again.
@@ -188,7 +188,7 @@ test('an account made by single sign-on connects its Navidrome account', async (
   const banner = page.getByText('Not connected. Connect Navidrome to use discovery and rating sync.');
   await expect(banner).toBeVisible();
   await page.getByRole('link', { name: 'Connect', exact: true }).click();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings(?:\?tab=account)?$/);
   await page.getByLabel('Navidrome password').fill(user.password);
   await page.getByRole('button', { name: 'Connect Navidrome' }).click();
   await expect(page.getByText('Navidrome connected')).toBeVisible();

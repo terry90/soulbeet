@@ -13,7 +13,7 @@ fn reason_label(reason: &str) -> &str {
         "duration_delta" => "Duration mismatch",
         "artist_gate" => "Artist mismatch",
         "title_mismatch" => "Title mismatch",
-        "below_threshold" => "Low match score",
+        "below_threshold" => "Not a close enough match",
         "format_filtered" => "Format excluded",
         "bitrate_filtered" => "Bitrate too low",
         "queue_length" => "Wait queue too long",
@@ -398,7 +398,7 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
             if !stats.top_rejected.is_empty() {
                 div { class: "space-y-1.5",
                     div { class: "text-[11px] font-medium text-beet-text-tertiary",
-                        "Closest rejected candidates"
+                        "Closest skipped results"
                     }
                     for (idx, item) in stats.top_rejected.iter().enumerate() {
                         {
@@ -421,8 +421,8 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                                     }
                                     div { class: "flex items-center gap-2 text-[11px] tabular-nums-mono text-beet-text-tertiary",
                                         span { class: "truncate", "{item.source}" }
-                                        if let Some(score) = score_text {
-                                            span { "· score {score}" }
+                                        if let Some(_score) = score_text {
+                                            span { "" }
                                         }
                                     }
                                 }

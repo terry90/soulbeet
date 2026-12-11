@@ -179,7 +179,7 @@ fn login_loading_status(
     if !options_ready {
         Some("Loading sign-in options...")
     } else if auto_proxy_pending || proxy_attempting {
-        Some("Signing in with reverse proxy...")
+        Some("Signing in with Single Sign-On...")
     } else {
         None
     }
@@ -339,11 +339,11 @@ mod tests {
         );
         assert_eq!(
             login_loading_status(true, true, false),
-            Some("Signing in with reverse proxy...")
+            Some("Signing in with Single Sign-On...")
         );
         assert_eq!(
             login_loading_status(true, false, true),
-            Some("Signing in with reverse proxy...")
+            Some("Signing in with Single Sign-On...")
         );
         assert_eq!(login_loading_status(true, false, false), None);
     }

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -37,6 +38,8 @@ const MAX_ART_BYTES: usize = 10 * 1024 * 1024;
 const MAX_LYRICS_BYTES: usize = 512 * 1024;
 /// Hard cap on MusicBrainz JSON response body size (1 MiB).
 const MAX_MUSICBRAINZ_BYTES: usize = 1024 * 1024;
+/// Minimum spacing between consecutive MusicBrainz API requests (1.1s obeys their 1 req/sec policy).
+pub(crate) const MUSICBRAINZ_MIN_SPACING: Duration = Duration::from_millis(1100);
 
 async fn read_capped_json<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
@@ -98,6 +101,11 @@ pub(crate) trait ExtrasFetcher: Send + Sync {
     ) -> Result<Option<FetchedLyrics>, String>;
 }
 
+/// Process-wide timestamp of the last live MusicBrainz API request so concurrent backfills and
+/// previews across users share the 1 req/sec rate limit cleanly.
+static GLOBAL_MB_LAST_REQUEST: LazyLock<tokio::sync::Mutex<Option<tokio::time::Instant>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(None));
+
 /// Live HTTP fetcher backed by Cover Art Archive, MusicBrainz, and LRCLIB.
 pub(crate) struct LiveExtrasFetcher {
     /// No-redirect client used for MusicBrainz and LRCLIB API calls.
@@ -108,6 +116,10 @@ pub(crate) struct LiveExtrasFetcher {
     caa_base: String,
     mb_base: String,
     lrclib_base: String,
+    /// Minimum spacing enforced between MusicBrainz API requests.
+    mb_min_spacing: Duration,
+    /// Optional per-instance pacing lock (used in unit tests); `None` shares `GLOBAL_MB_LAST_REQUEST`.
+    mb_last_request: Option<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl Default for LiveExtrasFetcher {
@@ -118,14 +130,27 @@ impl Default for LiveExtrasFetcher {
 
 impl LiveExtrasFetcher {
     pub(crate) fn new() -> Self {
-        Self::with_bases(
+        let mut fetcher = Self::with_bases_and_pace(
             "https://coverartarchive.org".into(),
             "https://musicbrainz.org".into(),
             "https://lrclib.net".into(),
-        )
+            MUSICBRAINZ_MIN_SPACING,
+        );
+        fetcher.mb_last_request = None;
+        fetcher
     }
 
+    #[cfg(test)]
     pub(crate) fn with_bases(caa_base: String, mb_base: String, lrclib_base: String) -> Self {
+        Self::with_bases_and_pace(caa_base, mb_base, lrclib_base, Duration::ZERO)
+    }
+
+    pub(crate) fn with_bases_and_pace(
+        caa_base: String,
+        mb_base: String,
+        lrclib_base: String,
+        mb_min_spacing: Duration,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
@@ -145,7 +170,27 @@ impl LiveExtrasFetcher {
             caa_base,
             mb_base,
             lrclib_base,
+            mb_min_spacing,
+            mb_last_request: Some(tokio::sync::Mutex::new(None)),
         }
+    }
+
+    async fn pace_musicbrainz(&self) {
+        if self.mb_min_spacing.is_zero() {
+            return;
+        }
+        let lock = self
+            .mb_last_request
+            .as_ref()
+            .unwrap_or(&GLOBAL_MB_LAST_REQUEST);
+        let mut last = lock.lock().await;
+        if let Some(prev) = *last {
+            let elapsed = prev.elapsed();
+            if let Some(remaining) = self.mb_min_spacing.checked_sub(elapsed) {
+                tokio::time::sleep(remaining).await;
+            }
+        }
+        *last = Some(tokio::time::Instant::now());
     }
 
     async fn search_lyrics(
@@ -244,6 +289,7 @@ impl LiveExtrasFetcher {
         if mbid.is_empty() || mbid.contains(['/', '\\', '?', '#']) {
             return Ok(None);
         }
+        self.pace_musicbrainz().await;
         let url = format!("{}/ws/2/recording/{mbid}?inc=releases&fmt=json", self.mb_base);
         let resp = self
             .client
@@ -273,6 +319,7 @@ impl LiveExtrasFetcher {
         if artist.trim().is_empty() || album.trim().is_empty() {
             return Ok(vec![]);
         }
+        self.pace_musicbrainz().await;
         let query = format!(
             "artist:\"{}\" AND release:\"{}\"",
             escape_lucene(artist.trim()),
@@ -839,6 +886,24 @@ pub(crate) async fn fetch_artwork_and_lyrics(
     fetcher: &dyn ExtrasFetcher,
     req: ExtrasRequest,
 ) -> Result<ExtrasReport, Failure> {
+    fetch_artwork_and_lyrics_with_options(guard, navidrome, queue, ctx, fetcher, req, false, None)
+        .await
+}
+
+/// Like `fetch_artwork_and_lyrics`, with an optional `skip_scan` flag (used by batch background
+/// runners so only one Navidrome scan runs at the end of a multi-track job) and an optional
+/// shared per-directory artwork cache across chunks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fetch_artwork_and_lyrics_with_options(
+    guard: &Guard<'_>,
+    navidrome: &dyn NavidromeOf,
+    queue: &ImportQueue,
+    ctx: &UserCtx,
+    fetcher: &dyn ExtrasFetcher,
+    req: ExtrasRequest,
+    skip_scan: bool,
+    mut shared_art_by_dir: Option<&mut HashMap<PathBuf, ArtworkOutcome>>,
+) -> Result<ExtrasReport, Failure> {
     if !req.artwork && !req.lyrics {
         return Err(Failure::new(
             FailureCode::InvalidInput,
@@ -1026,16 +1091,28 @@ pub(crate) async fn fetch_artwork_and_lyrics(
         });
     }
 
-    let mut art_by_dir: HashMap<PathBuf, ArtworkOutcome> = HashMap::new();
+    let mut local_art_by_dir: HashMap<PathBuf, ArtworkOutcome> = HashMap::new();
     let mut artwork_files_written = 0usize;
     let mut lyrics_files_written = 0usize;
 
     for track in checked {
-        let sidecars = find_sidecars(&track.file);
+        let sidecar_path = track.file.clone();
+        let sidecars = tokio::task::spawn_blocking(move || find_sidecars(&sidecar_path))
+            .await
+            .unwrap_or_default();
+
+        let cached_art = shared_art_by_dir
+            .as_deref()
+            .and_then(|m| m.get(&track.dir))
+            .or_else(|| local_art_by_dir.get(&track.dir))
+            .cloned();
 
         let artwork = if req.artwork {
-            if let Some(cached) = art_by_dir.get(&track.dir) {
-                Some(cached.clone())
+            if let Some(mut cached) = cached_art {
+                if matches!(cached.status.as_str(), "written" | "would_write") {
+                    cached.status = "already_present".into();
+                }
+                Some(cached)
             } else {
                 let outcome = if !sidecars.album_art.is_empty() && !req.overwrite {
                     ArtworkOutcome {
@@ -1148,7 +1225,11 @@ pub(crate) async fn fetch_artwork_and_lyrics(
                         }
                     }
                 };
-                art_by_dir.insert(track.dir.clone(), outcome.clone());
+                if let Some(shared) = shared_art_by_dir.as_deref_mut() {
+                    shared.insert(track.dir.clone(), outcome.clone());
+                } else {
+                    local_art_by_dir.insert(track.dir.clone(), outcome.clone());
+                }
                 Some(outcome)
             }
         } else {
@@ -1264,7 +1345,8 @@ pub(crate) async fn fetch_artwork_and_lyrics(
         });
     }
 
-    let scan_status = if !req.dry_run && (artwork_files_written > 0 || lyrics_files_written > 0) {
+    let scan_status =
+        if !skip_scan && !req.dry_run && (artwork_files_written > 0 || lyrics_files_written > 0) {
         match navidrome.navidrome_of(&user).await {
             Ok(own_navi) => {
                 let outcome = trigger_and_wait_scan(
@@ -1437,9 +1519,14 @@ mod tests {
             "[00:01.00] O Holy Night"
         );
 
-        for entry in &report.entries {
+        for (idx, entry) in report.entries.iter().enumerate() {
             let ok = entry.outcome.as_ref().unwrap();
-            assert_eq!(ok.artwork.as_ref().unwrap().status, "written");
+            let expected_art = if idx == 0 {
+                "written"
+            } else {
+                "already_present"
+            };
+            assert_eq!(ok.artwork.as_ref().unwrap().status, expected_art);
             assert_eq!(ok.lyrics.as_ref().unwrap().status, "written");
             assert_eq!(ok.lyrics.as_ref().unwrap().synced, Some(true));
         }
@@ -1878,5 +1965,29 @@ mod tests {
             .unwrap()
             .expect("CAA redirect should still be followed");
         assert_eq!(caa_art.ext, "jpg");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_fetcher_enforces_musicbrainz_1100ms_spacing() {
+        let fetcher = LiveExtrasFetcher::with_bases_and_pace(
+            "http://127.0.0.1:9".into(),
+            "http://127.0.0.1:9".into(),
+            "http://127.0.0.1:9".into(),
+            MUSICBRAINZ_MIN_SPACING,
+        );
+
+        let t0 = tokio::time::Instant::now();
+        fetcher.pace_musicbrainz().await;
+        let t1 = tokio::time::Instant::now();
+        assert_eq!(t1.duration_since(t0), Duration::ZERO);
+
+        fetcher.pace_musicbrainz().await;
+        let t2 = tokio::time::Instant::now();
+        assert!(
+            t2.duration_since(t1) >= MUSICBRAINZ_MIN_SPACING,
+            "second MusicBrainz request must wait at least {:?}, waited {:?}",
+            MUSICBRAINZ_MIN_SPACING,
+            t2.duration_since(t1)
+        );
     }
 }

@@ -7,9 +7,9 @@ use shared::endless::EndlessFeel;
 use crate::{
     classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
     use_player, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMic2, IconPlay, IconRadio, IconRefreshCw, IconShare2,
-    IconShieldAlert, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack, RepeatMode,
-    StarStrip, StarStripSize,
+    IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2,
+    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
+    RepeatMode, StarStrip, StarStripSize,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -63,7 +63,7 @@ impl Drop for MediaQueryListenerGuard {
 
 /// Tracks whether the viewport is currently below the Tailwind `xl` breakpoint (`max-width: 1279px`),
 /// defaulting to `false` (docked desktop landmark rail) on SSR and desktop viewports.
-fn use_is_overlay_viewport() -> Signal<bool> {
+pub fn use_is_overlay_viewport() -> Signal<bool> {
     #[cfg(target_arch = "wasm32")]
     {
         let initial = web_sys::window()
@@ -121,6 +121,7 @@ pub fn StudioRightDrawer(
     #[props(default)] on_album_click: Option<EventHandler<String>>,
     #[props(default)] on_save_queue_as_playlist: Option<EventHandler<()>>,
     #[props(default)] on_share: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_fix_metadata: Option<EventHandler<PlayerTrack>>,
     #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
     #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
     #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
@@ -231,6 +232,7 @@ pub fn StudioRightDrawer(
                             on_artist_click,
                             on_album_click,
                             on_share,
+                            on_fix_metadata,
                         }
                     },
                 }
@@ -726,6 +728,7 @@ fn InspectorTabBody(
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     #[props(default)] on_album_click: Option<EventHandler<String>>,
     #[props(default)] on_share: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_fix_metadata: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
     let Some(track) = track else {
         return rsx! {
@@ -735,7 +738,7 @@ fn InspectorTabBody(
                     "Track Inspector"
                 }
                 p { class: "text-[12px]",
-                    "Play or click the info icon on any track to inspect signal chain, discovery provenance, and deletion safety."
+                    "Play or click the info icon on any track to inspect audio quality, why it was picked, and library details."
                 }
             }
         };
@@ -747,7 +750,8 @@ fn InspectorTabBody(
     let track_radio = track.clone();
     let track_share = track.clone();
     let track_modal = track.clone();
-    let _ = (guard_loading, &on_refresh_guard);
+    let track_retag = track.clone();
+    let guard_refresh_id = track.id.clone();
 
     let matching_guard = guard_preview
         .as_ref()
@@ -758,7 +762,7 @@ fn InspectorTabBody(
         div { class: "p-4 space-y-4",
             // Track Identity Card
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
-                div { class: "flex items-center gap-3",
+                div { class: "flex items-start gap-3",
                     div { class: "w-14 h-14 rounded-[8px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center",
                         CoverImage {
                             src: track.cover_art_url.clone(),
@@ -881,28 +885,28 @@ fn InspectorTabBody(
                         }
                     }
                     p { class: "text-[13px] text-beet-text-primary leading-relaxed",
-                        {track.reason_label.as_deref().unwrap_or("Staged by Soulbeet Discovery for your review.")}
+                        {track.reason_label.as_deref().unwrap_or("Picked for you by Soulbeet Discovery to try out.")}
                     }
                 }
             }
 
-            // Audio Signal Chain
+            // Audio Quality
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2",
                 p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                    "Audio Signal Chain"
+                    "Audio Quality"
                 }
                 dl { class: "space-y-1.5 text-[12px]",
-                    div { class: "flex items-center justify-between gap-2",
-                        dt { class: "text-beet-text-tertiary", "Format" }
-                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary",
-                            {track.codec_badge.as_deref().unwrap_or("Direct OpenSubsonic Stream")}
+                    div { class: "flex items-center justify-between gap-2 min-w-0",
+                        dt { class: "text-beet-text-tertiary shrink-0", "Format" }
+                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
+                            {track.codec_badge.as_deref().unwrap_or("Direct Stream")}
                         }
                     }
-                    div { class: "flex items-center justify-between gap-2",
-                        dt { class: "text-beet-text-tertiary", "Storage" }
-                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary",
+                    div { class: "flex items-center justify-between gap-2 min-w-0",
+                        dt { class: "text-beet-text-tertiary shrink-0", "Storage" }
+                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
                             if track.is_discovery {
-                                "Discovery Staging"
+                                "Discovery Preview"
                             } else if track.is_offline_cached {
                                 "Library · Cached Offline"
                             } else {
@@ -911,40 +915,60 @@ fn InspectorTabBody(
                         }
                     }
                     if let Some(dur) = track.duration_secs {
-                        div { class: "flex items-center justify-between gap-2",
-                            dt { class: "text-beet-text-tertiary", "Duration" }
-                            dd { class: "tabular-nums-mono font-medium text-beet-text-primary",
+                        div { class: "flex items-center justify-between gap-2 min-w-0",
+                            dt { class: "text-beet-text-tertiary shrink-0", "Duration" }
+                            dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
                                 "{format_duration(dur)}"
                             }
-                        }
-                    }
-                    div { class: "flex items-center justify-between gap-2",
-                        dt { class: "text-beet-text-tertiary", "Track ID" }
-                        dd { class: "tabular-nums-mono text-[11px] text-beet-text-secondary truncate max-w-[160px]",
-                            "{track.id}"
                         }
                     }
                 }
             }
 
-            // Library File Actions (only surfaces shared-listener warnings when a conflict exists)
+            // Library File Actions
             if !track.is_discovery && !track.id.is_empty() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
-                    if let Some(preview) = matching_guard {
+                    div { class: "flex items-center justify-between gap-2",
+                        p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                            "Library File Actions"
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: guard_loading,
+                            aria_label: "Refresh household protection status",
+                            title: "Refresh household protection status",
+                            class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer shrink-0",
+                            onclick: move |_| on_refresh_guard.call(guard_refresh_id.clone()),
+                            if guard_loading {
+                                IconLoader { size: 13 }
+                            } else {
+                                IconRefreshCw { size: 13 }
+                            }
+                        }
+                    }
+
+                    if guard_loading {
+                        div {
+                            role: "status",
+                            class: "flex items-center gap-2 px-2.5 py-2 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary",
+                            IconLoader { size: 13, class: "shrink-0 text-beet-text-tertiary".to_string() }
+                            span { class: "truncate", "Checking household protection..." }
+                        }
+                    } else if let Some(preview) = matching_guard {
                         {
                             let mode = classify_guard_mode(&preview);
                             match mode {
                                 GuardModalMode::ListenerProtected => rsx! {
                                     div { class: "space-y-1.5 text-[12px]",
                                         p { class: "text-beet-gold flex items-center gap-1.5 font-medium",
-                                            IconShieldAlert { size: 14 }
-                                            "Shared with other listeners"
+                                            IconShieldAlert { size: 14, class: "shrink-0".to_string() }
+                                            span { "Protected by household listeners" }
                                         }
                                         for (i, item) in preview.other_listeners.iter().enumerate() {
                                             div {
                                                 key: "{i}",
-                                                class: "p-2 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-between gap-2",
-                                                span { class: "text-beet-text-primary", "{item.summary}" }
+                                                class: "p-2 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-between gap-2 min-w-0",
+                                                span { class: "text-beet-text-primary truncate min-w-0", "{item.summary}" }
                                                 span { class: "tabular-nums-mono text-[11px] uppercase text-beet-text-tertiary shrink-0",
                                                     "{protection_kind_label(item.kind)}"
                                                 }
@@ -953,21 +977,39 @@ fn InspectorTabBody(
                                     }
                                 },
                                 GuardModalMode::HardBlocked => rsx! {
-                                    p { class: "text-[12px] text-beet-text-secondary",
+                                    div { class: "p-2 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary",
                                         {preview.block_reason.as_deref().unwrap_or("Deletion is currently unavailable for this file.")}
                                     }
                                 },
-                                _ => rsx! {},
+                                GuardModalMode::PermanentDelete => rsx! {
+                                    div { class: "flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-beet-leaf-surface border border-beet-leaf-solid/25 text-[12px] font-medium text-beet-leaf-text",
+                                        IconShieldCheck { size: 14, class: "shrink-0".to_string() }
+                                        span { "Safe to remove (only in your library)" }
+                                    }
+                                },
+                                GuardModalMode::PendingDiscovery => rsx! {},
                             }
                         }
                     }
 
-                    button {
-                        r#type: "button",
-                        class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
-                        onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
-                        IconTrash2 { size: 13 }
-                        span { "Delete from Library" }
+                    div { class: "space-y-2",
+                        if let Some(retag_cb) = on_fix_metadata {
+                            button {
+                                r#type: "button",
+                                class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-border-strong hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
+                                onclick: move |_| retag_cb.call(track_retag.clone()),
+                                IconPencil { size: 13 }
+                                span { "Fix Metadata / Retag" }
+                            }
+                        }
+
+                        button {
+                            r#type: "button",
+                            class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
+                            onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
+                            IconTrash2 { size: 13 }
+                            span { "Delete from Library" }
+                        }
                     }
                 }
             }

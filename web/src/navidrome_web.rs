@@ -510,45 +510,64 @@ async fn fetch_subsonic<T: serde::de::DeserializeOwned>(
     pin_mut!(timeout_fut);
 
     let resp_val = match select(fetch_fut, timeout_fut).await {
-        Either::Left((res, _)) => {
-            res.map_err(|_| "Could not reach Navidrome from browser".to_string())?
-        }
+        Either::Left((res, _)) => res.map_err(|e| {
+            dioxus::logger::tracing::warn!("Navidrome fetch failed on {endpoint}: {e:?}");
+            "Could not reach your music server.".to_string()
+        })?,
         Either::Right((_, _)) => {
             if let Some(ref ctrl) = controller {
                 ctrl.abort();
             }
-            return Err("Navidrome request timed out after 15s".to_string());
+            dioxus::logger::tracing::warn!("Navidrome request timed out on {endpoint}");
+            return Err("Your music server took too long to respond.".to_string());
         }
     };
 
-    let resp: web_sys::Response = resp_val
-        .dyn_into()
-        .map_err(|_| "Unexpected Navidrome response type".to_string())?;
+    let resp: web_sys::Response = resp_val.dyn_into().map_err(|_| {
+        dioxus::logger::tracing::warn!("Unexpected Navidrome response type on {endpoint}");
+        "Could not read the response from your music server.".to_string()
+    })?;
     if !resp.ok() {
-        return Err(format!("Navidrome HTTP {}", resp.status()));
+        let status = resp.status();
+        dioxus::logger::tracing::warn!("Navidrome HTTP {status} on {endpoint}");
+        if status == 401 || status == 403 {
+            return Err("Music server sign-in expired. Please reconnect in Settings.".to_string());
+        }
+        return Err("Your music server returned an error. Please try again.".to_string());
     }
-    let text_promise = resp
-        .text()
-        .map_err(|_| "Could not read Navidrome response body".to_string())?;
-    let text_val = JsFuture::from(text_promise)
-        .await
-        .map_err(|_| "Failed reading Navidrome response text".to_string())?;
-    let text = text_val
-        .as_string()
-        .ok_or_else(|| "Navidrome response was not text".to_string())?;
-    let env: SubsonicEnvelope<T> =
-        serde_json::from_str(&text).map_err(|e| format!("Invalid Navidrome JSON: {e}"))?;
+    let text_promise = resp.text().map_err(|_| {
+        dioxus::logger::tracing::warn!("Could not read Navidrome response body on {endpoint}");
+        "Could not read the response from your music server.".to_string()
+    })?;
+    let text_val = JsFuture::from(text_promise).await.map_err(|_| {
+        dioxus::logger::tracing::warn!("Failed reading Navidrome response text on {endpoint}");
+        "Could not read the response from your music server.".to_string()
+    })?;
+    let text = text_val.as_string().ok_or_else(|| {
+        dioxus::logger::tracing::warn!("Navidrome response was not text on {endpoint}");
+        "Could not read the response from your music server.".to_string()
+    })?;
+    let env: SubsonicEnvelope<T> = serde_json::from_str(&text).map_err(|e| {
+        dioxus::logger::tracing::warn!("Invalid Navidrome JSON on {endpoint}: {e}");
+        "Received an unexpected response from your music server.".to_string()
+    })?;
     if env.response.status != "ok" {
         if let Some(err) = env.response.error {
             let msg = err.message.unwrap_or_else(|| "Unknown error".to_string());
+            dioxus::logger::tracing::warn!(
+                "Navidrome Subsonic error {} on {endpoint}: {msg}",
+                err.code
+            );
             if err.code == 40 {
-                dioxus::logger::tracing::warn!(
-                    "Navidrome Subsonic error 40 on {endpoint}: {msg}"
-                );
+                return Err("Music server sign-in expired. Please reconnect in Settings.".to_string());
             }
-            return Err(format!("Navidrome error {}: {msg}", err.code));
+            return Err("Your music server could not complete that request.".to_string());
         }
-        return Err(format!("Navidrome returned status '{}'", env.response.status));
+        dioxus::logger::tracing::warn!(
+            "Navidrome returned status '{}' on {endpoint}",
+            env.response.status
+        );
+        return Err("Your music server could not complete that request.".to_string());
     }
     Ok(env.response.data)
 }

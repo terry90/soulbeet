@@ -621,6 +621,13 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         schedule_domain_refresh(StateDomain::Discovery);
                     }
                 }
+                DownloadEvent::LibraryCareProgress(status) => {
+                    let mut s = studio;
+                    let next = Some(*status);
+                    if *s.library_care_backfill.peek() != next {
+                        s.library_care_backfill.set(next);
+                    }
+                }
             }
         },
         move |connected| {

@@ -354,9 +354,9 @@ pub fn LyricsPanel(
                     }
                     p { class: "text-[12px] text-beet-text-tertiary",
                         if fetched {
-                            "Checked Navidrome and LRCLIB, but no synced or plain lyrics are available yet."
+                            "No lyrics are available for this track yet."
                         } else {
-                            "Search Navidrome and LRCLIB for synced or plain lyrics for this track."
+                            "Look up synced or plain lyrics for this track."
                         }
                     }
                 }
@@ -619,7 +619,7 @@ mod tests {
         after_dom.rebuild_in_place();
         let after_html = dioxus_ssr::render(&after_dom);
         assert!(after_html.contains("No lyrics found for this track"), "{after_html}");
-        assert!(after_html.contains("Navidrome and LRCLIB"), "{after_html}");
+        assert!(after_html.contains("No lyrics are available for this track yet."), "{after_html}");
         assert!(after_html.contains("Try Again"), "{after_html}");
     }
 }
