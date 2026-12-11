@@ -155,6 +155,31 @@ pub(crate) fn set_web_oled_mode(mut oled: Signal<bool>, enabled: bool) {
     apply_oled_attr(enabled);
 }
 
+/// Dioxus 0.7's `#[route("/path?:param")]` macro formats `None` query params with a trailing `?`
+/// (e.g. `/settings?`). Strip an empty trailing `?` cleanly via `history.replaceState` while
+/// preserving router history state so address-bar URLs stay clean (`/settings`, `/library`, etc.).
+#[cfg(feature = "web")]
+fn strip_dangling_query_mark() {
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let loc = win.location();
+    let (Ok(href), Ok(search), Ok(pathname), Ok(hash), Ok(history)) = (
+        loc.href(),
+        loc.search(),
+        loc.pathname(),
+        loc.hash(),
+        win.history(),
+    ) else {
+        return;
+    };
+    if search.is_empty() && (href.ends_with('?') || href.contains("?#")) {
+        let state = history.state().unwrap_or(wasm_bindgen::JsValue::NULL);
+        let clean = format!("{pathname}{hash}");
+        let _ = history.replace_state_with_url(&state, "", Some(&clean));
+    }
+}
+
 #[component]
 pub fn StudioShell() -> Element {
     let auth = use_auth();
@@ -186,6 +211,8 @@ fn StudioShellContent() -> Element {
 
     let mut prev_route = use_signal(|| route.clone());
     use_effect(use_reactive(&route, move |current_route| {
+        #[cfg(feature = "web")]
+        strip_dangling_query_mark();
         if *prev_route.peek() == current_route {
             return;
         }
