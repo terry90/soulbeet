@@ -1465,13 +1465,17 @@ class ConnectRemoteControlTest {
             capturedEventListener = listener
         }
         override fun setOfflineOnly(offlineOnly: Boolean) = Unit
-        override fun setTransferListener(listener: TransferEventListener) = Unit
+        override fun setTransferListener(listener: TransferEventListener) {
+            capturedTransferListener = listener
+        }
+        var capturedTransferListener: TransferEventListener? = null
         override suspend fun getMixesValidUntilUnixMs(): Long? = null
         override fun setWeatherCoordinates(lat: Double?, lon: Double?) = Unit
         override suspend fun syncContextualMixesIfStale(force: Boolean): Boolean = false
         override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse = throw UnsupportedOperationException()
         override suspend fun shutdown() = Unit
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
+        override suspend fun syncSongById(songId: String): FfiTrack? = tracks[songId]
         override suspend fun transferSnapshot(): FfiTransferSnapshot = throw UnsupportedOperationException()
         override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
         override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit

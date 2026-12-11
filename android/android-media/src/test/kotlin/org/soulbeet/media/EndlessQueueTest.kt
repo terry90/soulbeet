@@ -334,6 +334,13 @@ class EndlessQueueTest {
                 onSeekNext()
                 Unit
             }
+            "seekTo" -> {
+                if (args != null && args.size == 2 && args[0] is Int) {
+                    setCurrentIndex(args[0] as Int)
+                    onSeekNext()
+                }
+                Unit
+            }
             "play" -> Unit
             "prepare" -> Unit
             "pause" -> {

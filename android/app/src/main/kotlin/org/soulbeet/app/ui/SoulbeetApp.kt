@@ -99,6 +99,7 @@ import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
+import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.devicePlatformIcon
@@ -203,7 +204,8 @@ private fun MainStudioShell(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
-    val hasOpenOverlay = state.shareHistory.isOpen ||
+    val hasOpenOverlay = state.activeSourcePicker != null ||
+        state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumGuardSheetPreview != null ||
         state.guardSheetPreview != null ||
@@ -224,6 +226,7 @@ private fun MainStudioShell(
 
     BackHandler(enabled = hasOpenOverlay) {
         when {
+            state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumGuardSheetPreview != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
@@ -773,8 +776,10 @@ private fun MainStudioShell(
             detail = remoteAlbum,
             state = state,
             onDismiss = viewModel::closeRemoteAlbum,
+            onDismissNotice = viewModel::dismissNotice,
             onBackToArtist = if (remoteAlbum.returnToArtist != null) viewModel::closeRemoteAlbum else null,
             onOpenArtist = viewModel::openRemoteArtist,
+            onSearchArtist = viewModel::searchArtistByName,
             onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
             onAcquireTrack = viewModel::acquireAndPlayTrack,
         )
@@ -783,12 +788,24 @@ private fun MainStudioShell(
             detail = remoteArtist,
             state = state,
             onDismiss = viewModel::closeRemoteArtist,
+            onDismissNotice = viewModel::dismissNotice,
             onSelectDisambiguationArtist = viewModel::openRemoteArtist,
             onAcquireTrack = viewModel::acquireAndPlayTrack,
             onOpenAlbum = { album ->
                 val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
                 viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
             },
+        )
+    }
+
+    state.activeSourcePicker?.let { picker ->
+        ManualSourcePickerSheet(
+            picker = picker,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::dismissManualSourcePicker,
+            onSelectGroup = viewModel::submitManualSourceChoice,
+            onRetrySearch = viewModel::retryManualSourceSearch,
         )
     }
 
@@ -1271,9 +1288,10 @@ private fun FloatingMiniPlayer(
                     },
                     modifier = Modifier.size(44.dp),
                 ) {
+                    val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
                     Icon(
-                        imageVector = if (pb.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (pb.isPlaying) "Pause" else "Play",
+                        imageVector = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (showPause) "Pause" else "Play",
                         tint = colors.leafText,
                         modifier = Modifier.size(28.dp),
                     )

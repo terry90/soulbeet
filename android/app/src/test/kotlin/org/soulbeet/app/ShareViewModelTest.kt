@@ -960,6 +960,7 @@ class ShareViewModelTest {
         override suspend fun syncContextualMixesIfStale(force: Boolean): Boolean = false
         override suspend fun shutdown() = Unit
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
+        override suspend fun syncSongById(songId: String): FfiTrack? = null
         override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(
             connected = false,
             items = emptyList(),

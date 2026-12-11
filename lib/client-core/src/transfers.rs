@@ -111,6 +111,9 @@ pub struct TransferSnapshot {
 /// Discrete events emitted by [`TransfersClient`] as frames arrive from `/api/downloads/updates`.
 #[derive(Debug, Clone)]
 pub enum TransferEvent {
+    /// Retained for compatibility; live snapshots are delivered via [`TransfersClient::subscribe_snapshot`]
+    /// rather than pushed onto the discrete `events_tx` broadcast channel so rapid progress ticks
+    /// cannot overflow discrete events.
     Snapshot(TransferSnapshot),
     Imported {
         item: String,
@@ -226,8 +229,7 @@ impl TransfersClient {
                     st.connected = true;
                     build_snapshot(st.connected, &st.raw_rows)
                 };
-                let _ = self.snapshot_tx.send(snap.clone());
-                let _ = self.events_tx.send(TransferEvent::Snapshot(snap));
+                let _ = self.snapshot_tx.send(snap);
                 (Some(stream), None)
             }
             Err(err @ CoreError::ServerHttp { status: 401 | 403, .. }) => {
@@ -278,8 +280,7 @@ impl TransfersClient {
                                     st.connected = true;
                                     build_snapshot(st.connected, &st.raw_rows)
                                 };
-                                let _ = snapshot_tx.send(snap.clone());
-                                let _ = events_tx.send(TransferEvent::Snapshot(snap));
+                                let _ = snapshot_tx.send(snap);
                                 stream
                             }
                             Err(CoreError::ServerHttp {
@@ -324,8 +325,7 @@ impl TransfersClient {
                         st.connected = false;
                         build_snapshot(st.connected, &st.raw_rows)
                     };
-                    let _ = snapshot_tx.send(snap.clone());
-                    let _ = events_tx.send(TransferEvent::Snapshot(snap));
+                    let _ = snapshot_tx.send(snap);
                 }
 
                 if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
@@ -412,8 +412,7 @@ impl TransfersClient {
             st.reported_imported.clear();
             build_snapshot(false, &st.raw_rows)
         };
-        let _ = self.snapshot_tx.send(snap.clone());
-        let _ = self.events_tx.send(TransferEvent::Snapshot(snap));
+        let _ = self.snapshot_tx.send(snap);
     }
 
     async fn disconnect_locked(&self) {
@@ -443,8 +442,7 @@ impl TransfersClient {
             st.reported_imported.clear();
             build_snapshot(false, &st.raw_rows)
         };
-        let _ = self.snapshot_tx.send(snap.clone());
-        let _ = self.events_tx.send(TransferEvent::Snapshot(snap));
+        let _ = self.snapshot_tx.send(snap);
     }
 
     /// Cancels an active transfer on the server (`POST /api/downloads/cancel`).
@@ -614,8 +612,7 @@ impl TransfersClient {
             }
             build_snapshot(st.connected, &st.raw_rows)
         };
-        let _ = self.snapshot_tx.send(snap.clone());
-        let _ = self.events_tx.send(TransferEvent::Snapshot(snap));
+        let _ = self.snapshot_tx.send(snap);
         Ok(())
     }
 
@@ -882,8 +879,7 @@ async fn handle_download_event(
                 let snap = build_snapshot(st.connected, &st.raw_rows);
                 (snap, imported)
             };
-            let _ = snapshot_tx.send(snap.clone());
-            let _ = events_tx.send(TransferEvent::Snapshot(snap));
+            let _ = snapshot_tx.send(snap);
             for ev in imported_events {
                 let _ = events_tx.send(ev);
             }
@@ -904,8 +900,7 @@ async fn handle_download_event(
                 let snap = build_snapshot(st.connected, &st.raw_rows);
                 (snap, imported)
             };
-            let _ = snapshot_tx.send(snap.clone());
-            let _ = events_tx.send(TransferEvent::Snapshot(snap));
+            let _ = snapshot_tx.send(snap);
             for ev in imported_events {
                 let _ = events_tx.send(ev);
             }
@@ -930,8 +925,7 @@ async fn handle_download_event(
                 let snap = build_snapshot(st.connected, &st.raw_rows);
                 (snap, imported)
             };
-            let _ = snapshot_tx.send(snap.clone());
-            let _ = events_tx.send(TransferEvent::Snapshot(snap));
+            let _ = snapshot_tx.send(snap);
             for ev in imported_events {
                 let _ = events_tx.send(ev);
             }
@@ -1708,6 +1702,212 @@ mod tests {
         assert_eq!(forget_calls.load(Ordering::SeqCst), 1);
         assert!(client.snapshot().await.items.is_empty());
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_forwards_acquire_and_play_and_auto_download_without_flooding_events_with_snapshots()
+    {
+        use shared::download::{AcquireAndPlayStage, DownloadableGroup, ManualReason};
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+
+        async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
+            ws.on_upgrade(|mut socket: WebSocket| async move {
+                // Burst > EVENT_BROADCAST_CAPACITY progress frames before discrete events.
+                // Because snapshots/progress go to `snapshot_tx` (watch) and NOT `events_tx`,
+                // discrete events must still arrive with zero RecvError::Lagged drops!
+                for pct in 0..300u32 {
+                    let mut row = DownloadProgress::queued(
+                        "dl-burst".into(),
+                        "peer1".into(),
+                        "Artist/Album/01 - Burst.flac".into(),
+                        10_000,
+                    )
+                    .with_state(DownloadState::InProgress);
+                    row.percent = f64::from(pct % 100);
+                    let frame =
+                        serde_json::to_string(&DownloadEvent::Progress(vec![row])).unwrap();
+                    let _ = socket.send(AxumWsMsg::Text(frame.into())).await;
+                }
+
+                let acquiring = DownloadEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                    request_id: "req-1".into(),
+                    artist: "Daft Punk".into(),
+                    title: "Aerodynamic".into(),
+                    recording_mbid: Some("mb-1".into()),
+                    stage: AcquireAndPlayStage::Acquiring {
+                        backend_id: "slskd".into(),
+                        backend_name: "Soulseek".into(),
+                        source: Some("peer_a".into()),
+                        quality: Some("FLAC".into()),
+                    },
+                });
+                let _ = socket
+                    .send(AxumWsMsg::Text(
+                        serde_json::to_string(&acquiring).unwrap().into(),
+                    ))
+                    .await;
+
+                let manual_choice = DownloadEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                    request_id: "req-2".into(),
+                    artist: "Boards of Canada".into(),
+                    title: "Roygbiv".into(),
+                    recording_mbid: None,
+                    stage: AcquireAndPlayStage::NeedsManualChoice {
+                        search_id: "search-99".into(),
+                        results: vec![DownloadableGroup {
+                            source: "peer_b".into(),
+                            group_id: "boc/mhtrtc".into(),
+                            title: "Music Has the Right to Children".into(),
+                            artist: Some("Boards of Canada".into()),
+                            item_count: 1,
+                            expected_count: Some(1),
+                            total_size: 25_000_000,
+                            quality: "FLAC".into(),
+                            score: 0.62,
+                            items: vec![],
+                        }],
+                        best_score: 0.62,
+                        threshold: 0.75,
+                    },
+                });
+                let _ = socket
+                    .send(AxumWsMsg::Text(
+                        serde_json::to_string(&manual_choice).unwrap().into(),
+                    ))
+                    .await;
+
+                let ready = DownloadEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                    request_id: "req-1".into(),
+                    artist: "Daft Punk".into(),
+                    title: "Aerodynamic".into(),
+                    recording_mbid: Some("mb-1".into()),
+                    stage: AcquireAndPlayStage::Ready {
+                        navidrome_song_id: Some("song-aero".into()),
+                        codec: Some("flac".into()),
+                        is_lossy: false,
+                        already_owned: false,
+                        backend_id: Some("slskd".into()),
+                    },
+                });
+                let _ = socket
+                    .send(AxumWsMsg::Text(
+                        serde_json::to_string(&ready).unwrap().into(),
+                    ))
+                    .await;
+
+                let auto_fallback = DownloadEvent::AutoDownload(AutoDownloadEvent::FallbackToManual {
+                    batch_id: "batch-7".into(),
+                    search_id: "search-7".into(),
+                    results: vec![],
+                    best_score: 0.55,
+                    threshold: 0.70,
+                    reason: ManualReason::LossyOnly {
+                        backend: "ytdlp".into(),
+                    },
+                });
+                let _ = socket
+                    .send(AxumWsMsg::Text(
+                        serde_json::to_string(&auto_fallback).unwrap().into(),
+                    ))
+                    .await;
+
+                let auto_failed = DownloadEvent::AutoDownload(AutoDownloadEvent::Failed {
+                    batch_id: "batch-8".into(),
+                    failure: Failure::new(
+                        FailureCode::TransferNeverAppeared,
+                        Stage::SourceSearch,
+                        RetryAdvice::OtherSource,
+                        "No sources answered",
+                    ),
+                });
+                let _ = socket
+                    .send(AxumWsMsg::Text(
+                        serde_json::to_string(&auto_failed).unwrap().into(),
+                    ))
+                    .await;
+
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            })
+        }
+
+        let app = Router::new().route("/api/downloads/updates", get(ws_handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
+            "jwt-test".into(),
+        ))));
+        let client = TransfersClient::new(Client::new(), Some(format!("http://{addr}")), auth);
+        let mut events = client.subscribe_events();
+        let mut snap_rx = client.subscribe_snapshot();
+        client.connect().await.unwrap();
+
+        let mut received = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline && received.len() < 5 {
+            match tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+                Ok(Ok(ev)) => {
+                    assert!(
+                        !matches!(ev, TransferEvent::Snapshot(_)),
+                        "snapshots must not be sent on events_tx"
+                    );
+                    received.push(ev);
+                }
+                Ok(Err(broadcast::error::RecvError::Lagged(n))) => {
+                    panic!("events_tx should never lag from progress bursts (lagged {n})");
+                }
+                _ => break,
+            }
+        }
+
+        assert_eq!(received.len(), 5);
+        assert!(matches!(
+            &received[0],
+            TransferEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id,
+                stage: AcquireAndPlayStage::Acquiring { backend_id, .. },
+                ..
+            }) if request_id == "req-1" && backend_id == "slskd"
+        ));
+        assert!(matches!(
+            &received[1],
+            TransferEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id,
+                stage: AcquireAndPlayStage::NeedsManualChoice { search_id, results, .. },
+                ..
+            }) if request_id == "req-2" && search_id == "search-99" && results.len() == 1
+        ));
+        assert!(matches!(
+            &received[2],
+            TransferEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id,
+                stage: AcquireAndPlayStage::Ready { navidrome_song_id: Some(id), .. },
+                ..
+            }) if request_id == "req-1" && id == "song-aero"
+        ));
+        assert!(matches!(
+            &received[3],
+            TransferEvent::AutoDownload(AutoDownloadEvent::FallbackToManual {
+                batch_id,
+                reason: ManualReason::LossyOnly { backend },
+                ..
+            }) if batch_id == "batch-7" && backend == "ytdlp"
+        ));
+        assert!(matches!(
+            &received[4],
+            TransferEvent::AutoDownload(AutoDownloadEvent::Failed { batch_id, failure })
+                if batch_id == "batch-8" && failure.message == "No sources answered"
+        ));
+
+        // Verify snapshot watch channel still received the live progress row.
+        let _ = snap_rx.changed().await;
+        assert_eq!(client.snapshot().await.items.len(), 1);
+
+        client.disconnect().await;
         server.abort();
     }
 }

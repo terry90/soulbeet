@@ -1061,7 +1061,7 @@ async fn proxy_subsonic(
             }
         } else {
             match state.transcode_cache.peek_status(key) {
-                PeekStatus::Cached => {
+                PeekStatus::Cached | PeekStatus::Inflight => {
                     let auth_cached = auth_cache_key
                         .as_ref()
                         .is_some_and(|k| state.transcode_cache.is_auth_verified(k));
@@ -1082,7 +1082,7 @@ async fn proxy_subsonic(
                     }
                     state.transcode_cache.lookup_or_claim(key, false)
                 }
-                PeekStatus::Inflight | PeekStatus::Miss => CacheLookup::Miss,
+                PeekStatus::Miss => CacheLookup::Miss,
             }
         };
 
@@ -1103,34 +1103,30 @@ async fn proxy_subsonic(
                     Err(ServeError::IoError) => return error_response(StatusCode::BAD_GATEWAY),
                 }
             }
-            CacheLookup::Inflight(rx) => {
-                if method == Method::GET {
-                    match wait_inflight(rx).await {
-                        InflightState::Ready(entry) => {
-                            match serve_cached_entry(
-                                &state.transcode_cache,
-                                key,
-                                entry,
-                                &method,
-                                &req_headers,
-                                injected_proxy_header.is_some(),
-                            )
-                            .await
-                            {
-                                Ok(resp) => return resp,
-                                Err(ServeError::EvictedMissing) => {}
-                                Err(ServeError::IoError) => {
-                                    return error_response(StatusCode::BAD_GATEWAY);
-                                }
-                            }
-                        }
-                        InflightState::PassThrough => {}
-                        InflightState::Failed | InflightState::Pending => {
-                            allow_post_upstream_fill = false;
+            CacheLookup::Inflight(rx) => match wait_inflight(rx).await {
+                InflightState::Ready(entry) => {
+                    match serve_cached_entry(
+                        &state.transcode_cache,
+                        key,
+                        entry,
+                        &method,
+                        &req_headers,
+                        injected_proxy_header.is_some(),
+                    )
+                    .await
+                    {
+                        Ok(resp) => return resp,
+                        Err(ServeError::EvictedMissing) => {}
+                        Err(ServeError::IoError) => {
+                            return error_response(StatusCode::BAD_GATEWAY);
                         }
                     }
                 }
-            }
+                InflightState::PassThrough => {}
+                InflightState::Failed | InflightState::Pending => {
+                    allow_post_upstream_fill = false;
+                }
+            },
             CacheLookup::Claimed(guard) => {
                 inflight_guard = Some(guard);
             }
@@ -3395,19 +3391,29 @@ mod tests {
         let _ = to_bytes(raw_resp.into_body(), usize::MAX).await.unwrap();
         assert_eq!(cache.entry_count(), 0);
 
-        // 3. Omitted format bypasses transcode cache completely.
-        let no_fmt_resp = app
+        // 3. Omitted format on a seekable raw file (200 OK with Accept-Ranges: bytes + Content-Length)
+        // passes straight through without populating the transcode cache.
+        let no_fmt_seekable_resp = app
             .clone()
             .oneshot(
-                Request::get(format!("/api/navidrome-proxy/rest/stream?id=s-nofmt&{AUTH_QS}"))
-                    .header(RANGE, "bytes=0-1")
-                    .body(Body::empty())
-                    .unwrap(),
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=navidrome-hit&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(no_fmt_resp.status(), StatusCode::OK);
-        let _ = to_bytes(no_fmt_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(no_fmt_seekable_resp.status(), StatusCode::OK);
+        assert_eq!(no_fmt_seekable_resp.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            no_fmt_seekable_resp.headers()[CONTENT_LENGTH],
+            audio.len().to_string()
+        );
+        let no_fmt_body = to_bytes(no_fmt_seekable_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&no_fmt_body[..], &audio[..]);
         assert_eq!(cache.entry_count(), 0);
 
         // 4. timeOffset > 0 bypasses transcode cache completely.
@@ -3783,8 +3789,40 @@ mod tests {
             );
         }
 
-        // Invalid format values bypass cache (raw, empty, >16 chars, non-alphanumeric).
-        for bad_fmt in ["", "raw", "RAW", "mp-3", "mp/3", "abcdefghijklmnopq"] {
+        // Omitted and empty format map to the canonical `_default` sentinel (player-level transcode)
+        // without colliding with an explicit `format=default`.
+        let k_omitted_fmt = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("u", "alice"), ("c", "Web")]),
+            None,
+        )
+        .unwrap();
+        let k_empty_fmt = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", ""), ("u", "alice"), ("c", "Web")]),
+            None,
+        )
+        .unwrap();
+        let k_literal_default = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "default"),
+                ("u", "alice"),
+                ("c", "Web"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(k_omitted_fmt, k_empty_fmt);
+        assert_eq!(k_omitted_fmt.format, "_default");
+        assert_ne!(k_omitted_fmt, k_literal_default);
+
+        // Invalid format values bypass cache (raw, >16 chars, non-alphanumeric).
+        for bad_fmt in ["raw", "RAW", "_default", "mp-3", "mp/3", "abcdefghijklmnopq"] {
             assert!(
                 extract_transcode_key(
                     "stream",
@@ -4965,5 +5003,265 @@ mod tests {
         assert_eq!(cache.auth_cache_len(), 0);
         assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 2);
         assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn omitted_format_player_level_transcode_caches_non_seekable_and_passes_through_seekable() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"PLAYER-LEVEL-TRANSCODE-AUDIO-PAYLOAD-0123456789ABCDEF".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // 1. Omitted `format` with non-seekable player-level transcode (200 OK + Accept-Ranges: none)
+        //    MUST be cached and answered with exact 206 Partial Content.
+        let omitted_uri = format!("/api/navidrome-proxy/rest/stream?id=s-player-tx&{AUTH_QS}");
+        let probe = app
+            .clone()
+            .oneshot(
+                Request::get(&omitted_uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(probe.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(probe.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            probe.headers()[CONTENT_RANGE],
+            format!("bytes 0-1/{}", audio.len())
+        );
+        let probe_body = to_bytes(probe.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&probe_body[..], &audio[0..=1]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.entry_count(), 1);
+
+        // 2. Subsequent seek with empty `format=` hits the same `_default` cached entry (0 extra upstream hits).
+        let empty_fmt_uri =
+            format!("/api/navidrome-proxy/rest/stream?id=s-player-tx&format=&{AUTH_QS}");
+        let seek = app
+            .clone()
+            .oneshot(
+                Request::get(&empty_fmt_uri)
+                    .header(RANGE, "bytes=7-19")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(seek.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            seek.headers()[CONTENT_RANGE],
+            format!("bytes 7-19/{}", audio.len())
+        );
+        let seek_body = to_bytes(seek.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&seek_body[..], &audio[7..=19]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Omitted `format` on a seekable raw file (200 OK with Accept-Ranges: bytes + Content-Length,
+        //    no Range header) passes straight through without populating the cache.
+        let raw_uri = format!("/api/navidrome-proxy/rest/stream?id=navidrome-hit&{AUTH_QS}");
+        let raw_200 = app
+            .clone()
+            .oneshot(Request::get(&raw_uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(raw_200.status(), StatusCode::OK);
+        assert_eq!(raw_200.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(raw_200.headers()[CONTENT_LENGTH], audio.len().to_string());
+        let raw_200_body = to_bytes(raw_200.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&raw_200_body[..], &audio[..]);
+        assert_eq!(cache.entry_count(), 1, "seekable raw 200 must not be cached");
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Omitted `format` on a seekable raw file with Range returns upstream 206 directly without caching.
+        let raw_206 = app
+            .oneshot(
+                Request::get(&raw_uri)
+                    .header(RANGE, "bytes=2-9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_206.status(), StatusCode::PARTIAL_CONTENT);
+        let raw_206_body = to_bytes(raw_206.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&raw_206_body[..], &audio[2..=9]);
+        assert_eq!(cache.entry_count(), 1, "seekable raw 206 must not be cached");
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn head_during_inflight_fill_waits_and_serves_cached_entry_without_duplicate_upstream() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"HEAD-INFLIGHT-COALESCED-AUDIO-PAYLOAD-0123456789".to_vec();
+
+        // Part 1: Proxy-header auth mode.
+        let started_p = Arc::new(tokio::sync::Notify::new());
+        let release_p = Arc::new(tokio::sync::Notify::new());
+        let (base_p, counters_p) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started_p), Arc::clone(&release_p))),
+        )
+        .await;
+
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+        let proxy_app = router_with_proxy_auth(
+            Some(base_p),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+        let proxy_uri = "/api/navidrome-proxy/rest/stream?id=s-head-proxy&v=1.16.1&c=Soulbeet";
+
+        let get_task_p = tokio::spawn({
+            let app = proxy_app.clone();
+            let tok = token.clone();
+            async move {
+                app.oneshot(
+                    Request::get(proxy_uri)
+                        .header("authorization", format!("Bearer {tok}"))
+                        .header(RANGE, "bytes=0-3")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        });
+        started_p.notified().await;
+        assert_eq!(counters_p.stream_hits.load(Ordering::SeqCst), 1);
+
+        let head_task_p = tokio::spawn({
+            let app = proxy_app.clone();
+            let tok = token.clone();
+            async move {
+                app.oneshot(
+                    Request::head(proxy_uri)
+                        .header("authorization", format!("Bearer {tok}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            counters_p.stream_hits.load(Ordering::SeqCst),
+            1,
+            "HEAD during inflight fill in proxy-auth mode must wait instead of hitting upstream"
+        );
+        release_p.notify_one();
+
+        let (get_resp_p, head_resp_p) = tokio::join!(get_task_p, head_task_p);
+        let get_resp_p = get_resp_p.unwrap();
+        let head_resp_p = head_resp_p.unwrap();
+        assert_eq!(get_resp_p.status(), StatusCode::PARTIAL_CONTENT);
+        let get_body_p = to_bytes(get_resp_p.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&get_body_p[..], &audio[0..=3]);
+
+        assert_eq!(head_resp_p.status(), StatusCode::OK);
+        assert_eq!(head_resp_p.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            head_resp_p.headers()[CONTENT_LENGTH],
+            audio.len().to_string()
+        );
+        assert_eq!(head_resp_p.headers()[VARY], "Cookie, Authorization");
+        assert!(head_resp_p.headers().contains_key(ETAG));
+        let head_body_p = to_bytes(head_resp_p.into_body(), usize::MAX).await.unwrap();
+        assert!(head_body_p.is_empty());
+        assert_eq!(counters_p.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters_p.ping_hits.load(Ordering::SeqCst), 0);
+
+        // Part 2: Query-auth mode (including bad-auth isolation while inflight).
+        let started_q = Arc::new(tokio::sync::Notify::new());
+        let release_q = Arc::new(tokio::sync::Notify::new());
+        let (base_q, counters_q) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started_q), Arc::clone(&release_q))),
+        )
+        .await;
+        let cache_q = Arc::new(TranscodeCache::new());
+        let query_app = router_with_transcode_cache(Some(base_q), Arc::clone(&cache_q));
+        let valid_uri = format!("/api/navidrome-proxy/rest/stream?id=s-head-query&{AUTH_QS}");
+        let bad_uri = "/api/navidrome-proxy/rest/stream?id=s-head-query&u=alice&t=invalid&s=salt&v=1.16.1&c=Soulbeet";
+
+        let get_task_q = tokio::spawn({
+            let app = query_app.clone();
+            let uri = valid_uri.clone();
+            async move {
+                app.oneshot(
+                    Request::get(&uri)
+                        .header(RANGE, "bytes=0-3")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        });
+        started_q.notified().await;
+        assert_eq!(counters_q.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Bad-auth HEAD while inflight must be rejected via /rest/ping without hitting /rest/stream.
+        let bad_head = query_app
+            .clone()
+            .oneshot(Request::head(bad_uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(bad_head.status(), StatusCode::OK);
+        assert_eq!(bad_head.headers()[CONTENT_TYPE], "application/json");
+        assert!(to_bytes(bad_head.into_body(), usize::MAX).await.unwrap().is_empty());
+        assert_eq!(counters_q.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters_q.ping_hits.load(Ordering::SeqCst), 1);
+
+        // Valid-auth HEAD while inflight verifies via /rest/ping, then waits on inflight fill.
+        let head_task_q = tokio::spawn({
+            let app = query_app.clone();
+            let uri = valid_uri.clone();
+            async move {
+                app.oneshot(Request::head(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            counters_q.stream_hits.load(Ordering::SeqCst),
+            1,
+            "HEAD during inflight fill in query-auth mode must wait instead of hitting upstream"
+        );
+        release_q.notify_one();
+
+        let (get_resp_q, head_resp_q) = tokio::join!(get_task_q, head_task_q);
+        let get_resp_q = get_resp_q.unwrap();
+        let head_resp_q = head_resp_q.unwrap();
+        assert_eq!(get_resp_q.status(), StatusCode::PARTIAL_CONTENT);
+        let get_body_q = to_bytes(get_resp_q.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&get_body_q[..], &audio[0..=3]);
+
+        assert_eq!(head_resp_q.status(), StatusCode::OK);
+        assert_eq!(head_resp_q.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            head_resp_q.headers()[CONTENT_LENGTH],
+            audio.len().to_string()
+        );
+        assert!(head_resp_q.headers().contains_key(ETAG));
+        assert!(to_bytes(head_resp_q.into_body(), usize::MAX).await.unwrap().is_empty());
+        assert_eq!(counters_q.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters_q.ping_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(cache_q.entry_count(), 1);
     }
 }

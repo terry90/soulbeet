@@ -691,7 +691,7 @@ object AutoBrowseTree {
         val nextIdx = player.nextMediaItemIndex
         return if (player.mediaItemCount > 1 && nextIdx != C.INDEX_UNSET && nextIdx != curIdx) {
             val wasPlaying = player.playWhenReady || player.isPlaying
-            player.seekToNextMediaItem()
+            player.seekTo(nextIdx, C.TIME_UNSET)
             player.removeMediaItem(curIdx)
             if (wasPlaying) {
                 if (player.playbackState == Player.STATE_IDLE) {

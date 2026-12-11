@@ -407,6 +407,32 @@ const PROP_SAMPLE_RATE: u64 = 8;
 const PROP_SAMPLE_FMT: u64 = 9;
 const PROP_BITRATE: u64 = 10;
 
+/// Maximum duration to suppress stale pre-seek `time-pos` ticks while an async HTTP Range seek
+/// settles in `libmpv`.
+const PENDING_SEEK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Distance (in seconds) within which a `time-pos` tick confirms an in-flight seek has landed.
+const PENDING_SEEK_TOLERANCE_SECS: f64 = 1.0;
+
+/// Evaluates whether an incoming `PROP_TIME_POS` update should be accepted while an async seek
+/// is in flight. Clears `pending_seek` once the position lands near the target or times out.
+fn accept_time_pos_for_pending_seek(
+    pending_seek: &mut Option<(f64, Instant)>,
+    pos: f64,
+    now: Instant,
+) -> bool {
+    let Some((target, started_at)) = *pending_seek else {
+        return true;
+    };
+    let arrived = (pos - target).abs() <= PENDING_SEEK_TOLERANCE_SECS;
+    let timed_out = now.saturating_duration_since(started_at) >= PENDING_SEEK_TIMEOUT;
+    if arrived || timed_out {
+        *pending_seek = None;
+        true
+    } else {
+        false
+    }
+}
+
 struct WorkerTrackState {
     position_secs: f64,
     duration_secs: f64,
@@ -419,6 +445,9 @@ struct WorkerTrackState {
     /// Suppresses stale `EndFile(Eof)` events from a track being replaced!
     pending_replace_loads: u32,
     pending_start_seek_secs: Option<f64>,
+    /// Tracks an in-flight async `mpv.command("seek", ...)` target + timestamp so stale pre-seek
+    /// `PROP_TIME_POS` ticks cannot snap the scrubber back during HTTP Range seeks.
+    pending_seek: Option<(f64, Instant)>,
     prefetched_next: bool,
     current_is_local: bool,
     prefetched_is_local: bool,
@@ -440,6 +469,7 @@ impl WorkerTrackState {
             has_active_track: false,
             pending_replace_loads: 0,
             pending_start_seek_secs: None,
+            pending_seek: None,
             prefetched_next: false,
             current_is_local: false,
             prefetched_is_local: false,
@@ -649,6 +679,7 @@ fn handle_command(
             st.paused = start_paused;
             st.pending_replace_loads = st.pending_replace_loads.saturating_add(1);
             st.pending_start_seek_secs = start_position_secs.filter(|s| s.is_finite() && *s > 0.0);
+            st.pending_seek = None;
             st.position_secs = st.pending_start_seek_secs.unwrap_or(0.0);
             st.duration_secs = 0.0;
             st.last_playlist_pos = 0;
@@ -714,6 +745,7 @@ fn handle_command(
                         tracing::debug!("mpv seek failed: {err:?}");
                     } else {
                         st.position_secs = clamped;
+                        st.pending_seek = Some((clamped, Instant::now()));
                         st.emit_progress(event_tx, true);
                     }
                 }
@@ -743,6 +775,7 @@ fn handle_command(
             st.prefetched_next = false;
             st.pending_replace_loads = 0;
             st.pending_start_seek_secs = None;
+            st.pending_seek = None;
             st.position_secs = 0.0;
             st.duration_secs = 0.0;
             st.last_playlist_pos = -1;
@@ -764,6 +797,7 @@ fn handle_mpv_event(
     match event {
         Event::Shutdown => return false,
         Event::StartFile => {
+            st.pending_seek = None;
             if st.pending_replace_loads > 0 {
                 st.pending_replace_loads -= 1;
             }
@@ -788,6 +822,7 @@ fn handle_mpv_event(
                 let target = format!("{clamped:.3}");
                 if mpv.command("seek", &[target.as_str(), "absolute"]).is_ok() {
                     st.position_secs = clamped;
+                    st.pending_seek = Some((clamped, Instant::now()));
                 }
             } else if let Ok(pos) = mpv.get_property::<f64>("time-pos") {
                 if pos.is_finite() && pos >= 0.0 {
@@ -799,13 +834,27 @@ fn handle_mpv_event(
             st.emit_progress(event_tx, true);
             st.emit_state_if_changed(event_tx);
         }
-        Event::AudioReconfig | Event::PlaybackRestart => {
+        Event::AudioReconfig => {
             st.loading = false;
             query_telemetry_snapshot(mpv, st);
             let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
             st.emit_state_if_changed(event_tx);
         }
+        Event::PlaybackRestart => {
+            st.loading = false;
+            st.pending_seek = None;
+            if let Ok(pos) = mpv.get_property::<f64>("time-pos") {
+                if pos.is_finite() && pos >= 0.0 {
+                    st.position_secs = pos;
+                    st.emit_progress(event_tx, true);
+                }
+            }
+            query_telemetry_snapshot(mpv, st);
+            let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
+            st.emit_state_if_changed(event_tx);
+        }
         Event::EndFile(reason) => {
+            st.pending_seek = None;
             // Suppress stale EndFile events from a previous track while a replacement load is queued.
             if st.pending_replace_loads > 0 {
                 return true;
@@ -835,7 +884,10 @@ fn handle_mpv_event(
             ..
         } => match (reply_userdata, change) {
             (PROP_TIME_POS, PropertyData::Double(pos)) => {
-                if pos.is_finite() && pos >= 0.0 {
+                if pos.is_finite()
+                    && pos >= 0.0
+                    && accept_time_pos_for_pending_seek(&mut st.pending_seek, pos, Instant::now())
+                {
                     st.position_secs = pos;
                     st.emit_progress(event_tx, false);
                 }
@@ -867,6 +919,7 @@ fn handle_mpv_event(
                     st.prefetched_next = false;
                     st.current_is_local = st.prefetched_is_local;
                     st.prefetched_is_local = false;
+                    st.pending_seek = None;
                     st.position_secs = 0.0;
                     let _ = mpv.command("playlist-remove", &["0"]);
                     st.last_playlist_pos = 0;
@@ -1004,6 +1057,49 @@ mod tests {
                 "X-Client: Soulbeet",
             ]
         );
+    }
+
+    #[test]
+    fn pending_seek_suppresses_stale_time_pos_until_arrival_or_timeout() {
+        let t0 = Instant::now();
+        let mut pending = Some((120.0, t0));
+
+        // Stale pre-seek tick far from target is suppressed while within timeout.
+        assert!(!accept_time_pos_for_pending_seek(
+            &mut pending,
+            12.4,
+            t0 + Duration::from_millis(200),
+        ));
+        assert!(pending.is_some());
+
+        // Tick within 1.0s of target lands and clears pending_seek.
+        assert!(accept_time_pos_for_pending_seek(
+            &mut pending,
+            120.6,
+            t0 + Duration::from_millis(350),
+        ));
+        assert!(pending.is_none());
+
+        // Subsequent normal ticks pass through directly.
+        assert!(accept_time_pos_for_pending_seek(
+            &mut pending,
+            121.0,
+            t0 + Duration::from_millis(750),
+        ));
+
+        // Timeout (2s) also clears pending_seek even if position never landed near target.
+        let mut pending_timeout = Some((180.0, t0));
+        assert!(!accept_time_pos_for_pending_seek(
+            &mut pending_timeout,
+            5.0,
+            t0 + Duration::from_millis(1900),
+        ));
+        assert!(accept_time_pos_for_pending_seek(
+            &mut pending_timeout,
+            5.2,
+            t0 + Duration::from_secs(2),
+        ));
+        assert!(pending_timeout.is_none());
     }
 
     #[test]

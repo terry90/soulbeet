@@ -22,11 +22,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.core.CoreEventListener
+import org.soulbeet.core.FfiAcquireAndPlayEvent
+import org.soulbeet.core.FfiAutoDownloadEvent
 import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectEvent
@@ -53,6 +56,12 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class RevisionsSyncSnapshot(
+    val serverEpoch: String,
+    val revisions: FfiDomainRevisions,
+    val receivedAtMs: Long = System.currentTimeMillis(),
+)
+
 /**
  * UI-facing notifications emitted by [SoulbeetConnectController] for any active ViewModel to
  * observe without coupling Connect background handling to an Activity or ViewModel lifecycle.
@@ -71,6 +80,9 @@ sealed class ConnectControllerEvent {
         val curationPatch: FfiCurationPatch?,
         val resourceId: String?,
     ) : ConnectControllerEvent()
+    data class AcquireAndPlay(val event: FfiAcquireAndPlayEvent) : ConnectControllerEvent()
+    data class AutoDownload(val event: FfiAutoDownloadEvent) : ConnectControllerEvent()
+    data class TransferEventsLagged(val skipped: ULong) : ConnectControllerEvent()
     data class Notice(val message: String, val isError: Boolean = false) : ConnectControllerEvent()
     data class PlaybackHandedOffLocally(
         val queueIds: List<String> = emptyList(),
@@ -231,7 +243,13 @@ class SoulbeetConnectController internal constructor(
     private val _cacheStats = MutableStateFlow<FfiCacheStats?>(null)
     val cacheStats: StateFlow<FfiCacheStats?> = _cacheStats.asStateFlow()
 
-    private val _events = MutableSharedFlow<ConnectControllerEvent>(extraBufferCapacity = 32)
+    private val _lastRevisionsSync = MutableStateFlow<RevisionsSyncSnapshot?>(null)
+    val lastRevisionsSync: StateFlow<RevisionsSyncSnapshot?> = _lastRevisionsSync.asStateFlow()
+
+    private val _pendingDomainRefreshEpoch = MutableStateFlow(0L)
+    val pendingDomainRefreshEpoch: StateFlow<Long> = _pendingDomainRefreshEpoch.asStateFlow()
+
+    private val _events = MutableSharedFlow<ConnectControllerEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<ConnectControllerEvent> = _events.asSharedFlow()
 
     private val attached = AtomicBoolean(false)
@@ -524,6 +542,10 @@ class SoulbeetConnectController internal constructor(
                     revisions: FfiDomainRevisions,
                 ) {
                     if (!attached.get()) return
+                    _lastRevisionsSync.value = RevisionsSyncSnapshot(
+                        serverEpoch = serverEpoch,
+                        revisions = revisions,
+                    )
                     _events.tryEmit(ConnectControllerEvent.RevisionsSync(serverEpoch, revisions))
                 }
 
@@ -534,6 +556,7 @@ class SoulbeetConnectController internal constructor(
                     resourceId: String?,
                 ) {
                     if (!attached.get()) return
+                    _pendingDomainRefreshEpoch.update { it + 1L }
                     _events.tryEmit(
                         ConnectControllerEvent.DomainChanged(
                             domain = domain,
@@ -542,6 +565,22 @@ class SoulbeetConnectController internal constructor(
                             resourceId = resourceId,
                         ),
                     )
+                }
+
+                override fun onAcquireAndPlay(event: FfiAcquireAndPlayEvent) {
+                    if (!attached.get()) return
+                    _events.tryEmit(ConnectControllerEvent.AcquireAndPlay(event))
+                }
+
+                override fun onAutoDownload(event: FfiAutoDownloadEvent) {
+                    if (!attached.get()) return
+                    _events.tryEmit(ConnectControllerEvent.AutoDownload(event))
+                }
+
+                override fun onEventsLagged(skipped: ULong) {
+                    if (!attached.get()) return
+                    _pendingDomainRefreshEpoch.update { it + 1L }
+                    _events.tryEmit(ConnectControllerEvent.TransferEventsLagged(skipped))
                 }
             },
         )
@@ -568,6 +607,8 @@ class SoulbeetConnectController internal constructor(
         _isConnectingConnectWs.value = false
         _transferSnapshot.value = null
         _isConnectingTransfersWs.value = false
+        _lastRevisionsSync.value = null
+        _pendingDomainRefreshEpoch.value = 0L
         val target = core ?: synchronized(attachedCoreLock) { attachedCoreRef?.get() }
         synchronized(attachedCoreLock) {
             if (core == null || attachedCoreRef?.get() === core) {
@@ -590,6 +631,8 @@ class SoulbeetConnectController internal constructor(
         if (clearConnectState) {
             _connectState.value = null
             _transferSnapshot.value = null
+            _lastRevisionsSync.value = null
+            _pendingDomainRefreshEpoch.value = 0L
         }
     }
 

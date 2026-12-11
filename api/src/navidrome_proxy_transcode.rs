@@ -8,8 +8,9 @@
 //!
 //! This module caches ONLY non-seekable `audio/*` transcode responses from `/rest/stream` so
 //! the proxy can answer `Range` probes and seeks with exact RFC 9110 `206 Partial Content`
-//! responses while keeping `format=raw`, omitted `format`, `download`, `getCoverArt`,
-//! `timeOffset > 0`, and Navidrome `206` cache hits on the zero-buffer passthrough path.
+//! responses while keeping `format=raw`, `download`, `getCoverArt`, `timeOffset > 0`, and
+//! seekable Navidrome `200`/`206` responses (raw files and Navidrome fscache hits) on the
+//! zero-buffer passthrough path.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -49,6 +50,10 @@ const FILL_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 const CACHE_DIR_PREFIX: &str = "soulbeet-transcode-v1-";
 const MAX_FORMAT_LEN: usize = 16;
+/// Canonical `TranscodeKey.format` sentinel when the `format` query param is omitted or empty
+/// (Navidrome player-level transcoding). Starts with `_` so it can never collide with explicit
+/// ASCII-alphanumeric `format` values such as `format=default`.
+pub(crate) const DEFAULT_FORMAT_KEY: &str = "_default";
 
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
@@ -77,7 +82,9 @@ pub(crate) struct TranscodeKey {
 ///   or a single unambiguous non-empty `u` query param in Subsonic query-auth mode)
 /// - unambiguous optional `c` client name (empty string if absent; bypassed if duplicated)
 /// - single unambiguous non-empty `id`
-/// - single unambiguous `format` of length `1..=16` ASCII alphanumeric, lowercased, not `raw`
+/// - single unambiguous optional `format`: absent or empty maps to [`DEFAULT_FORMAT_KEY`]
+///   (allowing Navidrome player-level transcodes to be cached if upstream responds non-seekably);
+///   explicit values must be length `1..=16` ASCII alphanumeric, lowercased, not `raw`
 /// - single optional `maxBitRate` strictly parsed as `u32` (absent, `""`, or `"0"` -> `0u32`;
 ///   non-numeric, negative, overflowing, or duplicated -> bypassed)
 /// - `timeOffset` is absent, empty, or `"0"`
@@ -126,17 +133,19 @@ pub(crate) fn extract_transcode_key(
         SingleParam::Missing | SingleParam::Single(_) | SingleParam::Duplicated => return None,
     };
 
-    let format_raw = match single_param(query_pairs, "format") {
-        SingleParam::Single(v) if !v.is_empty() => v,
-        SingleParam::Missing | SingleParam::Single(_) | SingleParam::Duplicated => return None,
+    let format = match single_param(query_pairs, "format") {
+        SingleParam::Missing | SingleParam::Single("") => DEFAULT_FORMAT_KEY.to_string(),
+        SingleParam::Duplicated => return None,
+        SingleParam::Single(format_raw) => {
+            if format_raw.len() > MAX_FORMAT_LEN
+                || !format_raw.bytes().all(|b| b.is_ascii_alphanumeric())
+                || format_raw.eq_ignore_ascii_case("raw")
+            {
+                return None;
+            }
+            format_raw.to_ascii_lowercase()
+        }
     };
-    if format_raw.len() > MAX_FORMAT_LEN
-        || !format_raw.bytes().all(|b| b.is_ascii_alphanumeric())
-        || format_raw.eq_ignore_ascii_case("raw")
-    {
-        return None;
-    }
-    let format = format_raw.to_ascii_lowercase();
 
     let max_bit_rate = match single_param(query_pairs, "maxBitRate") {
         SingleParam::Missing => 0u32,
@@ -1453,4 +1462,126 @@ fn internal_error_response() -> Response {
         [(CACHE_CONTROL, CACHE_CONTROL_NO_STORE)],
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(raw: &[(&str, &str)]) -> Vec<(String, String)> {
+        raw.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn extract_transcode_key_maps_omitted_and_empty_format_to_non_colliding_sentinel() {
+        let k_missing = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("u", "alice"), ("c", "WebPlayer")]),
+            None,
+        )
+        .expect("omitted format must be eligible for player-level transcode caching");
+        let k_empty = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", ""),
+                ("u", "alice"),
+                ("c", "WebPlayer"),
+            ]),
+            None,
+        )
+        .expect("empty format must normalize to default sentinel");
+        let k_spaces = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "   "),
+                ("u", "alice"),
+                ("c", "WebPlayer"),
+            ]),
+            None,
+        )
+        .expect("whitespace-only format must normalize to default sentinel");
+        assert_eq!(k_missing, k_empty);
+        assert_eq!(k_missing, k_spaces);
+        assert_eq!(k_missing.format, DEFAULT_FORMAT_KEY);
+
+        // Explicit `format=default` must not collide with omitted `format`.
+        let k_explicit_default = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "default"),
+                ("u", "alice"),
+                ("c", "WebPlayer"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(k_explicit_default.format, "default");
+        assert_ne!(k_missing, k_explicit_default);
+
+        // Explicit sentinel value is rejected as non-alphanumeric, and `raw` still bypasses.
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", DEFAULT_FORMAT_KEY), ("u", "alice")]),
+            None,
+        )
+        .is_none());
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "raw"), ("u", "alice")]),
+            None,
+        )
+        .is_none());
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", ""),
+                ("format", ""),
+                ("u", "alice"),
+            ]),
+            None,
+        )
+        .is_none());
+
+        // Distinct client names produce distinct player-level transcode keys.
+        let k_other_client = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("u", "alice"), ("c", "MobilePlayer")]),
+            None,
+        )
+        .unwrap();
+        assert_ne!(k_missing, k_other_client);
+    }
+
+    #[test]
+    fn is_non_seekable_response_keeps_seekable_raw_passthrough_and_catches_player_transcodes() {
+        let mut seekable = HeaderMap::new();
+        seekable.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        seekable.insert(CONTENT_LENGTH, HeaderValue::from_static("123456"));
+
+        let empty_req = HeaderMap::new();
+        let mut range_req = HeaderMap::new();
+        range_req.insert(RANGE, HeaderValue::from_static("bytes=0-1"));
+
+        assert!(!is_non_seekable_response(&seekable, &empty_req));
+        assert!(!is_non_seekable_response(&seekable, &range_req));
+
+        let mut non_seekable = HeaderMap::new();
+        non_seekable.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
+        assert!(is_non_seekable_response(&non_seekable, &empty_req));
+        assert!(is_non_seekable_response(&non_seekable, &range_req));
+    }
 }

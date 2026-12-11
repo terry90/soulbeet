@@ -1429,7 +1429,9 @@ async fn full_and_delta_sync_populates_mirror_normalizes_triage_prunes_playlists
     )))
     .await;
 
-    // 4. Delta sync: enable new album al2 (whose path is "Daft Punk/Discovery/..."!), hide pl-ephemeral
+    // 4. Delta sync: enable new album al2 (whose path is "Daft Punk/Discovery/..."!), hide pl-ephemeral.
+    // Disable `recent` album hits so this test isolates `newest` delta fetching (only new album al2).
+    state.skip_recent_albums.store(true, Ordering::SeqCst);
     state.new_album_enabled.store(true, Ordering::SeqCst);
     state.hide_extra_playlist.store(true, Ordering::SeqCst);
     let delta = core.sync_now(false).await.unwrap();
@@ -7741,8 +7743,23 @@ async fn sync_discovery_triage_uses_authoritative_statuses_with_report_real_path
         )
         .route(
             "/rest/getAlbum",
-            get(|| async {
+            get(|State(st): State<Arc<StatusReconcileState>>| async move {
                 // ReportRealPath = false: Navidrome returns fake metadata-derived non-Discovery paths!
+                // Exclude songs marked missing in `st.song_missing` so `getAlbum` stays consistent with `getSong`.
+                let missing = st.song_missing.lock().await.clone();
+                let songs: Vec<Value> = [
+                    json!({ "id": "s-exp", "title": "Expired Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/01 - Expired Track.flac" }),
+                    json!({ "id": "s-rem", "title": "Removed Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/02 - Removed Track.flac" }),
+                    json!({ "id": "s-dl-promo", "title": "Promoted Elsewhere", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/03 - Promoted Elsewhere.flac" }),
+                    json!({ "id": "s-fallback-fake", "title": "Fallback Fake Path", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/04 - Fallback Fake Path.flac" }),
+                ]
+                .into_iter()
+                .filter(|s| {
+                    s.get("id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| !missing.contains(id))
+                })
+                .collect();
                 Json(json!({
                     "subsonic-response": {
                         "status": "ok",
@@ -7752,15 +7769,10 @@ async fn sync_discovery_triage_uses_authoritative_statuses_with_report_real_path
                             "name": "Fake Path Album",
                             "artist": "Artist 1",
                             "artistId": "ar1",
-                            "songCount": 4,
-                            "duration": 800,
+                            "songCount": songs.len(),
+                            "duration": songs.len() * 200,
                             "created": "2026-10-01T00:00:00Z",
-                            "song": [
-                                { "id": "s-exp", "title": "Expired Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/01 - Expired Track.flac" },
-                                { "id": "s-rem", "title": "Removed Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/02 - Removed Track.flac" },
-                                { "id": "s-dl-promo", "title": "Promoted Elsewhere", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/03 - Promoted Elsewhere.flac" },
-                                { "id": "s-fallback-fake", "title": "Fallback Fake Path", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/04 - Fallback Fake Path.flac" }
-                            ]
+                            "song": songs
                         }
                     }
                 }))

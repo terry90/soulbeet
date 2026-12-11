@@ -1,26 +1,19 @@
 package org.soulbeet.app.data
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 data class LoginResult(
     val authKind: StoredAuthKind,
@@ -277,22 +270,51 @@ data class AlbumCurationResultUi(
 
 sealed interface AcquireAndPlayOutcome {
     data class AlreadyOwned(val songId: String, val codec: String?) : AcquireAndPlayOutcome
-    data class Queued(val requestId: String, val stage: String) : AcquireAndPlayOutcome
+    data class Started(
+        val requestId: String,
+        val batchId: String?,
+        val jobId: String?,
+        val stage: String = "acquiring",
+    ) : AcquireAndPlayOutcome
     data class Failed(val message: String) : AcquireAndPlayOutcome
 }
 
-sealed interface AcquireWsEvent {
-    data class Progress(val stageLabel: String) : AcquireWsEvent
-    data class Ready(val songId: String?, val codec: String?) : AcquireWsEvent
-    data class NeedsManualChoice(val searchId: String) : AcquireWsEvent
-    data class Failed(val message: String) : AcquireWsEvent
+data class ManualSourceGroupUi(
+    val searchId: String,
+    val source: String,
+    val groupId: String,
+    val title: String,
+    val artist: String?,
+    val backend: String?,
+    val itemCount: Int,
+    val expectedCount: Int?,
+    val totalSize: Long,
+    val quality: String,
+    val score: Double,
+    val rawItemsJson: List<String>,
+)
+
+data class DownloadSearchPollUi(
+    val searchId: String,
+    val isComplete: Boolean,
+    val groups: List<ManualSourceGroupUi>,
+)
+
+data class ManualQueueOutcome(
+    val enqueuedCount: Int,
+    val alreadyRunningCount: Int,
+    val failedCount: Int,
+    val failedReason: String?,
+    val transferKeys: Set<String>,
+) {
+    val acceptedCount: Int get() = enqueuedCount + alreadyRunningCount
 }
 
 /**
- * Lightweight OkHttp client for Soulbeet REST & WebSocket endpoints complementing `lib/client-core`:
- * auth login/logout, structured lyrics, Multi-Listener Delete Guard preview, 1-tap Acquire & Play
- * (with live `/api/downloads/updates` WebSocket stage tracking), contextual mix playlist resolution,
- * seasonal culture steering, and Taste DNA culture profile.
+ * Lightweight OkHttp client for Soulbeet REST endpoints complementing `lib/client-core`:
+ * auth login/logout, structured lyrics, Multi-Listener Delete Guard preview, 1-tap Acquire & Play,
+ * manual source search & queueing, contextual mix playlist resolution, seasonal culture steering,
+ * and Taste DNA culture profile.
  */
 class SoulbeetApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -549,7 +571,10 @@ class SoulbeetApiClient(
                 .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            val dropClient = httpClient.newBuilder()
+                .readTimeout(120, TimeUnit.SECONDS)
+                .build()
+            dropClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Album delete HTTP ${response.code}")
@@ -624,8 +649,10 @@ class SoulbeetApiClient(
                         return@use AcquireAndPlayOutcome.AlreadyOwned(songId = songId, codec = codec)
                     }
                 }
-                AcquireAndPlayOutcome.Queued(
+                AcquireAndPlayOutcome.Started(
                     requestId = requestId,
+                    batchId = statusObj?.optNonNullString("batch_id"),
+                    jobId = statusObj?.optNonNullString("job_id"),
                     stage = kind.ifBlank { "acquiring" },
                 )
             }
@@ -634,79 +661,135 @@ class SoulbeetApiClient(
         }
     }
 
-    /**
-     * Subscribes to `/api/downloads/updates` over WebSocket and streams live
-     * `DownloadEvent::AcquireAndPlay` stages for [requestId] until a terminal event
-     * (`Ready`, `NeedsManualChoice`, or `Failed`) arrives or [timeoutMs] elapses.
-     */
-    suspend fun observeAcquireAndPlay(
+    suspend fun fetchEnabledDownloadBackends(
         config: PersistedAppConfig,
-        requestId: String,
-        timeoutMs: Long = 90_000L,
-        onStage: (String) -> Unit,
-    ): AcquireWsEvent = withTimeoutOrNull(timeoutMs) {
-        suspendCancellableCoroutine { cont ->
-            val base = runCatching { normalizeBaseUrl(config.serverUrl) }.getOrNull()
-            val wsUrl = base?.let {
-                val httpUrl = "$it/api/downloads/updates".toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("build_frame", "false")
-                    ?.addQueryParameter("snapshot", "false")
-                    ?.build()
-                    ?.toString()
-                httpUrl?.replaceFirst("https://", "wss://")
-                    ?.replaceFirst("http://", "ws://")
-            }
-
-            if (wsUrl == null) {
-                cont.resume(AcquireWsEvent.Failed("Invalid server URL"))
-                return@suspendCancellableCoroutine
-            }
-
-            val req = Request.Builder()
-                .url(wsUrl)
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val request = Request.Builder()
+                .url("$base/api/backends/enabled")
+                .get()
                 .applyAuth(config)
                 .build()
 
-            val terminal = CompletableDeferred<AcquireWsEvent>()
-            val socket = httpClient.newWebSocket(
-                req,
-                object : WebSocketListener() {
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        val ev = parseAcquireAndPlayWsFrame(text, requestId) ?: return
-                        when (ev) {
-                            is AcquireWsEvent.Progress -> onStage(ev.stageLabel)
-                            is AcquireWsEvent.Ready,
-                            is AcquireWsEvent.NeedsManualChoice,
-                            is AcquireWsEvent.Failed -> {
-                                if (terminal.complete(ev)) {
-                                    webSocket.close(1000, "done")
-                                    if (cont.isActive) cont.resume(ev)
-                                }
-                            }
-                        }
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Backends HTTP ${response.code}")
+                }
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optNonNullString("id") ?: continue
+                        add(id)
                     }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        val err = AcquireWsEvent.Failed(t.localizedMessage ?: "Download updates socket closed")
-                        if (terminal.complete(err) && cont.isActive) {
-                            cont.resume(err)
-                        }
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        if (!terminal.isCompleted && cont.isActive) {
-                            val err = AcquireWsEvent.Failed("Acquisition stream closed before ready")
-                            if (terminal.complete(err)) cont.resume(err)
-                        }
-                    }
-                },
-            )
-
-            cont.invokeOnCancellation {
-                socket.cancel()
+                }
             }
         }
-    } ?: AcquireWsEvent.Failed("Acquisition timed out. Check Activity on server")
+    }
+
+    suspend fun startDownloadSearch(
+        config: PersistedAppConfig,
+        artist: String,
+        title: String,
+        album: String?,
+        isAlbum: Boolean,
+        albumId: String? = null,
+        recordingMbid: String? = null,
+        durationSecs: Long? = null,
+        backendId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val payload = buildDownloadSearchPayload(
+                artist = artist,
+                title = title,
+                album = album,
+                isAlbum = isAlbum,
+                albumId = albumId,
+                recordingMbid = recordingMbid,
+                durationSecs = durationSecs,
+                backendId = backendId,
+            )
+            val request = Request.Builder()
+                .url("$base/api/download/search/start")
+                .post(payload.toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Search start HTTP ${response.code}")
+                }
+                parseJsonStringResponse(raw)
+                    ?: throw IOException("Server did not return a search ID")
+            }
+        }
+    }
+
+    suspend fun pollDownloadSearch(
+        config: PersistedAppConfig,
+        searchId: String,
+    ): Result<DownloadSearchPollUi> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val inner = JSONObject().put("search_id", searchId)
+            val payload = JSONObject().put("input", inner).toString()
+            val request = Request.Builder()
+                .url("$base/api/download/search/poll")
+                .post(payload.toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Search poll HTTP ${response.code}")
+                }
+                parseDownloadSearchPollResponse(raw, fallbackSearchId = searchId)
+            }
+        }
+    }
+
+    suspend fun queueManualDownload(
+        config: PersistedAppConfig,
+        searchId: String,
+        rawItemsJson: List<String>,
+    ): Result<ManualQueueOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (rawItemsJson.isEmpty()) {
+                throw IOException("No downloadable files found for this source")
+            }
+            val base = normalizeBaseUrl(config.serverUrl)
+            val itemsArr = JSONArray()
+            for (itemRaw in rawItemsJson) {
+                itemsArr.put(JSONObject(itemRaw))
+            }
+            val inner = JSONObject()
+                .put("search_id", searchId)
+                .put("items", itemsArr)
+            val payload = JSONObject().put("req", inner).toString()
+            val request = Request.Builder()
+                .url("$base/api/downloads/queue")
+                .post(payload.toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Queue download HTTP ${response.code}")
+                }
+                val outcome = parseManualQueueResponse(raw)
+                if (outcome.acceptedCount == 0) {
+                    throw IOException(outcome.failedReason ?: "None of the selected files could be queued")
+                }
+                outcome
+            }
+        }
+    }
 
     suspend fun fetchContextualMixes(
         config: PersistedAppConfig,
@@ -1320,36 +1403,223 @@ class SoulbeetApiClient(
             }
         }
 
-        /**
-         * Parses a single JSON text frame from `/api/downloads/updates` matching [expectedRequestId].
-         */
-        fun parseAcquireAndPlayWsFrame(text: String, expectedRequestId: String): AcquireWsEvent? {
-            val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
-            val ev = root.optJSONObject("AcquireAndPlay") ?: return null
-            val reqId = ev.optNonNullString("request_id") ?: return null
-            if (reqId != expectedRequestId) return null
-            val stageObj = ev.optJSONObject("stage") ?: return null
-            return when (stageObj.optNonNullString("stage")) {
-                "acquiring" -> AcquireWsEvent.Progress("ACQUIRING…")
-                "importing" -> AcquireWsEvent.Progress("IMPORTING…")
-                "indexing" -> AcquireWsEvent.Progress("INDEXING…")
-                "ready" -> AcquireWsEvent.Ready(
-                    songId = stageObj.optNonNullString("navidrome_song_id"),
-                    codec = stageObj.optNonNullString("codec"),
-                )
-                "needs_manual_choice" -> AcquireWsEvent.NeedsManualChoice(
-                    searchId = stageObj.optNonNullString("search_id").orEmpty(),
-                )
-                "failed" -> {
-                    val failureObj = stageObj.optJSONObject("failure")
-                    val msg = failureObj?.optNonNullString("message")
-                        ?: failureObj?.optNonNullString("summary")
-                        ?: failureObj?.optNonNullString("detail")
-                        ?: "Acquisition failed"
-                    AcquireWsEvent.Failed(msg)
-                }
-                else -> null
+        internal val DIRECT_SEARCH_BACKENDS: Set<String> = setOf("slskd", "airdcpp", "archive")
+
+        private val UUID_REGEX = Regex(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        )
+
+        internal fun isHydratableAlbumId(albumId: String?): Boolean {
+            val trimmed = albumId?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            if (trimmed.startsWith("deezer:album:")) {
+                return trimmed.removePrefix("deezer:album:").toLongOrNull() != null
             }
+            return UUID_REGEX.matches(trimmed)
+        }
+
+        internal fun buildDownloadSearchPayload(
+            artist: String,
+            title: String,
+            album: String?,
+            isAlbum: Boolean,
+            albumId: String? = null,
+            recordingMbid: String? = null,
+            durationSecs: Long? = null,
+            backendId: String? = null,
+        ): String {
+            val queryObj = JSONObject()
+            if (isAlbum) {
+                if (isHydratableAlbumId(albumId)) {
+                    val albumObj = JSONObject()
+                        .put("id", albumId!!.trim())
+                        .put("title", title.trim())
+                        .put("artist", artist.trim())
+                        .put("release_date", JSONObject.NULL)
+                    queryObj.put("album", albumObj)
+                    queryObj.put("tracks", JSONArray())
+                } else {
+                    val directQuery = listOf(artist.trim(), title.trim())
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                    val directObj = JSONObject()
+                        .put("query", directQuery)
+                        .put("scope", "folders")
+                    queryObj.put("album", JSONObject.NULL)
+                    queryObj.put("tracks", JSONArray())
+                    queryObj.put("direct", directObj)
+                }
+            } else {
+                val formattedDuration = durationSecs?.takeIf { it > 0L }?.let { secs ->
+                    val mins = secs / 60L
+                    val rem = secs % 60L
+                    String.format(Locale.ROOT, "%d:%02d", mins, rem)
+                }
+                val trackObj = JSONObject()
+                    .put("id", recordingMbid?.takeIf { it.isNotBlank() } ?: "manual:${artist.trim()}:${title.trim()}")
+                    .put("title", title.trim())
+                    .put("artist", artist.trim())
+                    .put("album_id", JSONObject.NULL)
+                    .put("album_title", album?.trim()?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                    .put("release_date", JSONObject.NULL)
+                    .put("duration", formattedDuration ?: JSONObject.NULL)
+                if (!recordingMbid.isNullOrBlank()) {
+                    trackObj.put("mbid", recordingMbid.trim())
+                }
+                queryObj.put("album", JSONObject.NULL)
+                queryObj.put("tracks", JSONArray().put(trackObj))
+            }
+            if (!backendId.isNullOrBlank()) {
+                queryObj.put("backend", backendId.trim())
+            }
+            return JSONObject().put("data", queryObj).toString()
+        }
+
+        internal fun parseManualQueueResponse(raw: String): ManualQueueOutcome {
+            val arr = runCatching { JSONArray(raw.trim()) }.getOrNull()
+                ?: throw IOException("Unexpected download queue response")
+            var enqueuedCount = 0
+            var alreadyRunningCount = 0
+            var failedCount = 0
+            var failedReason: String? = null
+            val transferKeys = LinkedHashSet<String>()
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optNonNullString("id")
+                val item = obj.optNonNullString("item")
+                val statusVal = obj.opt("status")
+                when (statusVal) {
+                    is String -> {
+                        when {
+                            statusVal.equals("Enqueued", ignoreCase = true) -> {
+                                enqueuedCount++
+                                if (id != null) transferKeys.add(id)
+                                if (item != null) transferKeys.add(item)
+                            }
+                            statusVal.equals("AlreadyRunning", ignoreCase = true) ||
+                                statusVal.equals("AlreadyInFlight", ignoreCase = true) -> {
+                                alreadyRunningCount++
+                                if (id != null) transferKeys.add(id)
+                                if (item != null) transferKeys.add(item)
+                            }
+                            else -> {
+                                failedCount++
+                                if (failedReason == null && statusVal.isNotBlank()) {
+                                    failedReason = statusVal
+                                }
+                            }
+                        }
+                    }
+                    is JSONObject -> {
+                        when {
+                            statusVal.has("Enqueued") -> {
+                                enqueuedCount++
+                                if (id != null) transferKeys.add(id)
+                                if (item != null) transferKeys.add(item)
+                            }
+                            statusVal.has("AlreadyRunning") || statusVal.has("AlreadyInFlight") -> {
+                                alreadyRunningCount++
+                                if (id != null) transferKeys.add(id)
+                                if (item != null) transferKeys.add(item)
+                            }
+                            statusVal.has("Failed") -> {
+                                failedCount++
+                                if (failedReason == null) {
+                                    val failedObj = statusVal.optJSONObject("Failed")
+                                    failedReason = failedObj?.optNonNullString("message")
+                                        ?: statusVal.optNonNullString("Failed")
+                                }
+                            }
+                            else -> {
+                                failedCount++
+                            }
+                        }
+                    }
+                    else -> {
+                        failedCount++
+                    }
+                }
+            }
+
+            return ManualQueueOutcome(
+                enqueuedCount = enqueuedCount,
+                alreadyRunningCount = alreadyRunningCount,
+                failedCount = failedCount,
+                failedReason = failedReason,
+                transferKeys = transferKeys,
+            )
+        }
+
+        internal fun extractItemTransferKeys(rawItemsJson: List<String>): Set<String> {
+            val keys = LinkedHashSet<String>()
+            for (raw in rawItemsJson) {
+                val obj = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                obj.optNonNullString("id")?.let { keys.add(it) }
+            }
+            return keys
+        }
+
+        internal fun parseJsonStringResponse(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
+                return runCatching {
+                    JSONArray("[$trimmed]").optString(0).trim().takeIf { it.isNotEmpty() }
+                }.getOrNull()
+            }
+            return trimmed.takeIf { it != "null" }
+        }
+
+        internal fun parseDownloadSearchPollResponse(
+            raw: String,
+            fallbackSearchId: String,
+        ): DownloadSearchPollUi {
+            val obj = JSONObject(raw)
+            val searchId = obj.optNonNullString("search_id") ?: fallbackSearchId
+            val stateStr = obj.optNonNullString("state").orEmpty()
+            val isComplete = !stateStr.equals("InProgress", ignoreCase = true)
+            val groupsArr = obj.optJSONArray("groups") ?: JSONArray()
+            val groups = buildList {
+                for (i in 0 until groupsArr.length()) {
+                    val g = groupsArr.optJSONObject(i) ?: continue
+                    val itemsArr = g.optJSONArray("items") ?: JSONArray()
+                    val rawItems = buildList {
+                        for (j in 0 until itemsArr.length()) {
+                            val itemObj = itemsArr.optJSONObject(j) ?: continue
+                            add(itemObj.toString())
+                        }
+                    }
+                    if (rawItems.isEmpty()) continue
+                    val firstBackend = itemsArr.optJSONObject(0)?.optNonNullString("backend")
+                    val expected = if (g.has("expected_count") && !g.isNull("expected_count")) {
+                        g.optInt("expected_count", 0).takeIf { it > 0 }
+                    } else {
+                        null
+                    }
+                    add(
+                        ManualSourceGroupUi(
+                            searchId = searchId,
+                            source = g.optNonNullString("source").orEmpty(),
+                            groupId = g.optNonNullString("group_id").orEmpty(),
+                            title = g.optNonNullString("title").orEmpty(),
+                            artist = g.optNonNullString("artist"),
+                            backend = firstBackend,
+                            itemCount = g.optInt("item_count", rawItems.size).coerceAtLeast(rawItems.size),
+                            expectedCount = expected,
+                            totalSize = g.optLong("total_size", 0L).coerceAtLeast(0L),
+                            quality = g.optNonNullString("quality").orEmpty(),
+                            score = g.optDouble("score", 0.0),
+                            rawItemsJson = rawItems,
+                        ),
+                    )
+                }
+            }
+            return DownloadSearchPollUi(
+                searchId = searchId,
+                isComplete = isComplete,
+                groups = groups,
+            )
         }
 
         internal fun extractAuthTokenFromCookies(setCookieHeaders: List<String>): String? {

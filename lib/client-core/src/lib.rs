@@ -309,6 +309,17 @@ impl SoulbeetCore {
         self.sync.sync_cancellable(force_full, cancelled).await
     }
 
+    /// Fetches a single song (and its parent album when available) from Navidrome and persists
+    /// it into local SQLite without waiting for a full or delta library sync.
+    pub async fn sync_song_by_id(&self, song_id: &str) -> CoreResult<Option<LocalTrack>> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "sync_song_by_id disabled in offline_only mode".into(),
+            ));
+        }
+        self.sync.sync_song_by_id(song_id).await
+    }
+
     // --- Local Library Queries (Zero Network) ---
 
     pub async fn get_track(&self, track_id: &str) -> CoreResult<Option<LocalTrack>> {

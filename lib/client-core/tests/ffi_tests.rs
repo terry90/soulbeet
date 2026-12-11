@@ -18,12 +18,14 @@ use client_core::db::{
     upsert_playlist, upsert_track,
 };
 use client_core::ffi::{
-    default_cache_policy, CoreEventListener, FfiAudioQualityProfile, FfiAutoNodeKind,
-    FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
-    FfiConnectRepeatMode, FfiConnectState, FfiDevicePlatform, FfiDrainReport, FfiError,
-    FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget,
-    FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest,
-    FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiVoiceMatchKind, SoulbeetCoreHandle,
+    default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
+    FfiAudioQualityProfile, FfiAutoDownloadEvent, FfiAutoNodeKind, FfiCachePolicy, FfiCacheStats,
+    FfiClientConfig, FfiConnectCommand, FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState,
+    FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions, FfiDrainReport, FfiError,
+    FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession,
+    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection,
+    FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferSnapshot,
+    FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1808,4 +1810,313 @@ async fn ffi_drive_mix_pin_offline_priority_weather_coords_and_stale_sync() {
     assert!(!handle.sync_contextual_mixes_if_stale(true).await.unwrap());
 
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_song_by_id() {
+    use shared::download::{
+        AcquireAndPlayEvent, AcquireAndPlayStage, AutoDownloadEvent, DownloadEvent,
+        DownloadableGroup, DownloadableItem, FileFacts, ManualReason,
+    };
+
+    struct RecordingTransferListener {
+        acquire_events: Mutex<Vec<FfiAcquireAndPlayEvent>>,
+        auto_events: Mutex<Vec<FfiAutoDownloadEvent>>,
+        notify: Notify,
+    }
+
+    impl TransferEventListener for RecordingTransferListener {
+        fn on_transfers_changed(&self, _snapshot: FfiTransferSnapshot) {}
+        fn on_transfer_imported(&self, _item: String, _title: String, _batch_id: Option<String>) {}
+        fn on_revisions_sync(&self, _server_epoch: String, _revisions: FfiDomainRevisions) {}
+        fn on_domain_changed(
+            &self,
+            _domain: String,
+            _rev: u64,
+            _curation_patch: Option<FfiCurationPatch>,
+            _resource_id: Option<String>,
+        ) {
+        }
+        fn on_acquire_and_play(&self, event: FfiAcquireAndPlayEvent) {
+            self.acquire_events.lock().unwrap().push(event);
+            self.notify.notify_waiters();
+        }
+        fn on_auto_download(&self, event: FfiAutoDownloadEvent) {
+            self.auto_events.lock().unwrap().push(event);
+            self.notify.notify_waiters();
+        }
+        fn on_events_lagged(&self, _skipped: u64) {}
+    }
+
+    struct ForwardTransferListener(Arc<RecordingTransferListener>);
+    impl TransferEventListener for ForwardTransferListener {
+        fn on_transfers_changed(&self, snapshot: FfiTransferSnapshot) {
+            self.0.on_transfers_changed(snapshot);
+        }
+        fn on_transfer_imported(&self, item: String, title: String, batch_id: Option<String>) {
+            self.0.on_transfer_imported(item, title, batch_id);
+        }
+        fn on_revisions_sync(&self, server_epoch: String, revisions: FfiDomainRevisions) {
+            self.0.on_revisions_sync(server_epoch, revisions);
+        }
+        fn on_domain_changed(
+            &self,
+            domain: String,
+            rev: u64,
+            curation_patch: Option<FfiCurationPatch>,
+            resource_id: Option<String>,
+        ) {
+            self.0
+                .on_domain_changed(domain, rev, curation_patch, resource_id);
+        }
+        fn on_acquire_and_play(&self, event: FfiAcquireAndPlayEvent) {
+            self.0.on_acquire_and_play(event);
+        }
+        fn on_auto_download(&self, event: FfiAutoDownloadEvent) {
+            self.0.on_auto_download(event);
+        }
+        fn on_events_lagged(&self, skipped: u64) {
+            self.0.on_events_lagged(skipped);
+        }
+    }
+
+    async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
+        ws.on_upgrade(|mut socket| async move {
+            let sample_item = DownloadableItem {
+                id: "peer-1::/music/daft_punk/03_digital_love.flac".into(),
+                backend: "slskd".into(),
+                source: "peer-1".into(),
+                title: "Digital Love".into(),
+                artist: "Daft Punk".into(),
+                album: "Discovery".into(),
+                size: Some(32_000_000),
+                duration: Some(298),
+                quality: "FLAC".into(),
+                quality_score: 1.0,
+                backend_data: Some(r#"{"username":"peer-1"}"#.into()),
+                match_score: 0.62,
+                below_floor: false,
+                facts: FileFacts::default(),
+            };
+            let sample_group = DownloadableGroup {
+                source: "peer-1".into(),
+                group_id: "/music/daft_punk".into(),
+                title: "Discovery".into(),
+                artist: Some("Daft Punk".into()),
+                item_count: 1,
+                expected_count: Some(12),
+                total_size: 32_000_000,
+                items: vec![sample_item],
+                quality: "FLAC".into(),
+                score: 0.62,
+            };
+
+            let ready = DownloadEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id: "req-ffi-1".into(),
+                artist: "Daft Punk".into(),
+                title: "Digital Love".into(),
+                recording_mbid: None,
+                stage: AcquireAndPlayStage::Ready {
+                    navidrome_song_id: Some("song-dl-1".into()),
+                    codec: Some("flac".into()),
+                    is_lossy: false,
+                    already_owned: false,
+                    backend_id: Some("slskd".into()),
+                },
+            });
+            let _ = socket
+                .send(AxumWsMsg::Text(serde_json::to_string(&ready).unwrap().into()))
+                .await;
+
+            let manual_choice = DownloadEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id: "req-ffi-2".into(),
+                artist: "Daft Punk".into(),
+                title: "Digital Love".into(),
+                recording_mbid: None,
+                stage: AcquireAndPlayStage::NeedsManualChoice {
+                    search_id: "search-acq-2".into(),
+                    results: vec![sample_group.clone()],
+                    best_score: 0.62,
+                    threshold: 0.75,
+                },
+            });
+            let _ = socket
+                .send(AxumWsMsg::Text(
+                    serde_json::to_string(&manual_choice).unwrap().into(),
+                ))
+                .await;
+
+            let fallback = DownloadEvent::AutoDownload(AutoDownloadEvent::FallbackToManual {
+                batch_id: "batch-ffi-1".into(),
+                search_id: "search-ffi-1".into(),
+                results: vec![sample_group],
+                best_score: 0.45,
+                threshold: 0.70,
+                reason: ManualReason::IncompleteAlbum {
+                    found: 5,
+                    expected: 12,
+                },
+            });
+            let _ = socket
+                .send(AxumWsMsg::Text(
+                    serde_json::to_string(&fallback).unwrap().into(),
+                ))
+                .await;
+
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+    }
+
+    let app = Router::new()
+        .route("/api/downloads/updates", get(ws_handler))
+        .route(
+            "/rest/getSong",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "song": {
+                            "id": "song-dl-1",
+                            "title": "Digital Love",
+                            "artist": "Daft Punk",
+                            "artistId": "ar-dp",
+                            "album": "Discovery",
+                            "albumId": "al-disc",
+                            "track": 3,
+                            "duration": 298,
+                            "suffix": "flac"
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "album": {
+                            "id": "al-disc",
+                            "name": "Discovery",
+                            "artist": "Daft Punk",
+                            "artistId": "ar-dp",
+                            "year": 2001,
+                            "songCount": 1,
+                            "duration": 298,
+                            "song": [{
+                                "id": "song-dl-1",
+                                "title": "Digital Love",
+                                "artist": "Daft Punk",
+                                "artistId": "ar-dp",
+                                "album": "Discovery",
+                                "albumId": "al-disc",
+                                "track": 3,
+                                "duration": 298,
+                                "suffix": "flac"
+                            }]
+                        }
+                    }
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(format!("http://{addr}")), false))
+        .await
+        .unwrap();
+
+    let rec = Arc::new(RecordingTransferListener {
+        acquire_events: Mutex::new(Vec::new()),
+        auto_events: Mutex::new(Vec::new()),
+        notify: Notify::new(),
+    });
+    handle.set_transfer_listener(Box::new(ForwardTransferListener(rec.clone())));
+    handle.connect_transfers_ws().await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let done = rec.acquire_events.lock().unwrap().len() >= 2
+            && !rec.auto_events.lock().unwrap().is_empty();
+        if done {
+            break;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), rec.notify.notified()).await;
+    }
+
+    {
+        let acq = rec.acquire_events.lock().unwrap();
+        assert_eq!(acq.len(), 2);
+        assert_eq!(acq[0].request_id, "req-ffi-1");
+        assert!(matches!(
+            &acq[0].stage,
+            FfiAcquireAndPlayStage::Ready {
+                navidrome_song_id: Some(id),
+                ..
+            } if id == "song-dl-1"
+        ));
+        assert_eq!(acq[1].request_id, "req-ffi-2");
+        match &acq[1].stage {
+            FfiAcquireAndPlayStage::NeedsManualChoice {
+                search_id, results, ..
+            } => {
+                assert_eq!(search_id, "search-acq-2");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].backend.as_deref(), Some("slskd"));
+                assert_eq!(results[0].raw_items_json.len(), 1);
+                let parsed: DownloadableItem =
+                    serde_json::from_str(&results[0].raw_items_json[0]).unwrap();
+                assert_eq!(parsed.id, "peer-1::/music/daft_punk/03_digital_love.flac");
+                assert_eq!(parsed.backend, "slskd");
+                assert_eq!(parsed.title, "Digital Love");
+            }
+            other => panic!("expected NeedsManualChoice, got {other:?}"),
+        }
+    }
+    {
+        let auto = rec.auto_events.lock().unwrap();
+        assert_eq!(auto.len(), 1);
+        match &auto[0] {
+            FfiAutoDownloadEvent::FallbackToManual {
+                batch_id,
+                results,
+                reason:
+                    FfiManualReason::IncompleteAlbum {
+                        found: 5,
+                        expected: 12,
+                    },
+                ..
+            } => {
+                assert_eq!(batch_id, "batch-ffi-1");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].raw_items_json.len(), 1);
+                let parsed: DownloadableItem =
+                    serde_json::from_str(&results[0].raw_items_json[0]).unwrap();
+                assert_eq!(parsed.id, "peer-1::/music/daft_punk/03_digital_love.flac");
+                assert_eq!(parsed.backend_data.as_deref(), Some(r#"{"username":"peer-1"}"#));
+            }
+            other => panic!("expected FallbackToManual, got {other:?}"),
+        }
+    }
+
+    // Immediate single-song sync via FFI
+    let synced = handle
+        .sync_song_by_id("song-dl-1".into())
+        .await
+        .unwrap()
+        .expect("song synced into local SQLite");
+    assert_eq!(synced.id, "song-dl-1");
+    assert_eq!(synced.title, "Digital Love");
+    assert!(handle.get_album("al-disc".into()).await.unwrap().is_some());
+
+    handle.shutdown().await.unwrap();
+    server.abort();
 }

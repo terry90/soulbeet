@@ -4835,8 +4835,18 @@ impl DesktopStudio {
                                 }
                             }
                             Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
-                            Err(broadcast::error::RecvError::Lagged(n)) => {
-                                tracing::debug!("Transfers WS lagged {n} events; continuing");
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::warn!(
+                                    skipped,
+                                    "Transfers WS lagged; triggering silent domain resync"
+                                );
+                                trigger_silent_domain_sync(
+                                    &domain_sync_gen,
+                                    &core,
+                                    &gen_arc,
+                                    my_gen,
+                                    studio,
+                                );
                             }
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
