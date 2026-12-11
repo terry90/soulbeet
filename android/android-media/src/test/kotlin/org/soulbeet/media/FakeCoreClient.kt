@@ -113,6 +113,8 @@ open class FakeCoreClient : CoreClient {
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
+    override suspend fun syncSongById(songId: String): FfiTrack? = tracksById[songId]
+
     override suspend fun autoChildren(parentId: String): List<FfiAutoBrowseNode> =
         hydrateNodeCoverArtPaths(childrenByParent[parentId].orEmpty())
 

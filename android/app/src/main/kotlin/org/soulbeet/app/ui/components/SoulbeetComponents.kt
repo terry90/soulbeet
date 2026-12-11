@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -663,7 +664,7 @@ fun TrackRow(
                     .heightIn(min = 60.dp)
                     .clip(SoulbeetShapes.sm)
                     .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
-                    .clickable(enabled = !isUnavailableOffline, onClick = onClick)
+                    .clickable(enabled = !isUnavailableOffline && !isAcquiring, onClick = onClick)
                     .alpha(rowAlpha)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -735,8 +736,6 @@ fun TrackRow(
                 when {
                     isUnownedCatalog -> {
                         Surface(
-                            onClick = onClick,
-                            enabled = !isAcquiring,
                             modifier = Modifier.height(32.dp),
                             color = if (isAcquiring) colors.accentSurface else colors.surfaceHigh,
                             shape = SoulbeetShapes.full,
@@ -752,7 +751,7 @@ fun TrackRow(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudDownload,
-                                    contentDescription = "Acquire and Play",
+                                    contentDescription = null,
                                     tint = if (isAcquiring) colors.accentText else colors.leafText,
                                     modifier = Modifier.size(14.dp),
                                 )
@@ -762,6 +761,8 @@ fun TrackRow(
                                     color = if (isAcquiring) colors.accentText else colors.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 112.dp),
                                 )
                             }
                         }

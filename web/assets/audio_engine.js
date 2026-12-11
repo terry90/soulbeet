@@ -1616,7 +1616,7 @@
     function onTimeUpdate(deck) {
       if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
-      if (pendingSeekSecs !== null) return;
+      if (pendingSeekSecs !== null || activeDeck.seeking) return;
       const ct = Number.isFinite(activeDeck.currentTime)
         ? Math.max(0, activeDeck.currentTime)
         : 0;
@@ -1811,6 +1811,7 @@
     function onSeeked(deck) {
       if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
+      if (pendingSeekSecs !== null) return;
       const ct = Number.isFinite(activeDeck.currentTime)
         ? Math.max(0, activeDeck.currentTime)
         : 0;
@@ -1824,6 +1825,13 @@
       }
       maybePreloadNext(ct, dur);
       pushMediaPosition(true);
+      emit({
+        type: "timeupdate",
+        gen: internalGen,
+        trackId: currentTrack.trackId,
+        currentTime: ct,
+        duration: dur,
+      });
     }
 
     function onEnded(deck) {

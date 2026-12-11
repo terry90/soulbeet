@@ -16,12 +16,15 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -1139,12 +1142,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val replayGainAudioProcessor = ReplayGainAudioProcessor()
 
     private var player: ExoPlayer? = null
+    private var dataSourceFactory: SoulbeetDataSourceFactory? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var progressPollingJob: Job? = null
     private var trackRefreshJob: Job? = null
     private var transientRetryJob: Job? = null
     private var transientRetryCount: Int = 0
     private var transientRetryMediaId: String? = null
+    private var streamBaseOffsetMs: Long = 0L
+    private var isReloadingForTimeOffset: Boolean = false
     private var currentTrackContext: TrackActionContext? = null
     private var currentTrackReplayGain: ReplayGainMetadata? = null
     private var currentTrackIsAlbumContext: Boolean = false
@@ -1199,10 +1205,26 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        val dataSourceFactory = SoulbeetDataSourceFactory(
+        val dsFactory = SoulbeetDataSourceFactory(
             coreProvider = { coreOrNull() },
             qualityProfileProvider = { repository.playbackState.value.audioQualityProfile },
+            onResolvedOfflineState = { trackId, isLocalFile ->
+                repository.updateIsOfflineCached(trackId, isLocalFile)
+                if (isLocalFile) {
+                    serviceScope.launch(Dispatchers.Main.immediate) {
+                        reconcileSeekableOffsetPromotion(expectedTrackId = trackId)
+                    }
+                }
+            },
         )
+        dataSourceFactory = dsFactory
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBackBuffer(BACK_BUFFER_DURATION_MS, /* retainBackBufferFromKeyframe = */ true)
+            .build()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -1225,7 +1247,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory, extractorsFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1420,6 +1443,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             currentPlayer.release()
         }
         player = null
+        clearStreamBaseOffset()
+        dataSourceFactory = null
         searchResultCache.clear()
         serviceScope.cancel()
         super.onDestroy()
@@ -1437,6 +1462,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     for (cmd in AutoCustomActions.ALL_SESSION_COMMANDS) {
                         add(cmd)
                     }
+                    add(SessionCommand(ACTION_SEEK_NON_SEEKABLE_STREAM, Bundle.EMPTY))
                 }
                 .build()
 
@@ -1694,6 +1720,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> = serviceScope.future(Dispatchers.Main.immediate) {
             val action = customCommand.customAction
+            if (action == ACTION_SEEK_NON_SEEKABLE_STREAM) {
+                return@future handleSeekNonSeekableStream(args, customCommand.customExtras)
+            }
             if (action == AutoCustomActions.ACTION_PREPARE_PINNED_SHUFFLE) {
                 return@future handlePreparePinnedShuffle(args, customCommand.customExtras)
             }
@@ -1732,8 +1761,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     val droppedId = currentTrackContext?.trackId
                     if (p != null && !droppedId.isNullOrBlank()) {
                         AutoBrowseTree.removeTrackFromQueue(p, droppedId)
-                    } else if (p != null && p.mediaItemCount > 1 && p.hasNextMediaItem()) {
-                        p.seekToNextMediaItem()
+                    } else if (p != null && p.mediaItemCount > 1 && p.nextMediaItemIndex != C.INDEX_UNSET) {
+                        p.seekTo(p.nextMediaItemIndex, C.TIME_UNSET)
                         true
                     } else {
                         p?.stop()
@@ -1773,10 +1802,35 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     ?.let { AutoBrowseTree.resolveTrackId(it) }
                     ?.takeIf { it.isNotBlank() }
                     ?: lastActiveTrackId
-                pendingTransitionPrevPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
+                pendingTransitionPrevPositionMs =
+                    (oldPosition.positionMs.coerceAtLeast(0L) + streamBaseOffsetMs).coerceAtLeast(0L)
                 pendingTransitionPrevDurationMs = oldPosition.mediaItem?.mediaMetadata?.durationMs
                     ?.takeIf { it > 0L }
                     ?: lastActiveTrackDurationMs
+            } else {
+                val currentPlayer = player ?: return
+                if (!isReloadingForTimeOffset &&
+                    currentPlayer.isCurrentMediaItemSeekable &&
+                    streamBaseOffsetMs != 0L
+                ) {
+                    val activeId = currentPlayer.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }
+                    clearStreamBaseOffset(activeId)
+                }
+                val durMs = currentPlayer.duration.takeIf { it > 0L }
+                    ?: repository.playbackState.value.durationMs
+                val posMs = (newPosition.positionMs.coerceAtLeast(0L) + streamBaseOffsetMs).coerceAtLeast(0L)
+                val bufferedMs = effectiveBufferedPositionMs(currentPlayer)
+                lastActivePositionMs = posMs
+                if (durMs > 0L) lastActiveTrackDurationMs = durMs
+                repository.updatePlaybackStatus(
+                    isPlaying = currentPlayer.isPlaying,
+                    isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    bufferedPositionMs = bufferedMs,
+                    isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+                    playWhenReady = currentPlayer.playWhenReady,
+                )
             }
         }
 
@@ -1865,16 +1919,28 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val currentPlayer = player ?: return
+            val currentState = repository.playbackState.value
             val durMs = currentPlayer.duration.takeIf { it > 0L }
-                ?: repository.playbackState.value.durationMs
-            val posMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+                ?: currentState.durationMs
+            val posMs = effectivePositionMs(currentPlayer)
+            val bufferedMs = effectiveBufferedPositionMs(currentPlayer)
             lastActivePositionMs = posMs
             if (durMs > 0L) lastActiveTrackDurationMs = durMs
+            val reportedPosMs = if (
+                currentPlayer.playbackState == Player.STATE_BUFFERING && currentState.isSeekPending
+            ) {
+                currentState.positionMs
+            } else {
+                posMs
+            }
             repository.updatePlaybackStatus(
                 isPlaying = isPlaying,
                 isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
-                positionMs = posMs,
+                positionMs = reportedPosMs,
                 durationMs = durMs,
+                bufferedPositionMs = bufferedMs,
+                isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+                playWhenReady = currentPlayer.playWhenReady,
             )
 
             scrobbleTracker.onPlayingStateChanged(isPlaying, durMs)?.let { event ->
@@ -1892,13 +1958,77 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val currentPlayer = player ?: return
+            val currentState = repository.playbackState.value
+            val durMs = currentPlayer.duration.takeIf { it > 0L }
+                ?: currentState.durationMs
+            val posMs = effectivePositionMs(currentPlayer)
+            val reportedPosMs = if (
+                currentPlayer.playbackState == Player.STATE_BUFFERING && currentState.isSeekPending
+            ) {
+                currentState.positionMs
+            } else {
+                posMs
+            }
+            repository.updatePlaybackStatus(
+                isPlaying = currentPlayer.isPlaying,
+                isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
+                positionMs = reportedPosMs,
+                durationMs = durMs,
+                bufferedPositionMs = effectiveBufferedPositionMs(currentPlayer),
+                isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+                playWhenReady = playWhenReady,
+            )
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val currentPlayer = player ?: return
+            if (playbackState == Player.STATE_READY) {
+                val promotedTargetMs = reconcileSeekableOffsetPromotion()
+                if (promotedTargetMs != null) {
+                    return
+                }
+            }
+            if ((playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset) ||
+                playbackState == Player.STATE_ENDED
+            ) {
+                val activeTrackId = if (playbackState == Player.STATE_ENDED) {
+                    currentPlayer.currentMediaItem
+                        ?.let { AutoBrowseTree.resolveTrackId(it) }
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                clearStreamBaseOffset(activeTrackId)
+            }
+            val currentState = repository.playbackState.value
+            val durMs = currentPlayer.duration.takeIf { it > 0L }
+                ?: currentState.durationMs
+            val posMs = effectivePositionMs(currentPlayer)
+            val bufferedMs = effectiveBufferedPositionMs(currentPlayer)
+            lastActivePositionMs = posMs
+            if (durMs > 0L) lastActiveTrackDurationMs = durMs
+            val reportedPosMs = if (
+                playbackState == Player.STATE_BUFFERING && currentState.isSeekPending
+            ) {
+                currentState.positionMs
+            } else {
+                posMs
+            }
             repository.updatePlaybackStatus(
                 isPlaying = currentPlayer.isPlaying,
                 isBuffering = playbackState == Player.STATE_BUFFERING,
-                positionMs = currentPlayer.currentPosition,
-                durationMs = currentPlayer.duration.coerceAtLeast(0L),
+                positionMs = reportedPosMs,
+                durationMs = durMs,
+                bufferedPositionMs = bufferedMs,
+                isSeekPending = if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    false
+                } else {
+                    null
+                },
+                isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+                playWhenReady = currentPlayer.playWhenReady,
             )
             if (playbackState == Player.STATE_ENDED &&
                 endlessEnabled &&
@@ -1965,6 +2095,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         resetTransientRetryState()
+        clearStreamBaseOffset()
         trackRefreshJob?.cancel()
         trackRefreshJob = null
         val expectedGeneration = ++trackContextGeneration
@@ -2011,7 +2142,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         lastActiveTrackId = baseContext.trackId
         lastActiveTrackDurationMs = durationMs
-        lastActivePositionMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+        lastActivePositionMs = effectivePositionMs(currentPlayer)
         pendingAutoResumeOnEndlessAppend = false
         consecutiveEndlessFailures = 0
         lastEndlessFailureMs = 0L
@@ -2024,6 +2155,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             isPlaying = currentPlayer.isPlaying,
             isPendingDiscovery = baseContext.isPendingDiscovery,
         )
+
+        val resolvedOfflineCached = dataSourceFactory?.isPinnedLocalFile(baseContext.trackId)
+            ?: (extras?.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED, false) ?: false)
 
         repository.updateActiveTrack(
             trackId = baseContext.trackId,
@@ -2038,7 +2172,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             isPendingDiscovery = baseContext.isPendingDiscovery,
             isStarred = baseContext.isStarred,
             userRating = baseContext.userRating,
-            isOfflineCached = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED, false) ?: false,
+            isOfflineCached = resolvedOfflineCached,
             sourceLabel = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL),
             queueTrackMetas = queueMetas,
             shuffleOrder = activeShuffleOrder,
@@ -2049,7 +2183,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val core = coreOrNull() ?: return
         val sourceLabel = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
             ?: repository.playbackState.value.sourceLabel
-        val positionMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val positionMs = effectivePositionMs(currentPlayer)
         val isPlaying = currentPlayer.isPlaying
         val qualityProfile = repository.playbackState.value.audioQualityProfile
 
@@ -2158,17 +2292,27 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         progressPollingJob = serviceScope.launch {
             while (isActive) {
                 val currentPlayer = player ?: break
-                val posMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+                val currentState = repository.playbackState.value
+                val posMs = effectivePositionMs(currentPlayer)
+                val bufferedMs = effectiveBufferedPositionMs(currentPlayer)
                 val durMs = currentPlayer.duration.takeIf { it > 0L }
-                    ?: repository.playbackState.value.durationMs
+                    ?: currentState.durationMs
                 lastActivePositionMs = posMs
                 if (durMs > 0L) lastActiveTrackDurationMs = durMs
 
+                val reportedPosMs = if (currentState.isSeekPending) {
+                    currentState.positionMs
+                } else {
+                    posMs
+                }
                 repository.updatePlaybackStatus(
                     isPlaying = currentPlayer.isPlaying,
                     isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
-                    positionMs = posMs,
+                    positionMs = reportedPosMs,
                     durationMs = durMs,
+                    bufferedPositionMs = bufferedMs,
+                    isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+                    playWhenReady = currentPlayer.playWhenReady,
                 )
 
                 scrobbleTracker.onTick(
@@ -2181,6 +2325,132 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 delay(PROGRESS_POLL_INTERVAL_MS)
             }
         }
+    }
+
+    private fun setStreamBaseOffset(offsetMs: Long) {
+        val clamped = offsetMs.coerceAtLeast(0L)
+        streamBaseOffsetMs = clamped
+        repository.setStreamBaseOffsetMs(clamped)
+    }
+
+    private fun clearStreamBaseOffset(trackId: String? = null) {
+        if (trackId != null) {
+            dataSourceFactory?.clearTimeOffsetOverride(trackId)
+        } else {
+            dataSourceFactory?.clearAllTimeOffsetOverrides()
+        }
+        setStreamBaseOffset(0L)
+    }
+
+    /**
+     * If a non-seekable `timeOffset` reload resolved into a seekable source (for example because
+     * background prefetch promoted the active track into the offline `LocalFile` cache), clear the
+     * `timeOffset` base offset and perform a real local seek to `targetMs` so playback position
+     * stays accurate instead of playing from `0:00` with a permanent offset bias.
+     */
+    private fun reconcileSeekableOffsetPromotion(expectedTrackId: String? = null): Long? {
+        val currentPlayer = player ?: return null
+        if (streamBaseOffsetMs <= 0L) return null
+        val activeTrackId = currentPlayer.currentMediaItem
+            ?.let { AutoBrowseTree.resolveTrackId(it) }
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (expectedTrackId != null && expectedTrackId != activeTrackId) return null
+        if (expectedTrackId == null && !currentPlayer.isCurrentMediaItemSeekable) return null
+
+        val targetMs = streamBaseOffsetMs
+        isReloadingForTimeOffset = false
+        clearStreamBaseOffset(activeTrackId)
+        val curIdx = currentPlayer.currentMediaItemIndex
+        if (curIdx != C.INDEX_UNSET) {
+            currentPlayer.seekTo(curIdx, targetMs)
+        }
+
+        val durMs = currentPlayer.duration.takeIf { it > 0L }
+            ?: repository.playbackState.value.durationMs
+        lastActivePositionMs = targetMs
+        if (durMs > 0L) lastActiveTrackDurationMs = durMs
+        repository.updatePlaybackStatus(
+            isPlaying = currentPlayer.isPlaying,
+            isBuffering = true,
+            positionMs = targetMs,
+            durationMs = durMs,
+            bufferedPositionMs = targetMs,
+            isSeekPending = true,
+            isCurrentItemSeekable = true,
+            playWhenReady = currentPlayer.playWhenReady,
+        )
+        return targetMs
+    }
+
+    private fun effectivePositionMs(currentPlayer: ExoPlayer): Long =
+        (currentPlayer.currentPosition.coerceAtLeast(0L) + streamBaseOffsetMs).coerceAtLeast(0L)
+
+    private fun effectiveBufferedPositionMs(currentPlayer: ExoPlayer): Long =
+        (currentPlayer.bufferedPosition.coerceAtLeast(0L) + streamBaseOffsetMs).coerceAtLeast(0L)
+
+    private fun handleSeekNonSeekableStream(
+        args: Bundle,
+        commandExtras: Bundle,
+    ): SessionResult {
+        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val curIdx = currentPlayer.currentMediaItemIndex
+        val currentItem = currentPlayer.currentMediaItem
+        if (curIdx == C.INDEX_UNSET || curIdx !in 0 until currentPlayer.mediaItemCount || currentItem == null) {
+            return SessionResult(SessionError.ERROR_INVALID_STATE)
+        }
+        val trackId = AutoBrowseTree.resolveTrackId(currentItem)
+        if (trackId.isBlank()) {
+            return SessionResult(SessionError.ERROR_BAD_VALUE)
+        }
+        val rawTargetMs = when {
+            args.containsKey(EXTRA_SEEK_TARGET_MS) -> args.getLong(EXTRA_SEEK_TARGET_MS, 0L)
+            commandExtras.containsKey(EXTRA_SEEK_TARGET_MS) -> commandExtras.getLong(EXTRA_SEEK_TARGET_MS, 0L)
+            else -> 0L
+        }
+        val durMs = currentItem.mediaMetadata.durationMs
+            ?.takeIf { it > 0L }
+            ?: currentPlayer.duration.takeIf { it > 0L }
+            ?: repository.playbackState.value.durationMs
+        val clampedMs = if (durMs > 1_000L) {
+            rawTargetMs.coerceIn(0L, durMs - 1_000L)
+        } else {
+            rawTargetMs.coerceAtLeast(0L)
+        }
+        val targetSecs = (clampedMs / 1_000L).toInt()
+        val alignedOffsetMs = targetSecs * 1_000L
+
+        val wasPlayWhenReady = currentPlayer.playWhenReady
+        isReloadingForTimeOffset = true
+        try {
+            setStreamBaseOffset(alignedOffsetMs)
+            if (targetSecs > 0) {
+                dataSourceFactory?.setTimeOffsetOverride(trackId, targetSecs)
+            } else {
+                dataSourceFactory?.clearTimeOffsetOverride(trackId)
+            }
+            // Stop first so ExoPlayer tears down the non-seekable MediaPeriod and back-buffer
+            // and re-opens SoulbeetDataSource at position 0 with the requested timeOffset.
+            currentPlayer.stop()
+            currentPlayer.seekTo(curIdx, 0L)
+            currentPlayer.prepare()
+            currentPlayer.playWhenReady = wasPlayWhenReady
+        } finally {
+            isReloadingForTimeOffset = false
+        }
+
+        lastActivePositionMs = alignedOffsetMs
+        repository.updatePlaybackStatus(
+            isPlaying = currentPlayer.isPlaying,
+            isBuffering = true,
+            positionMs = alignedOffsetMs,
+            durationMs = durMs,
+            bufferedPositionMs = alignedOffsetMs,
+            isSeekPending = true,
+            isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
+            playWhenReady = wasPlayWhenReady,
+        )
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
     private fun dispatchScrobbleEvent(event: ScrobbleEvent) {
@@ -3110,8 +3380,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (hasItems) {
                     val wasEnded = currentPlayer.playbackState == Player.STATE_ENDED
                     replaceUpcomingItemsOnPlayer(currentPlayer, radioItems)
-                    if (wasEnded && currentPlayer.hasNextMediaItem()) {
-                        currentPlayer.seekToNextMediaItem()
+                    if (wasEnded && currentPlayer.nextMediaItemIndex != C.INDEX_UNSET) {
+                        currentPlayer.seekTo(currentPlayer.nextMediaItemIndex, C.TIME_UNSET)
                         currentPlayer.prepare()
                         currentPlayer.play()
                     }
@@ -3183,6 +3453,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     private fun isTransientNetworkOrIoError(error: PlaybackException): Boolean {
         if (error.cause is OfflineTrackUnavailableException) return false
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            val httpCause = error.cause as? HttpDataSource.InvalidResponseCodeException
+            return httpCause != null && httpCause.responseCode in setOf(502, 503, 504)
+        }
         return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
@@ -3211,7 +3485,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         return SessionSnapshot(
             queueTrackIds = queueIds,
             currentIndex = currentPlayer.currentMediaItemIndex.coerceAtLeast(0),
-            positionMs = currentPlayer.currentPosition.coerceAtLeast(0L),
+            positionMs = effectivePositionMs(currentPlayer),
             isPlaying = currentPlayer.isPlaying,
             sourceLabel = repository.playbackState.value.sourceLabel,
         )
@@ -3264,6 +3538,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     companion object {
+        const val ACTION_SEEK_NON_SEEKABLE_STREAM: String = "org.soulbeet.media.SEEK_NON_SEEKABLE_STREAM"
+        const val EXTRA_SEEK_TARGET_MS: String = "target_ms"
+        private const val BACK_BUFFER_DURATION_MS: Int = 30_000
         private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L
         private const val DETACHED_SAVE_TIMEOUT_MS: Long = 2_000L

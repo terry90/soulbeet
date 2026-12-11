@@ -638,8 +638,11 @@ fun NowPlayingSheet(
 
                     // Scrubber + Commit Mono timestamps + Tappable Codec Pill
                     NowPlayingScrubberSection(
+                        trackId = pb.currentTrackId,
                         playbackPositionMs = playbackPositionMs,
                         durationMs = pb.durationMs,
+                        bufferedPositionMs = if (isRemote) 0L else pb.bufferedPositionMs,
+                        isBuffering = !isRemote && (pb.isBuffering || pb.isSeekPending),
                         codecBadge = codecBadge,
                         onToggleCodecInfo = {
                             val next = !showCodecInfo
@@ -769,6 +772,8 @@ fun NowPlayingSheet(
                                 modifier = Modifier.size(30.dp),
                             )
                         }
+                        val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
+                        val showBufferingRing = !isRemote && (pb.isBuffering || pb.isSeekPending)
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -779,9 +784,17 @@ fun NowPlayingSheet(
                             modifier = Modifier.size(playButtonSize),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
+                                if (showBufferingRing) {
+                                    CircularProgressIndicator(
+                                        color = colors.leafInk.copy(alpha = 0.72f),
+                                        trackColor = colors.leafInk.copy(alpha = 0.18f),
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(playButtonSize - 8.dp),
+                                    )
+                                }
                                 Icon(
-                                    imageVector = if (pb.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (pb.isPlaying) "Pause" else "Play",
+                                    imageVector = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (showPause) "Pause" else "Play",
                                     tint = colors.leafInk,
                                     modifier = Modifier.size(32.dp),
                                 )
@@ -962,8 +975,11 @@ private fun SoulbeetSliderTrack(
     fraction: Float,
     activeColor: Color,
     inactiveColor: Color,
+    bufferedFraction: Float = 0f,
+    bufferedColor: Color = Color.Unspecified,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
+    val clampedBuffered = bufferedFraction.coerceIn(0f, 1f)
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -980,6 +996,16 @@ private fun SoulbeetSliderTrack(
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
+        if (clampedBuffered > clamped && bufferedColor != Color.Unspecified) {
+            val bufferedEnd = startX + ((endX - startX) * clampedBuffered)
+            drawLine(
+                color = bufferedColor,
+                start = Offset(startX, y),
+                end = Offset(bufferedEnd, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
         if (clamped > 0f) {
             val activeEnd = startX + ((endX - startX) * clamped)
             drawLine(
@@ -1094,8 +1120,11 @@ private fun RemoteVolumeControlRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingScrubberSection(
+    trackId: String?,
     playbackPositionMs: StateFlow<Long>,
     durationMs: Long,
+    bufferedPositionMs: Long,
+    isBuffering: Boolean,
     codecBadge: String,
     onToggleCodecInfo: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -1103,14 +1132,19 @@ private fun NowPlayingScrubberSection(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val livePositionMs by playbackPositionMs.collectAsStateWithLifecycle()
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableFloatStateOf(0f) }
+    var isScrubbing by remember(trackId) { mutableStateOf(false) }
+    var scrubPositionMs by remember(trackId) { mutableFloatStateOf(0f) }
 
     val safeDurationMs = durationMs.coerceAtLeast(1L)
     val displayPosMs = if (isScrubbing) {
         scrubPositionMs.toLong()
     } else {
         livePositionMs.coerceIn(0L, safeDurationMs)
+    }
+    val bufferedFraction = if (durationMs > 0L) {
+        (bufferedPositionMs.coerceAtLeast(0L).toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1139,6 +1173,8 @@ private fun NowPlayingScrubberSection(
                     fraction = frac,
                     activeColor = colors.leafSolid,
                     inactiveColor = colors.surfaceHighest,
+                    bufferedFraction = bufferedFraction,
+                    bufferedColor = colors.leafSolid.copy(alpha = 0.38f),
                 )
             },
             modifier = Modifier
@@ -1147,31 +1183,57 @@ private fun NowPlayingScrubberSection(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = FormattingUtils.formatDurationMs(displayPosMs),
                 style = type.monoSm,
                 color = colors.textMuted,
+                maxLines = 1,
+                softWrap = false,
             )
-            Surface(
-                onClick = onToggleCodecInfo,
-                color = colors.surfaceHigh,
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.borderDefault),
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = codecBadge,
-                    style = type.monoXs,
-                    color = colors.leafText,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                )
+                Surface(
+                    onClick = onToggleCodecInfo,
+                    color = colors.surfaceHigh,
+                    shape = SoulbeetShapes.full,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    ) {
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                color = colors.leafText,
+                                trackColor = colors.surfaceHighest,
+                                strokeWidth = 1.5.dp,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        }
+                        Text(
+                            text = codecBadge,
+                            style = type.monoXs,
+                            color = colors.leafText,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
             }
             Text(
                 text = FormattingUtils.formatDurationMs(durationMs),
                 style = type.monoSm,
                 color = colors.textMuted,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

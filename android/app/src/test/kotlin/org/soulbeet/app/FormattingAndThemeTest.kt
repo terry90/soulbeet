@@ -12,7 +12,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.soulbeet.app.data.AcquireWsEvent
 import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
@@ -146,66 +145,43 @@ class FormattingAndThemeTest {
     }
 
     @Test
-    fun acquireAndPlayWsFrameParserHandlesAllStagesAndFiltersRequestId() {
-        val reqId = "req-abc"
+    fun downloadSearchPollResponseParserExtractsGroupsAndRawItems() {
+        val raw = """
+            {
+                "search_id": "srch-42",
+                "state": "Completed",
+                "has_more": false,
+                "groups": [
+                    {
+                        "source": "peer_flac",
+                        "group_id": "grp-1",
+                        "title": "Discovery",
+                        "artist": "Daft Punk",
+                        "item_count": 14,
+                        "expected_count": 14,
+                        "total_size": 419430400,
+                        "quality": "FLAC",
+                        "score": 0.94,
+                        "items": [
+                            {"id": "01.flac", "backend": "slskd", "source": "peer_flac", "title": "One More Time"}
+                        ]
+                    }
+                ]
+            }
+        """.trimIndent()
 
-        // Non-matching request_id is ignored
-        assertNull(
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"other","stage":{"stage":"importing"}}}""",
-                reqId,
-            ),
-        )
-
-        // Progress stages
-        assertEquals(
-            AcquireWsEvent.Progress("ACQUIRING…"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"acquiring","backend_id":"slskd"}}}""",
-                reqId,
-            ),
-        )
-        assertEquals(
-            AcquireWsEvent.Progress("IMPORTING…"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"importing"}}}""",
-                reqId,
-            ),
-        )
-        assertEquals(
-            AcquireWsEvent.Progress("INDEXING…"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"indexing"}}}""",
-                reqId,
-            ),
-        )
-
-        // Ready
-        assertEquals(
-            AcquireWsEvent.Ready(songId = "song-999", codec = "opus"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"ready","navidrome_song_id":"song-999","codec":"opus"}}}""",
-                reqId,
-            ),
-        )
-
-        // NeedsManualChoice
-        assertEquals(
-            AcquireWsEvent.NeedsManualChoice(searchId = "srch-1"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"needs_manual_choice","search_id":"srch-1"}}}""",
-                reqId,
-            ),
-        )
-
-        // Failed
-        assertEquals(
-            AcquireWsEvent.Failed("No peer available"),
-            SoulbeetApiClient.parseAcquireAndPlayWsFrame(
-                """{"AcquireAndPlay":{"request_id":"req-abc","stage":{"stage":"failed","failure":{"message":"No peer available"}}}}""",
-                reqId,
-            ),
-        )
+        val parsed = SoulbeetApiClient.parseDownloadSearchPollResponse(raw, fallbackSearchId = "fallback")
+        assertEquals("srch-42", parsed.searchId)
+        assertTrue(parsed.isComplete)
+        assertEquals(1, parsed.groups.size)
+        val group = parsed.groups[0]
+        assertEquals("peer_flac", group.source)
+        assertEquals("slskd", group.backend)
+        assertEquals(14, group.itemCount)
+        assertEquals(14, group.expectedCount)
+        assertEquals("FLAC", group.quality)
+        assertEquals(1, group.rawItemsJson.size)
+        assertEquals("srch-99", SoulbeetApiClient.parseJsonStringResponse("\"srch-99\""))
     }
 
     @Test

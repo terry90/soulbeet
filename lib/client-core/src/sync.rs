@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use futures::StreamExt;
@@ -12,7 +12,7 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 use crate::cache::CacheManager;
 use crate::db::{
     clear_dropped_song_tombstones, clear_dropped_song_tombstones_tx, delete_cursor,
-    delete_tracks_local_tx, get_cursor, has_any_sonic_meta, has_any_sonic_neighbors,
+    delete_tracks_local_tx, get_cursor, get_track, has_any_sonic_meta, has_any_sonic_neighbors,
     is_song_locally_dropped_exec, now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx,
     set_cursor, upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx,
     upsert_playlist_authoritative_exec, upsert_playlist_exec, upsert_track_exec,
@@ -29,6 +29,8 @@ pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
 pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
 const CURSOR_GENRES_JSON: &str = "genres_json";
+const CURSOR_ALBUM_SUMMARIES_JSON: &str = "album_summaries_json";
+const CURSOR_PLAYLIST_SUMMARIES_JSON: &str = "playlist_summaries_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
 pub const CURSOR_MIXES_VALID_UNTIL_MS: &str = "mixes_valid_until_unix_ms";
 pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
@@ -48,6 +50,90 @@ enum DiscoveryStatusesResult {
     TransientError(String),
 }
 
+#[derive(Default)]
+struct SingleSongSyncProtection {
+    /// Track IDs currently mid-persist inside `sync_song_by_id` (refcounted).
+    in_flight_tracks: HashMap<String, usize>,
+    /// Album IDs currently mid-persist inside `sync_song_by_id` (refcounted).
+    in_flight_albums: HashMap<String, usize>,
+    /// Track IDs persisted by `sync_song_by_id` since the current `sync_locked` started.
+    recent_tracks: HashSet<String>,
+    /// Album IDs persisted by `sync_song_by_id` since the current `sync_locked` started.
+    recent_albums: HashSet<String>,
+}
+
+struct SingleSongSyncGuard {
+    state: Arc<StdMutex<SingleSongSyncProtection>>,
+    track_ids: Vec<String>,
+    album_id: Option<String>,
+    committed: bool,
+}
+
+impl SingleSongSyncGuard {
+    fn begin(
+        state: Arc<StdMutex<SingleSongSyncProtection>>,
+        track_ids: Vec<String>,
+        album_id: Option<String>,
+    ) -> Self {
+        {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for tid in &track_ids {
+                *guard.in_flight_tracks.entry(tid.clone()).or_insert(0) += 1;
+                guard.recent_tracks.insert(tid.clone());
+            }
+            if let Some(ref aid) = album_id {
+                *guard.in_flight_albums.entry(aid.clone()).or_insert(0) += 1;
+                guard.recent_albums.insert(aid.clone());
+            }
+        }
+        Self {
+            state,
+            track_ids,
+            album_id,
+            committed: false,
+        }
+    }
+
+    fn mark_committed(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for SingleSongSyncGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for tid in &self.track_ids {
+            if self.committed {
+                guard.recent_tracks.insert(tid.clone());
+            }
+            if let Some(cnt) = guard.in_flight_tracks.get_mut(tid) {
+                if *cnt <= 1 {
+                    guard.in_flight_tracks.remove(tid);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+        if let Some(ref aid) = self.album_id {
+            if self.committed {
+                guard.recent_albums.insert(aid.clone());
+            }
+            if let Some(cnt) = guard.in_flight_albums.get_mut(aid) {
+                if *cnt <= 1 {
+                    guard.in_flight_albums.remove(aid);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+    }
+}
+
 /// Synchronizes local SQLite mirror from Soulbeet (`/api/client/bootstrap`, Discovery)
 /// and Navidrome OpenSubsonic (`getArtists`, `getAlbumList2`, `getPlaylists`, `getStarred2`, `getGenres`).
 #[derive(Clone)]
@@ -60,6 +146,7 @@ pub struct SyncEngine {
     weather_coords: Arc<std::sync::RwLock<Option<(f64, f64)>>>,
     cache: CacheManager,
     sync_lock: Arc<TokioMutex<()>>,
+    single_song_protection: Arc<StdMutex<SingleSongSyncProtection>>,
 }
 
 impl SyncEngine {
@@ -80,7 +167,29 @@ impl SyncEngine {
             weather_coords: Arc::new(std::sync::RwLock::new(None)),
             cache,
             sync_lock: Arc::new(TokioMutex::new(())),
+            single_song_protection: Arc::new(StdMutex::new(SingleSongSyncProtection::default())),
         }
+    }
+
+    fn reset_recent_single_song_protection(&self) {
+        let mut guard = self
+            .single_song_protection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.recent_tracks.clear();
+        guard.recent_albums.clear();
+    }
+
+    fn snapshot_protected_single_song_ids(&self) -> (HashSet<String>, HashSet<String>) {
+        let guard = self
+            .single_song_protection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut tracks = guard.recent_tracks.clone();
+        tracks.extend(guard.in_flight_tracks.keys().cloned());
+        let mut albums = guard.recent_albums.clone();
+        albums.extend(guard.in_flight_albums.keys().cloned());
+        (tracks, albums)
     }
 
     /// Sets or clears coarse weather coordinates (rounded to 0.1 degree) attached to
@@ -190,6 +299,100 @@ impl SyncEngine {
         result
     }
 
+    /// Fetches a single song (and its parent album when available) from Navidrome and persists
+    /// it into local SQLite without waiting for a full or delta library sync.
+    pub async fn sync_song_by_id(&self, song_id: &str) -> CoreResult<Option<LocalTrack>> {
+        let song_id = song_id.trim();
+        if song_id.is_empty() {
+            return Ok(None);
+        }
+        if is_song_locally_dropped_exec(&self.pool, song_id).await? {
+            return Ok(None);
+        }
+
+        let creds = self
+            .navidrome
+            .read()
+            .await
+            .clone()
+            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
+        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+
+        let song = match subsonic.get_song(song_id).await {
+            Ok(song) => song,
+            Err(CoreError::Subsonic { code: 40, message }) => {
+                *self.navidrome.write().await = None;
+                return Err(CoreError::Subsonic { code: 40, message });
+            }
+            Err(err) if is_missing_item_error(&err) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+
+        let now = now_unix();
+        let album_id = song
+            .album_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let mut pruned_track_ids = Vec::new();
+        if let Some(aid) = album_id {
+            match subsonic.get_album(&aid).await {
+                Ok(detail) => {
+                    let mut protected_tracks: Vec<String> =
+                        detail.song.iter().map(|s| s.id.clone()).collect();
+                    if !protected_tracks.iter().any(|id| id == &song.id) {
+                        protected_tracks.push(song.id.clone());
+                    }
+                    let mut guard = SingleSongSyncGuard::begin(
+                        self.single_song_protection.clone(),
+                        protected_tracks,
+                        Some(aid.clone()),
+                    );
+                    let mut tx = self.pool.begin().await?;
+                    let empty_protected = HashSet::new();
+                    let outcome =
+                        store_album_detail_tx(&mut tx, &detail, now, &empty_protected).await?;
+                    pruned_track_ids.extend(outcome.pruned_track_ids);
+                    if !detail.song.iter().any(|s| s.id == song.id) {
+                        upsert_track_exec(&mut *tx, &song_to_local(song.clone(), now), false)
+                            .await?;
+                    }
+                    tx.commit().await?;
+                    guard.mark_committed();
+                    drop(guard);
+                }
+                Err(_) => {
+                    let mut guard = SingleSongSyncGuard::begin(
+                        self.single_song_protection.clone(),
+                        vec![song.id.clone()],
+                        Some(aid),
+                    );
+                    upsert_track_exec(&self.pool, &song_to_local(song.clone(), now), false).await?;
+                    guard.mark_committed();
+                    drop(guard);
+                }
+            }
+        } else {
+            let mut guard = SingleSongSyncGuard::begin(
+                self.single_song_protection.clone(),
+                vec![song.id.clone()],
+                None,
+            );
+            upsert_track_exec(&self.pool, &song_to_local(song.clone(), now), false).await?;
+            guard.mark_committed();
+            drop(guard);
+        }
+
+        if !pruned_track_ids.is_empty() {
+            self.cleanup_pruned_track_cache_and_pins(&pruned_track_ids)
+                .await?;
+        }
+
+        get_track(&self.pool, song_id).await
+    }
+
     async fn sync_locked(
         &self,
         force_full: bool,
@@ -200,6 +403,11 @@ impl SyncEngine {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(report);
         }
+
+        // Clear any previously completed single-song sync marks before starting network calls;
+        // any `sync_song_by_id` call that commits while this sync is in flight will register its
+        // track/album IDs so pruning below cannot wipe newly acquired tracks.
+        self.reset_recent_single_song_protection();
 
         if self.soulbeet_base_url.is_some() {
             if let Err(err) = self.fetch_bootstrap().await {
@@ -265,6 +473,15 @@ impl SyncEngine {
         let previous_created = newest_created.clone();
         let mut synced_album_ids: HashSet<String> = HashSet::new();
         let mut synced_track_ids: HashSet<String> = HashSet::new();
+        let mut newest_visited_ids: HashSet<String> = HashSet::new();
+        let mut refreshed_album_ids: HashSet<String> = HashSet::new();
+        let mut album_summaries: HashMap<String, (i64, i64, Option<String>)> =
+            get_cursor(&self.pool, CURSOR_ALBUM_SUMMARIES_JSON)
+                .await?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+        let mut next_full_album_summaries: HashMap<String, (i64, i64, Option<String>)> =
+            HashMap::new();
 
         if full_sync {
             let mut offset = 0usize;
@@ -291,27 +508,37 @@ impl SyncEngine {
                     return Ok(report);
                 }
                 if !page_details.is_empty() {
+                    let mut pruned_ids = Vec::new();
                     let mut tx = self.pool.begin().await?;
+                    let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &page_details {
                         synced_album_ids.insert(detail.id.clone());
                         for song in &detail.song {
                             synced_track_ids.insert(song.id.clone());
                         }
-                        report.tracks_synced +=
-                            store_album_detail_tx(&mut tx, detail, now).await?;
+                        let outcome =
+                            store_album_detail_tx(&mut tx, detail, now, &protected_tracks).await?;
+                        report.tracks_synced += outcome.tracks_synced;
+                        pruned_ids.extend(outcome.pruned_track_ids);
                         report.albums_synced += 1;
+                        next_full_album_summaries.insert(
+                            detail.id.clone(),
+                            (detail.song_count, detail.duration, detail.cover_art.clone()),
+                        );
                     }
                     tx.commit().await?;
+                    if !pruned_ids.is_empty() {
+                        self.cleanup_pruned_track_cache_and_pins(&pruned_ids).await?;
+                    }
                 }
                 if count < ALBUM_PAGE_SIZE {
                     break;
                 }
                 offset += count;
             }
+            album_summaries = next_full_album_summaries;
         } else {
-            let mut seen_album_ids = HashSet::new();
-
-            // Paginate `newest` until a page is shorter than DELTA_PAGE_SIZE or yields no new albums.
+            // Paginate `newest` until a page is shorter than DELTA_PAGE_SIZE or yields no new/changed albums.
             let mut offset = 0usize;
             loop {
                 if cancelled.load(Ordering::Relaxed) {
@@ -327,22 +554,40 @@ impl SyncEngine {
                     if cancelled.load(Ordering::Relaxed) {
                         return Ok(report);
                     }
-                    if !seen_album_ids.insert(summary.id.clone()) {
+                    if !newest_visited_ids.insert(summary.id.clone()) {
                         continue;
                     }
                     let created_newer = summary
                         .created
                         .as_deref()
                         .is_some_and(|c| is_timestamp_newer(c, &previous_created));
-                    let exists = sqlx::query_scalar::<_, i64>(
-                        "SELECT COUNT(1) FROM albums WHERE id = ?",
+                    let local_album: Option<(i64, i64, Option<String>)> = sqlx::query_as(
+                        "SELECT song_count, duration_secs, cover_art_id FROM albums WHERE id = ?",
                     )
                     .bind(&summary.id)
-                    .fetch_one(&self.pool)
-                    .await?
-                        > 0;
+                    .fetch_optional(&self.pool)
+                    .await?;
 
-                    if !created_newer && exists {
+                    let needs_refresh = match local_album {
+                        None => true,
+                        Some((local_count, local_dur, local_cover_art)) => {
+                            let summary_changed = match album_summaries.get(&summary.id) {
+                                Some((prev_count, prev_dur, prev_cover_art)) => {
+                                    summary.song_count != *prev_count
+                                        || summary.duration != *prev_dur
+                                        || summary.cover_art != *prev_cover_art
+                                }
+                                None => {
+                                    summary.song_count != local_count
+                                        || summary.duration != local_dur
+                                        || summary.cover_art != local_cover_art
+                                }
+                            };
+                            created_newer || summary_changed
+                        }
+                    };
+
+                    if !needs_refresh {
                         continue;
                     }
                     page_had_new = true;
@@ -359,13 +604,25 @@ impl SyncEngine {
                     return Ok(report);
                 }
                 if !page_details.is_empty() {
+                    let mut pruned_ids = Vec::new();
                     let mut tx = self.pool.begin().await?;
+                    let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &page_details {
-                        report.tracks_synced +=
-                            store_album_detail_tx(&mut tx, detail, now).await?;
+                        refreshed_album_ids.insert(detail.id.clone());
+                        let outcome =
+                            store_album_detail_tx(&mut tx, detail, now, &protected_tracks).await?;
+                        report.tracks_synced += outcome.tracks_synced;
+                        pruned_ids.extend(outcome.pruned_track_ids);
                         report.albums_synced += 1;
+                        album_summaries.insert(
+                            detail.id.clone(),
+                            (detail.song_count, detail.duration, detail.cover_art.clone()),
+                        );
                     }
                     tx.commit().await?;
+                    if !pruned_ids.is_empty() {
+                        self.cleanup_pruned_track_cache_and_pins(&pruned_ids).await?;
+                    }
                 }
                 if count < DELTA_PAGE_SIZE || !page_had_new {
                     break;
@@ -377,11 +634,14 @@ impl SyncEngine {
             if !cancelled.load(Ordering::Relaxed) {
                 let recent_page = subsonic.get_album_list2("recent", DELTA_PAGE_SIZE, 0).await?;
                 let mut recent_album_ids = Vec::new();
+                let mut recent_visited_ids: HashSet<String> = HashSet::new();
                 for summary in recent_page {
                     if cancelled.load(Ordering::Relaxed) {
                         return Ok(report);
                     }
-                    if !seen_album_ids.insert(summary.id.clone()) {
+                    if refreshed_album_ids.contains(&summary.id)
+                        || !recent_visited_ids.insert(summary.id.clone())
+                    {
                         continue;
                     }
                     if let Some(c) = &summary.created {
@@ -397,14 +657,32 @@ impl SyncEngine {
                     return Ok(report);
                 }
                 if !recent_details.is_empty() {
+                    let mut pruned_ids = Vec::new();
                     let mut tx = self.pool.begin().await?;
+                    let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &recent_details {
-                        report.tracks_synced +=
-                            store_album_detail_tx(&mut tx, detail, now).await?;
+                        refreshed_album_ids.insert(detail.id.clone());
+                        let outcome =
+                            store_album_detail_tx(&mut tx, detail, now, &protected_tracks).await?;
+                        report.tracks_synced += outcome.tracks_synced;
+                        pruned_ids.extend(outcome.pruned_track_ids);
                         report.albums_synced += 1;
+                        album_summaries.insert(
+                            detail.id.clone(),
+                            (detail.song_count, detail.duration, detail.cover_art.clone()),
+                        );
                     }
                     tx.commit().await?;
+                    if !pruned_ids.is_empty() {
+                        self.cleanup_pruned_track_cache_and_pins(&pruned_ids).await?;
+                    }
                 }
+            }
+        }
+
+        if !cancelled.load(Ordering::Relaxed) {
+            if let Ok(json) = serde_json::to_string(&album_summaries) {
+                let _ = set_cursor(&self.pool, CURSOR_ALBUM_SUMMARIES_JSON, &json).await;
             }
         }
 
@@ -412,10 +690,16 @@ impl SyncEngine {
             set_cursor(&self.pool, CURSOR_LAST_ALBUM_CREATED, &newest_created).await?;
         }
 
-        // 3. Playlists (delta via changed_at for static playlists; always refresh smart or 0-count playlists) + prune deleted playlists
+        // 3. Playlists (delta via changed_at + remote summary count/duration for static playlists; always refresh smart or 0-count playlists) + prune deleted playlists
         if cancelled.load(Ordering::Relaxed) {
             return Ok(report);
         }
+        let prev_playlist_summaries: HashMap<String, (i64, i64)> =
+            get_cursor(&self.pool, CURSOR_PLAYLIST_SUMMARIES_JSON)
+                .await?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+        let mut next_playlist_summaries: HashMap<String, (i64, i64)> = HashMap::new();
         let playlists = subsonic.get_playlists().await?;
         let mut synced_playlist_ids = HashSet::with_capacity(playlists.len());
         for pl in playlists {
@@ -431,12 +715,25 @@ impl SyncEngine {
             .fetch_optional(&self.pool)
             .await?;
 
+            let summary_changed = match prev_playlist_summaries.get(&pl.id) {
+                Some(&(prev_remote_count, prev_remote_dur)) => {
+                    prev_remote_count != pl.song_count || prev_remote_dur != pl.duration
+                }
+                None => match &existing {
+                    Some((_, prev_count, prev_dur)) => {
+                        *prev_count != pl.song_count || *prev_dur != pl.duration
+                    }
+                    None => true,
+                },
+            };
+
             let needs_tracks = match &existing {
                 Some((prev_changed, _, _)) => {
                     full_sync
                         || is_smart
                         || pl.song_count == 0
                         || *prev_changed != pl.changed
+                        || summary_changed
                 }
                 None => true,
             };
@@ -574,7 +871,13 @@ impl SyncEngine {
                 }
             }
             tx.commit().await?;
+            next_playlist_summaries.insert(pl.id.clone(), (pl.song_count, pl.duration));
             report.playlists_synced += 1;
+        }
+        if !cancelled.load(Ordering::Relaxed) {
+            if let Ok(json) = serde_json::to_string(&next_playlist_summaries) {
+                let _ = set_cursor(&self.pool, CURSOR_PLAYLIST_SUMMARIES_JSON, &json).await;
+            }
         }
 
         // Prune playlists that were deleted on Navidrome (preserve synthetic contextual mixes `mix:*`).
@@ -706,15 +1009,17 @@ impl SyncEngine {
         }
 
         // 4a. Optional Soulbeet contextual mixes sync (Drive Mix, Seasonals, Moments) runs BEFORE
-        // full-sync pruning so contextual-only tracks are added to `synced_track_ids` and their
-        // offline cached audio is never deleted during a force-full sync.
+        // full-sync and delta pruning so contextual-only tracks are protected and their
+        // offline cached audio is never deleted during sync.
+        let mut ctx_track_ids: HashSet<String> = HashSet::new();
         if !cancelled.load(Ordering::Relaxed) {
             if let Some(base) = self.soulbeet_base_url.as_deref() {
                 match self.sync_contextual_mixes(base, now, cancelled).await {
-                    Ok((ctx_track_ids, _)) => {
+                    Ok((ids, _)) => {
                         if full_sync {
-                            synced_track_ids.extend(ctx_track_ids);
+                            synced_track_ids.extend(ids.iter().cloned());
                         }
+                        ctx_track_ids = ids;
                     }
                     Err(err) => report
                         .warnings
@@ -732,13 +1037,32 @@ impl SyncEngine {
             set_cursor(&self.pool, CURSOR_LAST_FULL_RECONCILE, &now_str).await?;
         }
 
-        // 4c. Incremental rating/annotation refresh via paginated search3 (empty query)
-        // Delta sync skips unchanged albums, so tracks rated in Navidrome would otherwise keep stale user_rating.
+        // 4c. Incremental song reconciliation via paginated search3 (empty query):
+        // discovers new tracks on existing albums, refreshes edited metadata + ratings/stars,
+        // and prunes deleted library tracks/empty albums/removed artists on delta sync.
         if !full_sync && !cancelled.load(Ordering::Relaxed) {
-            if let Err(err) = self.sync_song_ratings(&subsonic, now, cancelled).await {
-                report
+            match self
+                .reconcile_delta_songs(
+                    &subsonic,
+                    now,
+                    cancelled,
+                    &synced_artist_ids,
+                    &ctx_track_ids,
+                    &refreshed_album_ids,
+                    &mut album_summaries,
+                )
+                .await
+            {
+                Ok(outcome) => {
+                    report.tracks_synced += outcome.tracks_synced;
+                    report.albums_synced += outcome.albums_synced;
+                    if let Ok(json) = serde_json::to_string(&album_summaries) {
+                        let _ = set_cursor(&self.pool, CURSOR_ALBUM_SUMMARIES_JSON, &json).await;
+                    }
+                }
+                Err(err) => report
                     .warnings
-                    .push(format!("rating sync failed: {err}"));
+                    .push(format!("delta song reconciliation failed: {err}")),
             }
         }
 
@@ -794,8 +1118,9 @@ impl SyncEngine {
         let local_track_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM tracks")
             .fetch_all(&mut *tx)
             .await?;
+        let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
         for tid in local_track_ids {
-            if !synced_track_ids.contains(&tid) {
+            if !synced_track_ids.contains(&tid) && !protected_tracks.contains(&tid) {
                 sqlx::query("DELETE FROM playlist_tracks WHERE track_id = ?")
                     .bind(&tid)
                     .execute(&mut *tx)
@@ -856,8 +1181,9 @@ impl SyncEngine {
         let local_album_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM albums")
             .fetch_all(&mut *tx)
             .await?;
+        let (_, protected_albums) = self.snapshot_protected_single_song_ids();
         for aid in local_album_ids {
-            if !synced_album_ids.contains(&aid) {
+            if !synced_album_ids.contains(&aid) && !protected_albums.contains(&aid) {
                 let pin_res = sqlx::query(
                     "DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?",
                 )
@@ -1000,34 +1326,95 @@ impl SyncEngine {
         Ok(())
     }
 
-    async fn sync_song_ratings(
+    async fn cleanup_pruned_track_cache_and_pins(&self, track_ids: &[String]) -> CoreResult<()> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let _cache_guard = self.cache.lock_cache().await;
+        let mut tx = self.pool.begin().await?;
+        let mut orphan_audio_paths: Vec<String> = Vec::new();
+        let mut pins_removed = false;
+
+        for tid in track_ids {
+            let still_exists: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM tracks WHERE id = ?")
+                .bind(tid)
+                .fetch_one(&mut *tx)
+                .await?;
+            if still_exists > 0 {
+                continue;
+            }
+            let pin_res = sqlx::query(
+                "DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?",
+            )
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?;
+            if pin_res.rows_affected() > 0 {
+                pins_removed = true;
+            }
+            if let Some(local_path) = sqlx::query_scalar::<_, String>(
+                "SELECT local_path FROM offline_downloads WHERE track_id = ?",
+            )
+            .bind(tid)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                orphan_audio_paths.push(local_path);
+                sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
+                    .bind(tid)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+
+        tx.commit().await?;
+
+        for path in orphan_audio_paths {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        if pins_removed {
+            self.cache.reconcile_after_pin_removal_locked().await?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_delta_songs(
         &self,
         subsonic: &SubsonicClient,
         now: i64,
         cancelled: &AtomicBool,
-    ) -> CoreResult<usize> {
+        synced_artist_ids: &HashSet<String>,
+        ctx_track_ids: &HashSet<String>,
+        refreshed_album_ids: &HashSet<String>,
+        album_summaries: &mut HashMap<String, (i64, i64, Option<String>)>,
+    ) -> CoreResult<DeltaReconcileOutcome> {
         let mut offset = 0usize;
-        let mut remote_songs: Vec<(String, i64, bool)> = Vec::new();
+        let mut pages_fetched = 0usize;
+        let mut remote_songs: Vec<SubsonicSong> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut seen_remote_album_ids: HashSet<String> = HashSet::new();
 
         loop {
             if cancelled.load(Ordering::Relaxed) {
-                return Ok(0);
+                return Ok(DeltaReconcileOutcome::default());
             }
             let page = subsonic
                 .search3_songs("", RATING_SYNC_PAGE_SIZE, offset)
                 .await?;
+            pages_fetched += 1;
             let count = page.len();
             if count == 0 {
                 break;
             }
             for song in page {
                 if seen_ids.insert(song.id.clone()) {
-                    remote_songs.push((
-                        song.id,
-                        song.user_rating.unwrap_or(0),
-                        song.starred.is_some(),
-                    ));
+                    if let Some(ref aid) = song.album_id {
+                        if !aid.trim().is_empty() {
+                            seen_remote_album_ids.insert(aid.clone());
+                        }
+                    }
+                    remote_songs.push(song);
                 }
             }
             if count < RATING_SYNC_PAGE_SIZE {
@@ -1035,52 +1422,468 @@ impl SyncEngine {
             }
             offset += count;
         }
+        let multi_page_scan = pages_fetched > 1 || remote_songs.len() >= RATING_SYNC_PAGE_SIZE;
 
         if cancelled.load(Ordering::Relaxed) {
-            return Ok(0);
+            return Ok(DeltaReconcileOutcome::default());
         }
 
-        let mut tx = self.pool.begin().await?;
-        let local_rows: Vec<(String, i64, bool)> =
-            sqlx::query_as("SELECT id, user_rating, starred FROM tracks")
-                .fetch_all(&mut *tx)
-                .await?;
-        let local_map: HashMap<String, (i64, bool)> = local_rows
-            .into_iter()
-            .map(|(id, rating, starred)| (id, (rating, starred)))
-            .collect();
+        #[derive(sqlx::FromRow)]
+        struct LocalTrackMeta {
+            id: String,
+            title: String,
+            artist_id: Option<String>,
+            artist_name: String,
+            album_id: Option<String>,
+            album_name: String,
+            track_number: Option<i64>,
+            disc_number: Option<i64>,
+            duration_secs: i64,
+            year: Option<i64>,
+            genre: Option<String>,
+            bit_rate: Option<i64>,
+            suffix: Option<String>,
+            content_type: Option<String>,
+            size_bytes: Option<i64>,
+            cover_art_id: Option<String>,
+            path: Option<String>,
+            is_discovery: bool,
+            user_rating: i64,
+            starred: bool,
+            play_count: i64,
+            rg_track_gain: Option<f32>,
+            rg_album_gain: Option<f32>,
+            rg_track_peak: Option<f32>,
+            rg_album_peak: Option<f32>,
+        }
 
-        let mut updated = 0usize;
+        let mut outcome = DeltaReconcileOutcome::default();
+        let mut albums_to_refresh: HashSet<String> = HashSet::new();
 
-        for (id, remote_rating, remote_starred) in &remote_songs {
-            if let Some(&(local_rating, local_starred)) = local_map.get(id) {
-                if local_rating != *remote_rating || local_starred != *remote_starred {
-                    let res = sqlx::query(
-                        r#"
-                        UPDATE tracks
-                        SET user_rating = ?, starred = ?, updated_at = ?
-                        WHERE id = ?
-                          AND NOT EXISTS (
-                              SELECT 1 FROM mutation_outbox
-                              WHERE song_id = tracks.id AND dead_letter = 0
-                          )
-                        "#,
-                    )
-                    .bind(*remote_rating)
-                    .bind(*remote_starred)
-                    .bind(now)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                    if res.rows_affected() > 0 {
-                        updated += 1;
+        {
+            let mut tx = self.pool.begin().await?;
+            let local_rows: Vec<LocalTrackMeta> = sqlx::query_as(
+                r#"
+                SELECT
+                    id, title, artist_id, artist_name, album_id, album_name,
+                    track_number, disc_number, duration_secs, year, genre,
+                    bit_rate, suffix, content_type, size_bytes, cover_art_id, path,
+                    is_discovery, user_rating, starred, play_count,
+                    rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak
+                FROM tracks
+                "#,
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            let local_map: HashMap<String, LocalTrackMeta> = local_rows
+                .into_iter()
+                .map(|row| (row.id.clone(), row))
+                .collect();
+
+            for song in &remote_songs {
+                match local_map.get(&song.id) {
+                    None => {
+                        if is_song_locally_dropped_exec(&mut *tx, &song.id).await? {
+                            continue;
+                        }
+                        let local = song_to_local(song.clone(), now);
+                        upsert_track_exec(&mut *tx, &local, false).await?;
+                        outcome.tracks_synced += 1;
+                        if let Some(ref aid) = song.album_id {
+                            if !aid.trim().is_empty() && !refreshed_album_ids.contains(aid) {
+                                albums_to_refresh.insert(aid.clone());
+                            }
+                        }
                     }
+                    Some(existing) => {
+                        let mut local = song_to_local(song.clone(), now);
+                        // Some Subsonic search3 responses omit `path`; preserve existing
+                        // `is_discovery` unless a concrete path was supplied.
+                        if song.path.is_none() {
+                            local.is_discovery = existing.is_discovery;
+                        }
+                        let album_changed =
+                            local.album_id.is_some() && local.album_id != existing.album_id;
+                        let metadata_changed = local.title != existing.title
+                            || (local.artist_id.is_some() && local.artist_id != existing.artist_id)
+                            || local.artist_name != existing.artist_name
+                            || album_changed
+                            || local.album_name != existing.album_name
+                            || (local.track_number.is_some()
+                                && local.track_number != existing.track_number)
+                            || (local.disc_number.is_some()
+                                && local.disc_number != existing.disc_number)
+                            || local.duration_secs != existing.duration_secs
+                            || (local.year.is_some() && local.year != existing.year)
+                            || (local.genre.is_some() && local.genre != existing.genre)
+                            || (local.bit_rate.is_some() && local.bit_rate != existing.bit_rate)
+                            || (local.suffix.is_some() && local.suffix != existing.suffix)
+                            || (local.content_type.is_some()
+                                && local.content_type != existing.content_type)
+                            || (local.size_bytes.is_some()
+                                && local.size_bytes != existing.size_bytes)
+                            || (local.cover_art_id.is_some()
+                                && local.cover_art_id != existing.cover_art_id)
+                            || (local.path.is_some() && local.path != existing.path)
+                            || local.is_discovery != existing.is_discovery
+                            || local.user_rating != existing.user_rating
+                            || local.starred != existing.starred
+                            || local.play_count > existing.play_count
+                            || opt_f32_changed(local.rg_track_gain, existing.rg_track_gain)
+                            || opt_f32_changed(local.rg_album_gain, existing.rg_album_gain)
+                            || opt_f32_changed(local.rg_track_peak, existing.rg_track_peak)
+                            || opt_f32_changed(local.rg_album_peak, existing.rg_album_peak);
+
+                        if metadata_changed {
+                            upsert_track_exec(&mut *tx, &local, false).await?;
+                            if album_changed {
+                                if let Some(ref old_aid) = existing.album_id {
+                                    if !old_aid.trim().is_empty()
+                                        && !refreshed_album_ids.contains(old_aid)
+                                    {
+                                        albums_to_refresh.insert(old_aid.clone());
+                                    }
+                                }
+                                if let Some(ref new_aid) = local.album_id {
+                                    if !new_aid.trim().is_empty()
+                                        && !refreshed_album_ids.contains(new_aid)
+                                    {
+                                        albums_to_refresh.insert(new_aid.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            tx.commit().await?;
+        }
+
+        if !albums_to_refresh.is_empty() && !cancelled.load(Ordering::Relaxed) {
+            let details = fetch_album_details_batch(
+                subsonic,
+                albums_to_refresh.into_iter().collect(),
+                cancelled,
+            )
+            .await?;
+            if !details.is_empty() && !cancelled.load(Ordering::Relaxed) {
+                let mut pruned_ids = Vec::new();
+                let mut tx = self.pool.begin().await?;
+                let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
+                for detail in &details {
+                    let album_out =
+                        store_album_detail_tx(&mut tx, detail, now, &protected_tracks).await?;
+                    pruned_ids.extend(album_out.pruned_track_ids);
+                    album_summaries.insert(
+                        detail.id.clone(),
+                        (detail.song_count, detail.duration, detail.cover_art.clone()),
+                    );
+                    outcome.albums_synced += 1;
+                }
+                tx.commit().await?;
+                if !pruned_ids.is_empty() {
+                    self.cleanup_pruned_track_cache_and_pins(&pruned_ids).await?;
                 }
             }
         }
 
-        tx.commit().await?;
-        Ok(updated)
+        // Prune local tracks absent from a non-empty `search3` snapshot (or when the remote
+        // library has zero artists), preserving contextual mix tracks, concurrently synced tracks,
+        // live outbox rows, and pending discovery tracks (which Step 6 `sync_discovery_triage`
+        // reconciles authoritatively). When `search3` spanned multiple pages, confirm each
+        // candidate deletion with `getSong` so an intervening deletion that shifted SQL `OFFSET`
+        // can never prune a live track.
+        if (!remote_songs.is_empty() || synced_artist_ids.is_empty())
+            && !cancelled.load(Ordering::Relaxed)
+        {
+            let local_tracks: Vec<(String, Option<String>)> =
+                sqlx::query_as("SELECT id, album_id FROM tracks")
+                    .fetch_all(&self.pool)
+                    .await?;
+            let (initial_protected_tracks, _) = self.snapshot_protected_single_song_ids();
+
+            let mut candidate_deletions: Vec<(String, Option<String>)> = Vec::new();
+            for (tid, album_id) in local_tracks {
+                if seen_ids.contains(&tid)
+                    || ctx_track_ids.contains(&tid)
+                    || initial_protected_tracks.contains(&tid)
+                {
+                    continue;
+                }
+                let has_live_outbox: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
+                )
+                .bind(&tid)
+                .fetch_one(&self.pool)
+                .await?;
+                if has_live_outbox != 0 {
+                    continue;
+                }
+                if self.soulbeet_base_url.is_some() {
+                    let is_pending_discovery: i64 = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending')",
+                    )
+                    .bind(&tid)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if is_pending_discovery != 0 {
+                        continue;
+                    }
+                }
+                candidate_deletions.push((tid, album_id));
+            }
+
+            let mut verified_deletions: Vec<(String, Option<String>)> = Vec::new();
+            let mut revived_songs: Vec<SubsonicSong> = Vec::new();
+            if multi_page_scan && !candidate_deletions.is_empty() {
+                let probed: Vec<(String, Option<String>, CoreResult<SubsonicSong>)> =
+                    futures::stream::iter(candidate_deletions)
+                        .map(|(tid, aid)| async move {
+                            if cancelled.load(Ordering::Relaxed) {
+                                return None;
+                            }
+                            let res = subsonic.get_song(&tid).await;
+                            Some((tid, aid, res))
+                        })
+                        .buffer_unordered(TRIAGE_PROBE_CONCURRENCY)
+                        .filter_map(|opt| async move { opt })
+                        .collect()
+                        .await;
+
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(outcome);
+                }
+
+                for (tid, aid, probe_res) in probed {
+                    match probe_res {
+                        Err(ref err) if is_confirmed_deleted_error(err) => {
+                            verified_deletions.push((tid, aid));
+                        }
+                        Ok(song) => {
+                            seen_ids.insert(song.id.clone());
+                            if let Some(ref remote_aid) = song.album_id {
+                                if !remote_aid.trim().is_empty() {
+                                    seen_remote_album_ids.insert(remote_aid.clone());
+                                }
+                            }
+                            revived_songs.push(song);
+                        }
+                        Err(err) => {
+                            tracing::debug!(
+                                song_id = %tid,
+                                "skipping multi-page delta prune due to ambiguous getSong error: {err}"
+                            );
+                            seen_ids.insert(tid);
+                            if let Some(local_aid) = aid.filter(|s| !s.trim().is_empty()) {
+                                seen_remote_album_ids.insert(local_aid);
+                            }
+                        }
+                    }
+                }
+            } else {
+                verified_deletions = candidate_deletions;
+            }
+
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(outcome);
+            }
+
+            let _cache_guard = self.cache.lock_cache().await;
+            let mut tx = self.pool.begin().await?;
+            let mut orphan_audio_paths: Vec<String> = Vec::new();
+            let mut pins_removed = false;
+            let mut affected_album_ids: HashSet<String> = HashSet::new();
+
+            for song in revived_songs {
+                if is_song_locally_dropped_exec(&mut *tx, &song.id).await? {
+                    continue;
+                }
+                let mut local = song_to_local(song, now);
+                if local.path.is_none() {
+                    if let Some(existing_disc) = sqlx::query_scalar::<_, bool>(
+                        "SELECT is_discovery FROM tracks WHERE id = ? LIMIT 1",
+                    )
+                    .bind(&local.id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    {
+                        local.is_discovery = existing_disc;
+                    }
+                }
+                upsert_track_exec(&mut *tx, &local, false).await?;
+            }
+
+            let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
+            for (tid, album_id) in verified_deletions {
+                if protected_tracks.contains(&tid) {
+                    continue;
+                }
+                let has_live_outbox: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
+                )
+                .bind(&tid)
+                .fetch_one(&mut *tx)
+                .await?;
+                if has_live_outbox != 0 {
+                    continue;
+                }
+                if self.soulbeet_base_url.is_some() {
+                    let is_pending_discovery: i64 = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending')",
+                    )
+                    .bind(&tid)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if is_pending_discovery != 0 {
+                        continue;
+                    }
+                }
+
+                sqlx::query("DELETE FROM playlist_tracks WHERE track_id = ?")
+                    .bind(&tid)
+                    .execute(&mut *tx)
+                    .await?;
+                let pin_res = sqlx::query(
+                    "DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?",
+                )
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
+                if let Some(local_path) = sqlx::query_scalar::<_, String>(
+                    "SELECT local_path FROM offline_downloads WHERE track_id = ?",
+                )
+                .bind(&tid)
+                .fetch_optional(&mut *tx)
+                .await?
+                {
+                    orphan_audio_paths.push(local_path);
+                    sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
+                        .bind(&tid)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?",
+                )
+                .bind(&tid)
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
+                    .bind(&tid)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    r#"
+                    DELETE FROM discovery_tracks
+                    WHERE song_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM mutation_outbox
+                          WHERE song_id = discovery_tracks.song_id AND dead_letter = 0
+                      )
+                    "#,
+                )
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM tracks WHERE id = ?")
+                    .bind(&tid)
+                    .execute(&mut *tx)
+                    .await?;
+
+                if let Some(aid) = album_id.filter(|s| !s.trim().is_empty()) {
+                    affected_album_ids.insert(aid);
+                }
+            }
+
+            // Recompute song_count/duration_secs on albums that lost some tracks while keeping others.
+            for aid in &affected_album_ids {
+                let (remaining_count, remaining_dur): (i64, i64) = sqlx::query_as(
+                    "SELECT COUNT(1), COALESCE(SUM(MAX(duration_secs, 0)), 0) FROM tracks WHERE album_id = ?",
+                )
+                .bind(aid)
+                .fetch_one(&mut *tx)
+                .await?;
+                if remaining_count > 0 {
+                    sqlx::query(
+                        "UPDATE albums SET song_count = ?, duration_secs = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(remaining_count)
+                    .bind(remaining_dur)
+                    .bind(now)
+                    .bind(aid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+
+            // Clean up albums that now have 0 remaining tracks and were not seen in this delta sync.
+            let empty_album_ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM albums WHERE NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.album_id = albums.id)",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            let (_, protected_albums) = self.snapshot_protected_single_song_ids();
+            for aid in empty_album_ids {
+                if refreshed_album_ids.contains(&aid)
+                    || seen_remote_album_ids.contains(&aid)
+                    || protected_albums.contains(&aid)
+                {
+                    continue;
+                }
+                let pin_res = sqlx::query(
+                    "DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?",
+                )
+                .bind(&aid)
+                .execute(&mut *tx)
+                .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
+                sqlx::query("DELETE FROM albums WHERE id = ?")
+                    .bind(&aid)
+                    .execute(&mut *tx)
+                    .await?;
+                album_summaries.remove(&aid);
+            }
+
+            // Prune artists absent from `getArtists`.
+            let local_artist_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM artists")
+                .fetch_all(&mut *tx)
+                .await?;
+            for arid in local_artist_ids {
+                if !synced_artist_ids.contains(&arid) {
+                    let pin_res = sqlx::query(
+                        "DELETE FROM offline_pins WHERE target_kind = 'artist' AND target_id = ?",
+                    )
+                    .bind(&arid)
+                    .execute(&mut *tx)
+                    .await?;
+                    if pin_res.rows_affected() > 0 {
+                        pins_removed = true;
+                    }
+                    sqlx::query("DELETE FROM artists WHERE id = ?")
+                        .bind(&arid)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+
+            tx.commit().await?;
+
+            for path in orphan_audio_paths {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
+            if pins_removed {
+                self.cache.reconcile_after_pin_removal_locked().await?;
+            }
+        }
+
+        Ok(outcome)
     }
 
     async fn sync_discovery_triage(
@@ -2437,11 +3240,23 @@ async fn clear_stale_discovery_path_tx(
     Ok(())
 }
 
+#[derive(Default)]
+struct DeltaReconcileOutcome {
+    tracks_synced: usize,
+    albums_synced: usize,
+}
+
+struct StoreAlbumOutcome {
+    tracks_synced: usize,
+    pruned_track_ids: Vec<String>,
+}
+
 async fn store_album_detail_tx(
     tx: &mut Transaction<'_, Sqlite>,
     detail: &SubsonicAlbumDetail,
     now: i64,
-) -> CoreResult<usize> {
+    protected_track_ids: &HashSet<String>,
+) -> CoreResult<StoreAlbumOutcome> {
     let mut live_songs = Vec::with_capacity(detail.song.len());
     for song in &detail.song {
         if !is_song_locally_dropped_exec(&mut **tx, &song.id).await? {
@@ -2449,7 +3264,10 @@ async fn store_album_detail_tx(
         }
     }
     if !detail.song.is_empty() && live_songs.is_empty() {
-        return Ok(0);
+        return Ok(StoreAlbumOutcome {
+            tracks_synced: 0,
+            pruned_track_ids: Vec::new(),
+        });
     }
     let (song_count, duration_secs) = if live_songs.len() == detail.song.len() {
         (detail.song_count, detail.duration)
@@ -2481,7 +3299,67 @@ async fn store_album_detail_tx(
         upsert_track_exec(&mut **tx, &song_to_local(song.clone(), now), false).await?;
         synced += 1;
     }
-    Ok(synced)
+
+    // Prune stale local tracks for this album that are no longer in `detail.song`
+    // (preserving tracks protected by a live `mutation_outbox` row).
+    let remote_song_ids: HashSet<&str> = detail.song.iter().map(|s| s.id.as_str()).collect();
+    let local_album_track_ids: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT id FROM tracks
+        WHERE album_id = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM mutation_outbox
+              WHERE song_id = tracks.id AND dead_letter = 0
+          )
+        "#,
+    )
+    .bind(&detail.id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut pruned_track_ids = Vec::new();
+    for stale_tid in local_album_track_ids {
+        if remote_song_ids.contains(stale_tid.as_str()) || protected_track_ids.contains(&stale_tid) {
+            continue;
+        }
+        sqlx::query("DELETE FROM playlist_tracks WHERE track_id = ?")
+            .bind(&stale_tid)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?",
+        )
+        .bind(&stale_tid)
+        .bind(&stale_tid)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
+            .bind(&stale_tid)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(
+            r#"
+            DELETE FROM discovery_tracks
+            WHERE song_id = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox
+                  WHERE song_id = discovery_tracks.song_id AND dead_letter = 0
+              )
+            "#,
+        )
+        .bind(&stale_tid)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("DELETE FROM tracks WHERE id = ?")
+            .bind(&stale_tid)
+            .execute(&mut **tx)
+            .await?;
+        pruned_track_ids.push(stale_tid);
+    }
+
+    Ok(StoreAlbumOutcome {
+        tracks_synced: synced,
+        pruned_track_ids,
+    })
 }
 
 fn is_timestamp_newer(candidate: &str, baseline: &str) -> bool {
@@ -2743,6 +3621,21 @@ fn is_missing_item_error(err: &CoreError) -> bool {
             ..
         } | CoreError::Subsonic { code: 70, .. }
     )
+}
+
+fn is_confirmed_deleted_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::Subsonic { code: 70, .. } | CoreError::ServerHttp { status: 404, .. }
+    )
+}
+
+fn opt_f32_changed(incoming: Option<f32>, existing: Option<f32>) -> bool {
+    match (incoming, existing) {
+        (Some(a), Some(b)) => (a - b).abs() > 1e-5,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 async fn fetch_album_details_batch(
@@ -3030,5 +3923,1551 @@ mod tests {
             classify_playlist("Cozy Winter", Some("soulbeet:contextual:cozy_winter")),
             ("seasonal".into(), Some("cozy_winter".into()), true)
         );
+    }
+
+    #[tokio::test]
+    async fn store_album_detail_tx_prunes_removed_tracks_and_respects_live_outbox() {
+        use std::path::Path;
+
+        use crate::db;
+        use crate::models::{LocalAlbum, LocalTrack};
+        use crate::subsonic::{SubsonicAlbumDetail, SubsonicSong};
+        use crate::sync::store_album_detail_tx;
+
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let now = db::now_unix();
+
+        db::upsert_album(
+            &pool,
+            &LocalAlbum {
+                id: "al-1".into(),
+                name: "Album One".into(),
+                artist_id: Some("ar-1".into()),
+                artist_name: "Artist".into(),
+                year: Some(2024),
+                genre: None,
+                song_count: 3,
+                duration_secs: 600,
+                cover_art_id: None,
+                starred: false,
+                created_at: Some("2026-01-01T00:00:00Z".into()),
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+
+        for (id, title) in [("t1", "Keep"), ("t2", "Removed"), ("t3", "OutboxProtected")] {
+            db::upsert_track(
+                &pool,
+                &LocalTrack {
+                    id: id.into(),
+                    title: title.into(),
+                    artist_id: Some("ar-1".into()),
+                    artist_name: "Artist".into(),
+                    album_id: Some("al-1".into()),
+                    album_name: "Album One".into(),
+                    track_number: Some(1),
+                    disc_number: Some(1),
+                    duration_secs: 200,
+                    year: Some(2024),
+                    genre: None,
+                    bit_rate: None,
+                    suffix: Some("flac".into()),
+                    content_type: None,
+                    size_bytes: None,
+                    cover_art_id: None,
+                    path: None,
+                    starred: false,
+                    user_rating: 0,
+                    play_count: 0,
+                    last_played_at: None,
+                    musicbrainz_id: None,
+                    is_discovery: false,
+                    created_at: None,
+                    rg_track_gain: None,
+                    rg_album_gain: None,
+                    rg_track_peak: None,
+                    rg_album_peak: None,
+                    updated_at: now,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Attach playlist_tracks and sonic rows to t2, and a live outbox mutation to t3.
+        sqlx::query("INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES ('pl-x', 0, 't2')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO track_sonic_meta (song_id, bpm, camelot_key, energy) VALUES ('t2', 120.0, '8A', 0.7)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO track_sonic_neighbors (song_id, neighbor_song_id, similarity) VALUES ('t2', 't1', 0.9)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO mutation_outbox (
+                idempotency_key, kind, song_id, payload_json, created_at, attempts, next_retry_at, dead_letter
+            ) VALUES ('idem-t3', 'rate', 't3', '{}', ?, 0, 0, 0)
+            "#,
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let detail = SubsonicAlbumDetail {
+            id: "al-1".into(),
+            name: "Album One".into(),
+            artist: "Artist".into(),
+            artist_id: Some("ar-1".into()),
+            year: Some(2024),
+            genre: None,
+            song_count: 1,
+            duration: 200,
+            cover_art: None,
+            starred: None,
+            created: Some("2026-01-01T00:00:00Z".into()),
+            song: vec![SubsonicSong {
+                id: "t1".into(),
+                title: "Keep".into(),
+                artist: "Artist".into(),
+                artist_id: Some("ar-1".into()),
+                album: "Album One".into(),
+                album_id: Some("al-1".into()),
+                track: Some(1),
+                disc_number: Some(1),
+                duration: 200,
+                year: Some(2024),
+                genre: None,
+                bit_rate: None,
+                suffix: Some("flac".into()),
+                content_type: None,
+                size: None,
+                cover_art: None,
+                path: None,
+                starred: None,
+                user_rating: None,
+                play_count: None,
+                music_brainz_id: None,
+                created: None,
+                replay_gain: None,
+            }],
+        };
+
+        let mut tx = pool.begin().await.unwrap();
+        let outcome = store_album_detail_tx(&mut tx, &detail, now + 10, &std::collections::HashSet::new())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(outcome.tracks_synced, 1);
+        assert_eq!(outcome.pruned_track_ids, vec!["t2".to_string()]);
+        assert!(db::get_track(&pool, "t1").await.unwrap().is_some());
+        assert!(db::get_track(&pool, "t2").await.unwrap().is_none());
+        assert!(
+            db::get_track(&pool, "t3").await.unwrap().is_some(),
+            "live outbox track must be protected from pruning"
+        );
+        let pt_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE track_id = 't2'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pt_count, 0);
+        let sonic_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 't2' OR neighbor_song_id = 't2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sonic_count, 0);
+        let meta_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(1) FROM track_sonic_meta WHERE song_id = 't2'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(meta_count, 0);
+    }
+
+    #[tokio::test]
+    async fn sync_song_by_id_persists_album_and_song_falls_back_on_album_error_and_respects_tombstone()
+    {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::{Query, State};
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::sync::SyncEngine;
+
+        #[derive(Default)]
+        struct SongStub {
+            fail_album: AtomicBool,
+        }
+
+        let st = Arc::new(SongStub::default());
+        let app = Router::new()
+            .route(
+                "/rest/getSong",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q.get("id").cloned().unwrap_or_default();
+                    if id == "missing" {
+                        return Json(json!({
+                            "subsonic-response": {
+                                "status": "failed",
+                                "version": "1.16.1",
+                                "error": { "code": 70, "message": "not found" }
+                            }
+                        }));
+                    }
+                    let (album_id, title) = if id == "s-fallback" {
+                        ("al-broken", "Fallback Track")
+                    } else {
+                        ("al-10", "Freshly Acquired")
+                    };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "song": {
+                                "id": id,
+                                "title": title,
+                                "artist": "Justice",
+                                "artistId": "ar-j",
+                                "album": "Cross",
+                                "albumId": album_id,
+                                "track": 1,
+                                "duration": 240,
+                                "suffix": "flac"
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbum",
+                get(
+                    |State(st): State<Arc<SongStub>>, Query(q): Query<HashMap<String, String>>| async move {
+                        if st.fail_album.load(Ordering::SeqCst)
+                            || q.get("id").map(String::as_str) == Some("al-broken")
+                        {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+                        }
+                        Json(json!({
+                            "subsonic-response": {
+                                "status": "ok",
+                                "version": "1.16.1",
+                                "album": {
+                                    "id": "al-10",
+                                    "name": "Cross",
+                                    "artist": "Justice",
+                                    "artistId": "ar-j",
+                                    "year": 2007,
+                                    "songCount": 2,
+                                    "duration": 460,
+                                    "created": "2026-12-01T00:00:00Z",
+                                    "song": [
+                                        {
+                                            "id": "s-new",
+                                            "title": "Freshly Acquired",
+                                            "artist": "Justice",
+                                            "artistId": "ar-j",
+                                            "album": "Cross",
+                                            "albumId": "al-10",
+                                            "track": 1,
+                                            "duration": 240,
+                                            "suffix": "flac"
+                                        },
+                                        {
+                                            "id": "s-sibling",
+                                            "title": "Genesis",
+                                            "artist": "Justice",
+                                            "artistId": "ar-j",
+                                            "album": "Cross",
+                                            "albumId": "al-10",
+                                            "track": 2,
+                                            "duration": 220,
+                                            "suffix": "flac"
+                                        }
+                                    ]
+                                }
+                            }
+                        }))
+                        .into_response()
+                    },
+                ),
+            )
+            .with_state(st.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        // 1. Happy path: persists song + album + sibling track atomically.
+        let fetched = engine.sync_song_by_id("s-new").await.unwrap().unwrap();
+        assert_eq!(fetched.id, "s-new");
+        assert_eq!(fetched.title, "Freshly Acquired");
+        let album = db::get_album(&pool, "al-10").await.unwrap().unwrap();
+        assert_eq!(album.song_count, 2);
+        assert!(db::get_track(&pool, "s-sibling").await.unwrap().is_some());
+
+        // 2. Fallback when getAlbum fails: still persists the single song.
+        st.fail_album.store(true, Ordering::SeqCst);
+        let fb = engine.sync_song_by_id("s-fallback").await.unwrap().unwrap();
+        assert_eq!(fb.id, "s-fallback");
+        assert_eq!(fb.title, "Fallback Track");
+
+        // 3. Missing song (Subsonic code 70) returns Ok(None).
+        assert!(engine.sync_song_by_id("missing").await.unwrap().is_none());
+
+        // 4. Locally dropped tombstone suppresses re-fetching / returning the song.
+        sqlx::query("INSERT INTO dropped_song_tombstones (song_id, dropped_at) VALUES ('s-dropped', ?)")
+            .bind(db::now_unix())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(engine.sync_song_by_id("s-dropped").await.unwrap().is_none());
+        assert!(db::get_track(&pool, "s-dropped").await.unwrap().is_none());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delta_sync_discovers_new_tracks_prunes_deleted_tracks_and_refreshes_static_playlist_on_count_change()
+    {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::{Query, State};
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::sync::SyncEngine;
+
+        // Phase 0: initial full sync:
+        //   artists: ar1, ar2
+        //   al1 (created 2026-10-01): [s1]
+        //   al2 (created 2026-09-01, older): [s2]
+        //   pl-static (changed 2026-10-01, songCount=1, duration=200): [s1]
+        // Phase 1: delta sync:
+        //   - ar2 removed from getArtists, al2/s2 deleted completely
+        //   - s3 added to existing album al1 (al1.created UNCHANGED, songCount 1 -> 2, duration 200 -> 440)
+        //   - s4 added to older album al3 (al3 NOT in `newest`, discovered via `search3` -> refreshes al3!)
+        //   - s1 title edited ("Track 1" -> "Track 1 (Remastered)")
+        //   - pl-static `changed` UNCHANGED (2026-10-01), but songCount 1 -> 2, duration 200 -> 440 -> [s1, s3]
+        let phase = Arc::new(AtomicU8::new(0));
+
+        let app = Router::new()
+            .route(
+                "/rest/getArtists",
+                get(|State(phase): State<Arc<AtomicU8>>| async move {
+                    let artists = if phase.load(Ordering::SeqCst) == 0 {
+                        vec![
+                            json!({ "id": "ar1", "name": "Artist One", "albumCount": 2 }),
+                            json!({ "id": "ar2", "name": "Artist Two", "albumCount": 1 }),
+                        ]
+                    } else {
+                        vec![json!({ "id": "ar1", "name": "Artist One", "albumCount": 2 })]
+                    };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "artists": { "index": [{ "name": "A", "artist": artists }] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbumList2",
+                get(
+                    |State(phase): State<Arc<AtomicU8>>, Query(q): Query<HashMap<String, String>>| async move {
+                        let list_type = q.get("type").map(String::as_str).unwrap_or("");
+                        let offset: usize =
+                            q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                        if offset > 0 || list_type == "recent" {
+                            return Json(json!({
+                                "subsonic-response": { "status": "ok", "albumList2": { "album": [] } }
+                            }));
+                        }
+                        let albums = if phase.load(Ordering::SeqCst) == 0 {
+                            vec![
+                                json!({
+                                    "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                    "songCount": 1, "duration": 200, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z"
+                                }),
+                                json!({
+                                    "id": "al2", "name": "Album Deleted", "artist": "Artist Two", "artistId": "ar2",
+                                    "songCount": 1, "duration": 180, "coverArt": "ca2", "created": "2026-09-01T00:00:00Z"
+                                }),
+                            ]
+                        } else {
+                            // `newest` only returns al1 (unchanged `created`, updated `songCount`/`duration`).
+                            // `al3` is intentionally NOT in `newest` so `search3` discovers it!
+                            vec![json!({
+                                "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 2, "duration": 440, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z"
+                            })]
+                        };
+                        Json(json!({
+                            "subsonic-response": { "status": "ok", "albumList2": { "album": albums } }
+                        }))
+                    },
+                ),
+            )
+            .route(
+                "/rest/getAlbum",
+                get(
+                    |State(phase): State<Arc<AtomicU8>>, Query(q): Query<HashMap<String, String>>| async move {
+                        let id = q.get("id").map(String::as_str).unwrap_or("");
+                        let p = phase.load(Ordering::SeqCst);
+                        let album = match id {
+                            "al1" if p == 0 => json!({
+                                "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 1, "duration": 200, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z",
+                                "song": [{
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                                }]
+                            }),
+                            "al1" => json!({
+                                "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 2, "duration": 440, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z",
+                                "song": [
+                                    {
+                                        "id": "s1", "title": "Track 1 (Remastered)", "artist": "Artist One", "artistId": "ar1",
+                                        "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                                    },
+                                    {
+                                        "id": "s3", "title": "Track 3 (Added)", "artist": "Artist One", "artistId": "ar1",
+                                        "album": "Album One", "albumId": "al1", "track": 2, "duration": 240
+                                    }
+                                ]
+                            }),
+                            "al2" => json!({
+                                "id": "al2", "name": "Album Deleted", "artist": "Artist Two", "artistId": "ar2",
+                                "songCount": 1, "duration": 180, "coverArt": "ca2", "created": "2026-09-01T00:00:00Z",
+                                "song": [{
+                                    "id": "s2", "title": "Track 2 (Deleted)", "artist": "Artist Two", "artistId": "ar2",
+                                    "album": "Album Deleted", "albumId": "al2", "track": 1, "duration": 180
+                                }]
+                            }),
+                            _ => json!({
+                                "id": "al3", "name": "Backfill Album", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 1, "duration": 210, "coverArt": "ca3", "created": "2020-01-01T00:00:00Z",
+                                "song": [{
+                                    "id": "s4", "title": "Via Search3", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Backfill Album", "albumId": "al3", "track": 1, "duration": 210
+                                }]
+                            }),
+                        };
+                        Json(json!({ "subsonic-response": { "status": "ok", "album": album } }))
+                    },
+                ),
+            )
+            .route(
+                "/rest/getPlaylists",
+                get(|State(phase): State<Arc<AtomicU8>>| async move {
+                    let (count, dur) = if phase.load(Ordering::SeqCst) == 0 {
+                        (1, 200)
+                    } else {
+                        (2, 440)
+                    };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "playlists": {
+                                "playlist": [{
+                                    "id": "pl-static",
+                                    "name": "Static Mix",
+                                    "owner": "alice",
+                                    "songCount": count,
+                                    "duration": dur,
+                                    "changed": "2026-10-01T00:00:00Z"
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getPlaylist",
+                get(|State(phase): State<Arc<AtomicU8>>| async move {
+                    let entries = if phase.load(Ordering::SeqCst) == 0 {
+                        vec![json!({
+                            "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                            "album": "Album One", "albumId": "al1", "duration": 200
+                        })]
+                    } else {
+                        vec![
+                            json!({
+                                "id": "s1", "title": "Track 1 (Remastered)", "artist": "Artist One", "artistId": "ar1",
+                                "album": "Album One", "albumId": "al1", "duration": 200
+                            }),
+                            json!({
+                                "id": "s3", "title": "Track 3 (Added)", "artist": "Artist One", "artistId": "ar1",
+                                "album": "Album One", "albumId": "al1", "duration": 240
+                            }),
+                        ]
+                    };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "playlist": {
+                                "id": "pl-static",
+                                "name": "Static Mix",
+                                "owner": "alice",
+                                "songCount": entries.len(),
+                                "duration": if entries.len() == 1 { 200 } else { 440 },
+                                "changed": "2026-10-01T00:00:00Z",
+                                "entry": entries
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getStarred2",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "starred2": {} } }))
+                }),
+            )
+            .route(
+                "/rest/getGenres",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "genres": { "genre": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/search3",
+                get(
+                    |State(phase): State<Arc<AtomicU8>>, Query(q): Query<HashMap<String, String>>| async move {
+                        let offset: usize = q
+                            .get("songOffset")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        if offset > 0 {
+                            return Json(json!({
+                                "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                            }));
+                        }
+                        let songs = if phase.load(Ordering::SeqCst) == 0 {
+                            vec![
+                                json!({
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                                }),
+                                json!({
+                                    "id": "s2", "title": "Track 2 (Deleted)", "artist": "Artist Two", "artistId": "ar2",
+                                    "album": "Album Deleted", "albumId": "al2", "track": 1, "duration": 180
+                                }),
+                            ]
+                        } else {
+                            vec![
+                                json!({
+                                    "id": "s1", "title": "Track 1 (Remastered)", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200, "userRating": 5
+                                }),
+                                json!({
+                                    "id": "s3", "title": "Track 3 (Added)", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 2, "duration": 240
+                                }),
+                                json!({
+                                    "id": "s4", "title": "Via Search3", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Backfill Album", "albumId": "al3", "track": 1, "duration": 210
+                                }),
+                            ]
+                        };
+                        Json(json!({
+                            "subsonic-response": { "status": "ok", "searchResult3": { "song": songs } }
+                        }))
+                    },
+                ),
+            )
+            .with_state(phase.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        // Initial full sync
+        let full = engine.sync(false).await.unwrap();
+        assert!(full.full_sync);
+        assert!(db::get_track(&pool, "s1").await.unwrap().is_some());
+        assert!(db::get_track(&pool, "s2").await.unwrap().is_some());
+        assert_eq!(db::list_tracks_for_playlist(&pool, "pl-static").await.unwrap().len(), 1);
+
+        // Switch to phase 1 and run DELTA sync (force_full = false)
+        phase.store(1, Ordering::SeqCst);
+        let delta = engine.sync(false).await.unwrap();
+        assert!(!delta.full_sync);
+        assert!(delta.warnings.is_empty(), "warnings: {:?}", delta.warnings);
+
+        // 1. Existing album `al1` gained `s3` despite unchanged `created` timestamp.
+        let s3 = db::get_track(&pool, "s3").await.unwrap().expect("s3 synced");
+        assert_eq!(s3.title, "Track 3 (Added)");
+        assert_eq!(db::get_album(&pool, "al1").await.unwrap().unwrap().song_count, 2);
+
+        // 2. Older album `al3` not in `newest` was discovered via `search3` and hydrated.
+        let s4 = db::get_track(&pool, "s4").await.unwrap().expect("s4 discovered via search3");
+        assert_eq!(s4.title, "Via Search3");
+        assert!(db::get_album(&pool, "al3").await.unwrap().is_some());
+
+        // 3. Existing track `s1` metadata + rating updated via delta sync.
+        let s1 = db::get_track(&pool, "s1").await.unwrap().unwrap();
+        assert_eq!(s1.title, "Track 1 (Remastered)");
+        assert_eq!(s1.user_rating, 5);
+
+        // 4. Deleted track `s2`, now-empty album `al2`, and removed artist `ar2` were pruned on delta sync.
+        assert!(db::get_track(&pool, "s2").await.unwrap().is_none());
+        assert!(db::get_album(&pool, "al2").await.unwrap().is_none());
+        assert!(db::get_artist(&pool, "ar2").await.unwrap().is_none());
+
+        // 5. Static playlist re-fetched when song_count/duration changed with identical `changed` timestamp.
+        let pl_tracks = db::list_tracks_for_playlist(&pool, "pl-static").await.unwrap();
+        assert_eq!(pl_tracks.len(), 2);
+        let pl = db::list_playlists(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "pl-static")
+            .unwrap();
+        assert_eq!(pl.song_count, 2);
+        assert_eq!(pl.duration_secs, 440);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_sync_song_by_id_during_delta_sync_is_protected_from_pruning() {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::{Query, State};
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::{Notify, RwLock};
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::sync::SyncEngine;
+
+        struct RaceStub {
+            phase: AtomicU8,
+            hold_search3: AtomicBool,
+            search3_entered: Notify,
+            release_search3: Notify,
+        }
+
+        let st = Arc::new(RaceStub {
+            phase: AtomicU8::new(0),
+            hold_search3: AtomicBool::new(false),
+            search3_entered: Notify::new(),
+            release_search3: Notify::new(),
+        });
+
+        let app = Router::new()
+            .route(
+                "/rest/getArtists",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [{ "name": "A", "artist": [{ "id": "ar1", "name": "Artist One", "albumCount": 1 }] }] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbumList2",
+                get(|State(st): State<Arc<RaceStub>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let list_type = q.get("type").map(String::as_str).unwrap_or("");
+                    let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 || list_type == "recent" || st.phase.load(Ordering::SeqCst) > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "albumList2": { "album": [] } }
+                        }));
+                    }
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "albumList2": {
+                                "album": [{
+                                    "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                    "songCount": 1, "duration": 200, "created": "2026-10-01T00:00:00Z"
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbum",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q.get("id").map(String::as_str).unwrap_or("");
+                    let album = if id == "al-acq" {
+                        json!({
+                            "id": "al-acq", "name": "Acquired Album", "artist": "Artist One", "artistId": "ar1",
+                            "songCount": 1, "duration": 245, "created": "2026-12-10T00:00:00Z",
+                            "song": [{
+                                "id": "s-acq", "title": "Just Acquired", "artist": "Artist One", "artistId": "ar1",
+                                "album": "Acquired Album", "albumId": "al-acq", "track": 1, "duration": 245
+                            }]
+                        })
+                    } else {
+                        json!({
+                            "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                            "songCount": 1, "duration": 200, "created": "2026-10-01T00:00:00Z",
+                            "song": [{
+                                "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                            }]
+                        })
+                    };
+                    Json(json!({ "subsonic-response": { "status": "ok", "album": album } }))
+                }),
+            )
+            .route(
+                "/rest/getSong",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q.get("id").cloned().unwrap_or_default();
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "song": {
+                                "id": id, "title": "Just Acquired", "artist": "Artist One", "artistId": "ar1",
+                                "album": "Acquired Album", "albumId": "al-acq", "track": 1, "duration": 245
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getPlaylists",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/getStarred2",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "starred2": {} } }))
+                }),
+            )
+            .route(
+                "/rest/getGenres",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "genres": { "genre": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/search3",
+                get(|State(st): State<Arc<RaceStub>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let offset: usize = q.get("songOffset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                        }));
+                    }
+                    if st.hold_search3.swap(false, Ordering::SeqCst) {
+                        st.search3_entered.notify_one();
+                        st.release_search3.notified().await;
+                    }
+                    // Stale search3 snapshot: returns only s1 (does NOT include s-acq yet).
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "searchResult3": {
+                                "song": [{
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .with_state(st.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        // Initial full sync
+        assert!(engine.sync(false).await.unwrap().full_sync);
+
+        // Start delta sync and pause it inside `search3`, then run `sync_song_by_id("s-acq")` concurrently.
+        st.phase.store(1, Ordering::SeqCst);
+        st.hold_search3.store(true, Ordering::SeqCst);
+        let engine_bg = engine.clone();
+        let delta_task = tokio::spawn(async move { engine_bg.sync(false).await.unwrap() });
+
+        st.search3_entered.notified().await;
+        let synced = engine
+            .sync_song_by_id("s-acq")
+            .await
+            .unwrap()
+            .expect("sync_song_by_id should persist s-acq");
+        assert_eq!(synced.id, "s-acq");
+        st.release_search3.notify_one();
+
+        let delta = delta_task.await.unwrap();
+        assert!(!delta.full_sync);
+        assert!(delta.warnings.is_empty(), "warnings: {:?}", delta.warnings);
+
+        // Concurrently synced track and album MUST NOT be wiped by the in-flight delta sync!
+        assert!(
+            db::get_track(&pool, "s-acq").await.unwrap().is_some(),
+            "s-acq persisted concurrently during delta sync must survive pruning"
+        );
+        assert!(
+            db::get_album(&pool, "al-acq").await.unwrap().is_some(),
+            "al-acq persisted concurrently during delta sync must survive pruning"
+        );
+
+        // On a subsequent delta sync with no concurrent `sync_song_by_id`, a truly absent track prunes normally.
+        let delta2 = engine.sync(false).await.unwrap();
+        assert!(!delta2.full_sync);
+        assert!(db::get_track(&pool, "s-acq").await.unwrap().is_none());
+        assert!(db::get_album(&pool, "al-acq").await.unwrap().is_none());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delta_sync_refreshes_recent_album_even_when_unchanged_in_newest() {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::{Query, State};
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::sync::SyncEngine;
+
+        #[derive(Default)]
+        struct RecentStub {
+            phase: AtomicU8,
+            delta_get_album_hits: AtomicUsize,
+        }
+
+        let st = Arc::new(RecentStub::default());
+        let app = Router::new()
+            .route(
+                "/rest/getArtists",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [{ "name": "A", "artist": [{ "id": "ar1", "name": "Artist One", "albumCount": 1 }] }] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbumList2",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "albumList2": { "album": [] } }
+                        }));
+                    }
+                    // Returned identically in alphabeticalByName, newest, AND recent.
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "albumList2": {
+                                "album": [{
+                                    "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                    "songCount": 1, "duration": 200, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z"
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbum",
+                get(|State(st): State<Arc<RecentStub>>| async move {
+                    let p = st.phase.load(Ordering::SeqCst);
+                    if p > 0 {
+                        st.delta_get_album_hits.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let play_count = if p == 0 { 1 } else { 9 };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "album": {
+                                "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 1, "duration": 200, "coverArt": "ca1", "created": "2026-10-01T00:00:00Z",
+                                "song": [{
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200,
+                                    "playCount": play_count
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getPlaylists",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/getStarred2",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "starred2": {} } }))
+                }),
+            )
+            .route(
+                "/rest/getGenres",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "genres": { "genre": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/search3",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let offset: usize = q.get("songOffset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                        }));
+                    }
+                    // Intentionally omit playCount so only `recent` -> `getAlbum` updates play_count.
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "searchResult3": {
+                                "song": [{
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1, "duration": 200
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .with_state(st.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        assert!(engine.sync(false).await.unwrap().full_sync);
+        assert_eq!(db::get_track(&pool, "s1").await.unwrap().unwrap().play_count, 1);
+
+        // Delta sync: al1 is unchanged in `newest` (so `newest` skips getAlbum),
+        // but it IS in `recent`, so `recent` MUST still fetch getAlbum and update play_count.
+        st.phase.store(1, Ordering::SeqCst);
+        let delta = engine.sync(false).await.unwrap();
+        assert!(!delta.full_sync);
+        assert_eq!(
+            st.delta_get_album_hits.load(Ordering::SeqCst),
+            1,
+            "recent loop must refresh al1 skipped by newest"
+        );
+        assert_eq!(db::get_track(&pool, "s1").await.unwrap().unwrap().play_count, 9);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delta_sync_detects_codec_bitrate_duration_playcount_and_replaygain_upgrades() {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::{Query, State};
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::sync::SyncEngine;
+
+        let phase = Arc::new(AtomicU8::new(0));
+        let app = Router::new()
+            .route(
+                "/rest/getArtists",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [{ "name": "A", "artist": [{ "id": "ar1", "name": "Artist One", "albumCount": 1 }] }] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbumList2",
+                get(|State(phase): State<Arc<AtomicU8>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let list_type = q.get("type").map(String::as_str).unwrap_or("");
+                    let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 || list_type == "recent" || phase.load(Ordering::SeqCst) > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "albumList2": { "album": [] } }
+                        }));
+                    }
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "albumList2": {
+                                "album": [{
+                                    "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                    "songCount": 1, "duration": 200, "created": "2026-10-01T00:00:00Z"
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbum",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "album": {
+                                "id": "al1", "name": "Album One", "artist": "Artist One", "artistId": "ar1",
+                                "songCount": 1, "duration": 200, "created": "2026-10-01T00:00:00Z",
+                                "song": [{
+                                    "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                                    "album": "Album One", "albumId": "al1", "track": 1,
+                                    "duration": 200, "bitRate": 320, "suffix": "mp3",
+                                    "contentType": "audio/mpeg", "size": 8000000, "playCount": 2,
+                                    "replayGain": {
+                                        "trackGain": -5.0, "albumGain": -4.5,
+                                        "trackPeak": 0.95, "albumPeak": 0.98
+                                    }
+                                }]
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getPlaylists",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/getStarred2",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "starred2": {} } }))
+                }),
+            )
+            .route(
+                "/rest/getGenres",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "genres": { "genre": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/search3",
+                get(|State(phase): State<Arc<AtomicU8>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let offset: usize = q.get("songOffset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                        }));
+                    }
+                    let song = if phase.load(Ordering::SeqCst) == 0 {
+                        json!({
+                            "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                            "album": "Album One", "albumId": "al1", "track": 1,
+                            "duration": 200, "bitRate": 320, "suffix": "mp3",
+                            "contentType": "audio/mpeg", "size": 8000000, "playCount": 2,
+                            "replayGain": {
+                                "trackGain": -5.0, "albumGain": -4.5,
+                                "trackPeak": 0.95, "albumPeak": 0.98
+                            }
+                        })
+                    } else {
+                        // Upgraded from MP3 -> FLAC with new ReplayGain/size/duration/playCount,
+                        // while title/artist/album/rating/starred are unchanged.
+                        json!({
+                            "id": "s1", "title": "Track 1", "artist": "Artist One", "artistId": "ar1",
+                            "album": "Album One", "albumId": "al1", "track": 1,
+                            "duration": 202, "bitRate": 1050, "suffix": "flac",
+                            "contentType": "audio/flac", "size": 32000000, "playCount": 7,
+                            "replayGain": {
+                                "trackGain": -7.2, "albumGain": -6.8,
+                                "trackPeak": 0.99, "albumPeak": 1.0
+                            }
+                        })
+                    };
+                    Json(json!({
+                        "subsonic-response": { "status": "ok", "searchResult3": { "song": [song] } }
+                    }))
+                }),
+            )
+            .with_state(phase.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        assert!(engine.sync(false).await.unwrap().full_sync);
+        let before = db::get_track(&pool, "s1").await.unwrap().unwrap();
+        assert_eq!(before.suffix.as_deref(), Some("mp3"));
+        assert_eq!(before.bit_rate, Some(320));
+
+        phase.store(1, Ordering::SeqCst);
+        let delta = engine.sync(false).await.unwrap();
+        assert!(!delta.full_sync);
+
+        let after = db::get_track(&pool, "s1").await.unwrap().unwrap();
+        assert_eq!(after.suffix.as_deref(), Some("flac"));
+        assert_eq!(after.content_type.as_deref(), Some("audio/flac"));
+        assert_eq!(after.bit_rate, Some(1050));
+        assert_eq!(after.size_bytes, Some(32_000_000));
+        assert_eq!(after.duration_secs, 202);
+        assert_eq!(after.play_count, 7);
+        assert!((after.rg_track_gain.unwrap() - (-7.2)).abs() < 1e-4);
+        assert!((after.rg_album_gain.unwrap() - (-6.8)).abs() < 1e-4);
+        assert!((after.rg_track_peak.unwrap() - 0.99).abs() < 1e-4);
+        assert!((after.rg_album_peak.unwrap() - 1.0).abs() < 1e-4);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_page_search3_confirms_candidate_deletions_via_get_song() {
+        use std::collections::HashMap;
+        use std::path::Path;
+        use std::sync::Arc;
+
+        use axum::extract::Query;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, LocalAlbum, LocalArtist, LocalTrack, NavidromeCredentials};
+        use crate::sync::{
+            SyncEngine, CURSOR_LAST_FULL_RECONCILE, CURSOR_LAST_FULL_SYNC, RATING_SYNC_PAGE_SIZE,
+        };
+
+        let app = Router::new()
+            .route(
+                "/rest/getArtists",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [{ "name": "A", "artist": [{ "id": "ar1", "name": "Artist One", "albumCount": 1 }] }] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getAlbumList2",
+                get(|| async {
+                    Json(json!({
+                        "subsonic-response": { "status": "ok", "albumList2": { "album": [] } }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getPlaylists",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/getStarred2",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "starred2": {} } }))
+                }),
+            )
+            .route(
+                "/rest/getGenres",
+                get(|| async {
+                    Json(json!({ "subsonic-response": { "status": "ok", "genres": { "genre": [] } } }))
+                }),
+            )
+            .route(
+                "/rest/search3",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let offset: usize = q.get("songOffset").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    if offset > 0 {
+                        return Json(json!({
+                            "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                        }));
+                    }
+                    // Return a full page (`RATING_SYNC_PAGE_SIZE`) to trigger multi-page verification.
+                    let songs: Vec<serde_json::Value> = (0..RATING_SYNC_PAGE_SIZE)
+                        .map(|i| {
+                            json!({
+                                "id": format!("s-{i:04}"),
+                                "title": format!("Track {i}"),
+                                "artist": "Artist One",
+                                "artistId": "ar1",
+                                "album": "Album One",
+                                "albumId": "al1",
+                                "track": (i + 1) as i64,
+                                "duration": 200
+                            })
+                        })
+                        .collect();
+                    Json(json!({
+                        "subsonic-response": { "status": "ok", "searchResult3": { "song": songs } }
+                    }))
+                }),
+            )
+            .route(
+                "/rest/getSong",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    match q.get("id").map(String::as_str).unwrap_or("") {
+                        "s-shifted" => Json(json!({
+                            "subsonic-response": {
+                                "status": "ok",
+                                "song": {
+                                    "id": "s-shifted",
+                                    "title": "Shifted But Alive",
+                                    "artist": "Artist One",
+                                    "artistId": "ar1",
+                                    "album": "Album One",
+                                    "albumId": "al1",
+                                    "track": 501,
+                                    "duration": 215
+                                }
+                            }
+                        }))
+                        .into_response(),
+                        "s-deleted-70" => Json(json!({
+                            "subsonic-response": {
+                                "status": "failed",
+                                "error": { "code": 70, "message": "song not found" }
+                            }
+                        }))
+                        .into_response(),
+                        "s-deleted-404" => (StatusCode::NOT_FOUND, "missing").into_response(),
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, "transient boom").into_response(),
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let now = db::now_unix();
+        db::set_cursor(&pool, CURSOR_LAST_FULL_SYNC, &now.to_string())
+            .await
+            .unwrap();
+        db::set_cursor(&pool, CURSOR_LAST_FULL_RECONCILE, &now.to_string())
+            .await
+            .unwrap();
+        db::upsert_artist(
+            &pool,
+            &LocalArtist {
+                id: "ar1".into(),
+                name: "Artist One".into(),
+                album_count: 1,
+                cover_art_id: None,
+                starred: false,
+                musicbrainz_id: None,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+        db::upsert_album(
+            &pool,
+            &LocalAlbum {
+                id: "al1".into(),
+                name: "Album One".into(),
+                artist_id: Some("ar1".into()),
+                artist_name: "Artist One".into(),
+                year: Some(2025),
+                genre: None,
+                song_count: (RATING_SYNC_PAGE_SIZE + 4) as i64,
+                duration_secs: 100_000,
+                cover_art_id: None,
+                starred: false,
+                created_at: Some("2026-01-01T00:00:00Z".into()),
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+
+        for (id, title) in [
+            ("s-shifted", "Shifted Old Title"),
+            ("s-deleted-70", "Deleted Code 70"),
+            ("s-deleted-404", "Deleted HTTP 404"),
+            ("s-transient-500", "Transient Error"),
+        ] {
+            db::upsert_track(
+                &pool,
+                &LocalTrack {
+                    id: id.into(),
+                    title: title.into(),
+                    artist_id: Some("ar1".into()),
+                    artist_name: "Artist One".into(),
+                    album_id: Some("al1".into()),
+                    album_name: "Album One".into(),
+                    track_number: Some(501),
+                    disc_number: Some(1),
+                    duration_secs: 200,
+                    year: Some(2025),
+                    genre: None,
+                    bit_rate: None,
+                    suffix: Some("flac".into()),
+                    content_type: None,
+                    size_bytes: None,
+                    cover_art_id: None,
+                    path: None,
+                    starred: false,
+                    user_rating: 0,
+                    play_count: 0,
+                    last_played_at: None,
+                    musicbrainz_id: None,
+                    is_discovery: false,
+                    created_at: None,
+                    rg_track_gain: None,
+                    rg_album_gain: None,
+                    rg_track_peak: None,
+                    rg_album_peak: None,
+                    updated_at: now,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        }
+
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(None));
+        let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        })));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+
+        let delta = engine.sync(false).await.unwrap();
+        assert!(!delta.full_sync);
+        assert!(delta.warnings.is_empty(), "warnings: {:?}", delta.warnings);
+
+        // Live shifted track survived AND was refreshed from `getSong`.
+        let shifted = db::get_track(&pool, "s-shifted")
+            .await
+            .unwrap()
+            .expect("live shifted track must not be pruned");
+        assert_eq!(shifted.title, "Shifted But Alive");
+        assert_eq!(shifted.duration_secs, 215);
+
+        // Confirmed deleted tracks (Subsonic code 70 & HTTP 404) WERE pruned.
+        assert!(db::get_track(&pool, "s-deleted-70").await.unwrap().is_none());
+        assert!(db::get_track(&pool, "s-deleted-404").await.unwrap().is_none());
+
+        // Ambiguous transient error (HTTP 500) kept track safely without destructive deletion.
+        assert!(
+            db::get_track(&pool, "s-transient-500")
+                .await
+                .unwrap()
+                .is_some(),
+            "transient getSong error must not destructively prune track"
+        );
+
+        server.abort();
     }
 }

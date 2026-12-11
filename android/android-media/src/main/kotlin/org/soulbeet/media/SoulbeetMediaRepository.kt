@@ -59,9 +59,13 @@ data class MediaPlaybackUiState(
     val album: String = "",
     val coverArtId: String? = null,
     val isPlaying: Boolean = false,
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val isSeekPending: Boolean = false,
+    val isCurrentItemSeekable: Boolean = true,
     val queueTrackIds: List<String> = emptyList(),
     val queueTrackMetas: List<QueueTrackMeta> = emptyList(),
     val shuffleOrder: List<Int> = emptyList(),
@@ -111,6 +115,13 @@ class SoulbeetMediaRepository {
     private val _mixesSyncVersion = MutableStateFlow(0L)
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
+    private val _streamBaseOffsetMs = MutableStateFlow(0L)
+    val streamBaseOffsetMs: StateFlow<Long> = _streamBaseOffsetMs.asStateFlow()
+
+    fun setStreamBaseOffsetMs(offsetMs: Long) {
+        _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
+    }
+
     fun notifyMixesSynced() {
         _mixesSyncVersion.update { it + 1L }
     }
@@ -153,6 +164,7 @@ class SoulbeetMediaRepository {
         shuffleOrder: List<Int> = emptyList(),
     ) {
         _playbackState.update { prev ->
+            val sameTrack = prev.currentTrackId == trackId
             prev.copy(
                 currentTrackId = trackId,
                 title = title,
@@ -160,7 +172,10 @@ class SoulbeetMediaRepository {
                 album = album,
                 coverArtId = coverArtId,
                 durationMs = durationMs.coerceAtLeast(0L),
-                positionMs = if (prev.currentTrackId == trackId) prev.positionMs else 0L,
+                positionMs = if (sameTrack) prev.positionMs else 0L,
+                bufferedPositionMs = if (sameTrack) prev.bufferedPositionMs else 0L,
+                isSeekPending = if (sameTrack) prev.isSeekPending else false,
+                isCurrentItemSeekable = if (sameTrack) prev.isCurrentItemSeekable else true,
                 queueTrackIds = queueTrackIds,
                 queueTrackMetas = queueTrackMetas,
                 shuffleOrder = shuffleOrder,
@@ -180,14 +195,34 @@ class SoulbeetMediaRepository {
         isBuffering: Boolean,
         positionMs: Long,
         durationMs: Long,
+        bufferedPositionMs: Long? = null,
+        isSeekPending: Boolean? = null,
+        isCurrentItemSeekable: Boolean? = null,
+        playWhenReady: Boolean? = null,
     ) {
         _playbackState.update { prev ->
             prev.copy(
                 isPlaying = isPlaying,
+                playWhenReady = playWhenReady ?: prev.playWhenReady,
                 isBuffering = isBuffering,
                 positionMs = positionMs.coerceAtLeast(0L),
+                bufferedPositionMs = bufferedPositionMs?.coerceAtLeast(0L) ?: prev.bufferedPositionMs,
                 durationMs = if (durationMs > 0L) durationMs else prev.durationMs,
+                isSeekPending = isSeekPending ?: prev.isSeekPending,
+                isCurrentItemSeekable = isCurrentItemSeekable ?: prev.isCurrentItemSeekable,
             )
+        }
+    }
+
+    fun updateIsOfflineCached(trackId: String, isOfflineCached: Boolean) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        _playbackState.update { prev ->
+            if (prev.currentTrackId != clean || prev.isOfflineCached == isOfflineCached) {
+                prev
+            } else {
+                prev.copy(isOfflineCached = isOfflineCached)
+            }
         }
     }
 
@@ -288,6 +323,7 @@ class SoulbeetMediaRepository {
      * while preserving user preferences (`offlineOnly`, `librarySecondaryAction`, `audioQualityProfile`).
      */
     fun clearActiveTrack() {
+        _streamBaseOffsetMs.value = 0L
         _playbackState.update { prev ->
             prev.copy(
                 currentTrackId = null,
@@ -296,9 +332,13 @@ class SoulbeetMediaRepository {
                 album = "",
                 coverArtId = null,
                 isPlaying = false,
+                playWhenReady = false,
                 isBuffering = false,
                 positionMs = 0L,
+                bufferedPositionMs = 0L,
                 durationMs = 0L,
+                isSeekPending = false,
+                isCurrentItemSeekable = true,
                 queueTrackIds = emptyList(),
                 queueTrackMetas = emptyList(),
                 shuffleOrder = emptyList(),
@@ -315,6 +355,7 @@ class SoulbeetMediaRepository {
     }
 
     fun reset() {
+        _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()
     }

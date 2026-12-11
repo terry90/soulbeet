@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -30,12 +31,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,12 +74,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.ManualSourcePickerUiState
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SearchFilter
+import org.soulbeet.app.TrackAcquireState
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.formatFanCount
 import org.soulbeet.app.formatReleaseYear
 import org.soulbeet.app.formatRemoteAlbumMeta
@@ -84,6 +94,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SeamLightBar
+import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.core.FfiAlbum
@@ -731,12 +742,9 @@ fun SearchScreen(
                             onlineTracks,
                             key = { idx, match -> "rtr_${idx}_${acquireTrackKey(match)}" },
                         ) { _, match ->
-                            val acqKey = acquireTrackKey(match)
-                            val stageLabel = state.acquiringStages[acqKey]
                             RemoteTrackRow(
                                 match = match,
-                                isAcquiring = stageLabel != null,
-                                acquiringLabel = stageLabel,
+                                acquireState = state.effectiveTrackAcquireState(match),
                                 onClick = { onAcquireTrack(match) },
                             )
                         }
@@ -1061,8 +1069,7 @@ private fun RemoteAlbumCard(
 @Composable
 internal fun RemoteTrackRow(
     match: FfiOnlineTrackMatch,
-    isAcquiring: Boolean,
-    acquiringLabel: String?,
+    acquireState: TrackAcquireState?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     trackNumber: Int? = null,
@@ -1070,6 +1077,11 @@ internal fun RemoteTrackRow(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val isInFlight = acquireState is TrackAcquireState.InFlight
+    val isInLibrary = acquireState is TrackAcquireState.InLibrary
+    val isManualChoice = acquireState is TrackAcquireState.NeedsManualChoice
+    val failedMessage = (acquireState as? TrackAcquireState.Failed)?.message?.takeIf { it.isNotBlank() }
+
     val subtitle = buildString {
         append(match.artist)
         val albumName = match.album.trim()
@@ -1083,14 +1095,43 @@ internal fun RemoteTrackRow(
         FormattingUtils.formatDurationSecs(it)
     }
 
+    val pillBg = when (acquireState) {
+        is TrackAcquireState.InFlight -> colors.accentSurface
+        is TrackAcquireState.InLibrary -> colors.leafSurface
+        is TrackAcquireState.NeedsManualChoice -> colors.goldSurface
+        is TrackAcquireState.Failed -> colors.crimsonSurface
+        null -> colors.surfaceHigh
+    }
+    val pillBorder = when (acquireState) {
+        is TrackAcquireState.InFlight -> colors.accentText.copy(alpha = 0.45f)
+        is TrackAcquireState.InLibrary -> colors.leafText.copy(alpha = 0.45f)
+        is TrackAcquireState.NeedsManualChoice -> colors.gold.copy(alpha = 0.50f)
+        is TrackAcquireState.Failed -> colors.crimsonText.copy(alpha = 0.45f)
+        null -> colors.borderDefault
+    }
+    val pillContentColor = when (acquireState) {
+        is TrackAcquireState.InFlight -> colors.accentText
+        is TrackAcquireState.InLibrary -> colors.leafText
+        is TrackAcquireState.NeedsManualChoice -> colors.gold
+        is TrackAcquireState.Failed -> colors.crimsonText
+        null -> colors.textPrimary
+    }
+    val pillLabel = when (acquireState) {
+        is TrackAcquireState.InFlight -> acquireState.stageLabel
+        is TrackAcquireState.InLibrary -> "In Library"
+        is TrackAcquireState.NeedsManualChoice -> "Pick Source"
+        is TrackAcquireState.Failed -> "Retry"
+        null -> "Acquire"
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 60.dp)
                 .clip(SoulbeetShapes.sm)
-                .clickable(enabled = !isAcquiring, onClick = onClick)
-                .alpha(if (isAcquiring) 1f else 0.88f)
+                .clickable(enabled = !isInFlight, onClick = onClick)
+                .alpha(if (acquireState != null) 1f else 0.9f)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1127,7 +1168,7 @@ internal fun RemoteTrackRow(
                     Text(
                         text = match.title,
                         style = type.body,
-                        color = colors.textPrimary,
+                        color = if (isInLibrary) colors.leafText else colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -1144,7 +1185,10 @@ internal fun RemoteTrackRow(
                                 color = colors.accentText,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 88.dp)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
                     }
@@ -1171,43 +1215,74 @@ internal fun RemoteTrackRow(
                         )
                     }
                 }
+                if (failedMessage != null) {
+                    Text(
+                        text = failedMessage,
+                        style = type.bodySm,
+                        color = colors.crimsonText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
             Surface(
-                onClick = onClick,
-                enabled = !isAcquiring,
-                modifier = Modifier.height(32.dp),
-                color = if (isAcquiring) colors.accentSurface else colors.surfaceHigh,
+                modifier = Modifier.height(34.dp),
+                color = pillBg,
                 shape = SoulbeetShapes.full,
-                border = BorderStroke(
-                    1.dp,
-                    if (isAcquiring) colors.accentText.copy(alpha = 0.45f) else colors.borderDefault,
-                ),
+                border = BorderStroke(1.dp, pillBorder),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.CloudDownload,
-                        contentDescription = "Acquire and Play",
-                        tint = if (isAcquiring) colors.accentText else colors.leafText,
-                        modifier = Modifier.size(14.dp),
-                    )
+                    when (acquireState) {
+                        is TrackAcquireState.InFlight -> CircularProgressIndicator(
+                            color = colors.accentText,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        is TrackAcquireState.InLibrary -> Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = colors.leafText,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        is TrackAcquireState.NeedsManualChoice -> Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = colors.gold,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        is TrackAcquireState.Failed -> Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = colors.crimsonText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        null -> Icon(
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = null,
+                            tint = colors.leafText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                     Text(
-                        text = if (isAcquiring) (acquiringLabel ?: "ACQUIRING...") else "ACQUIRE",
+                        text = pillLabel,
                         style = type.monoXs,
-                        color = if (isAcquiring) colors.accentText else colors.textPrimary,
+                        color = pillContentColor,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 112.dp),
                     )
                 }
             }
         }
-        if (isAcquiring) {
+        if (isInFlight) {
             SeamLightBar(active = true)
         }
     }
@@ -1219,8 +1294,10 @@ internal fun RemoteAlbumDetailSheet(
     detail: RemoteAlbumDetailUi,
     state: AppUiState,
     onDismiss: () -> Unit,
+    onDismissNotice: () -> Unit = {},
     onBackToArtist: (() -> Unit)?,
     onOpenArtist: (FfiOnlineArtistMatch) -> Unit,
+    onSearchArtist: ((String) -> Unit)? = null,
     onDownloadAlbum: () -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
 ) {
@@ -1229,10 +1306,19 @@ internal fun RemoteAlbumDetailSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val album = detail.album
     val metaLine = formatRemoteAlbumMeta(album)
+    val albumDownloadState = state.effectiveAlbumDownloadState(album)
+    val statusBannerMsg = when (albumDownloadState) {
+        is AlbumDownloadState.Failed -> albumDownloadState.message
+        else -> detail.downloadMessage
+    }
+    val statusBannerVisible = !statusBannerMsg.isNullOrBlank() && albumDownloadState !is AlbumDownloadState.InLibrary
+    val statusBannerIsError = albumDownloadState is AlbumDownloadState.Failed || detail.downloadIsError
 
     val resolvedArtistId = album.artistId?.trim()?.takeIf { it.isNotEmpty() }
         ?: detail.tracks.firstOrNull { !it.artistId.isNullOrBlank() }?.artistId?.trim()
-    val canOpenArtist = detail.returnToArtist != null || resolvedArtistId != null || detail.album.artist.isNotBlank()
+    val canOpenArtist = detail.returnToArtist != null ||
+        resolvedArtistId != null ||
+        (onSearchArtist != null && detail.album.artist.isNotBlank())
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1241,273 +1327,373 @@ internal fun RemoteAlbumDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (onBackToArtist != null && detail.returnToArtist != null) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(SoulbeetShapes.full)
-                        .clickable(onClick = onBackToArtist)
-                        .padding(end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to artist",
-                        tint = colors.leafText,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Back to ${detail.returnToArtist.name}",
-                        style = type.bodySm,
-                        color = colors.leafText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                RemoteArtwork(
-                    imageUrl = album.coverUrl,
-                    fallbackTitle = album.title,
-                    size = 84.dp,
-                    shape = SoulbeetShapes.md,
-                    preferMusicIcon = true,
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = album.title,
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (onBackToArtist != null && detail.returnToArtist != null) {
                     Row(
-                        modifier = if (canOpenArtist) {
-                            Modifier
-                                .clip(SoulbeetShapes.xs)
-                                .clickable {
-                                    val backTarget = detail.returnToArtist
-                                    val matchesBackTarget = backTarget != null && (
-                                        (resolvedArtistId != null && backTarget.id == resolvedArtistId) ||
-                                            (resolvedArtistId == null && (detail.album.artist.isBlank() || backTarget.name.equals(detail.album.artist.trim(), ignoreCase = true)))
-                                        )
-                                    if (matchesBackTarget && onBackToArtist != null) {
-                                        onBackToArtist.invoke()
-                                    } else if (resolvedArtistId != null) {
-                                        onOpenArtist(
-                                            FfiOnlineArtistMatch(
-                                                id = resolvedArtistId,
-                                                name = detail.album.artist,
-                                                disambiguation = null,
-                                                pictureUrl = null,
-                                                fanCount = null,
-                                                mbid = null,
-                                                provider = detail.album.provider,
-                                            ),
-                                        )
-                                    } else if (detail.album.artist.isNotBlank()) {
-                                        onOpenArtist(
-                                            FfiOnlineArtistMatch(
-                                                id = "",
-                                                name = detail.album.artist,
-                                                disambiguation = null,
-                                                pictureUrl = null,
-                                                fanCount = null,
-                                                mbid = null,
-                                                provider = detail.album.provider,
-                                            ),
-                                        )
-                                    }
-                                }
-                                .padding(vertical = 2.dp)
-                        } else {
-                            Modifier
-                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(SoulbeetShapes.full)
+                            .clickable(onClick = onBackToArtist)
+                            .padding(end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to artist",
+                            tint = colors.leafText,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Text(
-                            text = album.artist,
-                            style = type.body,
-                            color = if (canOpenArtist) colors.leafText else colors.textSecondary,
+                            text = "Back to ${detail.returnToArtist.name}",
+                            style = type.bodySm,
+                            color = colors.leafText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (canOpenArtist) {
-                            Icon(
-                                imageVector = Icons.Filled.ChevronRight,
-                                contentDescription = "Open artist",
-                                tint = colors.leafText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
                     }
-                    if (metaLine.isNotEmpty()) {
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    RemoteArtwork(
+                        imageUrl = album.coverUrl,
+                        fallbackTitle = album.title,
+                        size = 84.dp,
+                        shape = SoulbeetShapes.md,
+                        preferMusicIcon = true,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
-                            text = metaLine,
-                            style = type.monoXs,
-                            color = colors.textMuted,
+                            text = album.title,
+                            style = type.titleMd,
+                            color = colors.textPrimary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-            }
-
-            // Prominent Download Album CTA + status feedback
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onDownloadAlbum,
-                    enabled = !detail.isDownloading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                        disabledContainerColor = colors.leafSurface,
-                        disabledContentColor = colors.leafText,
-                    ),
-                    shape = SoulbeetShapes.full,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                ) {
-                    if (detail.isDownloading) {
-                        CircularProgressIndicator(
-                            color = colors.leafText,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Queuing Download...", style = type.body)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.CloudDownload,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Download Album", style = type.body)
-                    }
-                }
-
-                detail.downloadMessage?.let { msg ->
-                    Surface(
-                        color = if (detail.downloadIsError) colors.crimsonSurface else colors.leafSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(
-                            1.dp,
-                            if (detail.downloadIsError) {
-                                colors.crimsonText.copy(alpha = 0.4f)
+                        Row(
+                            modifier = if (canOpenArtist) {
+                                Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(SoulbeetShapes.xs)
+                                    .clickable {
+                                        val backTarget = detail.returnToArtist
+                                        val matchesBackTarget = backTarget != null && (
+                                            (resolvedArtistId != null && backTarget.id == resolvedArtistId) ||
+                                                (resolvedArtistId == null && (detail.album.artist.isBlank() || backTarget.name.equals(detail.album.artist.trim(), ignoreCase = true)))
+                                            )
+                                        if (matchesBackTarget && onBackToArtist != null) {
+                                            onBackToArtist.invoke()
+                                        } else if (resolvedArtistId != null) {
+                                            onOpenArtist(
+                                                FfiOnlineArtistMatch(
+                                                    id = resolvedArtistId,
+                                                    name = detail.album.artist,
+                                                    disambiguation = null,
+                                                    pictureUrl = null,
+                                                    fanCount = null,
+                                                    mbid = null,
+                                                    provider = detail.album.provider,
+                                                ),
+                                            )
+                                        } else if (onSearchArtist != null && detail.album.artist.isNotBlank()) {
+                                            onSearchArtist(detail.album.artist)
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp)
                             } else {
-                                colors.leafText.copy(alpha = 0.4f)
+                                Modifier
                             },
-                        ),
-                    ) {
-                        Text(
-                            text = msg,
-                            style = type.bodySm,
-                            color = if (detail.downloadIsError) colors.crimsonText else colors.leafText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            when {
-                detail.isLoading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Loading tracklist...",
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                detail.error != null -> {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = detail.error,
-                            style = type.bodySm,
-                            color = colors.crimsonText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                        )
-                    }
-                }
-
-                detail.tracks.isEmpty() -> {
-                    Text(
-                        text = "No tracks listed for this release.",
-                        style = type.bodySm,
-                        color = colors.textMuted,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                }
-
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        itemsIndexed(
-                            detail.tracks,
-                            key = { idx, tr -> "rad_${idx}_${acquireTrackKey(tr)}" },
-                        ) { idx, track ->
-                            val acqKey = acquireTrackKey(track)
-                            val stageLabel = state.acquiringStages[acqKey]
-                            RemoteTrackRow(
-                                match = track,
-                                isAcquiring = stageLabel != null,
-                                acquiringLabel = stageLabel,
-                                onClick = { onAcquireTrack(track) },
-                                trackNumber = idx + 1,
-                                showCoverArt = false,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = album.artist,
+                                style = type.body,
+                                color = if (canOpenArtist) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (canOpenArtist) {
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = "Open artist",
+                                    tint = colors.leafText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
+
+                // Prominent Download Album CTA + live download state feedback
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isInFlight = albumDownloadState is AlbumDownloadState.InFlight || detail.isDownloading
+                    val ctaContainer = when {
+                        isInFlight -> colors.accentSurface
+                        albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafSurface
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.goldSurface
+                        albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonSurface
+                        else -> colors.leafSolid
+                    }
+                    val ctaContent = when {
+                        isInFlight -> colors.accentText
+                        albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafText
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.gold
+                        albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonText
+                        else -> colors.leafInk
+                    }
+                    val ctaBorder = when {
+                        isInFlight -> BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f))
+                        albumDownloadState is AlbumDownloadState.InLibrary -> BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f))
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> BorderStroke(1.dp, colors.gold.copy(alpha = 0.50f))
+                        albumDownloadState is AlbumDownloadState.Failed -> BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f))
+                        else -> null
+                    }
+                    Button(
+                        onClick = onDownloadAlbum,
+                        enabled = !isInFlight,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ctaContainer,
+                            contentColor = ctaContent,
+                            disabledContainerColor = colors.accentSurface,
+                            disabledContentColor = colors.accentText,
+                        ),
+                        border = ctaBorder,
+                        shape = SoulbeetShapes.full,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        when (albumDownloadState) {
+                            is AlbumDownloadState.InFlight -> {
+                                CircularProgressIndicator(
+                                    color = colors.accentText,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = albumDownloadState.stageLabel,
+                                    style = type.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            is AlbumDownloadState.InLibrary -> {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "In Library",
+                                    style = type.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            is AlbumDownloadState.NeedsManualChoice -> {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Pick Source",
+                                    style = type.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            is AlbumDownloadState.Failed -> {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Retry Download",
+                                    style = type.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            null -> {
+                                if (detail.isDownloading) {
+                                    CircularProgressIndicator(
+                                        color = colors.accentText,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Starting…",
+                                        style = type.body,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Download Album",
+                                        style = type.body,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isInFlight) {
+                        SeamLightBar(active = true)
+                    }
+
+                    if (statusBannerVisible) {
+                        Surface(
+                            color = if (statusBannerIsError) colors.crimsonSurface else colors.leafSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(
+                                1.dp,
+                                if (statusBannerIsError) {
+                                    colors.crimsonText.copy(alpha = 0.4f)
+                                } else {
+                                    colors.leafText.copy(alpha = 0.4f)
+                                },
+                            ),
+                        ) {
+                            Text(
+                                text = statusBannerMsg.orEmpty(),
+                                style = type.bodySm,
+                                color = if (statusBannerIsError) colors.crimsonText else colors.leafText,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.borderSubtle)
+
+                when {
+                    detail.isLoading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Loading tracklist…",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+
+                    detail.error != null -> {
+                        Surface(
+                            color = colors.crimsonSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = detail.error,
+                                style = type.bodySm,
+                                color = colors.crimsonText,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                            )
+                        }
+                    }
+
+                    detail.tracks.isEmpty() -> {
+                        Text(
+                            text = "No tracks listed for this release.",
+                            style = type.bodySm,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            itemsIndexed(
+                                detail.tracks,
+                                key = { idx, tr -> "rad_${idx}_${acquireTrackKey(tr)}" },
+                            ) { idx, track ->
+                                RemoteTrackRow(
+                                    match = track,
+                                    acquireState = state.effectiveTrackAcquireState(track),
+                                    onClick = { onAcquireTrack(track) },
+                                    trackNumber = idx + 1,
+                                    showCoverArt = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
+
+            val visibleNotice = state.notice?.takeUnless { n ->
+                statusBannerVisible && n.message.trim() == statusBannerMsg?.trim()
+            }
+            SheetNoticeBanner(
+                notice = visibleNotice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            )
         }
     }
 }
@@ -1518,6 +1704,7 @@ internal fun RemoteArtistDetailSheet(
     detail: RemoteArtistDetailUi,
     state: AppUiState,
     onDismiss: () -> Unit,
+    onDismissNotice: () -> Unit = {},
     onSelectDisambiguationArtist: (FfiOnlineArtistMatch) -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
     onOpenAlbum: (FfiOnlineAlbumMatch) -> Unit,
@@ -1540,175 +1727,174 @@ internal fun RemoteArtistDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                RemoteArtwork(
-                    imageUrl = artist.pictureUrl,
-                    fallbackTitle = artist.name,
-                    size = 72.dp,
-                    shape = SoulbeetShapes.full,
-                    preferMusicIcon = false,
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        text = artist.name,
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    RemoteArtwork(
+                        imageUrl = artist.pictureUrl,
+                        fallbackTitle = artist.name,
+                        size = 72.dp,
+                        shape = SoulbeetShapes.full,
+                        preferMusicIcon = false,
                     )
-                    if (subtitle.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
-                            text = subtitle,
-                            style = type.bodySm,
-                            color = colors.textSecondary,
+                            text = artist.name,
+                            style = type.titleMd,
+                            color = colors.textPrimary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    if (providerLabel.isNotEmpty()) {
-                        Surface(
-                            color = colors.surfaceHigh,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                        ) {
+                        if (subtitle.isNotEmpty()) {
                             Text(
-                                text = providerLabel.uppercase(Locale.ROOT),
-                                style = type.monoXs,
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                text = subtitle,
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (providerLabel.isNotEmpty()) {
+                            Surface(
+                                color = colors.surfaceHigh,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.borderSubtle),
+                            ) {
+                                Text(
+                                    text = providerLabel.uppercase(Locale.ROOT),
+                                    style = type.monoXs,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = colors.borderSubtle)
+                HorizontalDivider(color = colors.borderSubtle)
 
-            when {
-                detail.isLoading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Loading artist catalog...",
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                detail.error != null -> {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = detail.error,
-                            style = type.bodySm,
-                            color = colors.crimsonText,
+                when {
+                    detail.isLoading -> {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                        )
+                                .padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Loading artist catalog…",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
                     }
-                }
 
-                loaded != null -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 500.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (loaded.others.isNotEmpty()) {
-                            item(key = "artist_disambiguation") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "OTHER ARTISTS",
-                                        style = type.monoXs,
-                                        color = colors.textMuted,
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        itemsIndexed(
-                                            loaded.others,
-                                            key = { idx, other -> "oth_${idx}_${other.id}" },
-                                        ) { _, other ->
-                                            val label = buildString {
-                                                append(other.name)
-                                                other.disambiguation?.trim()?.takeIf { it.isNotEmpty() }?.let { d ->
-                                                    append(" (")
-                                                    append(d)
-                                                    append(")")
+                    detail.error != null -> {
+                        Surface(
+                            color = colors.crimsonSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = detail.error,
+                                style = type.bodySm,
+                                color = colors.crimsonText,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                            )
+                        }
+                    }
+
+                    loaded != null -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 500.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (loaded.others.isNotEmpty()) {
+                                item(key = "artist_disambiguation") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "OTHER ARTISTS",
+                                            style = type.monoXs,
+                                            color = colors.textMuted,
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            itemsIndexed(
+                                                loaded.others,
+                                                key = { idx, other -> "oth_${idx}_${other.id}" },
+                                            ) { _, other ->
+                                                val label = buildString {
+                                                    append(other.name)
+                                                    other.disambiguation?.trim()?.takeIf { it.isNotEmpty() }?.let { d ->
+                                                        append(" (")
+                                                        append(d)
+                                                        append(")")
+                                                    }
                                                 }
-                                            }
-                                            OutlinedButton(
-                                                onClick = { onSelectDisambiguationArtist(other) },
-                                                shape = SoulbeetShapes.full,
-                                                border = BorderStroke(1.dp, colors.borderDefault),
-                                                modifier = Modifier.heightIn(min = 48.dp),
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = type.bodySm,
-                                                    color = colors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                OutlinedButton(
+                                                    onClick = { onSelectDisambiguationArtist(other) },
+                                                    shape = SoulbeetShapes.full,
+                                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                                    modifier = Modifier.heightIn(min = 48.dp),
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = type.bodySm,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        if (loaded.topTracks.isNotEmpty()) {
-                            item(key = "artist_top_tracks_header") {
-                                Text(
-                                    text = "Top Tracks",
-                                    style = type.titleMd,
-                                    color = colors.textPrimary,
-                                )
+                            if (loaded.topTracks.isNotEmpty()) {
+                                item(key = "artist_top_tracks_header") {
+                                    Text(
+                                        text = "Top Tracks",
+                                        style = type.titleMd,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                                itemsIndexed(
+                                    loaded.topTracks,
+                                    key = { idx, tr -> "att_${idx}_${acquireTrackKey(tr)}" },
+                                ) { _, track ->
+                                    RemoteTrackRow(
+                                        match = track,
+                                        acquireState = state.effectiveTrackAcquireState(track),
+                                        onClick = { onAcquireTrack(track) },
+                                    )
+                                }
                             }
-                            itemsIndexed(
-                                loaded.topTracks,
-                                key = { idx, tr -> "att_${idx}_${acquireTrackKey(tr)}" },
-                            ) { _, track ->
-                                val acqKey = acquireTrackKey(track)
-                                val stageLabel = state.acquiringStages[acqKey]
-                                RemoteTrackRow(
-                                    match = track,
-                                    isAcquiring = stageLabel != null,
-                                    acquiringLabel = stageLabel,
-                                    onClick = { onAcquireTrack(track) },
-                                )
-                            }
-                        }
 
                         if (loaded.albums.isNotEmpty()) {
                             item(key = "artist_albums_header") {
@@ -1729,7 +1915,7 @@ internal fun RemoteArtistDetailSheet(
                                         .heightIn(min = 60.dp)
                                         .clip(SoulbeetShapes.sm)
                                         .clickable { onOpenAlbum(album) }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     RemoteArtwork(
@@ -1784,6 +1970,470 @@ internal fun RemoteArtistDetailSheet(
                     }
                 }
             }
+            }
+
+            SheetNoticeBanner(
+                notice = state.notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ManualSourcePickerSheet(
+    picker: ManualSourcePickerUiState,
+    notice: UiNotice? = null,
+    onDismissNotice: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onSelectGroup: (ManualSourceGroupUi) -> Unit,
+    onRetrySearch: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasBottomRetryCta = !picker.isLoadingSources && picker.selectableGroups.isEmpty()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceLow,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.scrim,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Pick a Source",
+                            style = type.titleMd,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!picker.isLoadingSources && picker.selectableGroups.isNotEmpty() && picker.error == null) {
+                            TextButton(
+                                onClick = onRetrySearch,
+                                enabled = !picker.isSubmitting,
+                            ) {
+                                Text(
+                                    text = "Search Again",
+                                    style = type.bodySm,
+                                    color = colors.leafText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = buildString {
+                            append(picker.title)
+                            if (picker.artist.isNotBlank()) {
+                                append(" · ")
+                                append(picker.artist)
+                            }
+                        },
+                        style = type.body,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (picker.reasonMessage.isNotBlank()) {
+                        Text(
+                            text = picker.reasonMessage,
+                            style = type.bodySm,
+                            color = colors.textMuted,
+                        )
+                    }
+                }
+
+                if (picker.error != null) {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.4f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = picker.error,
+                                style = type.bodySm,
+                                color = colors.crimsonText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!hasBottomRetryCta) {
+                                TextButton(
+                                    onClick = onRetrySearch,
+                                    enabled = !picker.isLoadingSources && !picker.isSubmitting,
+                                ) {
+                                    Text("Search Again", style = type.bodySm, color = colors.crimsonText)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (picker.isLoadingSources) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Finding available sources…",
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.borderSubtle)
+
+                when {
+                    picker.selectableGroups.isNotEmpty() -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 400.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                picker.selectableGroups,
+                                key = { idx, g -> "msp_${idx}_${g.source}_${g.groupId}" },
+                            ) { _, group ->
+                                ManualSourceGroupCard(
+                                    group = group,
+                                    fallbackTitle = picker.title,
+                                    isSubmitting = picker.isSubmitting,
+                                    onSelect = { onSelectGroup(group) },
+                                )
+                            }
+                        }
+                    }
+
+                    !picker.isLoadingSources && picker.previewCandidates.isNotEmpty() -> {
+                        Text(
+                            text = "PREVIOUS MATCHES (UNAVAILABLE RIGHT NOW)",
+                            style = type.monoXs,
+                            color = colors.textMuted,
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                picker.previewCandidates,
+                                key = { idx, c -> "mspc_${idx}_${c.source}_${c.groupId}" },
+                            ) { _, cand ->
+                                val trackCountText = formatSourceTrackCount(
+                                    itemCount = cand.itemCount.toInt(),
+                                    expectedCount = cand.expectedCount?.toInt(),
+                                )
+                                val sizeText = formatSourceSize(cand.totalSize.toLong())
+                                val friendlySource = formatFriendlySourceLabel(cand.source, cand.backend)
+                                val meta = listOfNotNull(
+                                    normalizeQualityBadge(cand.quality),
+                                    trackCountText,
+                                    sizeText,
+                                    friendlySource,
+                                ).joinToString(" · ")
+                                Surface(
+                                    color = colors.surface,
+                                    shape = SoulbeetShapes.md,
+                                    border = BorderStroke(1.dp, colors.borderSubtle),
+                                    modifier = Modifier.alpha(0.75f),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = cand.title.ifBlank { picker.title },
+                                            style = type.body,
+                                            color = colors.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                text = meta,
+                                                style = type.monoXs,
+                                                color = colors.textMuted,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onRetrySearch,
+                            enabled = !picker.isSubmitting,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderDefault),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        ) {
+                            Text("Search Sources Again", style = type.body, color = colors.textPrimary)
+                        }
+                    }
+
+                    !picker.isLoadingSources -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "No sources ready to pick right now.",
+                                style = type.bodySm,
+                                color = colors.textMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                            OutlinedButton(
+                                onClick = onRetrySearch,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text("Search Sources Again", style = type.bodySm, color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val visibleNotice = notice?.takeUnless { n ->
+                !picker.error.isNullOrBlank() && n.message.trim() == picker.error.trim()
+            }
+            SheetNoticeBanner(
+                notice = visibleNotice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManualSourceGroupCard(
+    group: ManualSourceGroupUi,
+    fallbackTitle: String,
+    isSubmitting: Boolean,
+    onSelect: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val displayTitle = group.title.trim().ifBlank { fallbackTitle }
+    val trackCountText = formatSourceTrackCount(group.itemCount, group.expectedCount)
+    val sizeText = formatSourceSize(group.totalSize)
+    val friendlySource = formatFriendlySourceLabel(group.source, group.backend)
+    val sourceMeta = listOfNotNull(
+        group.artist?.trim()?.takeIf { it.isNotEmpty() },
+        trackCountText,
+        sizeText,
+        friendlySource,
+    ).joinToString(" · ")
+    val qualityBadge = normalizeQualityBadge(group.quality)
+    val lossless = qualityBadge != null && isLosslessQuality(qualityBadge)
+
+    Surface(
+        onClick = onSelect,
+        enabled = !isSubmitting,
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = type.body,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (qualityBadge != null) {
+                        Surface(
+                            color = if (lossless) colors.leafSurface else colors.surfaceHigh,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(
+                                1.dp,
+                                if (lossless) colors.leafText.copy(alpha = 0.35f) else colors.borderDefault,
+                            ),
+                        ) {
+                            Text(
+                                text = qualityBadge,
+                                style = type.monoXs,
+                                color = if (lossless) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 96.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (sourceMeta.isNotEmpty()) {
+                        Text(
+                            text = sourceMeta,
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.height(36.dp),
+                color = colors.leafSolid,
+                shape = SoulbeetShapes.full,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            color = colors.leafInk,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = null,
+                            tint = colors.leafInk,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = "Get",
+                        style = type.bodySm,
+                        color = colors.leafInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatFriendlySourceLabel(source: String, backend: String?): String? {
+    val trimmed = source.trim()
+    val normBackend = backend?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        trimmed.startsWith("ytm:", ignoreCase = true) || normBackend == "ytdlp" -> "YouTube Music"
+        normBackend == "archive" || trimmed.startsWith("archive:", ignoreCase = true) -> "Internet Archive"
+        normBackend == "gdstudio" || trimmed.startsWith("gdstudio:", ignoreCase = true) -> "NetEase"
+        normBackend == "airdcpp" || trimmed.startsWith("airdcpp:", ignoreCase = true) -> "DC++"
+        trimmed.isEmpty() -> null
+        else -> trimmed
+            .removePrefix("slskd:")
+            .removePrefix("soulseek:")
+            .trim()
+            .take(32)
+            .takeIf { it.isNotEmpty() }
+    }
+}
+
+internal fun normalizeQualityBadge(raw: String): String? {
+    val normalized = raw.trim().uppercase(Locale.ROOT)
+    return normalized.takeIf { it.isNotEmpty() && it != "UNKNOWN" && it != "N/A" }
+}
+
+internal fun isLosslessQuality(normalizedQuality: String): Boolean {
+    val upper = normalizedQuality.uppercase(Locale.ROOT)
+    return "FLAC" in upper ||
+        "ALAC" in upper ||
+        "WAV" in upper ||
+        "APE" in upper ||
+        "AIFF" in upper ||
+        "DSD" in upper ||
+        "LOSSLESS" in upper
+}
+
+private fun formatSourceTrackCount(itemCount: Int, expectedCount: Int?): String? {
+    if (itemCount <= 0) return null
+    return when {
+        expectedCount != null && expectedCount > 1 -> "$itemCount of $expectedCount tracks"
+        itemCount == 1 -> "1 track"
+        else -> "$itemCount tracks"
+    }
+}
+
+private fun formatSourceSize(bytes: Long): String? {
+    if (bytes <= 0L) return null
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) {
+        String.format(Locale.ROOT, "%.1f GB", mb / 1024.0)
+    } else if (mb >= 1.0) {
+        String.format(Locale.ROOT, "%.0f MB", mb)
+    } else {
+        val kb = (bytes / 1024L).coerceAtLeast(1L)
+        "$kb KB"
     }
 }

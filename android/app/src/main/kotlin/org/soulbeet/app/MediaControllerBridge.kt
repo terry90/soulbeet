@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -41,6 +42,7 @@ import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetDataSourceFactory
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
+import kotlin.math.abs
 
 /**
  * Thin bridge connecting the Jetpack Compose UI to [SoulbeetMediaLibraryService] via Media3
@@ -65,7 +67,14 @@ class MediaControllerBridge(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
+    private var pendingSeekTimeoutJob: Job? = null
     private val pendingActions = mutableListOf<(MediaController) -> Unit>()
+
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekTrackId: String? = null
+    private var pendingSeekDispatchedAtMs: Long = 0L
+    private var pendingSeekReadyAtMs: Long = 0L
+    private var deferredSeekOnSeekable: Boolean = false
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -137,10 +146,202 @@ class MediaControllerBridge(
         }
     }
 
+    private fun currentTrackIdOf(active: MediaController): String? =
+        active.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }?.takeIf { it.isNotBlank() }
+
+    private fun effectivePositionMs(active: MediaController): Long =
+        (active.currentPosition.coerceAtLeast(0L) + SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+            .coerceAtLeast(0L)
+
+    private fun effectiveBufferedPositionMs(active: MediaController): Long =
+        (active.bufferedPosition.coerceAtLeast(0L) + SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+            .coerceAtLeast(0L)
+
+    private fun clearPendingSeek(updateRepo: Boolean = true) {
+        val hadPending = pendingSeekTargetMs != null
+        pendingSeekTimeoutJob?.cancel()
+        pendingSeekTimeoutJob = null
+        pendingSeekTargetMs = null
+        pendingSeekTrackId = null
+        pendingSeekDispatchedAtMs = 0L
+        pendingSeekReadyAtMs = 0L
+        deferredSeekOnSeekable = false
+        if (updateRepo && hadPending) {
+            val active = controller
+            val state = SoulbeetMediaRepository.shared.playbackState.value
+            SoulbeetMediaRepository.shared.updatePlaybackStatus(
+                isPlaying = active?.isPlaying ?: state.isPlaying,
+                isBuffering = active?.let { it.playbackState == Player.STATE_BUFFERING } ?: false,
+                positionMs = _playbackPositionMs.value,
+                durationMs = active?.duration?.takeIf { it > 0L } ?: state.durationMs,
+                bufferedPositionMs = active?.let { effectiveBufferedPositionMs(it) } ?: state.bufferedPositionMs,
+                isSeekPending = false,
+                isCurrentItemSeekable = active?.isCurrentMediaItemSeekable ?: state.isCurrentItemSeekable,
+                playWhenReady = active?.playWhenReady ?: state.playWhenReady,
+            )
+        }
+    }
+
+    private fun sendNonSeekableStreamSeek(active: MediaController, targetMs: Long) {
+        val args = Bundle().apply {
+            putLong(SoulbeetMediaLibraryService.EXTRA_SEEK_TARGET_MS, targetMs)
+        }
+        active.sendCustomCommand(
+            SessionCommand(SoulbeetMediaLibraryService.ACTION_SEEK_NON_SEEKABLE_STREAM, Bundle.EMPTY),
+            args,
+        )
+    }
+
+    private fun schedulePendingSeekTimeout() {
+        pendingSeekTimeoutJob?.cancel()
+        if (pendingSeekTargetMs == null) return
+        val now = SystemClock.elapsedRealtime()
+        val remainingAbsoluteMs =
+            (PENDING_SEEK_MAX_BUFFERING_TIMEOUT_MS - (now - pendingSeekDispatchedAtMs))
+                .coerceAtLeast(0L)
+        val active = controller
+        val isBuffering = active?.playbackState == Player.STATE_BUFFERING
+        val delayMs = if (isBuffering) {
+            remainingAbsoluteMs
+        } else {
+            val readyAnchor = pendingSeekReadyAtMs.takeIf { it > 0L } ?: pendingSeekDispatchedAtMs
+            val remainingReadyMs = (PENDING_SEEK_TIMEOUT_MS - (now - readyAnchor))
+                .coerceAtLeast(0L)
+            minOf(remainingReadyMs, remainingAbsoluteMs)
+        }
+        pendingSeekTimeoutJob = scope.launch {
+            delay(delayMs + 100L)
+            if (pendingSeekTargetMs == null) return@launch
+            val current = controller
+            if (current != null) {
+                val reportedPos = resolveReportedPositionMs(current)
+                _playbackPositionMs.value = reportedPos
+                publishBufferedAndStatus(current, reportedPos)
+                if (pendingSeekTargetMs != null) {
+                    schedulePendingSeekTimeout()
+                }
+            } else {
+                clearPendingSeek(updateRepo = true)
+            }
+        }
+    }
+
+    private fun maybeFulfillDeferredSeek(active: MediaController) {
+        if (!deferredSeekOnSeekable) return
+        val target = pendingSeekTargetMs ?: run {
+            deferredSeekOnSeekable = false
+            return
+        }
+        val trackId = currentTrackIdOf(active)
+        if (pendingSeekTrackId != null && trackId != null && trackId != pendingSeekTrackId) {
+            clearPendingSeek(updateRepo = true)
+            return
+        }
+        if (active.playbackState == Player.STATE_READY &&
+            !active.isCurrentMediaItemSeekable &&
+            active.currentMediaItem != null
+        ) {
+            deferredSeekOnSeekable = false
+            pendingSeekDispatchedAtMs = SystemClock.elapsedRealtime()
+            pendingSeekReadyAtMs = 0L
+            schedulePendingSeekTimeout()
+            sendNonSeekableStreamSeek(active, target)
+            return
+        }
+        if (active.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
+            active.isCurrentMediaItemSeekable
+        ) {
+            deferredSeekOnSeekable = false
+            val effectivePos = effectivePositionMs(active)
+            if (abs(effectivePos - target) > PENDING_SEEK_TOLERANCE_MS) {
+                val now = SystemClock.elapsedRealtime()
+                pendingSeekDispatchedAtMs = now
+                pendingSeekReadyAtMs = if (active.playbackState == Player.STATE_READY) now else 0L
+                schedulePendingSeekTimeout()
+                val curIdx = active.currentMediaItemIndex
+                if (curIdx != C.INDEX_UNSET) {
+                    active.seekTo(curIdx, target)
+                } else {
+                    active.seekTo(target)
+                }
+            }
+        }
+    }
+
+    private fun resolveReportedPositionMs(
+        active: MediaController,
+        rawPlayerPositionMs: Long? = null,
+    ): Long {
+        val baseOffset = SoulbeetMediaRepository.shared.streamBaseOffsetMs.value
+        val effectivePos = ((rawPlayerPositionMs ?: active.currentPosition).coerceAtLeast(0L) + baseOffset)
+            .coerceAtLeast(0L)
+        val target = pendingSeekTargetMs ?: return effectivePos
+        val trackId = currentTrackIdOf(active)
+        if (pendingSeekTrackId != null && trackId != null && trackId != pendingSeekTrackId) {
+            clearPendingSeek(updateRepo = true)
+            return effectivePos
+        }
+        val now = SystemClock.elapsedRealtime()
+        val totalElapsed = now - pendingSeekDispatchedAtMs
+        val isBuffering = active.playbackState == Player.STATE_BUFFERING
+        if (active.playbackState == Player.STATE_READY && pendingSeekReadyAtMs == 0L) {
+            pendingSeekReadyAtMs = now
+            schedulePendingSeekTimeout()
+        }
+        val readyElapsed = if (pendingSeekReadyAtMs > 0L) now - pendingSeekReadyAtMs else 0L
+        val arrived = active.playbackState == Player.STATE_READY &&
+            !deferredSeekOnSeekable &&
+            abs(effectivePos - target) <= PENDING_SEEK_TOLERANCE_MS
+        val timedOut = when {
+            totalElapsed > PENDING_SEEK_MAX_BUFFERING_TIMEOUT_MS -> true
+            isBuffering -> false
+            active.playbackState == Player.STATE_READY -> readyElapsed > PENDING_SEEK_TIMEOUT_MS
+            else -> totalElapsed > PENDING_SEEK_TIMEOUT_MS
+        }
+        if (arrived || timedOut) {
+            pendingSeekTimeoutJob?.cancel()
+            pendingSeekTimeoutJob = null
+            pendingSeekTargetMs = null
+            pendingSeekTrackId = null
+            pendingSeekDispatchedAtMs = 0L
+            pendingSeekReadyAtMs = 0L
+            deferredSeekOnSeekable = false
+            val state = SoulbeetMediaRepository.shared.playbackState.value
+            SoulbeetMediaRepository.shared.updatePlaybackStatus(
+                isPlaying = active.isPlaying,
+                isBuffering = isBuffering,
+                positionMs = effectivePos,
+                durationMs = active.duration.takeIf { it > 0L } ?: state.durationMs,
+                bufferedPositionMs = effectiveBufferedPositionMs(active),
+                isSeekPending = false,
+                isCurrentItemSeekable = active.isCurrentMediaItemSeekable,
+                playWhenReady = active.playWhenReady,
+            )
+            return effectivePos
+        }
+        return target
+    }
+
+    private fun publishBufferedAndStatus(active: MediaController, reportedPosMs: Long) {
+        val state = SoulbeetMediaRepository.shared.playbackState.value
+        SoulbeetMediaRepository.shared.updatePlaybackStatus(
+            isPlaying = active.isPlaying,
+            isBuffering = active.playbackState == Player.STATE_BUFFERING,
+            positionMs = reportedPosMs,
+            durationMs = active.duration.takeIf { it > 0L } ?: state.durationMs,
+            bufferedPositionMs = effectiveBufferedPositionMs(active),
+            isSeekPending = pendingSeekTargetMs != null,
+            isCurrentItemSeekable = active.isCurrentMediaItemSeekable,
+            playWhenReady = active.playWhenReady,
+        )
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val active = controller ?: return
-            _playbackPositionMs.value = active.currentPosition.coerceAtLeast(0L)
+            val reportedPos = resolveReportedPositionMs(active)
+            _playbackPositionMs.value = reportedPos
+            publishBufferedAndStatus(active, reportedPos)
             if (isPlaying) {
                 startPositionTicker()
             } else {
@@ -149,16 +350,50 @@ class MediaControllerBridge(
             _snapshotTriggerFlow.tryEmit(Unit)
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val active = controller ?: return
+            val reportedPos = resolveReportedPositionMs(active)
+            _playbackPositionMs.value = reportedPos
+            publishBufferedAndStatus(active, reportedPos)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val active = controller ?: return
+            if (pendingSeekTargetMs != null) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    pendingSeekReadyAtMs = 0L
+                    schedulePendingSeekTimeout()
+                } else if (playbackState == Player.STATE_READY && pendingSeekReadyAtMs == 0L) {
+                    pendingSeekReadyAtMs = SystemClock.elapsedRealtime()
+                    schedulePendingSeekTimeout()
+                }
+            }
+            maybeFulfillDeferredSeek(active)
+            val reportedPos = resolveReportedPositionMs(active)
+            _playbackPositionMs.value = reportedPos
+            publishBufferedAndStatus(active, reportedPos)
+        }
+
+        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+            val active = controller ?: return
+            maybeFulfillDeferredSeek(active)
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val active = controller ?: return
-            _playbackPositionMs.value = active.currentPosition.coerceAtLeast(0L)
+            clearPendingSeek(updateRepo = true)
+            _playbackPositionMs.value = effectivePositionMs(active)
             syncQueueFlows(active)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             val active = controller ?: return
+            maybeFulfillDeferredSeek(active)
             syncQueueFlows(active)
+            val reportedPos = resolveReportedPositionMs(active)
+            _playbackPositionMs.value = reportedPos
+            publishBufferedAndStatus(active, reportedPos)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
 
@@ -167,7 +402,19 @@ class MediaControllerBridge(
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
-            _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
+            val active = controller
+            if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
+                oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
+            ) {
+                clearPendingSeek(updateRepo = true)
+            }
+            if (active != null) {
+                val reportedPos = resolveReportedPositionMs(active, newPosition.positionMs)
+                _playbackPositionMs.value = reportedPos
+                publishBufferedAndStatus(active, reportedPos)
+            } else {
+                _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
+            }
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
@@ -194,6 +441,7 @@ class MediaControllerBridge(
             }
             controllerFuture = null
             pendingActions.clear()
+            clearPendingSeek(updateRepo = true)
             stopPositionTicker()
             _isConnected.value = false
         }
@@ -232,8 +480,11 @@ class MediaControllerBridge(
                 _isConnected.value = true
                 _shuffleEnabled.value = bound.shuffleModeEnabled
                 _repeatMode.value = bound.repeatMode
-                _playbackPositionMs.value = bound.currentPosition.coerceAtLeast(0L)
+                _playbackPositionMs.value = effectivePositionMs(bound)
                 syncQueueFlows(bound)
+                if (bound.currentMediaItem != null) {
+                    publishBufferedAndStatus(bound, _playbackPositionMs.value)
+                }
                 if (bound.isPlaying) {
                     startPositionTicker()
                 }
@@ -332,6 +583,7 @@ class MediaControllerBridge(
             )
         }
         withControllerOrQueue { active ->
+            clearPendingSeek(updateRepo = false)
             if (shuffle == true) {
                 val args = Bundle().apply {
                     putInt(AutoCustomActions.EXTRA_START_INDEX, safeIdx)
@@ -443,6 +695,7 @@ class MediaControllerBridge(
             )
             .build()
         withControllerOrQueue { active ->
+            clearPendingSeek(updateRepo = false)
             active.setMediaItem(item)
             active.prepare()
             active.play()
@@ -450,13 +703,31 @@ class MediaControllerBridge(
         }
     }
 
+    private fun prepareAndPlayFromCurrentState(active: MediaController) {
+        if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
+            active.prepare()
+        } else if (active.playbackState == Player.STATE_ENDED && active.mediaItemCount > 0) {
+            if (!active.isCurrentMediaItemSeekable &&
+                SoulbeetMediaRepository.shared.streamBaseOffsetMs.value > 0L
+            ) {
+                sendNonSeekableStreamSeek(active, 0L)
+            } else {
+                val curIdx = active.currentMediaItemIndex
+                if (curIdx != C.INDEX_UNSET) {
+                    active.seekTo(curIdx, 0L)
+                } else {
+                    active.seekToDefaultPosition()
+                }
+            }
+            _playbackPositionMs.value = 0L
+        }
+        active.play()
+    }
+
     fun play() {
         withControllerOrQueue { active ->
-            if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
-                active.prepare()
-            }
             if (!active.isPlaying) {
-                active.play()
+                prepareAndPlayFromCurrentState(active)
             }
         }
     }
@@ -471,21 +742,26 @@ class MediaControllerBridge(
 
     fun togglePlayPause() {
         withControllerOrQueue { active ->
-            if (active.isPlaying) {
+            val shouldPause = active.isPlaying || (
+                active.playWhenReady && (
+                    active.playbackState == Player.STATE_READY ||
+                        active.playbackState == Player.STATE_BUFFERING
+                    )
+                )
+            if (shouldPause) {
                 active.pause()
             } else {
-                if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
-                    active.prepare()
-                }
-                active.play()
+                prepareAndPlayFromCurrentState(active)
             }
         }
     }
 
     fun skipNext() {
         withControllerOrQueue { active ->
-            if (active.hasNextMediaItem()) {
-                active.seekToNextMediaItem()
+            clearPendingSeek(updateRepo = true)
+            val nextIdx = active.nextMediaItemIndex
+            if (nextIdx != C.INDEX_UNSET) {
+                active.seekTo(nextIdx, C.TIME_UNSET)
             } else {
                 active.pause()
             }
@@ -504,6 +780,9 @@ class MediaControllerBridge(
             val wasCurrent = active.currentMediaItem?.let {
                 AutoBrowseTree.resolveTrackId(it) == trackId
             } ?: false
+            if (wasCurrent) {
+                clearPendingSeek(updateRepo = true)
+            }
             AutoBrowseTree.removeTrackFromQueue(active, trackId)
             if (wasCurrent) {
                 _playbackPositionMs.value = 0L
@@ -528,18 +807,33 @@ class MediaControllerBridge(
         }
     }
 
+    private fun restartCurrentItemAtZero(active: MediaController) {
+        if (!active.isCurrentMediaItemSeekable && active.currentMediaItem != null) {
+            sendNonSeekableStreamSeek(active, 0L)
+        } else {
+            val curIdx = active.currentMediaItemIndex
+            if (curIdx != C.INDEX_UNSET) {
+                active.seekTo(curIdx, 0L)
+            } else {
+                active.seekToDefaultPosition()
+            }
+        }
+        _playbackPositionMs.value = 0L
+        _snapshotTriggerFlow.tryEmit(Unit)
+    }
+
     fun skipPrevious() {
         withControllerOrQueue { active ->
-            if (active.currentPosition > 3_000L) {
-                active.seekTo(0L)
-                _playbackPositionMs.value = 0L
-                _snapshotTriggerFlow.tryEmit(Unit)
-            } else if (active.hasPreviousMediaItem()) {
-                active.seekToPreviousMediaItem()
+            clearPendingSeek(updateRepo = true)
+            if (effectivePositionMs(active) > 3_000L) {
+                restartCurrentItemAtZero(active)
             } else {
-                active.seekTo(0L)
-                _playbackPositionMs.value = 0L
-                _snapshotTriggerFlow.tryEmit(Unit)
+                val prevIdx = active.previousMediaItemIndex
+                if (prevIdx != C.INDEX_UNSET) {
+                    active.seekTo(prevIdx, C.TIME_UNSET)
+                } else {
+                    restartCurrentItemAtZero(active)
+                }
             }
         }
     }
@@ -547,15 +841,46 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
-            active.seekTo(clamped)
+            val currentTrackId = currentTrackIdOf(active)
+            val now = SystemClock.elapsedRealtime()
             _playbackPositionMs.value = clamped
+            pendingSeekTargetMs = clamped
+            pendingSeekTrackId = currentTrackId
+            pendingSeekDispatchedAtMs = now
+
             val state = SoulbeetMediaRepository.shared.playbackState.value
             SoulbeetMediaRepository.shared.updatePlaybackStatus(
                 isPlaying = state.isPlaying,
-                isBuffering = state.isBuffering,
+                isBuffering = true,
                 positionMs = clamped,
-                durationMs = state.durationMs,
+                durationMs = active.duration.takeIf { it > 0L } ?: state.durationMs,
+                bufferedPositionMs = effectiveBufferedPositionMs(active),
+                isSeekPending = true,
+                isCurrentItemSeekable = active.isCurrentMediaItemSeekable,
+                playWhenReady = active.playWhenReady,
             )
+
+            if (active.playbackState == Player.STATE_READY &&
+                !active.isCurrentMediaItemSeekable &&
+                active.currentMediaItem != null
+            ) {
+                deferredSeekOnSeekable = false
+                pendingSeekReadyAtMs = 0L
+                schedulePendingSeekTimeout()
+                sendNonSeekableStreamSeek(active, clamped)
+            } else {
+                deferredSeekOnSeekable =
+                    !active.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
+                        !active.isCurrentMediaItemSeekable
+                pendingSeekReadyAtMs = if (active.playbackState == Player.STATE_READY) now else 0L
+                schedulePendingSeekTimeout()
+                val curIdx = active.currentMediaItemIndex
+                if (curIdx != C.INDEX_UNSET) {
+                    active.seekTo(curIdx, clamped)
+                } else {
+                    active.seekTo(clamped)
+                }
+            }
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
@@ -563,6 +888,7 @@ class MediaControllerBridge(
     fun playQueueIndex(index: Int) {
         withControllerOrQueue { active ->
             if (index in 0 until active.mediaItemCount) {
+                clearPendingSeek(updateRepo = false)
                 active.seekTo(index, 0L)
                 active.play()
                 _playbackPositionMs.value = 0L
@@ -580,10 +906,11 @@ class MediaControllerBridge(
             if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
             val curIdx = active.currentMediaItemIndex
             if (index == curIdx) {
+                clearPendingSeek(updateRepo = true)
                 val nextIdx = active.nextMediaItemIndex
                 val wasPlaying = active.playWhenReady || active.isPlaying
                 if (active.mediaItemCount > 1 && nextIdx != C.INDEX_UNSET && nextIdx != curIdx) {
-                    active.seekToNextMediaItem()
+                    active.seekTo(nextIdx, C.TIME_UNSET)
                     active.removeMediaItem(curIdx)
                     if (wasPlaying) {
                         if (active.playbackState == Player.STATE_IDLE) {
@@ -712,6 +1039,7 @@ class MediaControllerBridge(
             return
         }
         pendingActions.clear()
+        clearPendingSeek(updateRepo = false)
         stopPositionTicker()
         controller?.let { active ->
             active.stop()
@@ -743,6 +1071,7 @@ class MediaControllerBridge(
     fun release() {
         released = true
         pendingActions.clear()
+        clearPendingSeek(updateRepo = false)
         stopPositionTicker()
         controller?.removeListener(playerListener)
         controller = null
@@ -758,7 +1087,9 @@ class MediaControllerBridge(
             while (isActive) {
                 val active = controller ?: break
                 if (!active.isPlaying) break
-                _playbackPositionMs.value = active.currentPosition.coerceAtLeast(0L)
+                val reportedPos = resolveReportedPositionMs(active)
+                _playbackPositionMs.value = reportedPos
+                publishBufferedAndStatus(active, reportedPos)
                 delay(POSITION_TICK_MS)
             }
         }
@@ -772,5 +1103,8 @@ class MediaControllerBridge(
     companion object {
         private const val POSITION_TICK_MS: Long = 250L
         private const val MAX_PENDING_ACTIONS: Int = 16
+        private const val PENDING_SEEK_TOLERANCE_MS: Long = 2_000L
+        private const val PENDING_SEEK_TIMEOUT_MS: Long = 8_000L
+        private const val PENDING_SEEK_MAX_BUFFERING_TIMEOUT_MS: Long = 45_000L
     }
 }

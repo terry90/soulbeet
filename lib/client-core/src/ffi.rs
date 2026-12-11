@@ -33,7 +33,9 @@ use crate::transfers::{
 };
 use crate::SoulbeetCore;
 use shared::download::{
-    AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind, TrackFit,
+    AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent,
+    DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices, MatchKind,
+    TrackFit,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 
@@ -2381,6 +2383,263 @@ impl From<shared::events::CurationPatch> for FfiCurationPatch {
     }
 }
 
+/// Candidate source group returned when Acquire & Play or Auto-Download falls back to manual choice.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAcquireChoiceCandidate {
+    pub source: String,
+    pub group_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub backend: Option<String>,
+    pub item_count: u32,
+    pub expected_count: Option<u32>,
+    pub total_size: u64,
+    pub quality: String,
+    pub score: f64,
+    pub raw_items_json: Vec<String>,
+}
+
+impl From<DownloadableGroup> for FfiAcquireChoiceCandidate {
+    fn from(g: DownloadableGroup) -> Self {
+        let backend = g.items.first().map(|item| item.backend.clone());
+        let raw_items_json = g
+            .items
+            .iter()
+            .filter_map(|item| serde_json::to_string(item).ok())
+            .collect();
+        Self {
+            source: g.source,
+            group_id: g.group_id,
+            title: g.title,
+            artist: g.artist,
+            backend,
+            item_count: g.item_count.min(u32::MAX as usize) as u32,
+            expected_count: g.expected_count,
+            total_size: g.total_size,
+            quality: g.quality,
+            score: g.score,
+            raw_items_json,
+        }
+    }
+}
+
+/// Real-time stage progression for an in-flight Acquire & Play request.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum FfiAcquireAndPlayStage {
+    Acquiring {
+        backend_id: String,
+        backend_name: String,
+        source: Option<String>,
+        quality: Option<String>,
+    },
+    Importing,
+    Indexing,
+    Ready {
+        navidrome_song_id: Option<String>,
+        codec: Option<String>,
+        is_lossy: bool,
+        already_owned: bool,
+        backend_id: Option<String>,
+    },
+    NeedsManualChoice {
+        search_id: String,
+        results: Vec<FfiAcquireChoiceCandidate>,
+        best_score: f64,
+        threshold: f64,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+}
+
+impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
+    fn from(stage: AcquireAndPlayStage) -> Self {
+        match stage {
+            AcquireAndPlayStage::Acquiring {
+                backend_id,
+                backend_name,
+                source,
+                quality,
+            } => Self::Acquiring {
+                backend_id,
+                backend_name,
+                source,
+                quality,
+            },
+            AcquireAndPlayStage::Importing => Self::Importing,
+            AcquireAndPlayStage::Indexing => Self::Indexing,
+            AcquireAndPlayStage::Ready {
+                navidrome_song_id,
+                codec,
+                is_lossy,
+                already_owned,
+                backend_id,
+            } => Self::Ready {
+                navidrome_song_id,
+                codec,
+                is_lossy,
+                already_owned,
+                backend_id,
+            },
+            AcquireAndPlayStage::NeedsManualChoice {
+                search_id,
+                results,
+                best_score,
+                threshold,
+            } => Self::NeedsManualChoice {
+                search_id,
+                results: results.into_iter().map(Into::into).collect(),
+                best_score,
+                threshold,
+            },
+            AcquireAndPlayStage::Failed { failure } => Self::Failed {
+                code: failure.code.as_str().to_string(),
+                message: failure.message,
+            },
+        }
+    }
+}
+
+/// WebSocket event pushed during 1-tap Acquire & Play.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAcquireAndPlayEvent {
+    pub request_id: String,
+    pub artist: String,
+    pub title: String,
+    pub recording_mbid: Option<String>,
+    pub stage: FfiAcquireAndPlayStage,
+}
+
+impl From<AcquireAndPlayEvent> for FfiAcquireAndPlayEvent {
+    fn from(ev: AcquireAndPlayEvent) -> Self {
+        Self {
+            request_id: ev.request_id,
+            artist: ev.artist,
+            title: ev.title,
+            recording_mbid: ev.recording_mbid,
+            stage: ev.stage.into(),
+        }
+    }
+}
+
+/// Why an auto-download paused for manual source selection.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiManualReason {
+    NoConfidentMatch,
+    LossyOnly { backend: String },
+    IncompleteAlbum { found: u32, expected: u32 },
+}
+
+impl From<ManualReason> for FfiManualReason {
+    fn from(reason: ManualReason) -> Self {
+        match reason {
+            ManualReason::NoConfidentMatch => Self::NoConfidentMatch,
+            ManualReason::LossyOnly { backend } => Self::LossyOnly { backend },
+            ManualReason::IncompleteAlbum { found, expected } => {
+                Self::IncompleteAlbum { found, expected }
+            }
+        }
+    }
+}
+
+/// WebSocket event pushed during auto-download execution.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum FfiAutoDownloadEvent {
+    Searching {
+        batch_id: String,
+        query: String,
+        backend_count: u32,
+    },
+    ScoringResults {
+        batch_id: String,
+        result_count: u32,
+        best_score: f64,
+    },
+    PickedSource {
+        batch_id: String,
+        source: String,
+        score: f64,
+        quality: String,
+        track_count: u32,
+    },
+    Downloading {
+        batch_id: String,
+    },
+    FallbackToManual {
+        batch_id: String,
+        search_id: String,
+        results: Vec<FfiAcquireChoiceCandidate>,
+        best_score: f64,
+        threshold: f64,
+        reason: FfiManualReason,
+    },
+    Failed {
+        batch_id: String,
+        code: String,
+        message: String,
+    },
+}
+
+impl From<AutoDownloadEvent> for FfiAutoDownloadEvent {
+    fn from(ev: AutoDownloadEvent) -> Self {
+        match ev {
+            AutoDownloadEvent::Searching {
+                batch_id,
+                query,
+                backend_count,
+            } => Self::Searching {
+                batch_id,
+                query,
+                backend_count: backend_count.min(u32::MAX as usize) as u32,
+            },
+            AutoDownloadEvent::ScoringResults {
+                batch_id,
+                result_count,
+                best_score,
+            } => Self::ScoringResults {
+                batch_id,
+                result_count: result_count.min(u32::MAX as usize) as u32,
+                best_score,
+            },
+            AutoDownloadEvent::PickedSource {
+                batch_id,
+                source,
+                score,
+                quality,
+                track_count,
+            } => Self::PickedSource {
+                batch_id,
+                source,
+                score,
+                quality,
+                track_count: track_count.min(u32::MAX as usize) as u32,
+            },
+            AutoDownloadEvent::Downloading { batch_id } => Self::Downloading { batch_id },
+            AutoDownloadEvent::FallbackToManual {
+                batch_id,
+                search_id,
+                results,
+                best_score,
+                threshold,
+                reason,
+            } => Self::FallbackToManual {
+                batch_id,
+                search_id,
+                results: results.into_iter().map(Into::into).collect(),
+                best_score,
+                threshold,
+                reason: reason.into(),
+            },
+            AutoDownloadEvent::Failed { batch_id, failure } => Self::Failed {
+                batch_id,
+                code: failure.code.as_str().to_string(),
+                message: failure.message,
+            },
+        }
+    }
+}
+
 /// Callback interface for live server transfer snapshot, import-completion, and reactive domain
 /// invalidation notifications.
 #[uniffi::export(callback_interface)]
@@ -2395,6 +2654,9 @@ pub trait TransferEventListener: Send + Sync {
         curation_patch: Option<FfiCurationPatch>,
         resource_id: Option<String>,
     );
+    fn on_acquire_and_play(&self, event: FfiAcquireAndPlayEvent);
+    fn on_auto_download(&self, event: FfiAutoDownloadEvent);
+    fn on_events_lagged(&self, skipped: u64);
 }
 
 // ============================================================================
@@ -2722,6 +2984,11 @@ impl SoulbeetCoreHandle {
                         curation_patch: Option<FfiCurationPatch>,
                         resource_id: Option<String>,
                     },
+                    AcquireAndPlay(FfiAcquireAndPlayEvent),
+                    AutoDownload(FfiAutoDownloadEvent),
+                    EventsLagged {
+                        skipped: u64,
+                    },
                 }
 
                 let item = tokio::select! {
@@ -2756,8 +3023,20 @@ impl SoulbeetCoreHandle {
                             curation_patch: curation_patch.map(Into::into),
                             resource_id,
                         }),
-                        Ok(_) => None,
-                        Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Ok(TransferEvent::AcquireAndPlay(event)) => {
+                            Some(TransferDispatch::AcquireAndPlay(event.into()))
+                        }
+                        Ok(TransferEvent::AutoDownload(event)) => {
+                            Some(TransferDispatch::AutoDownload(event.into()))
+                        }
+                        Ok(TransferEvent::Snapshot(_))
+                        | Ok(TransferEvent::DiscoveryProgress(_)) => None,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                "transfers event channel lagged by {skipped} events; signaling resync"
+                            );
+                            Some(TransferDispatch::EventsLagged { skipped })
+                        }
                         Err(broadcast::error::RecvError::Closed) => {
                             ev_open = false;
                             None
@@ -2796,6 +3075,9 @@ impl SoulbeetCoreHandle {
                         curation_patch,
                         resource_id,
                     } => cb.on_domain_changed(domain, rev, curation_patch, resource_id),
+                    TransferDispatch::AcquireAndPlay(event) => cb.on_acquire_and_play(event),
+                    TransferDispatch::AutoDownload(event) => cb.on_auto_download(event),
+                    TransferDispatch::EventsLagged { skipped } => cb.on_events_lagged(skipped),
                 })
                 .await;
                 if let Err(err) = res {
@@ -3156,6 +3438,18 @@ impl SoulbeetCoreHandle {
             .await?;
         self.emit_event(CoreEvent::SyncCompleted(report.clone()));
         Ok(report)
+    }
+
+    pub async fn sync_song_by_id(&self, song_id: String) -> Result<Option<FfiTrack>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let track = core
+                .sync_song_by_id(&song_id)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(track.map(Into::into))
+        })
+        .await
     }
 
     // --- Library Queries (Pure Local SQLite) ---
