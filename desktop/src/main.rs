@@ -7,6 +7,7 @@
 
 mod assets;
 mod audio_mpv;
+mod auth_handoff;
 mod desktop_state;
 mod media_controls;
 mod mini_player;

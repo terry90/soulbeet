@@ -1354,6 +1354,17 @@ impl WebStudioContext {
         req: AcquireAndPlayRequest,
         catalog_id: Option<String>,
     ) {
+        self.trigger_acquire(auth, player, req, catalog_id, true);
+    }
+
+    pub fn trigger_acquire(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        req: AcquireAndPlayRequest,
+        catalog_id: Option<String>,
+        auto_play: bool,
+    ) {
         if player.offline_only() {
             self.show_toast("Disable Offline Only mode to acquire catalog tracks.");
             return;
@@ -1385,6 +1396,7 @@ impl WebStudioContext {
                 title: title.clone(),
                 badge: AcquireStageBadge::Acquiring { label: None },
                 manual_choice: None,
+                auto_play,
             },
         );
 
@@ -1397,27 +1409,36 @@ impl WebStudioContext {
                         ..
                     } => {
                         studio.acquire_states.write().remove(&key);
-                        let cover = studio
-                            .navidrome_info()
-                            .map(|_| web_cover_art_url(&navidrome_song_id, 256));
-                        let mut pt = PlayerTrack {
-                            id: navidrome_song_id.clone(),
-                            title: title.clone(),
-                            artist: artist.clone(),
-                            album,
-                            cover_art_url: cover,
-                            cover_art_id: Some(navidrome_song_id),
-                            duration_secs: duration_s,
-                            codec_badge: codec,
-                            ..Default::default()
-                        };
-                        studio.apply_curation_overrides(&mut pt);
-                        player.play_track(pt);
+                        if auto_play {
+                            let cover = studio
+                                .navidrome_info()
+                                .map(|_| web_cover_art_url(&navidrome_song_id, 256));
+                            let mut pt = PlayerTrack {
+                                id: navidrome_song_id.clone(),
+                                title: title.clone(),
+                                artist: artist.clone(),
+                                album,
+                                cover_art_url: cover,
+                                cover_art_id: Some(navidrome_song_id),
+                                duration_secs: duration_s,
+                                codec_badge: codec,
+                                ..Default::default()
+                            };
+                            studio.apply_curation_overrides(&mut pt);
+                            player.play_track(pt);
+                        } else {
+                            studio.show_toast(format!("\"{title}\" is already in your library."));
+                        }
                     }
                     AcquireAndPlayInitialStatus::Started { job_id, .. } => {
                         if let Some(slot) = studio.acquire_states.write().get_mut(&key) {
                             slot.request_id = resp.request_id;
                             slot.job_id = Some(job_id);
+                        }
+                        if !auto_play {
+                            studio.show_toast(
+                                "Added to downloads. It will appear in your library shortly.",
+                            );
                         }
                     }
                 },
@@ -1435,6 +1456,7 @@ impl WebStudioContext {
                                 message: Some(friendly_error(&e)),
                             },
                             manual_choice: None,
+                            auto_play,
                         },
                     );
                 }

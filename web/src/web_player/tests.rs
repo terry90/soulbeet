@@ -159,6 +159,7 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
             title: "(Don't Fear) The Reaper".to_string(),
             badge: AcquireStageBadge::Acquiring { label: None },
             manual_choice: None,
+            auto_play: true,
         },
     );
 
@@ -193,6 +194,7 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
             title: "(Don't Fear) The Reaper".to_string(),
             badge: AcquireStageBadge::Acquiring { label: None },
             manual_choice: None,
+            auto_play: true,
         },
     );
 
@@ -638,6 +640,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
             title: "Track 1".into(),
             badge: AcquireStageBadge::NeedsManualChoice { message: None },
             manual_choice: None,
+            auto_play: true,
         },
     );
     acquires.insert(
@@ -653,6 +656,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
                 message: Some("No sources".into()),
             },
             manual_choice: None,
+            auto_play: true,
         },
     );
     acquires.insert(
@@ -666,6 +670,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
             title: "Track 3".into(),
             badge: AcquireStageBadge::Importing,
             manual_choice: None,
+            auto_play: true,
         },
     );
     assert_eq!(count_acquire_needs_attention(acquires.values()), 2);

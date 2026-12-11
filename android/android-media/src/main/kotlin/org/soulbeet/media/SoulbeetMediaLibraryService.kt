@@ -1194,6 +1194,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var pendingTransitionPrevTrackId: String? = null
     private var pendingTransitionPrevPositionMs: Long? = null
     private var pendingTransitionPrevDurationMs: Long? = null
+    private var networkQualityMonitor: NetworkQualityMonitor? = null
+    private var sleepTimerController: SleepTimerController? = null
 
     private val artAuthority: String
         get() = CoverArtContentProvider.authorityFor(applicationContext)
@@ -1204,10 +1206,25 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(SoulbeetMediaNotificationProvider(this))
+
+        val monitor = NetworkQualityMonitor(this) { isUnmetered ->
+            repository.setIsUnmeteredNetwork(isUnmetered)
+        }
+        monitor.start()
+        networkQualityMonitor = monitor
+        repository.setIsUnmeteredNetwork(monitor.isUnmetered.value)
 
         val dsFactory = SoulbeetDataSourceFactory(
             coreProvider = { coreOrNull() },
-            qualityProfileProvider = { repository.playbackState.value.audioQualityProfile },
+            qualityProfileProvider = {
+                val unmetered = networkQualityMonitor?.isUnmetered?.value
+                    ?: repository.playbackState.value.isUnmeteredNetwork
+                resolveEffectiveAudioQuality(
+                    profileKey = repository.playbackState.value.qualityProfileKey,
+                    isUnmetered = unmetered,
+                )
+            },
             onResolvedOfflineState = { trackId, isLocalFile ->
                 repository.updateIsOfflineCached(trackId, isLocalFile)
                 if (isLocalFile) {
@@ -1257,6 +1274,36 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         exoPlayer.addListener(playerListener)
         player = exoPlayer
 
+        sleepTimerController = SleepTimerController(
+            scope = serviceScope,
+            isPlaying = { player?.isPlaying == true },
+            getVolume = { player?.volume ?: 1.0f },
+            setVolume = { vol -> player?.volume = vol },
+            pausePlayer = { player?.pause() },
+            seekCurrentTrackToStart = {
+                val active = player ?: return@SleepTimerController
+                val idx = active.currentMediaItemIndex
+                if (idx != C.INDEX_UNSET) {
+                    active.seekTo(idx, 0L)
+                }
+            },
+            onStateChanged = { timerState ->
+                repository.updateSleepTimer(timerState)
+            },
+        )
+
+        // Cancel local Sleep Timer when phone switches into remote Connect control.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.isRemoteControlling }
+                .distinctUntilChanged()
+                .collect { isRemote ->
+                    if (isRemote) {
+                        sleepTimerController?.cancel()
+                    }
+                }
+        }
+
         val sessionBuilder = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -1270,16 +1317,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         mediaLibrarySession = sessionBuilder.build()
 
-        // Refresh Android Auto custom layout live when Settings change the secondary library action.
+        // Refresh Android Auto & lockscreen custom layouts live when Settings change the secondary library action.
         serviceScope.launch {
             repository.playbackState
                 .map { it.librarySecondaryAction }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { secondaryAction ->
-                    mediaLibrarySession?.setCustomLayout(
-                        AutoCustomActions.buildCustomLayout(currentTrackContext, secondaryAction),
-                    )
+                    publishControllerCustomLayouts(currentTrackContext, secondaryAction)
                 }
         }
 
@@ -1423,6 +1468,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        sleepTimerController?.onDestroy()
+        sleepTimerController = null
+        networkQualityMonitor?.stop()
+        networkQualityMonitor = null
         progressPollingJob?.cancel()
         progressPollingJob = null
         trackRefreshJob?.cancel()
@@ -1466,10 +1515,18 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
                 .build()
 
-            val customLayout = AutoCustomActions.buildCustomLayout(
-                trackContext = currentTrackContext,
-                secondaryLibraryAction = repository.playbackState.value.librarySecondaryAction,
-            )
+            val secondaryAction = repository.playbackState.value.librarySecondaryAction
+            val customLayout = if (NotificationCustomLayout.isAndroidAutoController(session, controller)) {
+                AutoCustomActions.buildCustomLayout(
+                    trackContext = currentTrackContext,
+                    secondaryLibraryAction = secondaryAction,
+                )
+            } else {
+                NotificationCustomLayout.buildNotificationCustomLayout(
+                    trackContext = currentTrackContext,
+                    secondaryLibraryAction = secondaryAction,
+                )
+            }
 
             // Kick off a non-blocking, cooldown-guarded contextual mix staleness refresh
             // when a head unit or controller attaches.
@@ -1726,6 +1783,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (action == AutoCustomActions.ACTION_PREPARE_PINNED_SHUFFLE) {
                 return@future handlePreparePinnedShuffle(args, customCommand.customExtras)
             }
+            if (isSleepTimerCustomAction(action)) {
+                return@future handleSleepTimerCustomCommand(action, args, customCommand.customExtras)
+            }
             if (isQueueCustomAction(action)) {
                 val core = withContext(Dispatchers.IO) { awaitCore() }
                 return@future handleQueueCustomCommand(action, args, customCommand.customExtras, core)
@@ -1753,8 +1813,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         repository.clearActiveTrack()
                     }
                 },
-                onRefreshCustomLayout = { layout ->
-                    mediaLibrarySession?.setCustomLayout(layout)
+                onRefreshCustomLayout = { _ ->
+                    publishControllerCustomLayouts(
+                        trackContext = currentTrackContext,
+                        secondaryAction = repository.playbackState.value.librarySecondaryAction,
+                    )
                 },
                 onSkipToNext = {
                     val p = player
@@ -1836,6 +1899,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val currentPlayer = player ?: return
+            sleepTimerController?.onMediaItemTransition(reason)
             handleTrackTransition(currentPlayer, mediaItem, reason)
         }
 
@@ -2030,7 +2094,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
                 playWhenReady = currentPlayer.playWhenReady,
             )
+            val endedDueToSleepTimer = playbackState == Player.STATE_ENDED &&
+                sleepTimerController?.state?.value?.mode == SleepTimerMode.END_OF_TRACK
+            if (endedDueToSleepTimer) {
+                sleepTimerController?.onPlaybackEnded()
+            }
             if (playbackState == Player.STATE_ENDED &&
+                !endedDueToSleepTimer &&
                 endlessEnabled &&
                 currentPlayer.repeatMode == Player.REPEAT_MODE_OFF &&
                 !repository.playbackState.value.isRemoteControlling &&
@@ -2102,11 +2172,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         val baseContext = AutoCustomActions.contextFromMediaItem(mediaItem)
         currentTrackContext = baseContext
-        mediaLibrarySession?.setCustomLayout(
-            AutoCustomActions.buildCustomLayout(
-                trackContext = baseContext,
-                secondaryLibraryAction = repository.playbackState.value.librarySecondaryAction,
-            ),
+        publishControllerCustomLayouts(
+            trackContext = baseContext,
+            secondaryAction = repository.playbackState.value.librarySecondaryAction,
         )
 
         if (mediaItem == null || baseContext == null) {
@@ -2185,7 +2253,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             ?: repository.playbackState.value.sourceLabel
         val positionMs = effectivePositionMs(currentPlayer)
         val isPlaying = currentPlayer.isPlaying
-        val qualityProfile = repository.playbackState.value.audioQualityProfile
 
         // Collect cover art IDs for current + next 2 tracks (in shuffle order when shuffled)
         // for headless Android Auto art prefetch.
@@ -2247,11 +2314,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                             scrobbleTracker.markPendingDiscovery(refreshedContext.trackId)
                         }
                         repository.updateTrackContext(refreshedContext)
-                        mediaLibrarySession?.setCustomLayout(
-                            AutoCustomActions.buildCustomLayout(
-                                trackContext = refreshedContext,
-                                secondaryLibraryAction = repository.playbackState.value.librarySecondaryAction,
-                            ),
+                        publishControllerCustomLayouts(
+                            trackContext = refreshedContext,
+                            secondaryAction = repository.playbackState.value.librarySecondaryAction,
                         )
                     }
                 }
@@ -2273,12 +2338,17 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     prefetchCoverArtAsync(core, upcomingCoverArtIds)
                 }
                 if (prefetchQueueIds.isNotEmpty()) {
-                    val isWifi = OfflineSyncWorker.isUnmeteredConnection(applicationContext)
+                    val isWifi = networkQualityMonitor?.isUnmetered?.value
+                        ?: OfflineSyncWorker.isUnmeteredConnection(applicationContext)
+                    val effectiveQuality = resolveEffectiveAudioQuality(
+                        profileKey = repository.playbackState.value.qualityProfileKey,
+                        isUnmetered = isWifi,
+                    )
                     runCatching {
                         core.prefetchQueue(
                             queueTrackIds = prefetchQueueIds,
                             currentIndex = prefetchCursorIdx.toUInt(),
-                            profile = qualityProfile,
+                            profile = effectiveQuality,
                             isWifi = isWifi,
                         )
                     }
@@ -2574,6 +2644,80 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     activePrefetchParents.remove(parentKey)
                 }
             }
+        }
+    }
+
+    private fun publishControllerCustomLayouts(
+        trackContext: TrackActionContext?,
+        secondaryAction: LibrarySecondaryAction,
+    ) {
+        val session = mediaLibrarySession ?: return
+        val autoLayout = AutoCustomActions.buildCustomLayout(
+            trackContext = trackContext,
+            secondaryLibraryAction = secondaryAction,
+        )
+        val notificationLayout = NotificationCustomLayout.buildNotificationCustomLayout(
+            trackContext = trackContext,
+            secondaryLibraryAction = secondaryAction,
+        )
+        session.setCustomLayout(notificationLayout)
+        for (controller in session.connectedControllers) {
+            val layout = if (NotificationCustomLayout.isAndroidAutoController(session, controller)) {
+                autoLayout
+            } else {
+                notificationLayout
+            }
+            runCatching { session.setCustomLayout(controller, layout) }
+        }
+    }
+
+    private fun isSleepTimerCustomAction(action: String): Boolean =
+        action == AutoCustomActions.ACTION_SET_SLEEP_TIMER ||
+            action == AutoCustomActions.ACTION_EXTEND_SLEEP_TIMER ||
+            action == AutoCustomActions.ACTION_CANCEL_SLEEP_TIMER
+
+    private fun handleSleepTimerCustomCommand(
+        action: String,
+        args: Bundle,
+        commandExtras: Bundle,
+    ): SessionResult {
+        val controller = sleepTimerController ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val mergedEndOfTrack = args.getBoolean(
+            AutoCustomActions.EXTRA_SLEEP_END_OF_TRACK,
+            commandExtras.getBoolean(AutoCustomActions.EXTRA_SLEEP_END_OF_TRACK, false),
+        )
+        val mergedMinutes = when {
+            args.containsKey(AutoCustomActions.EXTRA_SLEEP_MINUTES) ->
+                args.getInt(AutoCustomActions.EXTRA_SLEEP_MINUTES, 0)
+            commandExtras.containsKey(AutoCustomActions.EXTRA_SLEEP_MINUTES) ->
+                commandExtras.getInt(AutoCustomActions.EXTRA_SLEEP_MINUTES, 0)
+            else -> 0
+        }
+        return when (action) {
+            AutoCustomActions.ACTION_SET_SLEEP_TIMER -> {
+                if (mergedEndOfTrack) {
+                    controller.startEndOfTrack()
+                    SessionResult(SessionResult.RESULT_SUCCESS)
+                } else if (mergedMinutes > 0) {
+                    controller.startDuration(mergedMinutes)
+                    SessionResult(SessionResult.RESULT_SUCCESS)
+                } else {
+                    SessionResult(SessionError.ERROR_BAD_VALUE)
+                }
+            }
+
+            AutoCustomActions.ACTION_EXTEND_SLEEP_TIMER -> {
+                val delta = if (mergedMinutes > 0) mergedMinutes else 5
+                controller.extend(delta)
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_CANCEL_SLEEP_TIMER -> {
+                controller.cancel()
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)
         }
     }
 

@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.soulbeet.core.FfiNavidromeCredentials
 import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
@@ -309,6 +310,73 @@ data class ManualQueueOutcome(
 ) {
     val acceptedCount: Int get() = enqueuedCount + alreadyRunningCount
 }
+
+data class LoginOptionsResult(
+    val ssoProvider: String?,
+    val proxyAuthEnabled: Boolean,
+)
+
+data class NativeAuthExchangeResult(
+    val authToken: String,
+    val authKind: StoredAuthKind,
+    val userId: String,
+    val username: String,
+    val role: String,
+    val passwordChangeRequired: Boolean,
+    val navidrome: FfiNavidromeCredentials?,
+)
+
+data class SharePreviewTrackUi(
+    val index: Int,
+    val artist: String,
+    val title: String,
+    val album: String? = null,
+    val durationSecs: Long? = null,
+    val recordingMbid: String? = null,
+    val matchStatus: String = "missing",
+    val matchedSongId: String? = null,
+    val matchedLabel: String? = null,
+)
+
+sealed interface ResolvedShareUrlUi {
+    data class Track(
+        val platform: String,
+        val sourceUrl: String,
+        val artist: String,
+        val title: String,
+        val album: String? = null,
+        val durationSecs: Long? = null,
+        val coverUrl: String? = null,
+        val recordingMbid: String? = null,
+        val alreadyOwnedSongId: String? = null,
+    ) : ResolvedShareUrlUi
+
+    data class Collection(
+        val collectionKind: String,
+        val platform: String,
+        val sourceUrl: String,
+        val title: String,
+        val description: String? = null,
+        val truncatedNote: String? = null,
+        val libraryChecked: Boolean = true,
+        val tracks: List<SharePreviewTrackUi> = emptyList(),
+    ) : ResolvedShareUrlUi {
+        val inLibraryCount: Int
+            get() = tracks.count { it.matchStatus == "in_library" || it.matchStatus == "fuzzy" }
+        val toDownloadCount: Int
+            get() = tracks.count { it.matchStatus == "missing" }
+    }
+}
+
+data class CommitPlaylistImportResult(
+    val batchId: String? = null,
+    val playlistId: String,
+    val playlistName: String,
+    val alreadyInLibrary: Int,
+    val queuedForDownload: Int,
+    val alreadyRunning: Int,
+    val refused: Int,
+)
 
 /**
  * Lightweight OkHttp client for Soulbeet REST endpoints complementing `lib/client-core`:
@@ -613,13 +681,14 @@ class SoulbeetApiClient(
         album: String?,
         recordingMbid: String?,
         durationSecs: Long?,
+        preferFast: Boolean = true,
     ): AcquireAndPlayOutcome = withContext(Dispatchers.IO) {
         try {
             val base = normalizeBaseUrl(config.serverUrl)
             val inner = JSONObject()
                 .put("artist", artist)
                 .put("title", title)
-                .put("prefer_fast", true)
+                .put("prefer_fast", preferFast)
             if (!album.isNullOrBlank()) inner.put("album", album)
             if (!recordingMbid.isNullOrBlank()) inner.put("recording_mbid", recordingMbid)
             if (durationSecs != null && durationSecs > 0L) inner.put("duration_s", durationSecs)
@@ -1300,6 +1369,273 @@ class SoulbeetApiClient(
             inferredLocalTags = tags,
             weatherCity = obj.optNonNullString("weather_city"),
         )
+    }
+
+    suspend fun getLoginOptions(baseUrl: String): Result<LoginOptionsResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedBase = normalizeBaseUrl(baseUrl)
+            val request = Request.Builder()
+                .url("$normalizedBase/api/auth/options")
+                .get()
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
+                    throw IOException("Could not check sign-in options: $detail")
+                }
+                val obj = JSONObject(rawBody)
+                LoginOptionsResult(
+                    ssoProvider = obj.optNonNullString("sso_provider"),
+                    proxyAuthEnabled = obj.optBoolean("proxy_auth_enabled", false),
+                )
+            }
+        }
+    }
+
+    suspend fun redeemPairingCode(
+        baseUrl: String,
+        token: String? = null,
+        manualCode: String? = null,
+        deviceName: String? = null,
+    ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedBase = normalizeBaseUrl(baseUrl)
+            val bodyJson = JSONObject().apply {
+                if (!token.isNullOrBlank()) put("token", token.trim()) else put("token", JSONObject.NULL)
+                if (!manualCode.isNullOrBlank()) put("manual_code", manualCode.trim()) else put("manual_code", JSONObject.NULL)
+                if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
+                put("platform", "android")
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$normalizedBase/api/auth/pairing/redeem")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
+                    throw IOException(detail)
+                }
+                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
+            }
+        }
+    }
+
+    suspend fun exchangeNativeHandoff(
+        baseUrl: String,
+        code: String,
+        codeVerifier: String,
+        deviceName: String? = null,
+    ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedBase = normalizeBaseUrl(baseUrl)
+            val bodyJson = JSONObject().apply {
+                put("code", code.trim())
+                put("code_verifier", codeVerifier.trim())
+                if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
+                put("platform", "android")
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$normalizedBase/api/auth/handoff/exchange")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
+                    throw IOException(detail)
+                }
+                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
+            }
+        }
+    }
+
+    suspend fun resolveShareUrl(
+        config: PersistedAppConfig,
+        rawText: String,
+    ): Result<ResolvedShareUrlUi> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val payload = JSONObject().put("raw_text", rawText).toString()
+            val request = Request.Builder()
+                .url("$base/api/share/resolve")
+                .post(payload.toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
+                    throw IOException(detail)
+                }
+                parseResolvedShareUrl(JSONObject(rawBody))
+            }
+        }
+    }
+
+    suspend fun commitPlaylistImport(
+        config: PersistedAppConfig,
+        playlistName: String,
+        tracks: List<SharePreviewTrackUi>,
+    ): Result<CommitPlaylistImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val targetObj = JSONObject()
+                .put("kind", "create")
+                .put("name", playlistName.trim())
+                .put("allow_duplicate_name", false)
+            val tracksArray = JSONArray()
+            for (t in tracks) {
+                val trackObj = JSONObject()
+                    .put("artist", t.artist)
+                    .put("title", t.title)
+                if (!t.album.isNullOrBlank()) trackObj.put("album", t.album)
+                if (t.durationSecs != null && t.durationSecs > 0L) trackObj.put("duration_s", t.durationSecs)
+                if (!t.recordingMbid.isNullOrBlank()) trackObj.put("recording_mbid", t.recordingMbid)
+                tracksArray.put(trackObj)
+            }
+            val innerReq = JSONObject()
+                .put("target", targetObj)
+                .put("tracks", tracksArray)
+            val payload = JSONObject().put("req", innerReq).toString()
+
+            val request = Request.Builder()
+                .url("$base/api/playlists/import/commit")
+                .post(payload.toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
+                    throw IOException(detail)
+                }
+                val obj = JSONObject(rawBody)
+                CommitPlaylistImportResult(
+                    batchId = obj.optNonNullString("batch_id"),
+                    playlistId = obj.optNonNullString("playlist_id").orEmpty(),
+                    playlistName = obj.optNonNullString("playlist_name").orEmpty().ifBlank { playlistName },
+                    alreadyInLibrary = obj.optInt("already_in_library", 0),
+                    queuedForDownload = obj.optInt("queued_for_download", 0),
+                    alreadyRunning = obj.optInt("already_running", 0),
+                    refused = obj.optInt("refused", 0),
+                )
+            }
+        }
+    }
+
+    private fun parseNativeAuthExchangeResponse(
+        normalizedServerBase: String,
+        obj: JSONObject,
+    ): NativeAuthExchangeResult {
+        val authToken = obj.optNonNullString("auth_token")
+            ?: throw IOException("Server returned an empty sign-in token.")
+        val authKind = when (obj.optNonNullString("auth_kind")?.lowercase(Locale.ROOT)) {
+            "cookie" -> StoredAuthKind.COOKIE
+            else -> StoredAuthKind.BEARER
+        }
+        val bootstrapObj = obj.optJSONObject("bootstrap")
+        val naviObj = bootstrapObj?.optJSONObject("navidrome")
+        val navidrome = if (naviObj != null) {
+            val rawNaviUrl = naviObj.optNonNullString("base_url").orEmpty()
+            val resolvedNaviUrl = if (rawNaviUrl.startsWith("/")) {
+                "${normalizedServerBase.trimEnd('/')}$rawNaviUrl"
+            } else {
+                rawNaviUrl
+            }
+            val naviUser = naviObj.optNonNullString("username").orEmpty()
+            val naviSalt = naviObj.optNonNullString("subsonic_salt").orEmpty()
+            val naviToken = naviObj.optNonNullString("subsonic_token").orEmpty()
+            if (resolvedNaviUrl.isNotBlank() && naviUser.isNotBlank() && naviToken.isNotBlank()) {
+                FfiNavidromeCredentials(
+                    baseUrl = resolvedNaviUrl,
+                    username = naviUser,
+                    subsonicSalt = naviSalt,
+                    subsonicToken = naviToken,
+                    apiVersion = naviObj.optNonNullString("api_version") ?: "1.16.1",
+                    clientName = naviObj.optNonNullString("client_name") ?: "Soulbeet",
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        return NativeAuthExchangeResult(
+            authToken = authToken,
+            authKind = authKind,
+            userId = obj.optNonNullString("user_id").orEmpty(),
+            username = obj.optNonNullString("username")
+                ?: bootstrapObj?.optNonNullString("username").orEmpty(),
+            role = obj.optNonNullString("role") ?: "user",
+            passwordChangeRequired = obj.optBoolean("password_change_required", false),
+            navidrome = navidrome,
+        )
+    }
+
+    private fun parseResolvedShareUrl(obj: JSONObject): ResolvedShareUrlUi {
+        return when (obj.optNonNullString("kind")?.lowercase(Locale.ROOT)) {
+            "track" -> ResolvedShareUrlUi.Track(
+                platform = obj.optNonNullString("platform") ?: "unknown",
+                sourceUrl = obj.optNonNullString("source_url").orEmpty(),
+                artist = obj.optNonNullString("artist").orEmpty(),
+                title = obj.optNonNullString("title").orEmpty(),
+                album = obj.optNonNullString("album"),
+                durationSecs = obj.optLong("duration_s", -1L).takeIf { it > 0L },
+                coverUrl = obj.optNonNullString("cover_url"),
+                recordingMbid = obj.optNonNullString("recording_mbid"),
+                alreadyOwnedSongId = obj.optNonNullString("already_owned_song_id"),
+            )
+
+            "collection" -> {
+                val preview = obj.optJSONObject("preview")
+                    ?: throw IOException("Missing collection details from server.")
+                val tracksArray = preview.optJSONArray("tracks") ?: JSONArray()
+                val tracks = buildList {
+                    for (i in 0 until tracksArray.length()) {
+                        val item = tracksArray.optJSONObject(i) ?: continue
+                        add(
+                            SharePreviewTrackUi(
+                                index = item.optInt("index", i),
+                                artist = item.optNonNullString("artist").orEmpty(),
+                                title = item.optNonNullString("title").orEmpty(),
+                                album = item.optNonNullString("album"),
+                                durationSecs = item.optLong("duration_s", -1L).takeIf { it > 0L },
+                                recordingMbid = item.optNonNullString("recording_mbid"),
+                                matchStatus = item.optNonNullString("match_status") ?: "missing",
+                                matchedSongId = item.optNonNullString("matched_song_id"),
+                                matchedLabel = item.optNonNullString("matched_label"),
+                            ),
+                        )
+                    }
+                }
+                ResolvedShareUrlUi.Collection(
+                    collectionKind = obj.optNonNullString("collection_kind") ?: "playlist",
+                    platform = preview.optNonNullString("platform") ?: "unknown",
+                    sourceUrl = preview.optNonNullString("source_url").orEmpty(),
+                    title = preview.optNonNullString("title").orEmpty().ifBlank { "Shared Playlist" },
+                    description = preview.optNonNullString("description"),
+                    truncatedNote = preview.optNonNullString("truncated_note"),
+                    libraryChecked = preview.optBoolean("library_checked", true),
+                    tracks = tracks,
+                )
+            }
+
+            else -> throw IOException("Unsupported response from server.")
+        }
     }
 
     companion object {

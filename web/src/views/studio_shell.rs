@@ -1770,6 +1770,7 @@ mod tests {
                         message: Some("Pick a source".into()),
                     },
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
             (
@@ -1785,6 +1786,7 @@ mod tests {
                         message: Some("No match found".into()),
                     },
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
             (
@@ -1798,6 +1800,7 @@ mod tests {
                     title: "Track 3".into(),
                     badge: ui::AcquireStageBadge::Importing,
                     manual_choice: None,
+                    auto_play: true,
                 },
             ),
         ]

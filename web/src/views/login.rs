@@ -21,6 +21,11 @@ use crate::Route;
 pub struct ReturnTo(Option<String>);
 
 impl ReturnTo {
+    /// Builds a `ReturnTo` from a validated internal return path (e.g. `/share-capture?...`).
+    pub(crate) fn from_accepted_path(path: &str) -> Option<Self> {
+        shared::oauth::accepted_return_to(path).map(|ok| Self(Some(ok.to_string())))
+    }
+
     /// The request, when it is one Soulful may send the browser back to.
     pub(crate) fn accepted(&self) -> Option<&str> {
         self.0

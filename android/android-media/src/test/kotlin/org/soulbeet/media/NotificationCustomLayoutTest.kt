@@ -1,0 +1,82 @@
+package org.soulbeet.media
+
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class NotificationCustomLayoutTest {
+
+    @Test
+    fun emptyWhenNoTrackContext() {
+        val layout = NotificationCustomLayout.buildNotificationCustomLayout(null)
+        assertTrue(layout.isEmpty())
+    }
+
+    @Test
+    fun discoveryTrackBuildsKeepAndDropNotificationButtons() {
+        val layout = NotificationCustomLayout.buildNotificationCustomLayout(
+            TrackActionContext(
+                trackId = "disc-1",
+                isPendingDiscovery = true,
+                isStarred = false,
+            ),
+        )
+        assertEquals(2, layout.size)
+        assertEquals(AutoCustomActions.ACTION_KEEP_DISCOVERY, layout[0].sessionCommand?.customAction)
+        assertEquals("Keep", layout[0].displayName)
+        assertEquals(R.drawable.ic_soulbeet_keep, layout[0].iconResId)
+
+        assertEquals(AutoCustomActions.ACTION_DROP_DISCOVERY, layout[1].sessionCommand?.customAction)
+        assertEquals("Drop", layout[1].displayName)
+        assertEquals(R.drawable.ic_soulbeet_drop, layout[1].iconResId)
+    }
+
+    @Test
+    fun libraryTrackBuildsStarAndSecondaryNotificationButtons() {
+        val unstarred = NotificationCustomLayout.buildNotificationCustomLayout(
+            trackContext = TrackActionContext(
+                trackId = "lib-1",
+                isPendingDiscovery = false,
+                isStarred = false,
+            ),
+            secondaryLibraryAction = LibrarySecondaryAction.DISLIKE_SKIP,
+        )
+        assertEquals(2, unstarred.size)
+        assertEquals(AutoCustomActions.ACTION_STAR_TOGGLE, unstarred[0].sessionCommand?.customAction)
+        assertEquals("Star", unstarred[0].displayName)
+        assertEquals(R.drawable.ic_soulbeet_star_outline, unstarred[0].iconResId)
+        assertEquals(AutoCustomActions.ACTION_DISLIKE_SKIP, unstarred[1].sessionCommand?.customAction)
+
+        val starredRadio = NotificationCustomLayout.buildNotificationCustomLayout(
+            trackContext = TrackActionContext(
+                trackId = "lib-1",
+                isPendingDiscovery = false,
+                isStarred = true,
+            ),
+            secondaryLibraryAction = LibrarySecondaryAction.START_RADIO,
+        )
+        assertEquals(2, starredRadio.size)
+        assertEquals("Unstar", starredRadio[0].displayName)
+        assertEquals(R.drawable.ic_soulbeet_star_filled, starredRadio[0].iconResId)
+        assertEquals(AutoCustomActions.ACTION_START_RADIO, starredRadio[1].sessionCommand?.customAction)
+        assertEquals(R.drawable.ic_soulbeet_radio, starredRadio[1].iconResId)
+    }
+
+    @Test
+    fun recognizesAndroidAutoAndAaosPackageNames() {
+        assertTrue(NotificationCustomLayout.isAutomotivePackageName("com.google.android.projection.gearhead"))
+        assertTrue(NotificationCustomLayout.isAutomotivePackageName("com.google.android.apps.automotive.media"))
+        assertTrue(NotificationCustomLayout.isAutomotivePackageName("com.android.car.media"))
+        assertFalse(NotificationCustomLayout.isAutomotivePackageName("com.android.systemui"))
+        assertFalse(NotificationCustomLayout.isAutomotivePackageName("org.soulbeet.app"))
+    }
+}

@@ -40,12 +40,13 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.OfflinePin
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -136,6 +137,11 @@ fun LibraryScreen(
     onRemoveTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
+    onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
+    onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
+    onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
     onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
     onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
@@ -745,6 +751,11 @@ fun LibraryScreen(
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                            onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
                     }
 
@@ -866,6 +877,11 @@ fun LibraryScreen(
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                            onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
                     }
                 }
@@ -935,6 +951,11 @@ fun LibraryScreen(
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                            onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
                     }
                 }
@@ -1353,11 +1374,19 @@ internal fun ContainerDetailSheet(
     artAuthority: String,
     onDismiss: () -> Unit,
     onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit = {},
     onPlayIndex: (Int) -> Unit,
+    onPlayTrackInDetail: ((FfiTrack) -> Unit)? = null,
+    onOpenAlbum: ((FfiAlbum) -> Unit)? = null,
     onTogglePin: () -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
+    onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
+    onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
+    onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onShareAlbum: (ContainerDetailUi) -> Unit,
     onRemoveFromPlaylist: (FfiTrack) -> Unit,
     onRemoveFromLibrary: (FfiTrack) -> Unit,
@@ -1375,6 +1404,7 @@ internal fun ContainerDetailSheet(
     var showOverflowMenu by remember(detail.id) { mutableStateOf(false) }
     var showRenameDialog by remember(detail.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(detail.id) { mutableStateOf(false) }
+    var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
     var pendingDelete by remember(detail.id) { mutableStateOf(false) }
     var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }
     val isDeletingThis = deletingPlaylistId == detail.id
@@ -1601,7 +1631,35 @@ internal fun ContainerDetailSheet(
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Play All", style = type.body)
+                    Text(
+                        text = "Play All",
+                        style = type.body,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onShuffleAll,
+                    enabled = detail.tracks.isNotEmpty() && !detail.isLoading,
+                    shape = SoulbeetShapes.full,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shuffle,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Shuffle",
+                        style = type.bodySm,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
 
                 if (detail.pinTarget != null) {
@@ -1666,13 +1724,92 @@ internal fun ContainerDetailSheet(
                 }
                 EmptyLibraryNotice(emptyText)
             } else {
+                val isArtistGrouped = detail.kind == ContainerKind.ARTIST &&
+                    (detail.artistAlbums.isNotEmpty() || detail.artistTopTracks.isNotEmpty())
+                val displayedTracks = if (isArtistGrouped && !showAllArtistTracks && detail.artistTopTracks.isNotEmpty()) {
+                    detail.artistTopTracks
+                } else {
+                    detail.tracks
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    itemsIndexed(detail.tracks, key = { idx, t -> "cd_${idx}_${t.id}" }) { idx, track ->
+                    if (detail.kind == ContainerKind.ARTIST && detail.artistAlbums.isNotEmpty()) {
+                        item(key = "artist_albums_section") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "ALBUMS (${detail.artistAlbums.size})",
+                                    style = type.monoXs,
+                                    color = colors.textMuted,
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(detail.artistAlbums, key = { "art_al_${it.id}" }) { album ->
+                                        Surface(
+                                            onClick = { onOpenAlbum?.invoke(album) },
+                                            color = colors.surface,
+                                            shape = SoulbeetShapes.md,
+                                            border = BorderStroke(1.dp, colors.borderSubtle),
+                                            modifier = Modifier.width(136.dp),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                TrackArtwork(
+                                                    coverArtId = album.coverArtId,
+                                                    artAuthority = artAuthority,
+                                                    fallbackTitle = album.name,
+                                                    size = 120.dp,
+                                                    shape = SoulbeetShapes.sm,
+                                                    fallbackKind = ArtworkFallbackKind.ALBUM,
+                                                )
+                                                Text(
+                                                    text = album.name,
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        album.year?.let { append("$it · ") }
+                                                        val unit = if (album.songCount == 1L) "track" else "tracks"
+                                                        append("${album.songCount} $unit")
+                                                    },
+                                                    style = type.monoXs,
+                                                    color = colors.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isArtistGrouped) {
+                        item(key = "artist_tracks_heading") {
+                            Text(
+                                text = if (showAllArtistTracks) {
+                                    "ALL TRACKS (${detail.tracks.size})"
+                                } else {
+                                    "TOP TRACKS"
+                                },
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+
+                    itemsIndexed(displayedTracks, key = { idx, t -> "cd_${idx}_${t.id}" }) { idx, track ->
                         val isCached = state.offlineTrackIds.contains(track.id)
                         val removeAction: (() -> Unit)? = when {
                             detail.isStaticUserPlaylist -> {
@@ -1687,9 +1824,9 @@ internal fun ContainerDetailSheet(
                             "Remove from library"
                         }
                         val removeIcon = if (detail.isStaticUserPlaylist) {
-                            Icons.Filled.RemoveCircleOutline
+                            Icons.Rounded.RemoveCircleOutline
                         } else {
-                            Icons.Filled.DeleteOutline
+                            Icons.Rounded.DeleteOutline
                         }
                         TrackRow(
                             title = track.title,
@@ -1703,14 +1840,61 @@ internal fun ContainerDetailSheet(
                             isPendingDiscovery = track.isDiscovery,
                             isStarred = track.starred,
                             userRating = track.userRating.toInt(),
-                            onClick = { onPlayIndex(idx) },
+                            onClick = {
+                                if (isArtistGrouped && !showAllArtistTracks && onPlayTrackInDetail != null) {
+                                    onPlayTrackInDetail(track)
+                                } else {
+                                    onPlayIndex(idx)
+                                }
+                            },
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = removeAction,
                             removeLabel = removeLabel,
                             removeIcon = removeIcon,
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onGoToAlbumClick = if (detail.kind != ContainerKind.ALBUM && onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) {
+                                { onGoToTrackAlbum(track) }
+                            } else {
+                                null
+                            },
+                            onGoToArtistClick = if (detail.kind != ContainerKind.ARTIST && onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) {
+                                { onGoToTrackArtist(track) }
+                            } else {
+                                null
+                            },
                         )
+                    }
+
+                    if (isArtistGrouped && detail.tracks.size > detail.artistTopTracks.size) {
+                        item(key = "artist_toggle_all_tracks") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showAllArtistTracks = !showAllArtistTracks },
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Text(
+                                        text = if (showAllArtistTracks) {
+                                            "Show top tracks"
+                                        } else {
+                                            "Show all ${detail.tracks.size} tracks"
+                                        },
+                                        style = type.bodySm,
+                                        color = colors.leafText,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

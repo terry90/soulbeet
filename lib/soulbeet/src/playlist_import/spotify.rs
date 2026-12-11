@@ -45,9 +45,37 @@ struct SpotifyEntity {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
     subtitle: Option<String>,
+    #[serde(default)]
+    duration: Option<u64>,
+    #[serde(default)]
+    artists: Vec<SpotifyEmbedArtist>,
+    #[serde(default, rename = "coverArt")]
+    cover_art: Option<SpotifyCoverArt>,
+    #[serde(default, rename = "visualIdentity")]
+    visual_identity: Option<SpotifyVisualIdentity>,
     #[serde(default, rename = "trackList")]
     track_list: Vec<SpotifyEmbedTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotifyCoverArt {
+    #[serde(default)]
+    sources: Vec<SpotifyImageSource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotifyVisualIdentity {
+    #[serde(default)]
+    image: Vec<SpotifyImageSource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotifyImageSource {
+    #[serde(default)]
+    url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +213,184 @@ pub async fn fetch_playlist(
     source_url: &str,
 ) -> Result<ExternalPlaylist, PlaylistImportError> {
     fetch_playlist_from(SPOTIFY_BASE, id, source_url, true).await
+}
+
+/// Fetches a public Spotify album by ID via `https://open.spotify.com/embed/album/{id}`.
+pub async fn fetch_album(
+    id: &str,
+    source_url: &str,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    fetch_album_from(SPOTIFY_BASE, id, source_url, true).await
+}
+
+/// Fetches a public Spotify single track by ID via `https://open.spotify.com/embed/track/{id}`.
+pub async fn fetch_track(
+    id: &str,
+    source_url: &str,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    fetch_track_from(SPOTIFY_BASE, id, source_url, true).await
+}
+
+fn pick_entity_cover(entity: &SpotifyEntity) -> Option<String> {
+    let from_visual = entity
+        .visual_identity
+        .as_ref()
+        .and_then(|v| v.image.first())
+        .and_then(|img| img.url.as_deref());
+    let from_cover = entity
+        .cover_art
+        .as_ref()
+        .and_then(|c| c.sources.first())
+        .and_then(|img| img.url.as_deref());
+    from_visual
+        .or(from_cover)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string)
+}
+
+/// Extracts single-track metadata from Spotify's `/embed/track/{id}` HTML page.
+pub fn parse_track_embed_html(
+    html: &str,
+    source_url: &str,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    let json_str = extract_next_data_json(html).ok_or_else(|| {
+        PlaylistImportError::Upstream(
+            "Could not find track details in Spotify's response.".into(),
+        )
+    })?;
+    let parsed: NextData = serde_json::from_str(json_str).map_err(|e| {
+        PlaylistImportError::Upstream(format!("Could not read Spotify track details: {e}"))
+    })?;
+    let entity = parsed
+        .props
+        .and_then(|p| p.page_props)
+        .and_then(|pp| pp.state)
+        .and_then(|s| s.data)
+        .and_then(|d| d.entity)
+        .ok_or_else(|| {
+            PlaylistImportError::NotFound("This Spotify track was not found or is private.".into())
+        })?;
+
+    let cover_url = pick_entity_cover(&entity);
+    let title = entity
+        .name
+        .or(entity.title)
+        .map(|s| normalize_ws(&s))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PlaylistImportError::NotFound("This Spotify track was not found or is private.".into())
+        })?;
+    let artist = {
+        let from_artists = entity
+            .artists
+            .into_iter()
+            .filter_map(|a| a.name.map(|n| normalize_ws(&n)))
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !from_artists.is_empty() {
+            from_artists
+        } else {
+            entity
+                .subtitle
+                .map(|s| normalize_ws(&s))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    PlaylistImportError::NotFound(
+                        "Could not read the artist for this Spotify track.".into(),
+                    )
+                })?
+        }
+    };
+    let duration_s = entity
+        .duration
+        .filter(|&ms| ms > 0)
+        .and_then(|ms| u32::try_from(ms / 1000).ok())
+        .filter(|&s| s > 0);
+
+    Ok(super::share_url::ResolvedExternalTrack {
+        platform: PlaylistPlatform::Spotify,
+        source_url: source_url.to_string(),
+        artist,
+        title,
+        album: None,
+        duration_s,
+        cover_url,
+        recording_mbid: None,
+    })
+}
+
+async fn fetch_embed_html(
+    base_url: &str,
+    embed_kind: &str,
+    id: &str,
+    enforce_spotify_host: bool,
+) -> Result<String, PlaylistImportError> {
+    let redirect = if enforce_spotify_host {
+        pinned_https_redirect("open.spotify.com")
+    } else {
+        Policy::none()
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .redirect(redirect)
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
+
+    let url = format!(
+        "{}/embed/{embed_kind}/{id}",
+        base_url.trim_end_matches('/')
+    );
+    let resp = client.get(&url).send().await.map_err(|e| {
+        PlaylistImportError::Upstream(format!("Could not reach Spotify: {e}"))
+    })?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(PlaylistImportError::NotFound(
+            "This Spotify link was not found or is private.".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PlaylistImportError::Upstream(format!(
+            "Spotify returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+
+    let bytes = read_bounded_bytes(resp, MAX_RESPONSE_BYTES).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) async fn fetch_album_from(
+    base_url: &str,
+    id: &str,
+    source_url: &str,
+    enforce_spotify_host: bool,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    let html = fetch_embed_html(base_url, "album", id, enforce_spotify_host).await?;
+    let mut playlist = parse_embed_html(&html, source_url)?;
+    let album_name = playlist.title.clone();
+    for track in &mut playlist.tracks {
+        if track.album.is_none() && !album_name.is_empty() {
+            track.album = Some(album_name.clone());
+        }
+    }
+    Ok(playlist)
+}
+
+pub(crate) async fn fetch_track_from(
+    base_url: &str,
+    id: &str,
+    source_url: &str,
+    enforce_spotify_host: bool,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    let html = fetch_embed_html(base_url, "track", id, enforce_spotify_host).await?;
+    parse_track_embed_html(&html, source_url)
 }
 
 pub(crate) async fn fetch_playlist_from(

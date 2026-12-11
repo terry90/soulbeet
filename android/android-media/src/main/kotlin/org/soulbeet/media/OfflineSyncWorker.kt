@@ -45,7 +45,11 @@ class OfflineSyncWorker(
         val runSync = inputData.getBoolean(KEY_RUN_SYNC, true)
         val forceFullSync = inputData.getBoolean(KEY_FORCE_FULL_SYNC, false)
         val runAutoCache = inputData.getBoolean(KEY_RUN_AUTO_CACHE, false)
-        val profile = parseQualityProfile(inputData.getString(KEY_QUALITY_PROFILE))
+        val isUnmeteredWifi = isUnmeteredConnection(applicationContext)
+        val profile = parseQualityProfile(
+            raw = inputData.getString(KEY_QUALITY_PROFILE),
+            isUnmetered = isUnmeteredWifi,
+        )
 
         return try {
             if (drainOutbox) {
@@ -65,7 +69,6 @@ class OfflineSyncWorker(
                 }
             }
             if (runAutoCache) {
-                val isUnmeteredWifi = isUnmeteredConnection(applicationContext)
                 core.runAutoCacheRules(profile = profile, isWifi = isUnmeteredWifi)
             }
             Result.success()
@@ -93,6 +96,7 @@ class OfflineSyncWorker(
         const val KEY_RUN_AUTO_CACHE: String = "run_auto_cache"
         const val KEY_QUALITY_PROFILE: String = "quality_profile"
 
+        const val PROFILE_AUTO: String = "auto"
         const val PROFILE_LOSSLESS_FLAC: String = "lossless_flac"
         const val PROFILE_CELLULAR_OPUS_160: String = "cellular_opus_160"
 
@@ -116,13 +120,12 @@ class OfflineSyncWorker(
                 else -> false
             }
 
-        internal fun parseQualityProfile(raw: String?): FfiAudioQualityProfile =
-            when (raw) {
-                PROFILE_LOSSLESS_FLAC -> FfiAudioQualityProfile.LosslessFlac
-                else -> FfiAudioQualityProfile.CellularOpus160
-            }
+        internal fun parseQualityProfile(
+            raw: String?,
+            isUnmetered: Boolean = false,
+        ): FfiAudioQualityProfile = resolveEffectiveAudioQuality(raw, isUnmetered)
 
-        internal fun isUnmeteredConnection(context: Context): Boolean {
+        fun isUnmeteredConnection(context: Context): Boolean {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
             val activeNetwork = cm.activeNetwork ?: return false
@@ -151,7 +154,7 @@ object SoulbeetWorkScheduler {
         syncIntervalHours: Long = 6L,
         autoCacheIntervalHours: Long = 12L,
         wifiOnlyAutoCache: Boolean = true,
-        qualityProfile: String = OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+        qualityProfile: String = OfflineSyncWorker.PROFILE_AUTO,
     ) {
         val workManager = WorkManager.getInstance(context)
 

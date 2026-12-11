@@ -1335,3 +1335,94 @@ pub fn IconEyeOff(#[props(default = 18)] size: u32, #[props(default)] class: Str
         }
     }
 }
+
+#[component]
+pub fn IconQrCode(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
+            path { d: "M14 14h3v3h-3z" }
+            path { d: "M20 14v3h-1" }
+            path { d: "M14 20h6v-1" }
+        }
+    }
+}
+
+#[component]
+pub fn IconGlobe(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "M3 12h18" }
+            path { d: "M12 3a14 14 0 0 1 0 18" }
+            path { d: "M12 3a14 14 0 0 0 0 18" }
+        }
+    }
+}
+
+#[component]
+pub fn IconKeyRound(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "7.5", cy: "15.5", r: "4.5" }
+            path { d: "m21 2-9.6 9.6" }
+            path { d: "m15.5 7.5 3 3L22 7l-3-3" }
+        }
+    }
+}
+
+#[component]
+pub fn IconAlertTriangle(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" }
+            path { d: "M12 9v4" }
+            path { d: "M12 17h.01" }
+        }
+    }
+}

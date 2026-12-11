@@ -8,6 +8,7 @@ mod direct_connect;
 mod folder_admin;
 mod folder_manager;
 mod library_import_modal;
+mod link_device;
 mod panel;
 mod remote_access;
 mod save_setting;
@@ -23,6 +24,7 @@ pub use deletion_checks::DeletionChecksPanel;
 pub use folder_admin::{FolderAdminPanel, NavidromeAdminServicePanel};
 pub use folder_manager::{DiscoverySettingsPanel, LibrarySettingsPanel};
 pub use library_import_modal::LibraryImportModal;
+pub use link_device::LinkDevicePanel;
 pub use panel::{
     BadgeTone, NumberStepper, SecretInput, SegmentOption, SegmentedControl, SettingBadge,
     SettingList, SettingRow, SettingsSection,

@@ -32,6 +32,7 @@ import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.normalizeEndlessFeelKey
+import org.soulbeet.media.resolveEffectiveAudioQuality
 import java.io.File
 import java.util.UUID
 
@@ -57,7 +58,7 @@ data class PersistedAppConfig(
     val offlineOnly: Boolean = false,
     val liveWeatherLocationEnabled: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
-    val qualityProfileKey: String = OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+    val qualityProfileKey: String = OfflineSyncWorker.PROFILE_AUTO,
     val replayGainMode: String = ReplayGainMode.TRACK.storageKey,
     val replayGainPreampDb: Float = 0.0f,
     val endlessEnabled: Boolean = true,
@@ -66,6 +67,11 @@ data class PersistedAppConfig(
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val cacheMaxAudioBytes: Long? = null,
+    val autoPinDriveMix: Boolean = true,
+    val autoPinStarred: Boolean = true,
+    val autoPinWeeklyRadar: Boolean = true,
+    val autoPinActiveSeasonal: Boolean = true,
+    val wifiOnlyAutoCache: Boolean = true,
     val recentSearches: List<String> = emptyList(),
 ) {
     val isConfigured: Boolean
@@ -79,17 +85,22 @@ data class PersistedAppConfig(
         StoredAuthKind.NONE -> FfiSoulbeetAuth.None
     }
 
-    fun toQualityProfile(): FfiAudioQualityProfile =
-        parseAudioQualityProfile(qualityProfileKey)
+    fun toQualityProfile(isUnmetered: Boolean = true): FfiAudioQualityProfile =
+        parseAudioQualityProfile(qualityProfileKey, isUnmetered)
 
     fun toFfiClientConfig(context: Context): FfiClientConfig {
         val dbDir = File(context.filesDir, "soulbeet_core").apply { mkdirs() }
         val audioCacheDir = File(context.filesDir, "audio_cache").apply { mkdirs() }
         val coverArtDir = File(context.cacheDir, "cover_art").apply { mkdirs() }
         val basePolicy = defaultCachePolicy()
-        val effectivePolicy = cacheMaxAudioBytes?.takeIf { it > 0L }?.let { quota ->
-            basePolicy.copy(maxBytes = quota.toULong())
-        } ?: basePolicy
+        val effectivePolicy = basePolicy.copy(
+            maxBytes = cacheMaxAudioBytes?.takeIf { it > 0L }?.toULong() ?: basePolicy.maxBytes,
+            wifiOnlyAutoCache = wifiOnlyAutoCache,
+            autoPinStarred = autoPinStarred,
+            autoPinWeeklyRadar = autoPinWeeklyRadar,
+            autoPinActiveSeasonal = autoPinActiveSeasonal,
+            autoPinDriveMix = autoPinDriveMix,
+        )
         return FfiClientConfig(
             dbPath = File(dbDir, "client_core.db").absolutePath,
             cacheDir = audioCacheDir.absolutePath,
@@ -163,7 +174,7 @@ class AppPreferencesStore(private val context: Context) {
             liveWeatherLocationEnabled = prefs[KEY_LIVE_WEATHER_LOCATION_ENABLED] ?: false,
             librarySecondaryAction = secondaryAction,
             qualityProfileKey = prefs[KEY_QUALITY_PROFILE]
-                ?: OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+                ?: OfflineSyncWorker.PROFILE_AUTO,
             replayGainMode = ReplayGainMode.fromStorageKey(prefs[KEY_REPLAY_GAIN_MODE]).storageKey,
             replayGainPreampDb = ReplayGainCalculator.sanitizePreampDb(
                 prefs[KEY_REPLAY_GAIN_PREAMP_DB] ?: 0.0f,
@@ -176,6 +187,11 @@ class AppPreferencesStore(private val context: Context) {
                 .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING),
             endlessIncludeDiscovery = prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] ?: false,
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
+            autoPinDriveMix = prefs[KEY_AUTO_PIN_DRIVE_MIX] ?: true,
+            autoPinStarred = prefs[KEY_AUTO_PIN_STARRED] ?: true,
+            autoPinWeeklyRadar = prefs[KEY_AUTO_PIN_WEEKLY_RADAR] ?: true,
+            autoPinActiveSeasonal = prefs[KEY_AUTO_PIN_ACTIVE_SEASONAL] ?: true,
+            wifiOnlyAutoCache = prefs[KEY_WIFI_ONLY_AUTO_CACHE] ?: true,
             recentSearches = recentList,
         )
     }
@@ -355,6 +371,66 @@ class AppPreferencesStore(private val context: Context) {
         dataStore.edit { it[KEY_CACHE_MAX_AUDIO_BYTES] = maxBytes }
     }
 
+    suspend fun setAutoPinDriveMix(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_PIN_DRIVE_MIX] = enabled }
+    }
+
+    suspend fun setAutoPinStarred(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_PIN_STARRED] = enabled }
+    }
+
+    suspend fun setAutoPinWeeklyRadar(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_PIN_WEEKLY_RADAR] = enabled }
+    }
+
+    suspend fun setAutoPinActiveSeasonal(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_PIN_ACTIVE_SEASONAL] = enabled }
+    }
+
+    suspend fun setWifiOnlyAutoCache(enabled: Boolean) {
+        dataStore.edit { it[KEY_WIFI_ONLY_AUTO_CACHE] = enabled }
+    }
+
+    suspend fun savePendingOidcFlow(
+        serverUrl: String,
+        codeVerifier: String,
+        clientState: String,
+        createdAtMs: Long,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[KEY_PENDING_OIDC_SERVER_URL] = serverUrl.trim().trimEnd('/')
+            prefs[KEY_PENDING_OIDC_VERIFIER] = SecretCipher.encrypt(codeVerifier)
+            prefs[KEY_PENDING_OIDC_STATE] = SecretCipher.encrypt(clientState)
+            prefs[KEY_PENDING_OIDC_CREATED_AT] = createdAtMs
+        }
+    }
+
+    suspend fun readPendingOidcFlow(): PendingOidcFlow? {
+        val prefs = dataStore.data.first()
+        val serverUrl = prefs[KEY_PENDING_OIDC_SERVER_URL].orEmpty()
+        val verifier = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_VERIFIER].orEmpty())
+        val state = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_STATE].orEmpty())
+        val createdAt = prefs[KEY_PENDING_OIDC_CREATED_AT] ?: 0L
+        if (serverUrl.isBlank() || verifier.isBlank() || state.isBlank() || createdAt <= 0L) {
+            return null
+        }
+        return PendingOidcFlow(
+            serverUrl = serverUrl,
+            codeVerifier = verifier,
+            clientState = state,
+            createdAtMs = createdAt,
+        )
+    }
+
+    suspend fun clearPendingOidcFlow() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_PENDING_OIDC_SERVER_URL)
+            prefs.remove(KEY_PENDING_OIDC_VERIFIER)
+            prefs.remove(KEY_PENDING_OIDC_STATE)
+            prefs.remove(KEY_PENDING_OIDC_CREATED_AT)
+        }
+    }
+
     suspend fun addRecentSearch(query: String) {
         val clean = query.trim().replace("\n", " ")
         if (clean.length < 2) return
@@ -410,6 +486,15 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_ENDLESS_TRIGGER_REMAINING = intPreferencesKey("endless_trigger_remaining")
         private val KEY_ENDLESS_INCLUDE_DISCOVERY = booleanPreferencesKey("endless_include_discovery")
         private val KEY_CACHE_MAX_AUDIO_BYTES = longPreferencesKey("cache_max_audio_bytes")
+        private val KEY_AUTO_PIN_DRIVE_MIX = booleanPreferencesKey("auto_pin_drive_mix")
+        private val KEY_AUTO_PIN_STARRED = booleanPreferencesKey("auto_pin_starred")
+        private val KEY_AUTO_PIN_WEEKLY_RADAR = booleanPreferencesKey("auto_pin_weekly_radar")
+        private val KEY_AUTO_PIN_ACTIVE_SEASONAL = booleanPreferencesKey("auto_pin_active_seasonal")
+        private val KEY_WIFI_ONLY_AUTO_CACHE = booleanPreferencesKey("wifi_only_auto_cache")
+        private val KEY_PENDING_OIDC_SERVER_URL = stringPreferencesKey("pending_oidc_server_url")
+        private val KEY_PENDING_OIDC_VERIFIER = stringPreferencesKey("pending_oidc_verifier")
+        private val KEY_PENDING_OIDC_STATE = stringPreferencesKey("pending_oidc_state")
+        private val KEY_PENDING_OIDC_CREATED_AT = longPreferencesKey("pending_oidc_created_at")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 
         private fun defaultDeviceName(): String {
@@ -424,8 +509,14 @@ class AppPreferencesStore(private val context: Context) {
     }
 }
 
-fun parseAudioQualityProfile(raw: String?): FfiAudioQualityProfile =
-    when (raw) {
-        OfflineSyncWorker.PROFILE_LOSSLESS_FLAC -> FfiAudioQualityProfile.LosslessFlac
-        else -> FfiAudioQualityProfile.CellularOpus160
-    }
+data class PendingOidcFlow(
+    val serverUrl: String,
+    val codeVerifier: String,
+    val clientState: String,
+    val createdAtMs: Long,
+)
+
+fun parseAudioQualityProfile(
+    raw: String?,
+    isUnmetered: Boolean = true,
+): FfiAudioQualityProfile = resolveEffectiveAudioQuality(raw, isUnmetered)

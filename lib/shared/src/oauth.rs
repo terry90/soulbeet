@@ -6,6 +6,9 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 /// Where an app sends the browser to ask the user for access.
 pub const AUTHORIZE_PATH: &str = "/oauth/authorize";
 
+/// The Web PWA share target path that can survive a login redirect.
+pub const SHARE_CAPTURE_PATH: &str = "/share-capture";
+
 /// The login page a signed-out browser is sent to from AUTHORIZE_PATH, with
 /// the request to come back to as its query. It is not `/login` itself: the
 /// router writes a `?` after any route that declares a query, even an empty
@@ -41,10 +44,13 @@ pub fn return_to_in(decoded_query: &str) -> Option<&str> {
     decoded_query.strip_prefix(RETURN_TO)
 }
 
-/// `raw` when it is AUTHORIZE_PATH alone or followed by "?query", with no ASCII control
-/// character, space, '#' or '\'. Anything else could leave Soulful.
+/// `raw` when it is AUTHORIZE_PATH or SHARE_CAPTURE_PATH alone or followed by
+/// "?query", with no ASCII control character, space, '#' or '\'. Anything else
+/// could leave Soulful.
 pub fn accepted_return_to(raw: &str) -> Option<&str> {
-    let rest = raw.strip_prefix(AUTHORIZE_PATH)?;
+    let rest = raw
+        .strip_prefix(AUTHORIZE_PATH)
+        .or_else(|| raw.strip_prefix(SHARE_CAPTURE_PATH))?;
     if !(rest.is_empty() || rest.starts_with('?')) {
         return None;
     }
@@ -60,10 +66,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_authorize_path_is_a_return_target() {
+    fn only_authorize_and_share_capture_paths_are_return_targets() {
         for ok in [
             "/oauth/authorize",
             "/oauth/authorize?client_id=dcr_x&state=a%26b",
+            "/share-capture",
+            "/share-capture?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F4cOdK2wGLETKBW3PvgPWqT",
+            "/share-capture?title=Song&text=Check+this&url=https%3A%2F%2Fdeezer.com%2Ftrack%2F1",
         ] {
             assert_eq!(accepted_return_to(ok), Some(ok));
         }
@@ -72,10 +81,16 @@ mod tests {
             "/",
             "/settings",
             "//evil.example/oauth/authorize",
+            "//evil.example/share-capture",
             "https://evil.example/oauth/authorize",
+            "https://evil.example/share-capture",
             "/oauth/authorize/../settings",
             "/oauth/authorizex",
             "/oauth/authorize#x",
+            "/share-capture/../settings",
+            "/share-capturex",
+            "/share-capture#x",
+            "/share-capture?url=a b",
             "/\\evil.example",
             " /oauth/authorize",
             "/oauth/authorize\n",

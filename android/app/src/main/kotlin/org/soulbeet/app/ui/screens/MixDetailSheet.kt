@@ -96,6 +96,11 @@ internal fun MixDetailSheet(
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
+    onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
+    onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
+    onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
+    onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -423,6 +428,11 @@ internal fun MixDetailSheet(
                                 onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                                onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                                onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                                onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                                onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                                onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                             )
                         }
                     }

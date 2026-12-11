@@ -49,6 +49,7 @@ rmcp = { version = "=3.10.0", default-features = false, features = [
   "transport-streamable-http-server",
 ], optional = true }
 image = { workspace = true, optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 [dev-dependencies]
 async-trait = "0.1"
@@ -86,4 +87,5 @@ server = [
   "dep:rustix",
   "dep:rmcp",
   "dep:image",
+  "dep:qrcode",
 ]

@@ -9,8 +9,9 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ExternalPlaylist,
     ImportJobCandidate, ImportJobSummary, ImportMatchStatus, ImportPreviewTrack,
-    PlaylistImportPreview, PlaylistImportTarget,
+    PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl,
 };
+use soulbeet::playlist_import::share_url::{resolve_share_text, ResolvedExternalShare};
 use soulbeet::playlist_import::{resolve_playlist_url, PlaylistImportError, MAX_PLAYLIST_TRACKS};
 use tracing::warn;
 
@@ -67,6 +68,86 @@ fn map_import_error(err: PlaylistImportError) -> Failure {
             RetryAdvice::SameSourceLater,
             msg,
         ),
+    }
+}
+
+/// Resolves a shared external link or free-form share message for `ctx`, checking
+/// library ownership for single tracks or producing a playlist/album import preview.
+pub(crate) async fn resolve_share_text_for_user(
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+    raw_text: &str,
+) -> Result<ResolvedShareUrl, Failure> {
+    let resolved = resolve_share_text(raw_text)
+        .await
+        .map_err(map_import_error)?;
+    resolve_share_external(navidrome, ctx, resolved).await
+}
+
+/// Annotates an already-resolved external share target against the caller's Navidrome library.
+pub(crate) async fn resolve_share_external(
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+    resolved: ResolvedExternalShare,
+) -> Result<ResolvedShareUrl, Failure> {
+    match resolved {
+        ResolvedExternalShare::Track(track) => {
+            let already_owned_song_id = match navidrome.navidrome_of(&ctx.id()).await {
+                Ok(navi) => {
+                    let reference = Reference {
+                        artist: track.artist.clone(),
+                        title: track.title.clone(),
+                        album: track.album.clone(),
+                        recording_mbid: track.recording_mbid.clone(),
+                        duration_s: track.duration_s,
+                    };
+                    match find(&navi, &reference).await {
+                        Ok(found) => found
+                            .matches
+                            .into_iter()
+                            .find(|m| matches!(m.how.kind, MatchKind::Mbid | MatchKind::Exact))
+                            .map(|m| m.song.song_id),
+                        Err(failure) => {
+                            warn!(
+                                "Share capture library lookup failed for {} - {}: {}",
+                                track.artist, track.title, failure.message
+                            );
+                            None
+                        }
+                    }
+                }
+                Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => None,
+                Err(e) => {
+                    warn!(
+                        "Share capture could not load Navidrome client for user {}: {}",
+                        ctx.user_id, e
+                    );
+                    None
+                }
+            };
+
+            Ok(ResolvedShareUrl::Track {
+                platform: track.platform,
+                source_url: track.source_url,
+                artist: track.artist,
+                title: track.title,
+                album: track.album,
+                duration_s: track.duration_s,
+                cover_url: track.cover_url,
+                recording_mbid: track.recording_mbid,
+                already_owned_song_id,
+            })
+        }
+        ResolvedExternalShare::Collection {
+            collection_kind,
+            playlist,
+        } => {
+            let preview = preview_external_playlist(navidrome, ctx, playlist).await?;
+            Ok(ResolvedShareUrl::Collection {
+                collection_kind,
+                preview,
+            })
+        }
     }
 }
 
@@ -975,5 +1056,113 @@ mod tests {
             .unwrap();
         let after_2 = view_of(&acq, &job_id_2).await;
         assert_ne!(after_2.job.state, JobState::NeedsSourceChoice);
+    }
+
+    #[tokio::test]
+    async fn resolve_share_external_detects_owned_vs_missing_tracks_and_album_collections() {
+        use shared::playlist_import::ShareCollectionKind;
+        use soulbeet::playlist_import::share_url::{ResolvedExternalShare, ResolvedExternalTrack};
+
+        let navi = NavidromeStub::start();
+        let holy = native_song(HOLY.0, "Marrow Choir", HOLY.1, 263.0, None);
+        navi.answer_when(
+            "/api/song",
+            "title=Marrow+Choir+O+Holy+Night",
+            200,
+            &format!("[{holy}]"),
+        );
+        navi.answer_when("/api/song", "title=Daft+Punk+Digital+Love", 200, "[]");
+
+        let ctx = test_ctx("alice");
+
+        // 1. Owned single track returns already_owned_song_id.
+        let owned = resolve_share_external(
+            &NavidromeFor(Ok(navi.client())),
+            &ctx,
+            ResolvedExternalShare::Track(ResolvedExternalTrack {
+                platform: PlaylistPlatform::Spotify,
+                source_url: "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT".into(),
+                artist: "Marrow Choir".into(),
+                title: "O Holy Night".into(),
+                album: None,
+                duration_s: Some(263),
+                cover_url: Some("https://i.scdn.co/image/abc".into()),
+                recording_mbid: None,
+            }),
+        )
+        .await
+        .unwrap();
+        match owned {
+            ResolvedShareUrl::Track {
+                already_owned_song_id,
+                cover_url,
+                ..
+            } => {
+                assert_eq!(already_owned_song_id.as_deref(), Some(HOLY.0));
+                assert_eq!(cover_url.as_deref(), Some("https://i.scdn.co/image/abc"));
+            }
+            other => panic!("expected Track, got {other:?}"),
+        }
+
+        // 2. Unowned single track returns None (ready for Acquire & Play).
+        let missing = resolve_share_external(
+            &NavidromeFor(Ok(navi.client())),
+            &ctx,
+            ResolvedExternalShare::Track(ResolvedExternalTrack {
+                platform: PlaylistPlatform::Spotify,
+                source_url: "https://open.spotify.com/track/2VEZx7NWsZ1D0eJ4uv5Fym".into(),
+                artist: "Daft Punk".into(),
+                title: "Digital Love".into(),
+                album: Some("Discovery".into()),
+                duration_s: Some(298),
+                cover_url: None,
+                recording_mbid: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            missing,
+            ResolvedShareUrl::Track {
+                already_owned_song_id: None,
+                ..
+            }
+        ));
+
+        // 3. Album collection returns ShareCollectionKind::Album with library-checked preview.
+        let album = resolve_share_external(
+            &NavidromeFor(Ok(navi.client())),
+            &ctx,
+            ResolvedExternalShare::Collection {
+                collection_kind: ShareCollectionKind::Album,
+                playlist: ExternalPlaylist {
+                    platform: PlaylistPlatform::Deezer,
+                    source_url: "https://www.deezer.com/album/302127".into(),
+                    title: "Winter Album".into(),
+                    description: Some("Marrow Choir".into()),
+                    tracks: vec![ExternalTrack {
+                        artist: "Marrow Choir".into(),
+                        title: "O Holy Night".into(),
+                        album: Some("Winter Album".into()),
+                        duration_s: Some(263),
+                        recording_mbid: None,
+                    }],
+                    truncated_note: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        match album {
+            ResolvedShareUrl::Collection {
+                collection_kind,
+                preview,
+            } => {
+                assert_eq!(collection_kind, ShareCollectionKind::Album);
+                assert!(preview.library_checked);
+                assert_eq!(preview.tracks[0].match_status, ImportMatchStatus::InLibrary);
+            }
+            other => panic!("expected Collection, got {other:?}"),
+        }
     }
 }

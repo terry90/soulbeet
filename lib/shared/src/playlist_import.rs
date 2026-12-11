@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Supported external platforms for URL-based playlist import.
+/// Supported external platforms for URL-based playlist import and share capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaylistPlatform {
@@ -8,6 +8,7 @@ pub enum PlaylistPlatform {
     YouTubeMusic,
     Deezer,
     ListenBrainz,
+    MusicBrainz,
 }
 
 impl PlaylistPlatform {
@@ -17,6 +18,7 @@ impl PlaylistPlatform {
             PlaylistPlatform::YouTubeMusic => "YouTube Music",
             PlaylistPlatform::Deezer => "Deezer",
             PlaylistPlatform::ListenBrainz => "ListenBrainz",
+            PlaylistPlatform::MusicBrainz => "MusicBrainz",
         }
     }
 }
@@ -161,4 +163,45 @@ pub struct ImportJobSummary {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ImportJobCandidate>,
+}
+
+/// Kind of multi-track collection resolved from a shared music URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareCollectionKind {
+    Playlist,
+    Album,
+}
+
+/// Request payload for `POST /api/share/resolve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareResolveRequest {
+    pub raw_text: String,
+}
+
+/// Resolved target from `POST /api/share/resolve`, ready for either instant track
+/// playback/acquisition or playlist/album import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResolvedShareUrl {
+    Track {
+        platform: PlaylistPlatform,
+        source_url: String,
+        artist: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        album: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_s: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recording_mbid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        already_owned_song_id: Option<String>,
+    },
+    Collection {
+        collection_kind: ShareCollectionKind,
+        preview: PlaylistImportPreview,
+    },
 }

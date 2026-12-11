@@ -19,10 +19,19 @@ pub(super) async fn sign_in_account(
     identity: &Identity,
     config: &OidcConfig,
 ) -> Result<User, SsoError> {
-    let user = find_or_create_account(&DB, identity, config).await?;
+    sign_in_account_in(&DB, identity, config).await
+}
+
+/// The account `identity` signs in to, against `db`.
+pub(super) async fn sign_in_account_in(
+    db: &SqlitePool,
+    identity: &Identity,
+    config: &OidcConfig,
+) -> Result<User, SsoError> {
+    let user = find_or_create_account(db, identity, config).await?;
     let navidrome_needs_password =
         CONFIG.navidrome_url().is_some() && CONFIG.navidrome_proxy_user_header().is_none();
-    Ok(sync_navidrome_status(&DB, user, navidrome_needs_password).await)
+    Ok(sync_navidrome_status(db, user, navidrome_needs_password).await)
 }
 
 /// Links `identity` to the account `user_id`, which started the link, when

@@ -1,13 +1,20 @@
 //! ListenBrainz public JSPF playlist resolver.
 
+use std::time::Duration;
+
+use serde_json::Value;
 use shared::playlist_import::{ExternalPlaylist, ExternalTrack, PlaylistPlatform};
 
 use crate::listenbrainz::client::ListenBrainzClient;
-use crate::polite::{Pace, RemoteError};
+use crate::polite::{Pace, RemoteError, USER_AGENT};
 
-use super::{PlaylistImportError, MAX_PLAYLIST_TRACKS};
+use super::{
+    pinned_https_redirect, read_bounded_bytes, PlaylistImportError, MAX_PLAYLIST_TRACKS,
+    MAX_RESPONSE_BYTES,
+};
 
 const LISTENBRAINZ_API_BASE: &str = "https://api.listenbrainz.org";
+const MUSICBRAINZ_API_BASE: &str = "https://musicbrainz.org";
 const TRUNCATED_500_NOTE: &str = "Showing the first 500 tracks of this playlist.";
 
 /// Fetches a ListenBrainz JSPF playlist by MBID.
@@ -16,6 +23,213 @@ pub async fn fetch_playlist(
     source_url: &str,
 ) -> Result<ExternalPlaylist, PlaylistImportError> {
     fetch_playlist_from_inner(LISTENBRAINZ_API_BASE, mbid, source_url, Pace::METABRAINZ, true).await
+}
+
+/// Fetches a single recording by MusicBrainz recording MBID (used by both
+/// `listenbrainz.org/recording/{mbid}` and `musicbrainz.org/recording/{mbid}` links).
+pub async fn fetch_recording(
+    mbid: &str,
+    platform: PlaylistPlatform,
+    source_url: &str,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    fetch_recording_from(MUSICBRAINZ_API_BASE, mbid, platform, source_url, true).await
+}
+
+/// Fetches a release (album) by MusicBrainz release MBID (used by both
+/// `listenbrainz.org/release/{mbid}` and `musicbrainz.org/release/{mbid}` links).
+pub async fn fetch_release(
+    mbid: &str,
+    platform: PlaylistPlatform,
+    source_url: &str,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    fetch_release_from(MUSICBRAINZ_API_BASE, mbid, platform, source_url, true).await
+}
+
+fn join_artist_credit(val: &Value) -> Option<String> {
+    let credits = val.get("artist-credit")?.as_array()?;
+    let mut out = String::new();
+    for credit in credits {
+        let name = credit
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| credit.pointer("/artist/name").and_then(Value::as_str))?;
+        out.push_str(name);
+        if let Some(joinphrase) = credit.get("joinphrase").and_then(Value::as_str) {
+            out.push_str(joinphrase);
+        }
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+async fn musicbrainz_get_json(
+    base_url: &str,
+    path: &str,
+    enforce_mb_host: bool,
+) -> Result<Value, PlaylistImportError> {
+    let redirect = if enforce_mb_host {
+        pinned_https_redirect("musicbrainz.org")
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .redirect(redirect)
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
+
+    let url = format!("{}{path}", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| PlaylistImportError::Upstream(format!("Could not reach MusicBrainz: {e}")))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(PlaylistImportError::NotFound(
+            "This MusicBrainz link was not found.".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PlaylistImportError::Upstream(format!(
+            "MusicBrainz returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+    let bytes = read_bounded_bytes(resp, MAX_RESPONSE_BYTES).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| PlaylistImportError::Upstream(format!("Could not read MusicBrainz response: {e}")))
+}
+
+pub(crate) async fn fetch_recording_from(
+    base_url: &str,
+    mbid: &str,
+    platform: PlaylistPlatform,
+    source_url: &str,
+    enforce_mb_host: bool,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    let path = format!("/ws/2/recording/{mbid}?fmt=json&inc=artists+releases");
+    let val = musicbrainz_get_json(base_url, &path, enforce_mb_host).await?;
+    let title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlaylistImportError::NotFound("Recording not found on MusicBrainz.".into()))?
+        .to_string();
+    let artist = join_artist_credit(&val).ok_or_else(|| {
+        PlaylistImportError::NotFound("Recording artist was missing on MusicBrainz.".into())
+    })?;
+    let album = val
+        .get("releases")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|rel| rel.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let duration_s = val
+        .get("length")
+        .and_then(Value::as_u64)
+        .filter(|&ms| ms > 0)
+        .and_then(|ms| u32::try_from(ms / 1000).ok())
+        .filter(|&s| s > 0);
+
+    Ok(super::share_url::ResolvedExternalTrack {
+        platform,
+        source_url: source_url.to_string(),
+        artist,
+        title,
+        album,
+        duration_s,
+        cover_url: None,
+        recording_mbid: Some(mbid.to_string()),
+    })
+}
+
+pub(crate) async fn fetch_release_from(
+    base_url: &str,
+    mbid: &str,
+    platform: PlaylistPlatform,
+    source_url: &str,
+    enforce_mb_host: bool,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    let path = format!("/ws/2/release/{mbid}?fmt=json&inc=artists+recordings");
+    let val = musicbrainz_get_json(base_url, &path, enforce_mb_host).await?;
+    let album_title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Album")
+        .to_string();
+    let release_artist = join_artist_credit(&val);
+
+    let mut tracks = Vec::new();
+    if let Some(media) = val.get("media").and_then(Value::as_array) {
+        for disc in media {
+            let Some(disc_tracks) = disc.get("tracks").and_then(Value::as_array) else {
+                continue;
+            };
+            for item in disc_tracks {
+                if tracks.len() >= MAX_PLAYLIST_TRACKS {
+                    break;
+                }
+                let recording = item.get("recording");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .or_else(|| recording.and_then(|r| r.get("title")).and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(title) = title else {
+                    continue;
+                };
+                let artist = join_artist_credit(item)
+                    .or_else(|| recording.and_then(join_artist_credit))
+                    .or_else(|| release_artist.clone());
+                let Some(artist) = artist else {
+                    continue;
+                };
+                let duration_s = item
+                    .get("length")
+                    .and_then(Value::as_u64)
+                    .or_else(|| recording.and_then(|r| r.get("length")).and_then(Value::as_u64))
+                    .filter(|&ms| ms > 0)
+                    .and_then(|ms| u32::try_from(ms / 1000).ok())
+                    .filter(|&s| s > 0);
+                let recording_mbid = recording
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| uuid::Uuid::try_parse(raw).ok())
+                    .map(|u| u.hyphenated().to_string());
+                tracks.push(ExternalTrack {
+                    artist,
+                    title: title.to_string(),
+                    album: Some(album_title.clone()),
+                    duration_s,
+                    recording_mbid,
+                });
+            }
+        }
+    }
+
+    if tracks.is_empty() {
+        return Err(PlaylistImportError::EmptyPlaylist);
+    }
+
+    Ok(ExternalPlaylist {
+        platform,
+        source_url: source_url.to_string(),
+        title: album_title,
+        description: release_artist,
+        tracks,
+        truncated_note: None,
+    })
 }
 
 #[cfg(test)]

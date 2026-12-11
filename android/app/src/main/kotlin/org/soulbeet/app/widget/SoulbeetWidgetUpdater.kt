@@ -1,0 +1,303 @@
+package org.soulbeet.app.widget
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.soulbeet.app.SoulbeetApplication
+import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SleepTimerMode
+import org.soulbeet.media.SoulbeetMediaRepository
+import java.io.File
+
+/**
+ * Widget-relevant slice of [MediaPlaybackUiState]. Deliberately omits 500ms `positionMs` ticks so
+ * the 4x2 Home Screen widget updates strictly on track, play/pause, curation, or sleep-timer changes.
+ */
+data class WidgetPlaybackSnapshot(
+    val isSignedIn: Boolean = false,
+    val trackId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val coverArtId: String = "",
+    val coverArtPath: String = "",
+    val isPlaying: Boolean = false,
+    val isPendingDiscovery: Boolean = false,
+    val isStarred: Boolean = false,
+    val sleepTimerBadge: String = "",
+)
+
+object SoulbeetWidgetPrefs {
+    val KEY_IS_SIGNED_IN: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_signed_in")
+    val KEY_TRACK_ID: Preferences.Key<String> = stringPreferencesKey("widget_track_id")
+    val KEY_TITLE: Preferences.Key<String> = stringPreferencesKey("widget_title")
+    val KEY_ARTIST: Preferences.Key<String> = stringPreferencesKey("widget_artist")
+    val KEY_COVER_ART_ID: Preferences.Key<String> = stringPreferencesKey("widget_cover_art_id")
+    val KEY_COVER_ART_PATH: Preferences.Key<String> = stringPreferencesKey("widget_cover_art_path")
+    val KEY_IS_PLAYING: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_playing")
+    val KEY_IS_PENDING_DISCOVERY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_pending_discovery")
+    val KEY_IS_STARRED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_starred")
+    val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
+
+    fun readSnapshot(prefs: Preferences): WidgetPlaybackSnapshot = WidgetPlaybackSnapshot(
+        isSignedIn = prefs[KEY_IS_SIGNED_IN] ?: false,
+        trackId = prefs[KEY_TRACK_ID].orEmpty(),
+        title = prefs[KEY_TITLE].orEmpty(),
+        artist = prefs[KEY_ARTIST].orEmpty(),
+        coverArtId = prefs[KEY_COVER_ART_ID].orEmpty(),
+        coverArtPath = prefs[KEY_COVER_ART_PATH].orEmpty(),
+        isPlaying = prefs[KEY_IS_PLAYING] ?: false,
+        isPendingDiscovery = prefs[KEY_IS_PENDING_DISCOVERY] ?: false,
+        isStarred = prefs[KEY_IS_STARRED] ?: false,
+        sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
+    )
+}
+
+/**
+ * Event-driven bridge pushing distinct playback changes into Glance's
+ * [PreferencesGlanceStateDefinition] with zero polling and downsampled `<= 256px` cover art.
+ */
+object SoulbeetWidgetUpdater {
+
+    const val MAX_WIDGET_ART_EDGE_PX: Int = 256
+
+    @Volatile
+    private var observerJob: Job? = null
+
+    fun mapPlaybackState(
+        state: MediaPlaybackUiState,
+        isSignedIn: Boolean,
+        coverArtPath: String = "",
+    ): WidgetPlaybackSnapshot {
+        val sleepBadge = when (state.sleepTimer.mode) {
+            SleepTimerMode.OFF -> ""
+            SleepTimerMode.END_OF_TRACK -> "END"
+            SleepTimerMode.DURATION -> {
+                val mins = ((state.sleepTimer.remainingSeconds.coerceAtLeast(1L) + 59L) / 60L)
+                "${mins}m"
+            }
+        }
+        return WidgetPlaybackSnapshot(
+            isSignedIn = isSignedIn,
+            trackId = state.currentTrackId.orEmpty(),
+            title = state.title,
+            artist = state.artist,
+            coverArtId = state.coverArtId.orEmpty(),
+            coverArtPath = coverArtPath,
+            isPlaying = state.isPlaying,
+            isPendingDiscovery = state.isPendingDiscovery,
+            isStarred = state.isStarred,
+            sleepTimerBadge = sleepBadge,
+        )
+    }
+
+    internal fun resolveMergedSnapshot(
+        existing: WidgetPlaybackSnapshot,
+        incoming: WidgetPlaybackSnapshot,
+        preserveTrackIfEmpty: Boolean,
+    ): WidgetPlaybackSnapshot {
+        if (preserveTrackIfEmpty && incoming.isSignedIn && incoming.trackId.isBlank() && existing.trackId.isNotBlank()) {
+            return existing.copy(
+                isSignedIn = true,
+                isPlaying = false,
+                sleepTimerBadge = "",
+            )
+        }
+        return incoming
+    }
+
+    fun startObserving(
+        context: Context,
+        scope: CoroutineScope,
+        isConfiguredFlow: Flow<Boolean>,
+        repository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared,
+    ) {
+        if (observerJob?.isActive == true) return
+        val appContext = context.applicationContext ?: context
+        observerJob = scope.launch(Dispatchers.IO) {
+            combine(
+                isConfiguredFlow.distinctUntilChanged(),
+                repository.playbackState,
+            ) { isSignedIn, state ->
+                val artId = state.coverArtId.orEmpty()
+                val artPath = if (isSignedIn && artId.isNotBlank()) {
+                    runCatching { SoulbeetCoreProvider.getOrNull()?.coverArtLocalPathSync(artId) }
+                        .getOrNull()
+                        .orEmpty()
+                } else {
+                    ""
+                }
+                mapPlaybackState(state = state, isSignedIn = isSignedIn, coverArtPath = artPath)
+            }
+                .distinctUntilChanged()
+                .collect { snapshot ->
+                    pushSnapshot(
+                        context = appContext,
+                        snapshot = snapshot,
+                        preserveTrackIfEmpty = snapshot.isSignedIn && snapshot.trackId.isBlank(),
+                    )
+                }
+        }
+    }
+
+    suspend fun pushCurrentStateOnce(
+        context: Context,
+        repository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared,
+    ) {
+        val appContext = context.applicationContext ?: context
+        val isSignedIn = runCatching {
+            val app = appContext as? SoulbeetApplication
+            if (app != null) {
+                app.preferencesStore.getSnapshot().isConfigured
+            } else {
+                AppPreferencesStore(appContext).getSnapshot().isConfigured
+            }
+        }.getOrDefault(false)
+        val state = repository.playbackState.value
+        val artId = state.coverArtId.orEmpty()
+        val artPath = if (isSignedIn && artId.isNotBlank()) {
+            runCatching { SoulbeetCoreProvider.getOrNull()?.coverArtLocalPathSync(artId) }
+                .getOrNull()
+                .orEmpty()
+        } else {
+            ""
+        }
+        val snapshot = mapPlaybackState(
+            state = state,
+            isSignedIn = isSignedIn,
+            coverArtPath = artPath,
+        )
+        pushSnapshot(
+            context = appContext,
+            snapshot = snapshot,
+            preserveTrackIfEmpty = snapshot.isSignedIn && snapshot.trackId.isBlank(),
+        )
+    }
+
+    suspend fun pushSnapshot(
+        context: Context,
+        snapshot: WidgetPlaybackSnapshot,
+        preserveTrackIfEmpty: Boolean = false,
+    ) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val appContext = context.applicationContext ?: context
+                val manager = GlanceAppWidgetManager(appContext)
+                val ids = manager.getGlanceIds(SoulbeetGlanceWidget::class.java)
+                if (ids.isEmpty()) return@runCatching
+                val widget = SoulbeetGlanceWidget()
+                for (id in ids) {
+                    var changed = false
+                    updateAppWidgetState(
+                        context = appContext,
+                        definition = PreferencesGlanceStateDefinition,
+                        glanceId = id,
+                    ) { prefs ->
+                        val existing = SoulbeetWidgetPrefs.readSnapshot(prefs)
+                        val effective = resolveMergedSnapshot(
+                            existing = existing,
+                            incoming = snapshot,
+                            preserveTrackIfEmpty = preserveTrackIfEmpty,
+                        )
+                        if (effective == existing && prefs.contains(SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN)) {
+                            prefs
+                        } else {
+                            changed = true
+                            prefs.toMutablePreferences().apply {
+                                this[SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN] = effective.isSignedIn
+                                this[SoulbeetWidgetPrefs.KEY_TRACK_ID] = effective.trackId
+                                this[SoulbeetWidgetPrefs.KEY_TITLE] = effective.title
+                                this[SoulbeetWidgetPrefs.KEY_ARTIST] = effective.artist
+                                this[SoulbeetWidgetPrefs.KEY_COVER_ART_ID] = effective.coverArtId
+                                this[SoulbeetWidgetPrefs.KEY_COVER_ART_PATH] = effective.coverArtPath
+                                this[SoulbeetWidgetPrefs.KEY_IS_PLAYING] = effective.isPlaying
+                                this[SoulbeetWidgetPrefs.KEY_IS_PENDING_DISCOVERY] = effective.isPendingDiscovery
+                                this[SoulbeetWidgetPrefs.KEY_IS_STARRED] = effective.isStarred
+                                this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
+                            }
+                        }
+                    }
+                    if (changed) {
+                        widget.update(appContext, id)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clearToSignedOut(context: Context) {
+        pushSnapshot(
+            context = context,
+            snapshot = WidgetPlaybackSnapshot(isSignedIn = false),
+            preserveTrackIfEmpty = false,
+        )
+    }
+
+    /**
+     * Loads and downsamples a cached cover art file so its longest edge never exceeds [maxEdgePx],
+     * keeping `RemoteViews` Binder parcels far below Android's 1 MB transaction limit.
+     */
+    fun loadDownsampledCoverBitmap(
+        coverArtPath: String?,
+        maxEdgePx: Int = MAX_WIDGET_ART_EDGE_PX,
+    ): Bitmap? {
+        val cleanPath = coverArtPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val file = File(cleanPath)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            val sampleSize = computeInSampleSize(
+                srcWidth = bounds.outWidth,
+                srcHeight = bounds.outHeight,
+                maxEdgePx = maxEdgePx,
+            )
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return@runCatching null
+            if (decoded.width > maxEdgePx || decoded.height > maxEdgePx) {
+                val scale = maxEdgePx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
+            }
+        }.getOrNull()
+    }
+
+    internal fun computeInSampleSize(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxEdgePx: Int = MAX_WIDGET_ART_EDGE_PX,
+    ): Int {
+        var sample = 1
+        var halfW = srcWidth / 2
+        var halfH = srcHeight / 2
+        while (halfW / sample >= maxEdgePx || halfH / sample >= maxEdgePx) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+}

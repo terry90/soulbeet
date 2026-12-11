@@ -2,7 +2,7 @@
 
 use axum::{
     extract::Query,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
     Form,
 };
@@ -11,7 +11,8 @@ use tower_cookies::Cookies;
 
 use super::account::{link_from_session, sign_in_account};
 use super::flow::{
-    authorization_url, flow_cookie, new_flow, seal_flow, take_flow, Flow, Purpose, Start,
+    authorization_url, flow_cookie, new_flow, seal_flow, take_flow, valid_client_state,
+    valid_code_challenge, Flow, NativeRedirect, Purpose, Start,
 };
 use super::loggable;
 use super::provider::{ProviderCache, PROVIDER};
@@ -33,9 +34,63 @@ fn to_login(error: SsoError, return_to: Option<&str>) -> Response {
 #[derive(Deserialize)]
 pub(super) struct LoginParams {
     return_to: Option<String>,
+    native_redirect: Option<String>,
+    code_challenge: Option<String>,
+    client_state: Option<String>,
     /// Sent by the move to the pinned address
     #[serde(default)]
     moved: bool,
+}
+
+const INVALID_NATIVE_SIGN_IN_REQUEST: &str =
+    "Invalid sign-in request. Return to the app and try again.";
+
+/// Validated native OIDC request parameters when a native app initiates sign-in.
+struct ValidatedNativeParams {
+    native_redirect: NativeRedirect,
+    code_challenge: String,
+    client_state: String,
+}
+
+fn reject_native_params(reason: &str) -> (StatusCode, &'static str) {
+    tracing::warn!("Rejected native OIDC sign-in request: {reason}");
+    (StatusCode::BAD_REQUEST, INVALID_NATIVE_SIGN_IN_REQUEST)
+}
+
+fn validate_native_params(
+    params: &LoginParams,
+) -> Result<Option<ValidatedNativeParams>, (StatusCode, &'static str)> {
+    let any_present = params.native_redirect.is_some()
+        || params.code_challenge.is_some()
+        || params.client_state.is_some();
+    if !any_present {
+        return Ok(None);
+    }
+    let raw_redirect = params
+        .native_redirect
+        .as_deref()
+        .ok_or_else(|| reject_native_params("missing native_redirect parameter"))?;
+    let native_redirect = NativeRedirect::parse(raw_redirect).map_err(reject_native_params)?;
+
+    let code_challenge = params
+        .code_challenge
+        .as_deref()
+        .filter(|c| valid_code_challenge(c))
+        .ok_or_else(|| reject_native_params("invalid PKCE code_challenge"))?
+        .to_string();
+
+    let client_state = params
+        .client_state
+        .as_deref()
+        .filter(|s| valid_client_state(s))
+        .ok_or_else(|| reject_native_params("invalid client_state parameter"))?
+        .to_string();
+
+    Ok(Some(ValidatedNativeParams {
+        native_redirect,
+        code_challenge,
+        client_state,
+    }))
 }
 
 /// `GET /api/auth/oidc/login`: send the browser to the provider.
@@ -66,13 +121,31 @@ async fn start_sign_in(
     uri: &Uri,
     params: LoginParams,
 ) -> Response {
+    let native = match validate_native_params(&params) {
+        Ok(native) => native,
+        Err((status, msg)) => return (status, msg).into_response(),
+    };
+
     // Only a request Soulbeet itself may send the browser back to.
-    let return_to = params
-        .return_to
-        .as_deref()
-        .and_then(shared::oauth::accepted_return_to)
-        .map(str::to_owned);
+    let return_to = if native.is_none() {
+        params
+            .return_to
+            .as_deref()
+            .and_then(shared::oauth::accepted_return_to)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
     let Some(config) = CONFIG.oidc() else {
+        if let Some(native) = native {
+            return Redirect::to(
+                &native
+                    .native_redirect
+                    .error_location(SsoError::Disabled, &native.client_state),
+            )
+            .into_response();
+        }
         return to_login(SsoError::Disabled, return_to.as_deref());
     };
     let started = Start::for_request_with_proxy(
@@ -86,11 +159,26 @@ async fn start_sign_in(
     let begun = match started {
         // Started there, the flow cookie is where the callback reads it.
         Ok(start) if start.elsewhere => {
-            return Redirect::to(&start.login_url(return_to.as_deref())).into_response();
+            let moved_url = match &native {
+                Some(n) => start.native_login_url(
+                    &n.native_redirect,
+                    &n.code_challenge,
+                    &n.client_state,
+                ),
+                None => start.login_url(return_to.as_deref()),
+            };
+            return Redirect::to(&moved_url).into_response();
         }
         Ok(start) => {
-            let purpose = Purpose::SignIn {
-                return_to: return_to.clone(),
+            let purpose = match &native {
+                Some(n) => Purpose::NativeSignIn {
+                    native_redirect: n.native_redirect.clone(),
+                    client_challenge: n.code_challenge.clone(),
+                    client_state: n.client_state.clone(),
+                },
+                None => Purpose::SignIn {
+                    return_to: return_to.clone(),
+                },
             };
             begin(cookies, config, purpose, &start).await
         }
@@ -100,6 +188,14 @@ async fn start_sign_in(
         Ok(url) => Redirect::to(url.as_str()).into_response(),
         Err(e) => {
             tracing::error!("OIDC sign-in failed: {e}");
+            if let Some(native) = native {
+                return Redirect::to(
+                    &native
+                        .native_redirect
+                        .error_location(SsoError::Failed, &native.client_state),
+                )
+                .into_response();
+            }
             to_login(SsoError::Failed, return_to.as_deref())
         }
     }
@@ -219,6 +315,24 @@ pub(super) async fn callback(cookies: Cookies, Query(params): Query<CallbackPara
                 Err(result) => return Redirect::to(&result.location()).into_response(),
             }
         }
+        Purpose::NativeSignIn {
+            native_redirect,
+            client_challenge,
+            client_state,
+        } => {
+            let location = complete_native_sign_in_in(
+                &DB,
+                identity,
+                config,
+                &native_redirect,
+                &client_challenge,
+                &client_state,
+                chrono::Utc::now().timestamp(),
+                crate::security::password_change_required,
+            )
+            .await;
+            return Redirect::to(&location).into_response();
+        }
     };
     // A link ended the account's sessions: this browser gets a new one.
     match issue_session_cookie(&cookies, &session, &user) {
@@ -226,6 +340,57 @@ pub(super) async fn callback(cookies: Cookies, Query(params): Query<CallbackPara
         Err(e) => {
             tracing::error!("OIDC sign-in failed: cannot start a session: {e}");
             to_login(SsoError::Failed, return_to.as_deref())
+        }
+    }
+}
+
+/// Finishes a native OIDC sign-in callback by resolving/creating the account and
+/// minting a 60-second PKCE-bound single-use handoff code, returning the final redirect URL.
+#[allow(clippy::too_many_arguments)]
+async fn complete_native_sign_in_in(
+    db: &sqlx::SqlitePool,
+    identity: Result<Identity, SsoError>,
+    config: &OidcConfig,
+    native_redirect: &NativeRedirect,
+    client_challenge: &str,
+    client_state: &str,
+    now: i64,
+    password_change_required: impl Fn(&str) -> bool,
+) -> String {
+    let user = match identity {
+        Ok(identity) => super::account::sign_in_account_in(db, &identity, config).await,
+        Err(error) => Err(error),
+    };
+    let user = match user {
+        Ok(user) => user,
+        Err(error) => return native_redirect.error_location(error, client_state),
+    };
+    if password_change_required(&user.id) {
+        tracing::warn!(
+            "Refused native OIDC sign-in for {}: password change required",
+            loggable(&user.username)
+        );
+        return native_redirect.error_location(SsoError::PasswordChangeRequired, client_state);
+    }
+    match crate::handoff::create_native_oidc_code_in(
+        db,
+        &user.id,
+        user.credentials_version,
+        client_challenge,
+        now,
+    )
+    .await
+    {
+        Ok(code) => {
+            tracing::info!(
+                "User {} completed native OIDC sign-in",
+                loggable(&user.username)
+            );
+            native_redirect.success_location(&code, client_state)
+        }
+        Err(e) => {
+            tracing::error!("Could not mint native OIDC handoff code: {e:?}");
+            native_redirect.error_location(SsoError::Failed, client_state)
         }
     }
 }
@@ -432,5 +597,203 @@ mod tests {
         let identity = sign_in(&stub, &providers, "new", "alice").await.unwrap();
         assert_eq!(identity.username, "alice");
         assert_eq!(stub.fetches(), 2);
+    }
+
+    #[test]
+    fn validate_native_params_rejects_evil_redirects_and_partial_params() {
+        let valid_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_string();
+        let valid_state = "client-state-1234567890".to_string();
+
+        // None present -> Ok(None) (standard web login)
+        let web_params = LoginParams {
+            return_to: None,
+            native_redirect: None,
+            code_challenge: None,
+            client_state: None,
+            moved: false,
+        };
+        assert!(validate_native_params(&web_params).unwrap().is_none());
+
+        // Valid Android native params
+        let android_params = LoginParams {
+            return_to: None,
+            native_redirect: Some("soulbeet://auth/callback".into()),
+            code_challenge: Some(valid_challenge.clone()),
+            client_state: Some(valid_state.clone()),
+            moved: false,
+        };
+        assert!(validate_native_params(&android_params).unwrap().is_some());
+
+        // Evil redirect -> 400 with friendly user-facing copy
+        let evil_params = LoginParams {
+            return_to: None,
+            native_redirect: Some("https://evil.example/callback".into()),
+            code_challenge: Some(valid_challenge.clone()),
+            client_state: Some(valid_state.clone()),
+            moved: false,
+        };
+        assert_eq!(
+            validate_native_params(&evil_params).err(),
+            Some((StatusCode::BAD_REQUEST, INVALID_NATIVE_SIGN_IN_REQUEST))
+        );
+
+        // Missing challenge -> 400 with friendly user-facing copy
+        let missing_challenge = LoginParams {
+            return_to: None,
+            native_redirect: Some("http://127.0.0.1:49152/callback".into()),
+            code_challenge: None,
+            client_state: Some(valid_state),
+            moved: false,
+        };
+        assert_eq!(
+            validate_native_params(&missing_challenge).err(),
+            Some((StatusCode::BAD_REQUEST, INVALID_NATIVE_SIGN_IN_REQUEST))
+        );
+    }
+
+    #[tokio::test]
+    async fn native_oidc_end_to_end_issues_pkce_bound_single_use_code_and_handles_errors() {
+        use crate::db::test_db;
+        use crate::handoff::{exchange_native_oidc_code_in, HandoffError};
+        use crate::oauth::secrets::s256;
+
+        let db = test_db::migrated().await;
+        let stub = StubProvider::start(&["k1"]).await;
+        let providers = cached_a_minute_ago(&stub, "k1");
+
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = s256(verifier);
+        let client_state = "android-state-9876543210";
+        let redirect = NativeRedirect::AndroidCustomScheme;
+
+        // 1. Provider denial redirects cleanly to native_redirect with error=denied & state.
+        let denied_loc = complete_native_sign_in_in(
+            &db,
+            Err(SsoError::Denied),
+            &stub.config(),
+            &redirect,
+            &challenge,
+            client_state,
+            1_000,
+            |_| false,
+        )
+        .await;
+        let denied_url = url::Url::parse(&denied_loc).unwrap();
+        assert_eq!(denied_url.scheme(), "soulbeet");
+        assert_eq!(
+            denied_url
+                .query_pairs()
+                .find(|(k, _)| k == "error")
+                .map(|(_, v)| v.into_owned())
+                .as_deref(),
+            Some("denied")
+        );
+        assert_eq!(
+            denied_url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned())
+                .as_deref(),
+            Some(client_state)
+        );
+
+        // 2. Default-password enforcement returns error=password_change_required.
+        let identity = sign_in(&stub, &providers, "k1", "alice").await.unwrap();
+        let pw_loc = complete_native_sign_in_in(
+            &db,
+            Ok(identity),
+            &stub.config(),
+            &redirect,
+            &challenge,
+            client_state,
+            1_500,
+            |_| true,
+        )
+        .await;
+        let pw_url = url::Url::parse(&pw_loc).unwrap();
+        assert_eq!(pw_url.scheme(), "soulbeet");
+        assert_eq!(
+            pw_url
+                .query_pairs()
+                .find(|(k, _)| k == "error")
+                .map(|(_, v)| v.into_owned())
+                .as_deref(),
+            Some("password_change_required")
+        );
+        assert_eq!(
+            pw_url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned())
+                .as_deref(),
+            Some(client_state)
+        );
+
+        // 3. Successful OIDC verification mints a single-use PKCE-bound handoff code.
+        let identity = sign_in(&stub, &providers, "k1", "alice").await.unwrap();
+        let ok_loc = complete_native_sign_in_in(
+            &db,
+            Ok(identity),
+            &stub.config(),
+            &redirect,
+            &challenge,
+            client_state,
+            2_000,
+            |_| false,
+        )
+        .await;
+        let ok_url = url::Url::parse(&ok_loc).unwrap();
+        assert_eq!(ok_url.scheme(), "soulbeet");
+        let code = ok_url
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .map(|(_, v)| v.into_owned())
+            .expect("callback redirect must carry handoff code");
+        assert_eq!(
+            ok_url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned())
+                .as_deref(),
+            Some(client_state)
+        );
+
+        // 3. Valid verifier exchanges once; replay is rejected.
+        let redeemed = exchange_native_oidc_code_in(
+            &db,
+            &code,
+            verifier,
+            Some("Pixel 9"),
+            Some("android"),
+            2_010,
+            |_| false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(redeemed.username, "alice");
+
+        assert_eq!(
+            exchange_native_oidc_code_in(
+                &db,
+                &code,
+                verifier,
+                Some("Pixel 9"),
+                Some("android"),
+                2_011,
+                |_| false
+            )
+            .await
+            .unwrap_err(),
+            HandoffError::AlreadyUsed
+        );
+
+        // 4. Returned JWT works with load_session.
+        let key = SecretKey::new("k".repeat(32));
+        let jwt =
+            crate::auth::create_token(&key, &redeemed.user_id, redeemed.credentials_version)
+                .unwrap();
+        let loaded = load_session(Some(&jwt), &db, &key).await.unwrap();
+        assert_eq!(loaded.user_id, redeemed.user_id);
+        assert_eq!(loaded.username, "alice");
     }
 }

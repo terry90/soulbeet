@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Soulbeet</string>
+    <string name="share_target_label">Send to Soulbeet</string>
+    <string name="widget_description">Control playback and keep or star tracks from your home screen.</string>
 </resources>

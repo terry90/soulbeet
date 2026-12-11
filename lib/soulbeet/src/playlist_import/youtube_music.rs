@@ -491,6 +491,280 @@ pub async fn fetch_playlist(
     fetch_playlist_from(YTM_BASE, list_id, source_url, true).await
 }
 
+/// Fetches a single YouTube / YouTube Music track by video ID via InnerTube `player`.
+pub async fn fetch_track(
+    video_id: &str,
+    source_url: &str,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    fetch_track_from(YTM_BASE, video_id, source_url, true).await
+}
+
+/// Fetches a YouTube Music album by browse ID (`MPREb_...`) via InnerTube `browse`.
+pub async fn fetch_album(
+    browse_id: &str,
+    source_url: &str,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    fetch_album_from(YTM_BASE, browse_id, source_url, true).await
+}
+
+fn clean_ytm_author(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_suffix(" - Topic")
+        .or_else(|| trimmed.strip_suffix(" - topic"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+pub(crate) async fn fetch_track_from(
+    base_url: &str,
+    video_id: &str,
+    source_url: &str,
+    enforce_ytm_host: bool,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    let redirect = if enforce_ytm_host {
+        pinned_https_redirect("music.youtube.com")
+    } else {
+        Policy::none()
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .redirect(redirect)
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
+
+    let endpoint = format!(
+        "{}/youtubei/v1/player?prettyPrint=false",
+        base_url.trim_end_matches('/')
+    );
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "videoId": video_id,
+    });
+
+    let page = post_browse(&client, &endpoint, &body).await?;
+    check_browse_error(&page)?;
+
+    let status = page
+        .pointer("/playabilityStatus/status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if status == "ERROR" || status == "LOGIN_REQUIRED" {
+        return Err(PlaylistImportError::NotFound(
+            "This YouTube Music track was not found or is private.".into(),
+        ));
+    }
+
+    let details = page.get("videoDetails").ok_or_else(|| {
+        PlaylistImportError::NotFound("This YouTube Music track was not found.".into())
+    })?;
+    let title = details
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PlaylistImportError::NotFound("This YouTube Music track was not found.".into())
+        })?
+        .to_string();
+    let artist = details
+        .get("author")
+        .and_then(Value::as_str)
+        .map(clean_ytm_author)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PlaylistImportError::NotFound("Could not read the artist for this track.".into())
+        })?;
+    let duration_s = details
+        .get("lengthSeconds")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .or_else(|| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+        })
+        .filter(|&d| d > 0);
+    let cover_url = details
+        .pointer("/thumbnail/thumbnails")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string);
+
+    Ok(super::share_url::ResolvedExternalTrack {
+        platform: PlaylistPlatform::YouTubeMusic,
+        source_url: source_url.to_string(),
+        artist,
+        title,
+        album: None,
+        duration_s,
+        cover_url,
+        recording_mbid: None,
+    })
+}
+
+fn find_album_shelf(val: &Value) -> Option<&Value> {
+    match val {
+        Value::Object(map) => {
+            if let Some(shelf) = map.get("musicShelfRenderer") {
+                return Some(shelf);
+            }
+            for child in map.values() {
+                if let Some(found) = find_album_shelf(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_album_shelf),
+        _ => None,
+    }
+}
+
+fn extract_album_header_artist(root: &Value) -> Option<String> {
+    let mut artist = None;
+    walk_value(root, &mut |obj| {
+        if artist.is_some() {
+            return;
+        }
+        for key in ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"] {
+            if let Some(hdr) = obj.get(key) {
+                if let Some(runs) = hdr
+                    .pointer("/straplineTextOne/runs")
+                    .or_else(|| hdr.pointer("/subtitle/runs"))
+                    .and_then(Value::as_array)
+                {
+                    for run in runs {
+                        if let Some(text) = run.get("text").and_then(Value::as_str) {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty()
+                                && !is_bullet_separator(trimmed)
+                                && !is_four_digit_year(trimmed)
+                                && !matches!(
+                                    trimmed.to_ascii_lowercase().as_str(),
+                                    "album" | "single" | "ep"
+                                )
+                            {
+                                artist = Some(trimmed.to_string());
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    artist
+}
+
+pub(crate) async fn fetch_album_from(
+    base_url: &str,
+    browse_id: &str,
+    source_url: &str,
+    enforce_ytm_host: bool,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    let redirect = if enforce_ytm_host {
+        pinned_https_redirect("music.youtube.com")
+    } else {
+        Policy::none()
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .redirect(redirect)
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
+
+    let endpoint = format!(
+        "{}/youtubei/v1/browse?prettyPrint=false",
+        base_url.trim_end_matches('/')
+    );
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "browseId": browse_id,
+    });
+
+    let page = post_browse(&client, &endpoint, &body).await?;
+    check_browse_error(&page)?;
+
+    let (title, description) = extract_header(&page);
+    let album_title = title.unwrap_or_else(|| "YouTube Music Album".to_string());
+    let default_artist = extract_album_header_artist(&page);
+
+    let mut tracks = Vec::new();
+    if let Some(shelf) = find_album_shelf(&page) {
+        if let Some(contents) = shelf.get("contents").and_then(Value::as_array) {
+            for entry in contents {
+                if let Some(item) = entry.get("musicResponsiveListItemRenderer") {
+                    if let Some(mut track) = parse_track_item(item) {
+                        if track.album.is_none() {
+                            track.album = Some(album_title.clone());
+                        }
+                        tracks.push(track);
+                    } else if let Some(ref artist_fallback) = default_artist {
+                        // Album rows often omit the artist column when every track shares the album artist.
+                        if has_playable_video_id(item) {
+                            if let Some(title) = item
+                                .get("flexColumns")
+                                .and_then(Value::as_array)
+                                .and_then(|cols| cols.first())
+                                .and_then(extract_column_text)
+                            {
+                                tracks.push(ExternalTrack {
+                                    artist: artist_fallback.clone(),
+                                    title,
+                                    album: Some(album_title.clone()),
+                                    duration_s: extract_duration_from_item(item),
+                                    recording_mbid: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if tracks.len() > MAX_PLAYLIST_TRACKS {
+        tracks.truncate(MAX_PLAYLIST_TRACKS);
+    }
+    if tracks.is_empty() {
+        return Err(PlaylistImportError::EmptyPlaylist);
+    }
+
+    Ok(ExternalPlaylist {
+        platform: PlaylistPlatform::YouTubeMusic,
+        source_url: source_url.to_string(),
+        title: album_title,
+        description: description.or(default_artist),
+        tracks,
+        truncated_note: None,
+    })
+}
+
 fn check_browse_error(page: &Value) -> Result<(), PlaylistImportError> {
     let Some(err) = page.get("error") else {
         return Ok(());

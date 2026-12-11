@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -210,6 +213,10 @@ fun NowPlayingSheet(
     onToggleRemoteMute: () -> Unit,
     onUndoPendingDrop: () -> Unit,
     onDismissNotice: () -> Unit = {},
+    onSelectSleepTimerMinutes: (Int) -> Unit = {},
+    onSelectSleepTimerEndOfTrack: () -> Unit = {},
+    onExtendSleepTimerMinutes: (Int) -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -224,6 +231,8 @@ fun NowPlayingSheet(
 
     var showCodecInfo by remember { mutableStateOf(false) }
     var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    val sleepTimer = state.playback.sleepTimer
 
     val activeTrackId = pb.currentTrackId
     val trackDetails = state.effectiveTrackDetails?.takeIf { activeTrackId != null && it.id == activeTrackId }
@@ -346,7 +355,62 @@ fun NowPlayingSheet(
                         )
                     }
 
-                    Spacer(modifier = Modifier.size(48.dp))
+                    if (!isRemote) {
+                        if (sleepTimer.isActive) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(SoulbeetShapes.full)
+                                    .clickable { showSleepTimerSheet = true }
+                                    .semantics {
+                                        contentDescription = "Sleep Timer active, ${sleepTimer.formatHumanRemaining()}"
+                                    },
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Surface(
+                                    color = colors.accentSurface,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                    modifier = Modifier.height(30.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Bedtime,
+                                            contentDescription = null,
+                                            tint = colors.accentText,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = sleepTimer.formatCompactLabel(),
+                                            style = type.monoXs,
+                                            color = colors.accentText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { showSleepTimerSheet = true },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Bedtime,
+                                    contentDescription = "Sleep Timer",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.size(48.dp))
+                    }
                 }
 
                 // Mint Remote Control Banner inside NowPlayingSheet
@@ -525,7 +589,7 @@ fun NowPlayingSheet(
                             )
                         }
                     } else if (showCodecInfo) {
-                        val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Navidrome OpenSubsonic Stream"
+                        val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Direct Server Stream"
                         val origFmt = trackDetails?.suffix?.uppercase() ?: "AUDIO"
                         val origBitrate = trackDetails?.bitRate?.let { "${it} kbps" } ?: "Variable"
                         Surface(
@@ -938,6 +1002,17 @@ fun NowPlayingSheet(
                 )
             }
         }
+    }
+
+    if (showSleepTimerSheet && !isRemote) {
+        SleepTimerSheet(
+            sleepTimer = sleepTimer,
+            onDismiss = { showSleepTimerSheet = false },
+            onSelectMinutes = onSelectSleepTimerMinutes,
+            onSelectEndOfTrack = onSelectSleepTimerEndOfTrack,
+            onExtendMinutes = onExtendSleepTimerMinutes,
+            onCancelTimer = onCancelSleepTimer,
+        )
     }
 
     if (state.showQueueSheet) {

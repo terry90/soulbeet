@@ -48,6 +48,9 @@ pub struct AcquireTrackState {
     pub title: String,
     pub badge: AcquireStageBadge,
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
+    /// Whether reaching `Ready` should immediately start playback (true for "Play Now",
+    /// false for background "Add to Library" captures).
+    pub auto_play: bool,
 }
 
 /// Active manual source picker modal opened from `AcquireAndPlayStage::NeedsManualChoice`.

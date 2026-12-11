@@ -156,6 +156,10 @@ pub fn start_prune_task() {
                 Ok(tokens) => tracing::debug!("Pruned {tokens} delete confirmation tokens"),
                 Err(e) => tracing::error!("Could not prune delete confirmation tokens: {e}"),
             }
+            match crate::handoff::prune_in(&crate::db::DB, now_unix()).await {
+                Ok(codes) => tracing::debug!("Pruned {codes} expired device handoff codes"),
+                Err(e) => tracing::error!("Could not prune device handoff codes: {e}"),
+            }
         }
     });
 }

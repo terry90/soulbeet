@@ -32,8 +32,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbDown
@@ -50,8 +51,11 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -591,9 +595,14 @@ fun TrackRow(
     onDropClick: (() -> Unit)? = null,
     onRemoveClick: (() -> Unit)? = null,
     removeLabel: String = "Remove from library",
-    removeIcon: ImageVector = Icons.Filled.DeleteOutline,
+    removeIcon: ImageVector = Icons.Rounded.DeleteOutline,
     onAddToPlaylistClick: (() -> Unit)? = null,
     onShareClick: (() -> Unit)? = null,
+    onPlayNextClick: (() -> Unit)? = null,
+    onAddToQueueClick: (() -> Unit)? = null,
+    onStartRadioClick: (() -> Unit)? = null,
+    onGoToAlbumClick: (() -> Unit)? = null,
+    onGoToArtistClick: (() -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -825,7 +834,15 @@ fun TrackRow(
                             }
                         }
                         val canShare = onShareClick != null && !isPendingDiscovery && !isUnownedCatalog
-                        if (onAddToPlaylistClick != null || canShare) {
+                        val hasPrimaryMenuItems = onPlayNextClick != null ||
+                            onAddToQueueClick != null ||
+                            onStartRadioClick != null ||
+                            onAddToPlaylistClick != null ||
+                            onGoToAlbumClick != null ||
+                            onGoToArtistClick != null ||
+                            canShare
+                        val hasOverflowMenu = hasPrimaryMenuItems || onRemoveClick != null
+                        if (hasOverflowMenu) {
                             var menuExpanded by remember { mutableStateOf(false) }
                             Box {
                                 IconButton(
@@ -844,18 +861,84 @@ fun TrackRow(
                                     onDismissRequest = { menuExpanded = false },
                                     containerColor = colors.surfaceHigh,
                                 ) {
-                                    if (onAddToPlaylistClick != null) {
+                                    if (onPlayNextClick != null) {
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Add to playlist",
+                                                    text = "Play Next",
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                                    imageVector = Icons.Rounded.QueuePlayNext,
+                                                    contentDescription = null,
+                                                    tint = colors.leafText,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onPlayNextClick()
+                                            },
+                                        )
+                                    }
+                                    if (onAddToQueueClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Add to Queue",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                                    contentDescription = null,
+                                                    tint = colors.leafText,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onAddToQueueClick()
+                                            },
+                                        )
+                                    }
+                                    if (onStartRadioClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Start Radio",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Radio,
+                                                    contentDescription = null,
+                                                    tint = colors.accentText,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onStartRadioClick()
+                                            },
+                                        )
+                                    }
+                                    if (onAddToPlaylistClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Add to Playlist",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                                                     contentDescription = null,
                                                     tint = colors.leafText,
                                                 )
@@ -866,18 +949,62 @@ fun TrackRow(
                                             },
                                         )
                                     }
-                                    if (canShare) {
+                                    if (onGoToAlbumClick != null) {
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Share with user...",
+                                                    text = "Go to Album",
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.Filled.Share,
+                                                    imageVector = Icons.Rounded.Album,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onGoToAlbumClick()
+                                            },
+                                        )
+                                    }
+                                    if (onGoToArtistClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Go to Artist",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Person,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onGoToArtistClick()
+                                            },
+                                        )
+                                    }
+                                    if (canShare) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Share with Household",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Share,
                                                     contentDescription = null,
                                                     tint = colors.leafText,
                                                 )
@@ -889,6 +1016,9 @@ fun TrackRow(
                                         )
                                     }
                                     if (onRemoveClick != null) {
+                                        if (hasPrimaryMenuItems) {
+                                            HorizontalDivider(color = colors.borderSubtle)
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Text(

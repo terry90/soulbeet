@@ -11,7 +11,10 @@ use crate::knowledge::{CacheError, KnowledgeError};
 use crate::polite::{Pace, RemoteError};
 use crate::traits::KnowledgeCache;
 
-use super::{PlaylistImportError, MAX_PLAYLIST_TRACKS};
+use super::{
+    pinned_https_redirect, read_bounded_bytes, PlaylistImportError, MAX_PLAYLIST_TRACKS,
+    MAX_RESPONSE_BYTES,
+};
 
 const DEEZER_API_BASE: &str = "https://api.deezer.com";
 const TRUNCATED_500_NOTE: &str = "Showing the first 500 tracks of this playlist.";
@@ -35,6 +38,202 @@ pub async fn fetch_playlist(
     source_url: &str,
 ) -> Result<ExternalPlaylist, PlaylistImportError> {
     fetch_playlist_from_inner(DEEZER_API_BASE, id, source_url, Pace::DEEZER, true).await
+}
+
+/// Fetches a public Deezer track by numeric ID.
+pub async fn fetch_track(
+    id: &str,
+    source_url: &str,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    fetch_track_from(DEEZER_API_BASE, id, source_url, true).await
+}
+
+/// Fetches a public Deezer album by numeric ID.
+pub async fn fetch_album(
+    id: &str,
+    source_url: &str,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    fetch_album_from(DEEZER_API_BASE, id, source_url, true).await
+}
+
+async fn deezer_get_json(
+    base_url: &str,
+    path: &str,
+    enforce_deezer_host: bool,
+) -> Result<serde_json::Value, PlaylistImportError> {
+    let redirect = if enforce_deezer_host {
+        pinned_https_redirect("api.deezer.com")
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .redirect(redirect)
+        .user_agent(crate::polite::USER_AGENT)
+        .build()
+        .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
+
+    let url = format!("{}{path}", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| PlaylistImportError::Upstream(format!("Could not reach Deezer: {e}")))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(PlaylistImportError::NotFound(
+            "This Deezer link was not found or is private.".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PlaylistImportError::Upstream(format!(
+            "Deezer returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+    let bytes = read_bounded_bytes(resp, MAX_RESPONSE_BYTES).await?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| PlaylistImportError::Upstream(format!("Could not read Deezer response: {e}")))?;
+    if let Some(err) = val.get("error") {
+        let code = err.get("code").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if code == 800 {
+            return Err(PlaylistImportError::NotFound(
+                "This Deezer link was not found or is private.".into(),
+            ));
+        }
+        let msg = err
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Deezer API error");
+        return Err(PlaylistImportError::Upstream(format!("Deezer error: {msg}")));
+    }
+    Ok(val)
+}
+
+pub(crate) async fn fetch_track_from(
+    base_url: &str,
+    id: &str,
+    source_url: &str,
+    enforce_deezer_host: bool,
+) -> Result<super::share_url::ResolvedExternalTrack, PlaylistImportError> {
+    let val = deezer_get_json(base_url, &format!("/track/{id}"), enforce_deezer_host).await?;
+    let title = val
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlaylistImportError::NotFound("Deezer track was not found.".into()))?
+        .to_string();
+    let artist = val
+        .pointer("/artist/name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlaylistImportError::NotFound("Deezer track artist was missing.".into()))?
+        .to_string();
+    let album = val
+        .pointer("/album/title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let duration_s = val
+        .get("duration")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|&d| d > 0);
+    let cover_url = val
+        .pointer("/album/cover_big")
+        .or_else(|| val.pointer("/album/cover_medium"))
+        .or_else(|| val.pointer("/album/cover"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string);
+
+    Ok(super::share_url::ResolvedExternalTrack {
+        platform: PlaylistPlatform::Deezer,
+        source_url: source_url.to_string(),
+        artist,
+        title,
+        album,
+        duration_s,
+        cover_url,
+        recording_mbid: None,
+    })
+}
+
+pub(crate) async fn fetch_album_from(
+    base_url: &str,
+    id: &str,
+    source_url: &str,
+    enforce_deezer_host: bool,
+) -> Result<ExternalPlaylist, PlaylistImportError> {
+    let val = deezer_get_json(base_url, &format!("/album/{id}"), enforce_deezer_host).await?;
+    let album_title = val
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Deezer Album")
+        .to_string();
+    let album_artist = val
+        .pointer("/artist/name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let raw_tracks = val
+        .pointer("/tracks/data")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let tracks: Vec<ExternalTrack> = raw_tracks
+        .into_iter()
+        .take(MAX_PLAYLIST_TRACKS)
+        .filter_map(|item| {
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let artist = item
+                .pointer("/artist/name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| album_artist.clone())?;
+            let duration_s = item
+                .get("duration")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|&d| d > 0);
+            Some(ExternalTrack {
+                artist,
+                title,
+                album: Some(album_title.clone()),
+                duration_s,
+                recording_mbid: None,
+            })
+        })
+        .collect();
+
+    if tracks.is_empty() {
+        return Err(PlaylistImportError::EmptyPlaylist);
+    }
+
+    Ok(ExternalPlaylist {
+        platform: PlaylistPlatform::Deezer,
+        source_url: source_url.to_string(),
+        title: album_title,
+        description: album_artist,
+        tracks,
+        truncated_note: None,
+    })
 }
 
 #[cfg(test)]
