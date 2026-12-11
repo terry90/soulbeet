@@ -3,6 +3,7 @@ mod dashboard;
 mod detail_views;
 mod discover;
 mod discover_cards;
+mod discover_vibe;
 mod home;
 mod library;
 mod login;

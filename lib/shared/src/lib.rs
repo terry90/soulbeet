@@ -20,4 +20,5 @@ pub mod replaygain;
 pub mod search_norm;
 pub mod slskd;
 pub mod system;
+pub mod vibe;
 pub mod ytdlp;

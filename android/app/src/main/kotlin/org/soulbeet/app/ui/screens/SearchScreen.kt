@@ -132,6 +132,7 @@ fun SearchScreen(
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
     onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
     onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onSoundProfileTrack: ((FfiTrack) -> Unit)? = null,
     onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onOpenAlbum: (FfiAlbum) -> Unit,
@@ -489,6 +490,7 @@ fun SearchScreen(
                                 onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
                                 onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
                                 onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                                onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                                 onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                                 onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                             )

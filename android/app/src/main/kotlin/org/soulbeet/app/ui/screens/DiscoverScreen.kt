@@ -93,9 +93,21 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.InlineMixPreviewUi
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.CoarseLocationProvider
+import org.soulbeet.app.data.ContextualMixDefinitionUi
+import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.ContextualMixUi
+import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.data.HourWindowUi
+import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.RisingArtistPortraitUi
+import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.UserCultureProfileUi
+import org.soulbeet.app.data.VibeFilterUi
+import org.soulbeet.app.data.VibePresetUi
+import org.soulbeet.app.data.VibeStudioUiState
+import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.decadeDisplayLabel
 import org.soulbeet.app.data.formatDiscoverUpdatedLabel
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
@@ -154,6 +166,40 @@ fun DiscoverScreen(
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
+    vibeState: VibeStudioUiState = VibeStudioUiState(),
+    onSelectDiscoverMode: (DiscoverStudioMode) -> Unit = {},
+    onApplyMoodPreset: (VibePresetUi) -> Unit = {},
+    onQuickPlayMoodPreset: (VibePresetUi) -> Unit = {},
+    onUpdateMoodFilter: (VibeFilterUi) -> Unit = {},
+    onResetMoodFilter: () -> Unit = {},
+    onPlayCurrentMoodNow: () -> Unit = {},
+    onPlayMoodPreviewTrack: (ContextualMixTrackUi) -> Unit = {},
+    onOpenSaveLivingMix: () -> Unit = {},
+    onClearTuningLivingMix: () -> Unit = {},
+    onDismissLivingMixEditor: () -> Unit = {},
+    onSaveVibeAsLivingMix: (SaveVibeMixRequestUi) -> Unit = {},
+    onUpdateExistingLivingMix: (
+        ContextualMixDefinitionUi,
+        String,
+        String?,
+        HourWindowUi?,
+        List<Int>,
+        List<WeatherConditionUi>,
+        String?,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onSelectLivingMixFilterTab: (LivingMixFilterTab) -> Unit = {},
+    onPlayLivingMixDefinition: (ContextualMixDefinitionUi) -> Unit = {},
+    onToggleLivingMixEnabled: (ContextualMixDefinitionUi, Boolean) -> Unit = { _, _ -> },
+    onDuplicateLivingMix: (ContextualMixDefinitionUi) -> Unit = {},
+    onEditLivingMix: (ContextualMixDefinitionUi) -> Unit = {},
+    onTuneLivingMix: (ContextualMixDefinitionUi) -> Unit = {},
+    onDeleteLivingMix: (ContextualMixDefinitionUi) -> Unit = {},
+    onJumpYourSoundEra: (FavoriteEraPortraitUi) -> Unit = {},
+    onJumpYourSoundStyle: (String) -> Unit = {},
+    onClickRisingArtist: (RisingArtistPortraitUi) -> Unit = {},
+    onRetryVibeCapabilities: () -> Unit = {},
+    onRetryLivingMixDefinitions: () -> Unit = {},
+    onRetryYourSoundPortrait: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -328,6 +374,96 @@ fun DiscoverScreen(
             }
         }
 
+        // Segmented Discover Studio Mode Bar (For You default so basic users see familiar Discover right away)
+        item(key = "discover_mode_bar") {
+            LazyRow(
+                modifier = Modifier
+                    .animateItem()
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(DiscoverStudioMode.entries, key = { it.name }) { mode ->
+                    val selected = vibeState.discoverMode == mode
+                    Surface(
+                        onClick = { onSelectDiscoverMode(mode) },
+                        color = if (selected) colors.leafSurface else colors.surfaceLow,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) colors.leafText.copy(alpha = 0.45f) else colors.borderDefault,
+                        ),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = type.bodySm.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (vibeState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD) {
+            item(key = "discover_play_a_mood") {
+                PlayAMoodView(
+                    vibeState = vibeState,
+                    isOfflineOnly = state.config.offlineOnly,
+                    artAuthority = artAuthority,
+                    onApplyPreset = onApplyMoodPreset,
+                    onQuickPlayPreset = onQuickPlayMoodPreset,
+                    onUpdateFilter = onUpdateMoodFilter,
+                    onResetFilter = onResetMoodFilter,
+                    onPlayNow = onPlayCurrentMoodNow,
+                    onPlayPreviewTrack = onPlayMoodPreviewTrack,
+                    onOpenSaveMix = onOpenSaveLivingMix,
+                    onClearTuningMix = onClearTuningLivingMix,
+                    onRetryLoad = onRetryVibeCapabilities,
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else if (vibeState.discoverMode == DiscoverStudioMode.LIVING_MIXES) {
+            item(key = "discover_living_mixes") {
+                LivingMixesView(
+                    vibeState = vibeState,
+                    isOfflineOnly = state.config.offlineOnly,
+                    isAdmin = state.isAdmin,
+                    onSelectFilterTab = onSelectLivingMixFilterTab,
+                    onNewMix = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
+                    onPlayMix = onPlayLivingMixDefinition,
+                    onToggleEnabled = onToggleLivingMixEnabled,
+                    onDuplicateMix = onDuplicateLivingMix,
+                    onEditMix = onEditLivingMix,
+                    onTuneMix = onTuneLivingMix,
+                    onDeleteMix = onDeleteLivingMix,
+                    onRetryLoad = onRetryLivingMixDefinitions,
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else if (vibeState.discoverMode == DiscoverStudioMode.YOUR_SOUND) {
+            item(key = "discover_your_sound") {
+                YourSoundView(
+                    vibeState = vibeState,
+                    isOfflineOnly = state.config.offlineOnly,
+                    artAuthority = artAuthority,
+                    onOpenPlayAMood = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
+                    onJumpToEra = onJumpYourSoundEra,
+                    onJumpToStyle = onJumpYourSoundStyle,
+                    onClickRisingArtist = onClickRisingArtist,
+                    onRetryLoad = onRetryYourSoundPortrait,
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else {
         // Section 1: Right Now
         if (sections.seasonalHero != null || sections.topRightNowMoments.isNotEmpty()) {
             item(key = "section_right_now") {
@@ -642,6 +778,7 @@ fun DiscoverScreen(
                 }
             }
         }
+        }
     }
 
     // Taste & Weather Dialog (replaces bottom TasteDnaCard)
@@ -702,6 +839,20 @@ fun DiscoverScreen(
             onShareTrack = onShareTrack,
             onDismiss = onDismissTimeCapsules,
             onDismissNotice = onDismissNotice,
+        )
+    }
+
+    if (vibeState.showSaveMixSheet || vibeState.editingMix != null) {
+        SaveLivingMixSheet(
+            editingMix = vibeState.editingMix,
+            defaultTitle = vibeState.preview?.generatedTitle?.takeIf { it.isNotBlank() }
+                ?: vibeState.filter.suggestedTitle(),
+            activeFilter = vibeState.filter,
+            isSaving = vibeState.saveMixInFlight,
+            errorMessage = vibeState.saveMixError,
+            onDismiss = onDismissLivingMixEditor,
+            onSaveNew = onSaveVibeAsLivingMix,
+            onUpdateExisting = onUpdateExistingLivingMix,
         )
     }
 }

@@ -51,6 +51,7 @@ data class PersistedAppConfig(
     val authKind: StoredAuthKind = StoredAuthKind.NONE,
     val authToken: String = "",
     val username: String = "",
+    val role: String = "",
     val navidrome: FfiNavidromeCredentials? = null,
     val deviceId: String = "",
     val deviceName: String = "",
@@ -76,6 +77,9 @@ data class PersistedAppConfig(
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && authKind != StoredAuthKind.NONE && authToken.isNotBlank()
+
+    val isAdmin: Boolean
+        get() = role.equals("admin", ignoreCase = true)
 
     fun normalizedServerUrl(): String = serverUrl.trim().trimEnd('/')
 
@@ -166,6 +170,7 @@ class AppPreferencesStore(private val context: Context) {
             authKind = authKind,
             authToken = authToken,
             username = prefs[KEY_USERNAME].orEmpty(),
+            role = prefs[KEY_USER_ROLE].orEmpty(),
             navidrome = naviCreds,
             deviceId = prefs[KEY_DEVICE_ID].orEmpty(),
             deviceName = prefs[KEY_DEVICE_NAME].orEmpty().ifBlank { defaultDeviceName() },
@@ -217,6 +222,7 @@ class AppPreferencesStore(private val context: Context) {
         authToken: String,
         username: String,
         navidrome: FfiNavidromeCredentials? = null,
+        role: String = "",
     ) {
         val existing = getSnapshot()
         dataStore.edit { prefs ->
@@ -228,6 +234,9 @@ class AppPreferencesStore(private val context: Context) {
             }
             prefs[KEY_AUTH_TOKEN] = SecretCipher.encrypt(authToken.trim())
             prefs[KEY_USERNAME] = username.trim()
+            if (role.isNotBlank()) {
+                prefs[KEY_USER_ROLE] = role.trim().lowercase(java.util.Locale.ROOT)
+            }
             if (prefs[KEY_DEVICE_ID].isNullOrBlank()) {
                 prefs[KEY_DEVICE_ID] = existing.deviceId
             }
@@ -256,11 +265,20 @@ class AppPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setUserRole(role: String) {
+        val clean = role.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[KEY_USER_ROLE] = clean
+        }
+    }
+
     suspend fun clearSession() {
         dataStore.edit { prefs ->
             prefs.remove(KEY_AUTH_KIND)
             prefs.remove(KEY_AUTH_TOKEN)
             prefs.remove(KEY_USERNAME)
+            prefs.remove(KEY_USER_ROLE)
             prefs.remove(KEY_NAVI_URL)
             prefs.remove(KEY_NAVI_USER)
             prefs.remove(KEY_NAVI_SALT)
@@ -465,6 +483,7 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_AUTH_KIND = stringPreferencesKey("auth_kind")
         private val KEY_AUTH_TOKEN = stringPreferencesKey("auth_token")
         private val KEY_USERNAME = stringPreferencesKey("username")
+        private val KEY_USER_ROLE = stringPreferencesKey("user_role")
         private val KEY_NAVI_URL = stringPreferencesKey("navidrome_url")
         private val KEY_NAVI_USER = stringPreferencesKey("navidrome_user")
         private val KEY_NAVI_SALT = stringPreferencesKey("navidrome_salt")

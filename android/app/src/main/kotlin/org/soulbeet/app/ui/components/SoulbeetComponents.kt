@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Schedule
@@ -601,6 +602,7 @@ fun TrackRow(
     onPlayNextClick: (() -> Unit)? = null,
     onAddToQueueClick: (() -> Unit)? = null,
     onStartRadioClick: (() -> Unit)? = null,
+    onSoundProfileClick: (() -> Unit)? = null,
     onGoToAlbumClick: (() -> Unit)? = null,
     onGoToArtistClick: (() -> Unit)? = null,
 ) {
@@ -837,6 +839,7 @@ fun TrackRow(
                         val hasPrimaryMenuItems = onPlayNextClick != null ||
                             onAddToQueueClick != null ||
                             onStartRadioClick != null ||
+                            onSoundProfileClick != null ||
                             onAddToPlaylistClick != null ||
                             onGoToAlbumClick != null ||
                             onGoToArtistClick != null ||
@@ -924,6 +927,28 @@ fun TrackRow(
                                             onClick = {
                                                 menuExpanded = false
                                                 onStartRadioClick()
+                                            },
+                                        )
+                                    }
+                                    if (onSoundProfileClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Sound Profile & Similar",
+                                                    style = type.bodySm,
+                                                    color = colors.textPrimary,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.GraphicEq,
+                                                    contentDescription = null,
+                                                    tint = colors.leafText,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onSoundProfileClick()
                                             },
                                         )
                                     }

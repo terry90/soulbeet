@@ -217,6 +217,7 @@ fun NowPlayingSheet(
     onSelectSleepTimerEndOfTrack: () -> Unit = {},
     onExtendSleepTimerMinutes: (Int) -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
+    onOpenTrackSoundProfile: ((signalChainSummary: String) -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -709,9 +710,19 @@ fun NowPlayingSheet(
                         isBuffering = !isRemote && (pb.isBuffering || pb.isSeekPending),
                         codecBadge = codecBadge,
                         onToggleCodecInfo = {
-                            val next = !showCodecInfo
-                            showCodecInfo = next
-                            if (next) showPreviewInfo = false
+                            if (pb.currentTrackId != null && onOpenTrackSoundProfile != null) {
+                                val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Direct Server Stream"
+                                val origFmt = trackDetails?.suffix?.uppercase() ?: "AUDIO"
+                                val origBitrate = trackDetails?.bitRate?.let { "${it} kbps" } ?: "Variable"
+                                val summary = "SIGNAL CHAIN: $codecBadge · Source $origFmt ($origBitrate) · $srcDesc"
+                                showCodecInfo = false
+                                showPreviewInfo = false
+                                onOpenTrackSoundProfile(summary)
+                            } else {
+                                val next = !showCodecInfo
+                                showCodecInfo = next
+                                if (next) showPreviewInfo = false
+                            }
                         },
                         onSeekTo = onSeekTo,
                     )

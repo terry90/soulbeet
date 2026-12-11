@@ -39,15 +39,21 @@ import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.CoarseLocationProvider
+import org.soulbeet.app.data.ContextualMixDefinitionUi
+import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.DevicePairingController
 import org.soulbeet.app.data.DevicePairingUiState
+import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
+import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
+import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
@@ -57,13 +63,22 @@ import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.PendingDropUndoController
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
+import org.soulbeet.app.data.RisingArtistPortraitUi
+import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.ShareCaptureController
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.ShareController
+import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
+import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.UserCultureProfileUi
+import org.soulbeet.app.data.VibeFilterUi
+import org.soulbeet.app.data.VibePresetUi
+import org.soulbeet.app.data.VibeStudioController
+import org.soulbeet.app.data.VibeStudioUiState
+import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -659,6 +674,7 @@ data class AppUiState(
     val notice: UiNotice? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
+    val isAdmin: Boolean get() = config.isAdmin
     val controlledDevice: FfiConnectDevice?
         get() = controlledDeviceId?.let { id ->
             connectState?.takeIf { it.connected }?.devices?.firstOrNull { it.deviceId == id }
@@ -1156,6 +1172,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shareCaptureController = ShareCaptureController(apiClient = apiClient)
     val shareCaptureState: StateFlow<ShareCaptureUiState> = shareCaptureController.state
 
+    private val vibeStudioController = VibeStudioController(
+        apiClient = apiClient,
+        scope = viewModelScope,
+        onMixesMutated = { refreshDiscoverNow() },
+    )
+    val vibeStudioState: StateFlow<VibeStudioUiState> = vibeStudioController.state
+
     private val undoController = PendingDropUndoController(
         timerScope = viewModelScope,
         commitScope = appScope,
@@ -1476,6 +1499,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     connectWsIfOnline(readyCore, snapshotCfg)
                     if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
                         scheduleCoreDomainSync(delayMs = 300L)
+                        if (snapshotCfg.role.isBlank()) {
+                            viewModelScope.launch {
+                                val boot = withContext(Dispatchers.IO) {
+                                    runCatching { readyCore.fetchBootstrap() }.getOrNull()
+                                }
+                                if (boot != null) {
+                                    val resolvedRole = if (boot.isAdmin) "admin" else "user"
+                                    runCatching { prefsStore.setUserRole(resolvedRole) }
+                                    _uiState.update { st ->
+                                        st.copy(config = st.config.copy(role = resolvedRole))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1519,6 +1556,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authKind = login.authKind,
                         authToken = login.token,
                         username = login.username,
+                        role = login.role,
                     )
                 },
                 onFailure = { err ->
@@ -1564,6 +1602,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         authKind: StoredAuthKind,
         authToken: String,
         username: String,
+        role: String = "",
         preloadedNavidrome: FfiNavidromeCredentials? = null,
     ) {
         try {
@@ -1573,9 +1612,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 authKind = authKind,
                 authToken = authToken,
                 username = username,
+                role = role.ifBlank { baseSnapshot.role },
                 navidrome = preloadedNavidrome ?: baseSnapshot.navidrome,
             )
 
+            var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
                 val opened = SoulbeetCoreProvider.open(candidateConfig.toFfiClientConfig(appContext))
@@ -1598,12 +1639,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         throw IllegalStateException("Could not load your library details from the server. Try again.")
                     }
                     boot.navidrome?.let { opened.setNavidromeCredentials(it) }
+                    if (resolvedRoleFromBoot.isBlank()) {
+                        resolvedRoleFromBoot = if (boot.isAdmin) "admin" else "user"
+                    }
                     Triple(opened, boot.username.ifBlank { username }, boot.navidrome)
                 }
             }
 
             // Verified! Persist session + Navidrome credentials only now.
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
+            val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
@@ -1617,6 +1662,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authToken = authToken,
                         username = resolvedUser,
                         navidrome = resolvedNavidrome,
+                        role = resolvedRole,
                     )
                     sessionSaved = true
                 } catch (e: Exception) {
@@ -1641,6 +1687,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val savedConfig = candidateConfig.copy(
                     username = resolvedUser,
+                    role = resolvedRole,
                     navidrome = resolvedNavidrome ?: candidateConfig.navidrome,
                 )
                 _uiState.update {
@@ -1810,6 +1857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaBridge.stopAndClear()
             SoulbeetMediaRepository.shared.clearActiveTrack()
             shareCaptureController.dismiss()
+            vibeStudioController.resetForLogout()
 
             withContext(Dispatchers.IO) {
                 // 1. Best-effort server logout
@@ -3201,6 +3249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             authKind = exchange.authKind,
             authToken = exchange.authToken,
             username = exchange.username,
+            role = exchange.role,
             preloadedNavidrome = exchange.navidrome,
         )
     }
@@ -3284,6 +3333,370 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
     }
+
+    // =========================================================================
+    // Play a Mood, Living Mixes Studio, Track Sound Sheet & Your Sound (Thin Wiring)
+    // =========================================================================
+
+    fun selectDiscoverStudioMode(mode: DiscoverStudioMode) {
+        vibeStudioController.selectDiscoverMode(mode, _uiState.value.config)
+    }
+
+    fun applyMoodPreset(preset: VibePresetUi) {
+        vibeStudioController.applyPreset(preset, _uiState.value.config)
+    }
+
+    fun quickPlayMoodPreset(preset: VibePresetUi) {
+        vibeStudioController.applyPreset(preset, _uiState.value.config)
+        playMoodTracks(overrideFilter = preset.filter, overrideTitle = preset.title)
+    }
+
+    fun updateMoodFilter(filter: VibeFilterUi) {
+        vibeStudioController.updateFilter(filter, _uiState.value.config)
+    }
+
+    fun resetMoodFilter() {
+        vibeStudioController.resetFilter(_uiState.value.config)
+    }
+
+    fun playCurrentMoodNow() {
+        playMoodTracks(overrideFilter = null, overrideTitle = null)
+    }
+
+    private fun playMoodTracks(overrideFilter: VibeFilterUi?, overrideTitle: String?) {
+        viewModelScope.launch {
+            vibeStudioController.fetchPlayNowTracks(
+                config = _uiState.value.config,
+                overrideFilter = overrideFilter,
+                overrideTitle = overrideTitle,
+            ).fold(
+                onSuccess = { (title, mixTracks) ->
+                    if (mixTracks.isEmpty()) {
+                        showNotice("No matching tracks to play right now")
+                        return@fold
+                    }
+                    val resolved = resolveMixTracksToFfi(mixTracks)
+                    playQueue(tracks = resolved, startIndex = 0, sourceLabel = title)
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not start mood session", isError = true)
+                },
+            )
+        }
+    }
+
+    fun playMoodPreviewTrack(track: ContextualMixTrackUi) {
+        viewModelScope.launch {
+            val resolved = resolveMixTracksToFfi(listOf(track)).firstOrNull() ?: return@launch
+            playTrack(resolved, sourceLabel = "Play a Mood")
+        }
+    }
+
+    fun openSaveLivingMixSheet() = vibeStudioController.openSaveMixSheet()
+
+    fun clearTuningLivingMix() = vibeStudioController.clearTuningMix()
+
+    fun openEditLivingMixSheet(mix: ContextualMixDefinitionUi) = vibeStudioController.openEditMixSheet(mix)
+
+    fun dismissLivingMixEditor() = vibeStudioController.dismissMixEditor()
+
+    fun setLivingMixFilterTab(tab: LivingMixFilterTab) = vibeStudioController.setMixFilterTab(tab)
+
+    fun saveVibeAsLivingMix(request: SaveVibeMixRequestUi) {
+        viewModelScope.launch {
+            vibeStudioController.saveVibeAsLivingMix(_uiState.value.config, request).fold(
+                onSuccess = { saved ->
+                    showNotice("Saved \"${saved.displayTitle}\" to Living Mixes")
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not save Living Mix", isError = true)
+                },
+            )
+        }
+    }
+
+    fun updateExistingLivingMix(
+        existing: ContextualMixDefinitionUi,
+        title: String,
+        subtitle: String?,
+        hourWindow: HourWindowUi?,
+        daysOfWeek: List<Int>,
+        weatherConditions: List<WeatherConditionUi>,
+        accent: String?,
+    ) {
+        viewModelScope.launch {
+            val isDraftCopy = existing.slug.isBlank()
+            vibeStudioController.updateExistingLivingMix(
+                config = _uiState.value.config,
+                existing = existing,
+                title = title,
+                subtitle = subtitle,
+                hourWindow = hourWindow,
+                daysOfWeek = daysOfWeek,
+                weatherConditions = weatherConditions,
+                accent = accent,
+            ).fold(
+                onSuccess = { saved ->
+                    val verb = if (isDraftCopy) "Created" else "Updated"
+                    showNotice("$verb \"${saved.displayTitle}\"")
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not update Living Mix", isError = true)
+                },
+            )
+        }
+    }
+
+    fun duplicateBuiltInMix(mix: ContextualMixDefinitionUi) {
+        if (_uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
+            showNotice("Connect to your server to customize mixes.", isError = true)
+            return
+        }
+        vibeStudioController.duplicateBuiltInMix(mix)
+    }
+
+    fun toggleLivingMixEnabled(mix: ContextualMixDefinitionUi, enabled: Boolean) {
+        viewModelScope.launch {
+            vibeStudioController.toggleMixEnabled(_uiState.value.config, mix, enabled).fold(
+                onSuccess = {
+                    showNotice(if (enabled) "Enabled \"${mix.displayTitle}\"" else "Muted \"${mix.displayTitle}\"")
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not update mix state", isError = true)
+                },
+            )
+        }
+    }
+
+    fun deleteLivingMix(mix: ContextualMixDefinitionUi) {
+        viewModelScope.launch {
+            vibeStudioController.deleteLivingMix(_uiState.value.config, mix).fold(
+                onSuccess = {
+                    showNotice("Removed \"${mix.displayTitle}\"")
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not delete mix", isError = true)
+                },
+            )
+        }
+    }
+
+    fun playLivingMixDefinition(def: ContextualMixDefinitionUi) {
+        val existing = _uiState.value.contextualMixes.firstOrNull {
+            normalizeMixSlug(it.slug) == normalizeMixSlug(def.slug)
+        }
+        val target = existing ?: ContextualMixUi(
+            slug = def.slug,
+            kind = def.kind,
+            i18nKey = def.i18nKey,
+            title = def.displayTitle,
+            subtitle = def.displayDescription,
+            countryCode = def.countries.firstOrNull(),
+            localPct = def.defaultLocalRatio?.let { (it * 100f).roundToInt() },
+            ownedPct = (def.ownedRatio * 100f).roundToInt().coerceIn(0, 100),
+            offlinePriority = def.offlinePriority,
+            excludeFromCoreTaste = def.excludeFromCoreTaste,
+            steering = CultureSteeringOption.BALANCED,
+            activeFrom = null,
+            activeUntil = null,
+            expiresAt = null,
+            navidromePlaylistId = null,
+            trackCount = def.targetTracks,
+            targetTracks = def.targetTracks,
+        )
+        playContextualMix(target)
+    }
+
+    fun tuneLivingMixInMood(mix: ContextualMixDefinitionUi) {
+        vibeStudioController.tuneMixInPlayAMood(mix, _uiState.value.config)
+    }
+
+    fun openTrackSoundProfile(track: FfiTrack) {
+        vibeStudioController.openTrackSoundProfile(
+            seed = TrackSoundSeedUi(
+                songId = track.id,
+                title = track.title,
+                artist = track.artistName,
+                album = track.albumName.takeIf { it.isNotBlank() },
+                coverArtId = track.coverArtId ?: track.id,
+            ),
+            config = _uiState.value.config,
+        )
+    }
+
+    fun openCurrentNowPlayingSoundProfile(signalChainSummary: String?) {
+        val pb = _uiState.value.effectivePlayback
+        val songId = pb.currentTrackId ?: return
+        vibeStudioController.openTrackSoundProfile(
+            seed = TrackSoundSeedUi(
+                songId = songId,
+                title = pb.title.ifBlank { "Current Track" },
+                artist = pb.artist.ifBlank { "Unknown Artist" },
+                album = pb.album.takeIf { it.isNotBlank() },
+                coverArtId = pb.coverArtId ?: songId,
+                signalChainSummary = signalChainSummary,
+            ),
+            config = _uiState.value.config,
+        )
+    }
+
+    fun dismissTrackSoundSheet() = vibeStudioController.dismissTrackSoundSheet()
+
+    fun driftFromTrackSound(seed: TrackSoundSeedUi, similarTracks: List<SimilarLibraryTrackUi>) {
+        viewModelScope.launch {
+            val allIds = listOf(seed.songId) + similarTracks.map { it.songId }
+            val localById = resolveLocalTracksById(allIds)
+            val seedFfi = localById[seed.songId] ?: buildStubFfiTrack(
+                id = seed.songId,
+                title = seed.title,
+                artist = seed.artist,
+                album = seed.album,
+                coverArtId = seed.coverArtId,
+            )
+            if (similarTracks.isEmpty()) {
+                startTrackRadioForTrack(seedFfi)
+                return@launch
+            }
+            val queue = buildList {
+                add(seedFfi)
+                similarTracks.forEach { sim ->
+                    if (sim.songId != seed.songId) {
+                        add(localById[sim.songId] ?: similarTrackToFfi(sim))
+                    }
+                }
+            }
+            playQueue(tracks = queue, startIndex = 0, sourceLabel = "Drift from ${seed.title}")
+        }
+    }
+
+    fun playSimilarTrack(sim: SimilarLibraryTrackUi) {
+        viewModelScope.launch {
+            val local = resolveLocalTracksById(listOf(sim.songId))[sim.songId] ?: similarTrackToFfi(sim)
+            playTrack(local, sourceLabel = "Sounds Like This")
+        }
+    }
+
+    fun playSimilarTrackNext(sim: SimilarLibraryTrackUi) {
+        viewModelScope.launch {
+            val local = resolveLocalTracksById(listOf(sim.songId))[sim.songId] ?: similarTrackToFfi(sim)
+            enqueueTrackNext(local)
+        }
+    }
+
+    fun driftFromSimilarTrack(sim: SimilarLibraryTrackUi) {
+        viewModelScope.launch {
+            val local = resolveLocalTracksById(listOf(sim.songId))[sim.songId] ?: similarTrackToFfi(sim)
+            startTrackRadioForTrack(local)
+        }
+    }
+
+    fun jumpFromYourSoundToEra(era: FavoriteEraPortraitUi) {
+        vibeStudioController.jumpToEra(era.startYear, era.endYear, _uiState.value.config)
+    }
+
+    fun jumpFromYourSoundToStyle(styleLabel: String) {
+        vibeStudioController.jumpToStyle(styleLabel, _uiState.value.config)
+    }
+
+    fun openRisingArtistFromYourSound(artist: RisingArtistPortraitUi) {
+        val matched = _uiState.value.artists.firstOrNull {
+            it.name.equals(artist.name, ignoreCase = true)
+        }
+        if (matched != null) {
+            openArtistDetail(matched)
+        } else {
+            onSearchQueryChanged(artist.name)
+            selectTab(AppTab.SEARCH)
+            submitSearch(artist.name)
+        }
+    }
+
+    fun retryVibeCapabilities() = vibeStudioController.loadCapabilities(_uiState.value.config, force = true)
+
+    fun retryLivingMixDefinitions() = vibeStudioController.loadMixDefinitions(_uiState.value.config, force = true)
+
+    fun retryYourSoundPortrait() = vibeStudioController.loadYourSoundPortrait(_uiState.value.config, force = true)
+
+    private suspend fun resolveLocalTracksById(ids: List<String>): Map<String, FfiTrack> {
+        if (ids.isEmpty()) return emptyMap()
+        val core = SoulbeetCoreProvider.getOrNull() ?: return emptyMap()
+        return withContext(Dispatchers.IO) {
+            runCatching { core.getTracksByIds(ids) }
+                .getOrDefault(emptyList())
+                .associateBy { it.id }
+        }
+    }
+
+    private suspend fun resolveMixTracksToFfi(mixTracks: List<ContextualMixTrackUi>): List<FfiTrack> {
+        val localById = resolveLocalTracksById(mixTracks.map { it.songId })
+        return mixTracks.map { mt ->
+            localById[mt.songId] ?: buildStubFfiTrack(
+                id = mt.songId,
+                title = mt.title,
+                artist = mt.artist,
+                album = mt.album,
+                coverArtId = mt.songId,
+                durationSecs = mt.durationSecs ?: 0L,
+                starred = mt.starred,
+                userRating = mt.rating.toLong(),
+            )
+        }
+    }
+
+    private fun similarTrackToFfi(sim: SimilarLibraryTrackUi): FfiTrack = buildStubFfiTrack(
+        id = sim.songId,
+        title = sim.title,
+        artist = sim.artist,
+        album = sim.album,
+        coverArtId = sim.coverArtId ?: sim.songId,
+        durationSecs = sim.durationSecs ?: 0L,
+        starred = sim.starred,
+        userRating = sim.rating.toLong(),
+        suffix = sim.suffix,
+        contentType = sim.contentType,
+    )
+
+    private fun buildStubFfiTrack(
+        id: String,
+        title: String,
+        artist: String,
+        album: String? = null,
+        coverArtId: String? = null,
+        durationSecs: Long = 0L,
+        starred: Boolean = false,
+        userRating: Long = 0L,
+        suffix: String? = null,
+        contentType: String? = null,
+    ): FfiTrack = FfiTrack(
+        id = id,
+        title = title,
+        artistId = null,
+        artistName = artist,
+        albumId = null,
+        albumName = album.orEmpty(),
+        trackNumber = null,
+        discNumber = null,
+        durationSecs = durationSecs,
+        year = null,
+        genre = null,
+        bitRate = null,
+        suffix = suffix,
+        contentType = contentType,
+        sizeBytes = null,
+        coverArtId = coverArtId ?: id.takeIf { it.isNotBlank() },
+        path = null,
+        starred = starred,
+        userRating = userRating,
+        playCount = 0L,
+        lastPlayedAt = null,
+        musicbrainzId = null,
+        isDiscovery = false,
+        rgTrackGain = null,
+        rgAlbumGain = null,
+        rgTrackPeak = null,
+        rgAlbumPeak = null,
+        updatedAt = 0L,
+    )
 
     // =========================================================================
     // Playback Controls & Contextual Mix Resolution

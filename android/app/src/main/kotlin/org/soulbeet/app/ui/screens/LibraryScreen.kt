@@ -140,6 +140,7 @@ fun LibraryScreen(
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
     onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
     onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onSoundProfileTrack: ((FfiTrack) -> Unit)? = null,
     onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
@@ -754,6 +755,7 @@ fun LibraryScreen(
                             onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
                             onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
                             onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                             onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
@@ -880,6 +882,7 @@ fun LibraryScreen(
                             onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
                             onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
                             onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                             onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
@@ -954,6 +957,7 @@ fun LibraryScreen(
                             onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
                             onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
                             onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                             onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         )
@@ -1385,6 +1389,7 @@ internal fun ContainerDetailSheet(
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
     onAddTrackToQueue: ((FfiTrack) -> Unit)? = null,
     onStartTrackRadio: ((FfiTrack) -> Unit)? = null,
+    onSoundProfileTrack: ((FfiTrack) -> Unit)? = null,
     onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onShareAlbum: (ContainerDetailUi) -> Unit,
@@ -1856,6 +1861,7 @@ internal fun ContainerDetailSheet(
                             onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
                             onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
                             onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (detail.kind != ContainerKind.ALBUM && onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) {
                                 { onGoToTrackAlbum(track) }
                             } else {

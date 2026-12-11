@@ -26,6 +26,7 @@ pub mod studio_select;
 pub mod taste_dna_bar;
 pub mod track_row;
 pub mod undo_snackbar;
+pub mod vibe;
 pub mod whats_new;
 
 pub use album::{Album, AlbumHeader};
@@ -54,4 +55,5 @@ pub use studio_select::*;
 pub use taste_dna_bar::*;
 pub use track_row::*;
 pub use undo_snackbar::*;
+pub use vibe::*;
 pub use whats_new::*;

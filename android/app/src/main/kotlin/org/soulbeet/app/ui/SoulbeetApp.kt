@@ -111,6 +111,7 @@ import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
 import org.soulbeet.app.ui.screens.ShareHistorySheet
+import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
 import kotlin.math.abs
 
@@ -123,6 +124,7 @@ fun SoulbeetApp(
     val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
     val oidcState by viewModel.oidcState.collectAsStateWithLifecycle()
     val shareCaptureState by viewModel.shareCaptureState.collectAsStateWithLifecycle()
+    val vibeStudioState by viewModel.vibeStudioState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val oledMode = state.config.oledMode
     LaunchedEffect(oledMode) {
@@ -207,6 +209,7 @@ fun SoulbeetApp(
             else -> {
                 MainStudioShell(
                     state = state,
+                    vibeStudioState = vibeStudioState,
                     viewModel = viewModel,
                 )
             }
@@ -230,12 +233,14 @@ fun SoulbeetApp(
 @Composable
 private fun MainStudioShell(
     state: AppUiState,
+    vibeStudioState: org.soulbeet.app.data.VibeStudioUiState,
     viewModel: MainViewModel,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
-    val hasOpenOverlay = state.activeSourcePicker != null ||
+    val hasOpenOverlay = vibeStudioState.hasOpenModal ||
+        state.activeSourcePicker != null ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumGuardSheetPreview != null ||
@@ -257,6 +262,8 @@ private fun MainStudioShell(
 
     BackHandler(enabled = hasOpenOverlay) {
         when {
+            vibeStudioState.soundSheetSeed != null -> viewModel.dismissTrackSoundSheet()
+            vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
             state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
@@ -417,6 +424,7 @@ private fun MainStudioShell(
                     onPlayNextTrack = viewModel::enqueueTrackNext,
                     onAddTrackToQueue = viewModel::enqueueTrackLast,
                     onStartTrackRadio = viewModel::startTrackRadioForTrack,
+                    onSoundProfileTrack = viewModel::openTrackSoundProfile,
                     onGoToTrackAlbum = viewModel::openAlbumForTrack,
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onTriggerSync = { viewModel.triggerManualSync() },
@@ -461,6 +469,32 @@ private fun MainStudioShell(
                     liveWeatherLocationEnabled = state.liveWeatherLocationEnabled,
                     onToggleLiveWeatherLocation = viewModel::setLiveWeatherLocationEnabled,
                     onShowMessage = viewModel::showMessage,
+                    vibeState = vibeStudioState,
+                    onSelectDiscoverMode = viewModel::selectDiscoverStudioMode,
+                    onApplyMoodPreset = viewModel::applyMoodPreset,
+                    onQuickPlayMoodPreset = viewModel::quickPlayMoodPreset,
+                    onUpdateMoodFilter = viewModel::updateMoodFilter,
+                    onResetMoodFilter = viewModel::resetMoodFilter,
+                    onPlayCurrentMoodNow = viewModel::playCurrentMoodNow,
+                    onPlayMoodPreviewTrack = viewModel::playMoodPreviewTrack,
+                    onOpenSaveLivingMix = viewModel::openSaveLivingMixSheet,
+                    onClearTuningLivingMix = viewModel::clearTuningLivingMix,
+                    onDismissLivingMixEditor = viewModel::dismissLivingMixEditor,
+                    onSaveVibeAsLivingMix = viewModel::saveVibeAsLivingMix,
+                    onUpdateExistingLivingMix = viewModel::updateExistingLivingMix,
+                    onSelectLivingMixFilterTab = viewModel::setLivingMixFilterTab,
+                    onPlayLivingMixDefinition = viewModel::playLivingMixDefinition,
+                    onToggleLivingMixEnabled = viewModel::toggleLivingMixEnabled,
+                    onDuplicateLivingMix = viewModel::duplicateBuiltInMix,
+                    onEditLivingMix = viewModel::openEditLivingMixSheet,
+                    onTuneLivingMix = viewModel::tuneLivingMixInMood,
+                    onDeleteLivingMix = viewModel::deleteLivingMix,
+                    onJumpYourSoundEra = viewModel::jumpFromYourSoundToEra,
+                    onJumpYourSoundStyle = viewModel::jumpFromYourSoundToStyle,
+                    onClickRisingArtist = viewModel::openRisingArtistFromYourSound,
+                    onRetryVibeCapabilities = viewModel::retryVibeCapabilities,
+                    onRetryLivingMixDefinitions = viewModel::retryLivingMixDefinitions,
+                    onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
 
                 AppTab.SEARCH -> SearchScreen(
@@ -478,6 +512,7 @@ private fun MainStudioShell(
                     onPlayNextTrack = viewModel::enqueueTrackNext,
                     onAddTrackToQueue = viewModel::enqueueTrackLast,
                     onStartTrackRadio = viewModel::startTrackRadioForTrack,
+                    onSoundProfileTrack = viewModel::openTrackSoundProfile,
                     onGoToTrackAlbum = viewModel::openAlbumForTrack,
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onOpenAlbum = viewModel::openAlbumDetail,
@@ -512,6 +547,7 @@ private fun MainStudioShell(
                     onPlayNextTrack = viewModel::enqueueTrackNext,
                     onAddTrackToQueue = viewModel::enqueueTrackLast,
                     onStartTrackRadio = viewModel::startTrackRadioForTrack,
+                    onSoundProfileTrack = viewModel::openTrackSoundProfile,
                     onGoToTrackAlbum = viewModel::openAlbumForTrack,
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
@@ -626,6 +662,7 @@ private fun MainStudioShell(
             onSelectSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
             onExtendSleepTimerMinutes = viewModel::extendSleepTimerMinutes,
             onCancelSleepTimer = viewModel::cancelSleepTimer,
+            onOpenTrackSoundProfile = viewModel::openCurrentNowPlayingSoundProfile,
         )
     }
 
@@ -736,6 +773,7 @@ private fun MainStudioShell(
             onPlayNextTrack = viewModel::enqueueTrackNext,
             onAddTrackToQueue = viewModel::enqueueTrackLast,
             onStartTrackRadio = viewModel::startTrackRadioForTrack,
+            onSoundProfileTrack = viewModel::openTrackSoundProfile,
             onGoToTrackAlbum = viewModel::openAlbumForTrack,
             onGoToTrackArtist = viewModel::openArtistForTrack,
         )
@@ -831,6 +869,7 @@ private fun MainStudioShell(
             onPlayNextTrack = viewModel::enqueueTrackNext,
             onAddTrackToQueue = viewModel::enqueueTrackLast,
             onStartTrackRadio = viewModel::startTrackRadioForTrack,
+            onSoundProfileTrack = viewModel::openTrackSoundProfile,
             onGoToTrackAlbum = viewModel::openAlbumForTrack,
             onGoToTrackArtist = viewModel::openArtistForTrack,
             onShareAlbum = viewModel::openShareAlbum,
@@ -865,6 +904,24 @@ private fun MainStudioShell(
             onCreatePlaylistWithTrack = { name, comment ->
                 viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
             },
+        )
+    }
+
+    vibeStudioState.soundSheetSeed?.let { seed ->
+        TrackSoundSheet(
+            seed = seed,
+            profile = vibeStudioState.soundProfile,
+            isLoading = vibeStudioState.soundProfileLoading,
+            isOfflineFallback = vibeStudioState.soundProfileOfflineFallback,
+            errorMessage = vibeStudioState.soundProfileError,
+            offlineTrackIds = state.offlineTrackIds,
+            isOfflineOnly = state.config.offlineOnly,
+            artAuthority = viewModel.artAuthority,
+            onDismiss = viewModel::dismissTrackSoundSheet,
+            onDriftFromSeed = viewModel::driftFromTrackSound,
+            onPlaySimilarTrack = viewModel::playSimilarTrack,
+            onPlaySimilarNext = viewModel::playSimilarTrackNext,
+            onDriftFromSimilarTrack = viewModel::driftFromSimilarTrack,
         )
     }
 

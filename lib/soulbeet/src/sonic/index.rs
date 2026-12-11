@@ -285,6 +285,13 @@ impl SonicSemanticMeta {
             .map(|&(idx, prob)| (idx, decode_prob(prob)))
     }
 
+    pub fn moodtheme_top(&self) -> impl Iterator<Item = (u8, f32)> + '_ {
+        let len = usize::from(self.moodtheme_len).min(MAX_MOODTHEME_TOP);
+        self.moodtheme_top[..len]
+            .iter()
+            .map(|&(idx, prob)| (idx, decode_prob(prob)))
+    }
+
     pub(crate) fn has_moodtheme(&self) -> bool {
         self.moodtheme_len > 0
     }
@@ -593,6 +600,41 @@ impl SonicIndex {
     pub fn get_meta(&self, song_id: &str) -> Option<&SonicTrackMeta> {
         let &idx = self.id_to_idx.get(song_id)?;
         self.meta.get(idx)
+    }
+
+    /// Counts `(analyzed_tracks, full_semantic_tracks)` among `song_ids` in a single O(N) pass
+    /// without cloning any embedding vectors.
+    pub fn count_analyzed_in<'a>(&self, song_ids: impl Iterator<Item = &'a str>) -> (u64, u64) {
+        let mut analyzed = 0u64;
+        let mut semantic = 0u64;
+        for id in song_ids {
+            if let Some(meta) = self.get_meta(id) {
+                analyzed += 1;
+                if meta.semantic.is_some() {
+                    semantic += 1;
+                }
+            }
+        }
+        (analyzed, semantic)
+    }
+
+    /// Computes up to `k` nearest neighbors for a single `song_id` strictly within `allowed`
+    /// (excluding `song_id` itself) via a single-row O(N) dot-product pass with zero matrix copies.
+    pub fn top_neighbors_for_song(
+        &self,
+        song_id: &str,
+        allowed: &HashSet<&str>,
+        k: usize,
+    ) -> Vec<(String, f32)> {
+        if k == 0 || !allowed.contains(song_id) {
+            return Vec::new();
+        }
+        let Some(query) = self.get_vector(song_id) else {
+            return Vec::new();
+        };
+        let mut exclude = HashSet::with_capacity(1);
+        exclude.insert(song_id);
+        self.top_k_similar(query, k, allowed, &exclude)
     }
 
     /// Builds a unit-normalized session query vector from recently played tracks (most recent first)

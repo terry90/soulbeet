@@ -375,6 +375,37 @@ impl CamelotKey {
         format!("{}{}", self.number, self.mode.letter())
     }
 
+    /// Formats this harmonic key into standard human musical notation (e.g. `"A minor"`, `"C major"`).
+    pub const fn to_musical_key_name(self) -> &'static str {
+        match (self.mode, self.number) {
+            (CamelotMode::Minor, 1) => "Ab minor",
+            (CamelotMode::Minor, 2) => "Eb minor",
+            (CamelotMode::Minor, 3) => "Bb minor",
+            (CamelotMode::Minor, 4) => "F minor",
+            (CamelotMode::Minor, 5) => "C minor",
+            (CamelotMode::Minor, 6) => "G minor",
+            (CamelotMode::Minor, 7) => "D minor",
+            (CamelotMode::Minor, 8) => "A minor",
+            (CamelotMode::Minor, 9) => "E minor",
+            (CamelotMode::Minor, 10) => "B minor",
+            (CamelotMode::Minor, 11) => "F# minor",
+            (CamelotMode::Minor, 12) => "C# minor",
+            (CamelotMode::Major, 1) => "B major",
+            (CamelotMode::Major, 2) => "F# major",
+            (CamelotMode::Major, 3) => "Db major",
+            (CamelotMode::Major, 4) => "Ab major",
+            (CamelotMode::Major, 5) => "Eb major",
+            (CamelotMode::Major, 6) => "Bb major",
+            (CamelotMode::Major, 7) => "F major",
+            (CamelotMode::Major, 8) => "C major",
+            (CamelotMode::Major, 9) => "G major",
+            (CamelotMode::Major, 10) => "D major",
+            (CamelotMode::Major, 11) => "A major",
+            (CamelotMode::Major, 12) => "E major",
+            _ => "Unknown",
+        }
+    }
+
     /// Harmonic mixing compatibility score in `[0.0, 1.0]`:
     /// - `1.0`: identical key (`8A <-> 8A`)
     /// - `0.9`: relative major/minor (`8A <-> 8B`) or adjacent wheel step (`8A <-> 7A` / `9A`)

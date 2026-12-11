@@ -25,6 +25,7 @@ pub mod share_capture;
 pub mod sso;
 pub mod system;
 pub mod user;
+pub mod vibe;
 
 pub use airdcpp::*;
 pub use auth::*;
@@ -51,6 +52,7 @@ pub use share_capture::*;
 pub use sso::*;
 pub use system::*;
 pub use user::*;
+pub use vibe::*;
 
 pub fn server_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     ServerFnError::ServerError {

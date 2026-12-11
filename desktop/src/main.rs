@@ -11,6 +11,7 @@ mod auth_handoff;
 mod desktop_state;
 mod media_controls;
 mod mini_player;
+mod vibe_api;
 mod views;
 mod window_chrome;
 
@@ -117,8 +118,43 @@ fn DesktopShell() -> Element {
     let lyrics = studio.lyrics.read().clone();
     let lyrics_loading = (studio.lyrics_loading)();
     let lyrics_error = studio.lyrics_error.read().clone();
+    let sound_profile = studio.inspector_sound_profile.read().clone();
+    let sound_profile_loading = (studio.inspector_sound_profile_loading)();
+    let sound_profile_error = studio.inspector_sound_profile_error.read().clone();
+    let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
+
+    // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
+    // the Inspector tab is open and the target track changes.
+    let mut last_sp_offline = use_signal(|| offline_only);
+    use_effect(move || {
+        let mut st = studio;
+        let tab = (st.active_drawer)();
+        let inspected = st.inspected_track.read().clone();
+        let current = player.current_track();
+        let offline = player.offline_only();
+        let target = inspected.or(current);
+
+        if tab != Some(DrawerTab::Inspector) {
+            return;
+        }
+        let Some(track) = target else {
+            return;
+        };
+        if track.is_discovery || track.id.is_empty() {
+            return;
+        }
+        let offline_changed = *last_sp_offline.peek() != offline;
+        if offline_changed {
+            last_sp_offline.set(offline);
+        }
+        if offline_changed
+            || st.inspector_sound_profile_song_id.peek().as_deref() != Some(track.id.as_str())
+        {
+            st.fetch_track_sound_profile(track.id, offline);
+        }
+    });
 
     let palette_commands = build_palette_commands(
         offline_only,
@@ -471,6 +507,32 @@ fn DesktopShell() -> Element {
                     on_refresh_endless: Some(EventHandler::new(move |_| {
                         studio.refresh_endless(player);
                     })),
+                    sound_profile,
+                    sound_profile_loading,
+                    sound_profile_error,
+                    sound_profile_offline,
+                    cover_art_mode: ui::CoverArtMode::Desktop,
+                    on_retry_sound_profile: Some(EventHandler::new(move |song_id: String| {
+                        studio.fetch_track_sound_profile(song_id, player.offline_only());
+                    })),
+                    on_play_similar: Some(EventHandler::new(move |sim| {
+                        studio.play_similar_track(player, sim, false);
+                    })),
+                    on_play_next_similar: Some(EventHandler::new(move |sim| {
+                        studio.play_similar_track(player, sim, true);
+                    })),
+                    on_drift_from_here: Some(EventHandler::new(move |(track, similar)| {
+                        studio.drift_from_track(player, track, similar);
+                    })),
+                    on_jump_to_style: Some(EventHandler::new(move |style: String| {
+                        studio.vibe_editing_mix.set(None);
+                        studio.vibe_initial_filter.set(Some(shared::vibe::VibeFilter {
+                            styles: vec![style],
+                            ..Default::default()
+                        }));
+                        studio.discover_panel.set(ui::DiscoverSubPanel::PlayAMood);
+                        studio.active_section.set(StudioNavSection::Discover);
+                    })),
                 }
             }
 
@@ -637,7 +699,22 @@ fn DesktopShell() -> Element {
                 on_select: move |cmd_id: String| {
                     match cmd_id.as_str() {
                         "nav.home" => studio.active_section.set(StudioNavSection::Home),
-                        "nav.discover" => studio.active_section.set(StudioNavSection::Discover),
+                        "nav.discover" => {
+                            studio.discover_panel.set(ui::DiscoverSubPanel::ForYou);
+                            studio.active_section.set(StudioNavSection::Discover);
+                        }
+                        "discover.mood" => {
+                            studio.discover_panel.set(ui::DiscoverSubPanel::PlayAMood);
+                            studio.active_section.set(StudioNavSection::Discover);
+                        }
+                        "discover.living_mixes" => {
+                            studio.discover_panel.set(ui::DiscoverSubPanel::LivingMixes);
+                            studio.active_section.set(StudioNavSection::Discover);
+                        }
+                        "discover.your_sound" => {
+                            studio.discover_panel.set(ui::DiscoverSubPanel::YourSound);
+                            studio.active_section.set(StudioNavSection::Discover);
+                        }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
                         "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
@@ -708,6 +785,48 @@ fn build_palette_commands(
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["radar".into(), "seasonal".into(), "triage".into()],
+        },
+        PaletteCommand {
+            id: "discover.mood".into(),
+            label: "Play a Mood".into(),
+            subtitle: Some("Shape a live mood mix from your library".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "mood".into(),
+                "vibe".into(),
+                "mixer".into(),
+                "tempo".into(),
+                "energy".into(),
+            ],
+        },
+        PaletteCommand {
+            id: "discover.living_mixes".into(),
+            label: "Living Mixes Studio".into(),
+            subtitle: Some("Schedule, mute, edit & duplicate living mixes".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "living".into(),
+                "mixes".into(),
+                "schedule".into(),
+                "weather".into(),
+                "studio".into(),
+            ],
+        },
+        PaletteCommand {
+            id: "discover.your_sound".into(),
+            label: "Your Sound".into(),
+            subtitle: Some("Listening style, rising artists, favorite eras & sounds".into()),
+            category: PaletteCategory::Mixes,
+            shortcut: None,
+            keywords: vec![
+                "portrait".into(),
+                "taste".into(),
+                "eras".into(),
+                "rising".into(),
+                "stats".into(),
+            ],
         },
         PaletteCommand {
             id: "nav.search".into(),
