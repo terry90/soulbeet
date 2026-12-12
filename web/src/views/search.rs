@@ -33,7 +33,7 @@ use ui::{
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
     IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
     MenuTriggerRef, PlayerTrack, SearchPrefill, SearchReset, SourceChoices, StudioMenu,
-    SystemStatus, TrackRow, TrackRowState,
+    SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -2764,9 +2764,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 rsx! {
                                                                     li {
                                                                         key: "det-alb-trk-{track.id}-{idx}",
-                                                                        class: "relative flex items-center gap-3 py-2.5 px-2 rounded-[8px] hover:bg-beet-surface/70 transition-colors",
-                                                                        span { class: "w-6 text-right tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                                                            "{idx + 1}"
+                                                                        class: "relative flex items-center gap-2.5 py-2.5 px-2.5 rounded-[8px] hover:bg-beet-surface/70 transition-colors",
+                                                                        TrackIndex {
+                                                                            number: (idx + 1) as u32,
+                                                                            class: "text-[11px]".to_string(),
                                                                         }
                                                                         div { class: "flex-grow min-w-0 flex items-center gap-2",
                                                                             span { class: "text-[14px] text-beet-text-primary truncate",
@@ -4465,9 +4466,10 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                         rsx! {
                                             li {
                                                 key: "alb-trk-{track.id}-{idx}",
-                                                class: "relative flex items-center gap-3 py-2 px-1.5 rounded-[8px] hover:bg-beet-surface/70 transition-colors",
-                                                span { class: "w-5 text-right tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                                    "{idx + 1}"
+                                                class: "relative flex items-center gap-2.5 py-2 px-2.5 rounded-[8px] hover:bg-beet-surface/70 transition-colors",
+                                                TrackIndex {
+                                                    number: (idx + 1) as u32,
+                                                    class: "text-[11px]".to_string(),
                                                 }
                                                 div { class: "flex-grow min-w-0 flex items-center gap-2",
                                                     span { class: "text-[13px] text-beet-text-primary truncate",

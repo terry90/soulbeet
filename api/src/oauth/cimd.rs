@@ -3,12 +3,13 @@
 //! https URL, and the JSON document there names the app and its redirect
 //! URIs.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::redirect::Policy;
 use serde_json::Value;
@@ -16,6 +17,9 @@ use url::{Host, Url};
 
 use super::clients::{client_metadata, MetadataRefusal};
 use crate::capped_body::{read_capped, CappedBodyError};
+#[cfg(test)]
+pub(crate) use crate::ssrf::keep_global;
+pub(crate) use crate::ssrf::{is_global, GlobalOnly};
 
 /// The largest document Soulful reads.
 pub(crate) const DOCUMENT_MAX_BYTES: usize = 64 * 1024;
@@ -122,84 +126,6 @@ fn has_dot_segment(raw: &str) -> bool {
         let segment = segment.to_ascii_lowercase().replace("%2e", ".");
         segment == "." || segment == ".."
     })
-}
-
-/// The IPv4 ranges of the IANA special-purpose registry that are not
-/// globally reachable, and the multicast and reserved blocks.
-const NOT_GLOBAL_V4: &[(Ipv4Addr, u32)] = &[
-    (Ipv4Addr::new(0, 0, 0, 0), 8),
-    (Ipv4Addr::new(10, 0, 0, 0), 8),
-    (Ipv4Addr::new(100, 64, 0, 0), 10),
-    (Ipv4Addr::new(127, 0, 0, 0), 8),
-    (Ipv4Addr::new(169, 254, 0, 0), 16),
-    (Ipv4Addr::new(172, 16, 0, 0), 12),
-    (Ipv4Addr::new(192, 0, 0, 0), 24),
-    (Ipv4Addr::new(192, 0, 2, 0), 24),
-    (Ipv4Addr::new(192, 88, 99, 0), 24),
-    (Ipv4Addr::new(192, 168, 0, 0), 16),
-    (Ipv4Addr::new(198, 18, 0, 0), 15),
-    (Ipv4Addr::new(198, 51, 100, 0), 24),
-    (Ipv4Addr::new(203, 0, 113, 0), 24),
-    (Ipv4Addr::new(224, 0, 0, 0), 4),
-    (Ipv4Addr::new(240, 0, 0, 0), 4),
-];
-
-/// The IPv6 ranges of the IANA special-purpose registry that are not
-/// globally reachable or that reach IPv4 or local networks, and multicast.
-const NOT_GLOBAL_V6: &[(Ipv6Addr, u32)] = &[
-    // IPv4-compatible, :: and ::1 among them.
-    (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
-    // IPv4-mapped.
-    (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
-    // NAT64, well-known and local-use.
-    (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
-    // Discard-only.
-    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
-    // Teredo.
-    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
-    // Benchmarking.
-    (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),
-    // Documentation, the 2001:db8::/32 and 3fff::/20 blocks.
-    (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
-    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
-    // Segment Routing SIDs.
-    (Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16),
-    // 6to4.
-    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
-    // Unique-local.
-    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
-    // Link-local and the deprecated site-local.
-    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
-    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
-    // Multicast.
-    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
-];
-
-/// Whether `ip` is a public address Soulful may fetch a document from.
-pub(crate) fn is_global(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => !NOT_GLOBAL_V4.iter().any(|&(net, len)| {
-            let mask = u32::MAX << (32 - len);
-            u32::from(ip) & mask == u32::from(net)
-        }),
-        IpAddr::V6(ip) => !NOT_GLOBAL_V6.iter().any(|&(net, len)| {
-            let mask = u128::MAX << (128 - len);
-            u128::from(ip) & mask == u128::from(net)
-        }),
-    }
-}
-
-/// The global addresses of `addrs`, or why there are none.
-pub(crate) fn keep_global(addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
-    let kept: Vec<SocketAddr> = addrs
-        .into_iter()
-        .filter(|addr| is_global(addr.ip()))
-        .collect();
-    if kept.is_empty() {
-        return Err("the name resolves only to private or local addresses".to_string());
-    }
-    Ok(kept)
 }
 
 /// The document `body` read at `url`: a JSON object whose `client_id` is
@@ -338,21 +264,6 @@ pub(crate) struct UnbuiltFetcher(pub String);
 impl ClientDocuments for UnbuiltFetcher {
     async fn fetch(&self, _url: &Url) -> Result<ClientDocument, CimdError> {
         Err(CimdError::Fetch(self.0.clone()))
-    }
-}
-
-/// Resolves a name to its global addresses only, so the client connects
-/// only to an address this checked, however the name answers next time.
-struct GlobalOnly;
-
-impl Resolve for GlobalOnly {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            let kept = keep_global(addrs)?;
-            Ok(Box::new(kept.into_iter()) as Addrs)
-        })
     }
 }
 

@@ -106,6 +106,26 @@ pub enum PlaylistModalState {
     },
 }
 
+/// Active top-right clickable live notification toast (coalesces rapid bursts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveNotificationToastState {
+    pub count: usize,
+    pub sender: String,
+    pub title: String,
+    pub body: String,
+    pub batch_id: Option<String>,
+    pub notification_id: Option<String>,
+    pub gen: u64,
+}
+
+/// Request to open the non-hijacking `SharedBatchModal`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedBatchModalRequest {
+    pub batch_id: String,
+    pub notification_id: Option<String>,
+    pub recipient_user_id: Option<String>,
+}
+
 /// Builds all non-empty deduplicated triage guard keys for a track (`discovery_track_id` and `song_id`)
 /// so concurrent actions from different UI surfaces (triage card vs player bar) share the same guard.
 pub(super) fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {

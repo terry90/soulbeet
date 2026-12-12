@@ -12,6 +12,11 @@ sealed interface IncomingRoute {
         val state: String?,
     ) : IncomingRoute
     data object OpenNowPlaying : IncomingRoute
+    data class OpenSharedBatch(
+        val batchId: String,
+        val notificationId: String?,
+    ) : IncomingRoute
+    data object OpenNotificationsInbox : IncomingRoute
 }
 
 /**
@@ -24,11 +29,16 @@ object IncomingIntentRouter {
     const val HOST_PAIR: String = "pair"
     const val HOST_AUTH: String = "auth"
     const val HOST_NOW_PLAYING: String = "now-playing"
+    const val HOST_SHARE: String = "share"
+    const val HOST_NOTIFICATIONS: String = "notifications"
     const val PATH_AUTH_CALLBACK: String = "/callback"
     const val ANDROID_OIDC_REDIRECT_URI: String = "soulbeet://auth/callback"
 
+    private val SAFE_ID_REGEX: Regex = Regex("^[A-Za-z0-9_-]{1,128}$")
+
     fun parseIntent(intent: Intent?): IncomingRoute? {
         if (intent == null) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
         return when (intent.action) {
             Intent.ACTION_SEND -> parseShareIntent(intent)
             Intent.ACTION_VIEW -> parseUri(intent.data)
@@ -50,12 +60,25 @@ object IncomingIntentRouter {
     }
 
     fun parseUri(uri: Uri?): IncomingRoute? {
-        if (uri == null) return null
+        if (uri == null || uri.isOpaque) return null
         if (!uri.scheme.equals(SCHEME_SOULBEET, ignoreCase = true)) return null
         val host = uri.host?.lowercase() ?: return null
         return when (host) {
             HOST_PAIR -> IncomingRoute.DevicePairingUri(uri.toString())
             HOST_NOW_PLAYING -> IncomingRoute.OpenNowPlaying
+            HOST_NOTIFICATIONS -> {
+                if (uri.pathSegments.isEmpty()) IncomingRoute.OpenNotificationsInbox else null
+            }
+            HOST_SHARE -> {
+                val segments = uri.pathSegments
+                if (segments.size != 1) return null
+                val batchId = segments[0].trim()
+                if (!SAFE_ID_REGEX.matches(batchId)) return null
+                val notifId = uri.getQueryParameter("notif")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && SAFE_ID_REGEX.matches(it) }
+                IncomingRoute.OpenSharedBatch(batchId = batchId, notificationId = notifId)
+            }
             HOST_AUTH -> {
                 val path = uri.path.orEmpty().trimEnd('/')
                 if (path == PATH_AUTH_CALLBACK) {

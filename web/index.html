@@ -11,6 +11,23 @@
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <link rel="manifest" href="/manifest.webmanifest" />
         <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+        <script>
+            (function () {
+                if ("serviceWorker" in navigator) {
+                    navigator.serviceWorker.addEventListener("message", function (event) {
+                        var data = event && event.data;
+                        if (data && data.type === "OPEN_SHARED_BATCH" && data.batch_id) {
+                            window.__soulbeetPendingSharedBatch = {
+                                batch_id: String(data.batch_id),
+                                notification_id: data.notification_id ? String(data.notification_id) : null,
+                                recipient_user_id: data.recipient_user_id ? String(data.recipient_user_id) : null,
+                            };
+                        }
+                    });
+                }
+            })();
+        </script>
+        <script src="/push_client.js"></script>
         <script src="/audio_engine.js"></script>
         <meta charset="UTF-8" />
     </head>

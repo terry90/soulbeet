@@ -25,7 +25,7 @@ use client_core::ffi::{
     FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession,
     FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection,
     FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferSnapshot,
-    FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
+    FfiUserNotification, FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1845,6 +1845,7 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
             self.auto_events.lock().unwrap().push(event);
             self.notify.notify_waiters();
         }
+        fn on_notification_received(&self, _notification: FfiUserNotification, _rev: u64) {}
         fn on_events_lagged(&self, _skipped: u64) {}
     }
 
@@ -1874,6 +1875,9 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
         }
         fn on_auto_download(&self, event: FfiAutoDownloadEvent) {
             self.0.on_auto_download(event);
+        }
+        fn on_notification_received(&self, notification: FfiUserNotification, rev: u64) {
+            self.0.on_notification_received(notification, rev);
         }
         fn on_events_lagged(&self, skipped: u64) {
             self.0.on_events_lagged(skipped);

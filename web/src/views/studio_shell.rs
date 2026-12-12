@@ -18,7 +18,9 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
-use crate::views::{SearchRouteQuery, SsoLinkNotice};
+use crate::views::{
+    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SharedBatchModal, SsoLinkNotice,
+};
 use crate::web_player::{
     clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
     ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
@@ -340,8 +342,10 @@ fn StudioShellContent() -> Element {
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop before ending the session.
+            // Flush any staged pending-discovery drop and unsubscribe Web Push
+            // (short timeout so offline sign-out never blocks) before ending the session.
             studio.flush_pending_drops_now(auth).await;
+            crate::push_bridge::best_effort_unsubscribe_for_logout(1500).await;
             let failed = auth.logout().await.err();
             if failed.is_none() {
                 clear_persisted_web_session();
@@ -453,6 +457,7 @@ fn StudioShellContent() -> Element {
     let current_album_guard_loading = studio.album_guard_modal_loading.read().clone();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
+    let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_toast = studio.toast_notice.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
@@ -518,10 +523,18 @@ fn StudioShellContent() -> Element {
                         on_toggle_offline: move |next| player.set_offline_only(next),
                         show_offline_toggle: false,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
-                        on_open_downloads: move |_| studio.downloads_drawer_open.toggle(),
+                        on_open_downloads: move |_| studio.toggle_downloads_drawer(),
                         on_downloads_toggle_mounted: move |data| {
                             studio.downloads_toggle_ref.set(Some(data));
                         },
+                        unread_notifications: (studio.unread_notifications)(),
+                        notifications_open: (studio.notifications_drawer_open)(),
+                        on_toggle_notifications: Some(EventHandler::new(move |_| {
+                            studio.toggle_notifications_drawer();
+                        })),
+                        on_notifications_toggle_mounted: Some(EventHandler::new(move |data| {
+                            studio.notifications_toggle_ref.set(Some(data));
+                        })),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             navigate_to_section(nav, StudioNavSection::Settings);
                         })),
@@ -619,6 +632,21 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
+                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
+                        player.play_track(track);
+                    })),
+                    on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
+                        let title = track.title.clone();
+                        player.enqueue_next(track);
+                        studio.show_toast(format!("Playing \"{title}\" next"));
+                    })),
+                    on_add_to_queue_inspected: Some(EventHandler::new(
+                        move |track: ui::PlayerTrack| {
+                            let title = track.title.clone();
+                            player.enqueue_last(track);
+                            studio.show_toast(format!("Added \"{title}\" to queue"));
+                        },
+                    )),
                     on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {
                         if !track.id.is_empty() && !track.is_discovery {
                             studio.retag_modal_song_id.set(Some(track.id));
@@ -926,6 +954,25 @@ fn StudioShellContent() -> Element {
                 }
             }
 
+            // Non-Hijacking Shared Batch Preview Modal
+            if let Some(shared_req) = current_shared_batch_modal {
+                {
+                    let batch_key = format!(
+                        "{}-{}-{}",
+                        shared_req.batch_id,
+                        shared_req.notification_id.as_deref().unwrap_or(""),
+                        shared_req.recipient_user_id.as_deref().unwrap_or("")
+                    );
+                    rsx! {
+                        SharedBatchModal {
+                            key: "{batch_key}",
+                            request: shared_req,
+                            on_close: move |_| studio.shared_batch_modal.set(None),
+                        }
+                    }
+                }
+            }
+
             // Manual Source Choice Modal (from Acquire & Play NeedsManualChoice)
             if let Some(choice_state) = current_manual_modal {
                 ManualSourceChoiceModal {
@@ -972,6 +1019,12 @@ fn StudioShellContent() -> Element {
                     })),
                 }
             }
+
+            // Top-Right Actionable Live Notification Toast (never collides with bottom UndoSnackbar)
+            LiveNotificationToast {}
+
+            // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
+            NotificationsDrawer {}
 
             // Unified Active Transfers & Instant Play Drawer
             Downloads {
@@ -1054,6 +1107,7 @@ fn route_page_title(route: &Route) -> &'static str {
         Route::ArtistDetailPage { .. } => "Artist · Soulbeet",
         Route::ActivityPage { .. } => "Activity · Soulbeet",
         Route::SettingsPage { .. } | Route::SsoLinkResultPage { .. } => "Settings · Soulbeet",
+        Route::SharedBatchPage { .. } => "Shared · Soulbeet",
         Route::NotFoundPage { .. } => "Not Found · Soulbeet",
         _ => "Soulbeet",
     }

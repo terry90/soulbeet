@@ -17,6 +17,7 @@ use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::library_care::BackfillJobStatus;
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
+use shared::notifications::UserNotificationDto;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixSummary, ContextualMixTrack, SeedRadioRequest,
     UserCultureProfile,
@@ -38,8 +39,8 @@ use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
     is_player_track_hidden_by_pending_drop, AcquireTrackState, AlbumGuardLoading,
-    AlbumGuardModalState, ConnectUiAction, GuardModalState, ManualChoiceModalState,
-    PlaylistModalState, TrackCurationOverride,
+    AlbumGuardModalState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
+    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -63,6 +64,14 @@ pub struct WebStudioContext {
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
+    pub notifications: Signal<Vec<UserNotificationDto>>,
+    pub notifications_loaded: Signal<bool>,
+    pub unread_notifications: Signal<u64>,
+    pub notifications_drawer_open: Signal<bool>,
+    pub notifications_toggle_ref: Signal<Option<Rc<MountedData>>>,
+    pub live_notification_toast: Signal<Option<LiveNotificationToastState>>,
+    pub live_notification_toast_gen: Signal<u64>,
+    pub shared_batch_modal: Signal<Option<SharedBatchModalRequest>>,
     pub outdated: Signal<bool>,
     pub acquire_states: Signal<HashMap<String, AcquireTrackState>>,
     pub manual_choice_modal: Signal<Option<ManualChoiceModalState>>,
@@ -175,6 +184,156 @@ impl WebStudioContext {
         });
     }
 
+    /// Opens the non-hijacking `SharedBatchModal` and closes competing drawers/toasts.
+    pub fn open_shared_batch(
+        &mut self,
+        batch_id: impl Into<String>,
+        notification_id: Option<String>,
+        recipient_user_id: Option<String>,
+    ) {
+        let batch_id = batch_id.into().trim().to_string();
+        if batch_id.is_empty() {
+            return;
+        }
+        self.notifications_drawer_open.set(false);
+        self.downloads_drawer_open.set(false);
+        self.dismiss_live_notification_toast();
+        self.shared_batch_modal.set(Some(SharedBatchModalRequest {
+            batch_id,
+            notification_id: notification_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            recipient_user_id: recipient_user_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        }));
+    }
+
+    /// Toggles the Notifications inbox drawer while keeping it mutually exclusive with Transfers.
+    pub fn toggle_notifications_drawer(&mut self) {
+        let next = !*self.notifications_drawer_open.peek();
+        if next {
+            self.downloads_drawer_open.set(false);
+            self.dismiss_live_notification_toast();
+        }
+        self.notifications_drawer_open.set(next);
+    }
+
+    /// Toggles the Transfers drawer while keeping it mutually exclusive with Notifications.
+    pub fn toggle_downloads_drawer(&mut self) {
+        let next = !*self.downloads_drawer_open.peek();
+        if next {
+            self.notifications_drawer_open.set(false);
+        }
+        self.downloads_drawer_open.set(next);
+    }
+
+    /// Dismisses the top-right clickable live notification toast immediately.
+    pub fn dismiss_live_notification_toast(&mut self) {
+        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
+        self.live_notification_toast_gen.set(next_gen);
+        self.live_notification_toast.set(None);
+    }
+
+    /// Shows or coalesces a live incoming notification in the top-right clickable toast.
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub fn push_live_notification_toast(&mut self, notification: &UserNotificationDto) {
+        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
+        self.live_notification_toast_gen.set(next_gen);
+
+        let payload = notification.share_payload();
+        let sender = payload
+            .as_ref()
+            .map(|p| p.sender_username.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Someone".to_string());
+        let batch_id = payload.map(|p| p.batch_id);
+
+        let next_state = match self.live_notification_toast.peek().clone() {
+            Some(existing) => {
+                let count = existing.count.saturating_add(1);
+                let (title, body) = if existing.sender == sender {
+                    (
+                        format!("{sender} shared {count} new items"),
+                        "Click to open your notifications".to_string(),
+                    )
+                } else {
+                    (
+                        format!("{count} new notifications"),
+                        "Music shared with you is ready to preview".to_string(),
+                    )
+                };
+                LiveNotificationToastState {
+                    count,
+                    sender,
+                    title,
+                    body,
+                    batch_id: None,
+                    notification_id: None,
+                    gen: next_gen,
+                }
+            }
+            None => LiveNotificationToastState {
+                count: 1,
+                sender,
+                title: notification.title.clone(),
+                body: notification.body.clone(),
+                batch_id,
+                notification_id: Some(notification.id.clone()),
+                gen: next_gen,
+            },
+        };
+        self.live_notification_toast.set(Some(next_state));
+    }
+
+    /// Optimistically marks a notification read in local state and updates unread count.
+    pub fn mark_notification_read_local(&mut self, notification_id: &str) {
+        let mut decremented = false;
+        {
+            let mut list = self.notifications.write();
+            if let Some(item) = list.iter_mut().find(|n| n.id == notification_id) {
+                if item.read_at.is_none() {
+                    item.read_at = Some(chrono::Utc::now().to_rfc3339());
+                    decremented = true;
+                }
+            }
+        }
+        if decremented {
+            let next = self.unread_notifications.peek().saturating_sub(1);
+            self.unread_notifications.set(next);
+        }
+    }
+
+    /// Optimistically marks every loaded notification read in local state.
+    pub fn mark_all_notifications_read_local(&mut self) {
+        let now = chrono::Utc::now().to_rfc3339();
+        {
+            let mut list = self.notifications.write();
+            for item in list.iter_mut() {
+                if item.read_at.is_none() {
+                    item.read_at = Some(now.clone());
+                }
+            }
+        }
+        self.unread_notifications.set(0);
+    }
+
+    /// Optimistically removes a dismissed notification from local state.
+    pub fn dismiss_notification_local(&mut self, notification_id: &str) {
+        let mut was_unread = false;
+        {
+            let mut list = self.notifications.write();
+            if let Some(pos) = list.iter().position(|n| n.id == notification_id) {
+                was_unread = list[pos].is_unread();
+                list.remove(pos);
+            }
+        }
+        if was_unread {
+            let next = self.unread_notifications.peek().saturating_sub(1);
+            self.unread_notifications.set(next);
+        }
+    }
+
     pub fn set_live_weather_location(&self, enabled: bool) {
         let mut sig = self.live_weather_location;
         sig.set(enabled);
@@ -243,6 +402,14 @@ impl WebStudioContext {
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
         self.downloads_loaded.set(false);
+        self.notifications.set(Vec::new());
+        self.notifications_loaded.set(false);
+        self.unread_notifications.set(0);
+        self.notifications_drawer_open.set(false);
+        self.live_notification_toast.set(None);
+        let next_notif_toast_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
+        self.live_notification_toast_gen.set(next_notif_toast_gen);
+        self.shared_batch_modal.set(None);
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());

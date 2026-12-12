@@ -38,6 +38,7 @@ import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.CachedShareNotificationPayload
 import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.ContextualMixTrackUi
@@ -68,6 +69,9 @@ import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.ShareCaptureController
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.ShareController
+import org.soulbeet.app.data.ShareNotificationManager
+import org.soulbeet.app.data.ShareNotificationStateStore
+import org.soulbeet.app.data.ShareNotificationWorkScheduler
 import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
@@ -79,8 +83,11 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
+import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
+import org.soulbeet.app.data.toCachedSharePayload
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
@@ -102,6 +109,7 @@ import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiMatchChoices
@@ -118,6 +126,9 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiShareBatchDetail
+import org.soulbeet.core.FfiShareBatchTrack
+import org.soulbeet.core.FfiShareBatchTrackStatus
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareRecipient
@@ -126,6 +137,7 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
+import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -559,6 +571,35 @@ data class QueueTrack(
     val reasonLabel: String? = null,
 )
 
+data class NotificationsInboxUiState(
+    val isOpen: Boolean = false,
+    val isLoading: Boolean = false,
+    val items: List<FfiUserNotification> = emptyList(),
+    val error: String? = null,
+)
+
+data class SharedBatchUiState(
+    val isOpen: Boolean = false,
+    val batchId: String = "",
+    val recipientUserId: String? = null,
+    val isLoading: Boolean = false,
+    val detail: FfiShareBatchDetail? = null,
+    val offlineFallback: CachedShareNotificationPayload? = null,
+    val offlineCachedTrack: FfiTrack? = null,
+    val error: String? = null,
+    val isNotFound: Boolean = false,
+    val isHydratingAction: Boolean = false,
+    val indexingPollActive: Boolean = false,
+)
+
+data class ForegroundShareBannerUi(
+    val notificationId: String,
+    val batchId: String,
+    val title: String,
+    val body: String,
+    val coalescedCount: Int = 1,
+)
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val hasLoadedLibrarySnapshot: Boolean = false,
@@ -671,6 +712,11 @@ data class AppUiState(
     val acceptSharesLoading: Boolean = false,
     val acceptSharesSaving: Boolean = false,
     val acceptSharesError: String? = null,
+    val unreadNotificationCount: Int = 0,
+    val notificationsInbox: NotificationsInboxUiState = NotificationsInboxUiState(),
+    val sharedBatch: SharedBatchUiState = SharedBatchUiState(),
+    val foregroundShareBanner: ForegroundShareBannerUi? = null,
+    val shareNotificationsEnabled: Boolean = true,
     val notice: UiNotice? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
@@ -992,6 +1038,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         soulbeetApp?.appScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsStore: AppPreferencesStore =
         soulbeetApp?.preferencesStore ?: AppPreferencesStore(appContext)
+    internal var shareNotificationStateStore: ShareNotificationStateStore =
+        soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
     private val apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
@@ -1034,6 +1082,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mediaBridge.removeUpcomingTrackFromQueue(it)
     }
     internal var skipNextAction: () -> Unit = { mediaBridge.skipNext() }
+    internal var enqueueTracksNextLocalAction: (List<FfiTrack>, Set<String>, String?) -> Unit =
+        { tracks, offlineIds, label -> mediaBridge.enqueueNext(tracks, offlineIds, label) }
+    internal var enqueueTracksLastLocalAction: (List<FfiTrack>, Set<String>, String?) -> Unit =
+        { tracks, offlineIds, label -> mediaBridge.enqueueLast(tracks, offlineIds, label) }
     internal var remoteCommandSender: (FfiConnectCommand) -> Unit = { sendRemoteCommand(it) }
     internal var dropAlbumAction: suspend (PersistedAppConfig, String, String, Boolean) -> Result<AlbumCurationResultUi> =
         { cfg, albumId, idempotencyKey, protectOnly ->
@@ -1066,6 +1118,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val manualSourceSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
     private var lastObservedDomainRefreshEpoch: Long = 0L
+    private var lastObservedNotificationsRefreshEpoch: Long = 0L
+    @Volatile
+    internal var pendingShareRoute: IncomingRoute? = null
+    private var notificationsFetchJob: Job? = null
+    private val notificationsFetchGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var sharedBatchJob: Job? = null
+    private val sharedBatchGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var sharedBatchPollJob: Job? = null
+    private var foregroundBannerJob: Job? = null
     private var bannerClearJob: Job? = null
     private var discoveryMetaJob: Job? = null
     private var discoverRefreshJob: Job? = null
@@ -1337,6 +1398,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Catch up if this ViewModel was recreated while Transfers WS was already connected and
         // received domain revisions or changes before our SharedFlow collector attached.
         lastObservedDomainRefreshEpoch = connectController.pendingDomainRefreshEpoch.value
+        lastObservedNotificationsRefreshEpoch = connectController.pendingNotificationsRefreshEpoch.value
+        viewModelScope.launch {
+            shareNotificationStateStore.notificationsEnabledFlow.collect { enabled ->
+                _uiState.update { it.copy(shareNotificationsEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            connectController.pendingNotificationsRefreshEpoch.collect { epoch ->
+                if (epoch > lastObservedNotificationsRefreshEpoch) {
+                    lastObservedNotificationsRefreshEpoch = epoch
+                    val snap = _uiState.value
+                    if (!snap.isBooting && snap.config.isConfigured && !snap.config.offlineOnly) {
+                        refreshNotifications(forceList = snap.notificationsInbox.isOpen)
+                    }
+                }
+            }
+        }
         val existingRevs = connectController.lastRevisionsSync.value
         if (existingRevs != null) {
             lastServerEpoch = existingRevs.serverEpoch
@@ -1365,6 +1443,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is ConnectControllerEvent.AcquireAndPlay -> onAcquireAndPlayEvent(event.event)
                     is ConnectControllerEvent.AutoDownload -> onAutoDownloadEvent(event.event)
+                    is ConnectControllerEvent.NotificationReceived -> {
+                        lastObservedNotificationsRefreshEpoch = maxOf(
+                            lastObservedNotificationsRefreshEpoch,
+                            connectController.pendingNotificationsRefreshEpoch.value,
+                        )
+                        onForegroundNotificationReceived(event.notification, event.rev)
+                    }
                     is ConnectControllerEvent.TransferEventsLagged -> {
                         lastObservedDomainRefreshEpoch = maxOf(
                             lastObservedDomainRefreshEpoch,
@@ -1491,6 +1576,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (bootCompleted) {
+                if (snapshotCfg.isConfigured) {
+                    viewModelScope.launch(ioDispatcher) {
+                        val switched = runCatching {
+                            shareNotificationStateStore.ensureAccountScope(
+                                serverUrl = snapshotCfg.serverUrl,
+                                username = snapshotCfg.username,
+                            )
+                        }.getOrDefault(false)
+                        if (switched) {
+                            runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+                        }
+                    }
+                }
                 if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
                     refreshRemoteDiscoveryData(snapshotCfg)
                 }
@@ -1498,7 +1596,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (readyCore != null) {
                     connectWsIfOnline(readyCore, snapshotCfg)
                     if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
+                        runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
                         scheduleCoreDomainSync(delayMs = 300L)
+                        refreshNotifications(forceList = false)
                         if (snapshotCfg.role.isBlank()) {
                             viewModelScope.launch {
                                 val boot = withContext(Dispatchers.IO) {
@@ -1515,6 +1615,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                if (snapshotCfg.isConfigured) {
+                    consumePendingShareRouteIfReady(snapshotCfg)
+                }
             }
         }
     }
@@ -1522,6 +1625,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
         stopDiscoveryProgressPolling()
+        notificationsFetchJob?.cancel()
+        sharedBatchJob?.cancel()
+        sharedBatchPollJob?.cancel()
+        foregroundBannerJob?.cancel()
         shareController.cancelAll()
         pinOperationJobs.values.forEach { it.cancel() }
         pinOperationJobs.clear()
@@ -1709,9 +1816,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshLibrarySnapshot()
                 refreshRemoteDiscoveryData(savedConfig)
+                val switchedAccount = withContext(ioDispatcher) {
+                    runCatching {
+                        shareNotificationStateStore.ensureAccountScope(serverUrl, resolvedUser)
+                    }.getOrDefault(false)
+                }
+                if (switchedAccount) {
+                    runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+                }
+                if (!savedConfig.offlineOnly) {
+                    runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
+                    refreshNotifications(forceList = false)
+                }
                 connectWsIfOnline(core, savedConfig)
                 showNotice("Connected to Soulbeet")
                 shareCaptureController.consumePendingAfterSignIn(savedConfig)
+                consumePendingShareRouteIfReady(savedConfig)
             } finally {
                 _uiState.update {
                     it.copy(
@@ -1765,6 +1885,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             manualSourceSearchJob = null
             manualSourceSearchGen.incrementAndGet()
             lastObservedDomainRefreshEpoch = 0L
+            lastObservedNotificationsRefreshEpoch = 0L
+            pendingShareRoute = null
+            notificationsFetchJob?.cancel()
+            notificationsFetchJob = null
+            notificationsFetchGen.incrementAndGet()
+            sharedBatchJob?.cancel()
+            sharedBatchJob = null
+            sharedBatchGen.incrementAndGet()
+            sharedBatchPollJob?.cancel()
+            sharedBatchPollJob = null
+            foregroundBannerJob?.cancel()
+            foregroundBannerJob = null
             containerDetailJob?.cancel()
             containerDetailJob = null
             containerDetailGeneration.incrementAndGet()
@@ -1863,16 +1995,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 1. Best-effort server logout
                 runCatching { apiClient.logout(currentConfig) }
 
-                // 2. Cancel scheduled background sync & auto-cache jobs
-                runCatching {
-                    val wm = WorkManager.getInstance(appContext)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_SYNC)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
-                    wm.cancelUniqueWork(WORK_IMMEDIATE_AUTO_CACHE)
-                }
-
-                // 3. Shutdown and release CoreClient
+                // 2. Shutdown and release CoreClient + WS BEFORE clearing notification state/shade
+                //    so an in-flight worker or WS callback cannot re-post after cleanup.
                 SoulbeetCoreProvider.getOrNull()?.let { core ->
                     connectController.detachAndDisconnect(core)
                     runCatching { core.disconnectWs() }
@@ -1881,6 +2005,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 SoulbeetCoreProvider.clear(closeExisting = true)
                 SoulbeetCoreProvider.markUnconfigured()
+
+                // 3. Cancel scheduled background sync, auto-cache, and share notification jobs
+                runCatching {
+                    val wm = WorkManager.getInstance(appContext)
+                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_SYNC)
+                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
+                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
+                    wm.cancelUniqueWork(WORK_IMMEDIATE_AUTO_CACHE)
+                    ShareNotificationWorkScheduler.cancel(appContext)
+                }
+                runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+                runCatching { shareNotificationStateStore.clearForSignOut() }
 
                 // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
                 val dbDir = File(appContext.filesDir, "soulbeet_core")
@@ -1927,6 +2063,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         navidrome = null,
                     ),
                     liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
+                    shareNotificationsEnabled = it.shareNotificationsEnabled,
                 )
             }
         }
@@ -2006,6 +2143,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingImportedTitles.clear()
             setControlledDeviceInternal(null, clearDismissed = true)
             connectController.cancelDialJobs(clearConnectState = true)
+            notificationsFetchJob?.cancel()
+            notificationsFetchJob = null
+            sharedBatchPollJob?.cancel()
+            sharedBatchPollJob = null
+            foregroundBannerJob?.cancel()
+            foregroundBannerJob = null
             shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
@@ -2040,6 +2183,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
                 activeSourcePicker = if (next) null else state.activeSourcePicker,
+                foregroundShareBanner = if (next) null else state.foregroundShareBanner,
+                sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
         }
         offlineToggleJob = viewModelScope.launch {
@@ -2058,7 +2203,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else if (core != null) {
                 connectWsIfOnline(core)
                 SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
+                runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
                 scheduleCoreDomainSync(delayMs = 500L)
+                refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
                 shareController.onReturnOnline()
             }
 
@@ -2704,6 +2851,902 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAcceptShares(enabled: Boolean) = shareController.setAcceptShares(enabled)
 
+    fun setShareNotificationsEnabled(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                shareNotificationsEnabled = enabled,
+                foregroundShareBanner = if (!enabled) null else it.foregroundShareBanner,
+            )
+        }
+        if (!enabled) {
+            foregroundBannerJob?.cancel()
+            foregroundBannerJob = null
+        }
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { shareNotificationStateStore.setNotificationsEnabled(enabled) }
+            if (!enabled) {
+                runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Notifications Inbox & Non-Hijacking Shared Batch Preview
+    // =========================================================================
+
+    fun openNotificationsInbox() {
+        _uiState.update {
+            it.copy(
+                notificationsInbox = it.notificationsInbox.copy(
+                    isOpen = true,
+                    isLoading = true,
+                    error = null,
+                ),
+            )
+        }
+        refreshNotifications(forceList = true)
+    }
+
+    fun closeNotificationsInbox() {
+        _uiState.update {
+            it.copy(notificationsInbox = it.notificationsInbox.copy(isOpen = false))
+        }
+    }
+
+    fun refreshNotifications(forceList: Boolean = true) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        if (cfg.offlineOnly) {
+            if (forceList) {
+                _uiState.update {
+                    it.copy(
+                        notificationsInbox = it.notificationsInbox.copy(
+                            isLoading = false,
+                            error = if (it.notificationsInbox.items.isEmpty()) {
+                                "Connect to your server to view notifications."
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        val gen = notificationsFetchGen.incrementAndGet()
+        val mySessionGen = sessionGen.get()
+        notificationsFetchJob?.cancel()
+        if (forceList) {
+            _uiState.update {
+                it.copy(
+                    notificationsInbox = it.notificationsInbox.copy(
+                        isLoading = true,
+                        error = null,
+                    ),
+                )
+            }
+        }
+        notificationsFetchJob = viewModelScope.launch {
+            val core = coreClientProvider()
+            if (core == null || core.isOfflineOnly()) {
+                if (notificationsFetchGen.get() == gen && forceList) {
+                    _uiState.update {
+                        it.copy(
+                            notificationsInbox = it.notificationsInbox.copy(
+                                isLoading = false,
+                                error = "Connect to your server to view notifications.",
+                            ),
+                        )
+                    }
+                }
+                return@launch
+            }
+            val shouldFetchFull = forceList || _uiState.value.notificationsInbox.isOpen
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    if (shouldFetchFull) {
+                        core.listNotifications(limit = 50u, offset = 0u, unreadOnly = false)
+                    } else {
+                        core.listNotifications(limit = 20u, offset = 0u, unreadOnly = true)
+                    }
+                }
+            }
+            if (notificationsFetchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
+            result.onSuccess { page ->
+                val unreadIds = page.items
+                    .filter { it.readAt == null }
+                    .map { it.id.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val cachedPayloads = page.items.mapNotNull { it.toCachedSharePayload() }
+                val baselineEntries = LinkedHashMap<String, String>()
+                for (item in page.items) {
+                    val batchId = item.sharePayload?.batchId?.trim().orEmpty()
+                    if (item.id.isNotBlank() && batchId.isNotEmpty()) {
+                        baselineEntries[item.id.trim()] = batchId
+                    }
+                }
+                val maxCreatedAt = page.items
+                    .mapNotNull { parseNotificationEpochSec(it.createdAt) }
+                    .maxOrNull()
+                    ?: 0L
+                withContext(ioDispatcher) {
+                    if (cachedPayloads.isNotEmpty()) {
+                        runCatching { shareNotificationStateStore.cachePayloads(cachedPayloads) }
+                    }
+                    val snap = runCatching { shareNotificationStateStore.getSnapshot() }.getOrNull()
+                    if (snap != null && !snap.baselineInitialized) {
+                        runCatching {
+                            shareNotificationStateStore.markBaselineInitialized(
+                                entries = baselineEntries,
+                                lastCreatedAtEpochSec = maxCreatedAt,
+                            )
+                        }
+                    }
+                    runCatching {
+                        ShareNotificationManager.reconcileActiveNotifications(appContext, unreadIds)
+                    }
+                }
+                if (notificationsFetchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        unreadNotificationCount = page.unreadCount.toInt().coerceAtLeast(0),
+                        notificationsInbox = if (shouldFetchFull) {
+                            state.notificationsInbox.copy(
+                                isLoading = false,
+                                items = page.items,
+                                error = null,
+                            )
+                        } else {
+                            state.notificationsInbox
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                if (forceList) {
+                    _uiState.update { state ->
+                        state.copy(
+                            notificationsInbox = state.notificationsInbox.copy(
+                                isLoading = false,
+                                error = formatShareError(err),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val wasUnread = _uiState.value.notificationsInbox.items
+            .firstOrNull { it.id == cleanId }
+            ?.let { it.readAt == null }
+        val nowIso = java.time.Instant.now().toString()
+        _uiState.update { state ->
+            val updatedItems = state.notificationsInbox.items.map { item ->
+                if (item.id == cleanId && item.readAt == null) item.copy(readAt = nowIso) else item
+            }
+            val nextUnread = when {
+                wasUnread == true -> (state.unreadNotificationCount - 1).coerceAtLeast(0)
+                wasUnread == false -> state.unreadNotificationCount
+                else -> (state.unreadNotificationCount - 1).coerceAtLeast(0)
+            }
+            state.copy(
+                unreadNotificationCount = nextUnread,
+                notificationsInbox = state.notificationsInbox.copy(items = updatedItems),
+            )
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch(ioDispatcher) {
+            val core = coreClientProvider() ?: return@launch
+            if (core.isOfflineOnly()) return@launch
+            runCatching { core.markNotificationsRead(listOf(cleanId), all = false) }
+            if (sessionGen.get() != mySessionGen) return@launch
+            runCatching {
+                ShareNotificationManager.cancelForNotificationId(appContext, cleanId)
+            }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val nowIso = java.time.Instant.now().toString()
+        _uiState.update { state ->
+            state.copy(
+                unreadNotificationCount = 0,
+                notificationsInbox = state.notificationsInbox.copy(
+                    items = state.notificationsInbox.items.map { item ->
+                        if (item.readAt == null) item.copy(readAt = nowIso) else item
+                    },
+                ),
+            )
+        }
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+            val core = coreClientProvider() ?: return@launch
+            if (core.isOfflineOnly()) return@launch
+            runCatching { core.markNotificationsRead(emptyList(), all = true) }
+        }
+    }
+
+    fun dismissNotification(notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val existing = _uiState.value.notificationsInbox.items.firstOrNull { it.id == cleanId }
+        val wasUnread = existing?.readAt == null
+        _uiState.update { state ->
+            state.copy(
+                unreadNotificationCount = if (wasUnread) {
+                    (state.unreadNotificationCount - 1).coerceAtLeast(0)
+                } else {
+                    state.unreadNotificationCount
+                },
+                notificationsInbox = state.notificationsInbox.copy(
+                    items = state.notificationsInbox.items.filterNot { it.id == cleanId },
+                ),
+            )
+        }
+        viewModelScope.launch(ioDispatcher) {
+            existing?.sharePayload?.batchId?.takeIf { it.isNotBlank() }?.let { batchId ->
+                runCatching { ShareNotificationManager.cancelForBatch(appContext, batchId) }
+            }
+            val core = coreClientProvider() ?: return@launch
+            if (core.isOfflineOnly()) return@launch
+            runCatching { core.dismissNotifications(listOf(cleanId), all = false) }
+        }
+    }
+
+    fun openNotification(notification: FfiUserNotification) {
+        val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
+        if (batchId.isEmpty()) {
+            if (notification.readAt == null) {
+                markNotificationRead(notification.id)
+            }
+            return
+        }
+        openSharedBatch(
+            batchId = batchId,
+            notificationId = notification.id,
+            recipientUserId = null,
+        )
+    }
+
+    fun openSharedBatchFromHistory(entry: FfiShareHistoryEntry) {
+        val originLower = entry.origin.trim().lowercase(java.util.Locale.ROOT)
+        if (originLower == "migration" || originLower == "migrated") return
+        val batchId = entry.batchId.trim()
+        if (batchId.isEmpty()) return
+        val currentUser = _uiState.value.config.username.trim()
+        val isOutgoing = currentUser.isNotEmpty() &&
+            entry.senderUsername.equals(currentUser, ignoreCase = true) &&
+            !entry.recipientUsername.equals(currentUser, ignoreCase = true)
+        openSharedBatch(
+            batchId = batchId,
+            notificationId = null,
+            recipientUserId = if (isOutgoing) entry.recipientUserId.takeIf { it.isNotBlank() } else null,
+        )
+    }
+
+    fun dismissForegroundShareBanner() {
+        foregroundBannerJob?.cancel()
+        foregroundBannerJob = null
+        _uiState.update { it.copy(foregroundShareBanner = null) }
+    }
+
+    fun onClickForegroundShareBanner() {
+        val banner = _uiState.value.foregroundShareBanner ?: return
+        dismissForegroundShareBanner()
+        if (banner.coalescedCount > 1) {
+            openNotificationsInbox()
+        } else {
+            openSharedBatch(batchId = banner.batchId, notificationId = banner.notificationId)
+        }
+    }
+
+    internal fun onForegroundNotificationReceived(notification: FfiUserNotification, rev: ULong) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val baseRevs = appliedRevisions ?: FfiDomainRevisions(
+            library = 0uL,
+            playlists = 0uL,
+            curation = 0uL,
+            mixes = 0uL,
+            discovery = 0uL,
+            settings = 0uL,
+            notifications = 0uL,
+        )
+        if (rev > baseRevs.notifications) {
+            appliedRevisions = baseRevs.copy(notifications = rev)
+        }
+        var isNewItem = false
+        _uiState.update { state ->
+            val alreadyPresent = state.notificationsInbox.items.any { it.id == notification.id }
+            isNewItem = !alreadyPresent
+            val updatedItems = if (alreadyPresent) {
+                state.notificationsInbox.items.map { if (it.id == notification.id) notification else it }
+            } else {
+                listOf(notification) + state.notificationsInbox.items
+            }
+            val nextUnread = if (!alreadyPresent && notification.readAt == null) {
+                state.unreadNotificationCount + 1
+            } else {
+                state.unreadNotificationCount
+            }
+            state.copy(
+                unreadNotificationCount = nextUnread,
+                notificationsInbox = state.notificationsInbox.copy(items = updatedItems),
+            )
+        }
+        if (!_uiState.value.shareNotificationsEnabled) return
+        val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
+        if (batchId.isEmpty()) return
+        if (!isNewItem && _uiState.value.foregroundShareBanner?.notificationId == notification.id) return
+
+        val existing = _uiState.value.foregroundShareBanner
+        val banner = if (existing != null) {
+            val nextCount = existing.coalescedCount + 1
+            val sender = notification.sharePayload?.senderUsername?.takeIf { it.isNotBlank() } ?: "Household"
+            ForegroundShareBannerUi(
+                notificationId = notification.id,
+                batchId = batchId,
+                title = "$nextCount new shared items",
+                body = "Latest from $sender · Tap to view",
+                coalescedCount = nextCount,
+            )
+        } else {
+            ForegroundShareBannerUi(
+                notificationId = notification.id,
+                batchId = batchId,
+                title = notification.title,
+                body = notification.body,
+                coalescedCount = 1,
+            )
+        }
+        _uiState.update { it.copy(foregroundShareBanner = banner) }
+        foregroundBannerJob?.cancel()
+        foregroundBannerJob = viewModelScope.launch {
+            delay(FOREGROUND_SHARE_BANNER_DURATION_MS)
+            _uiState.update { state ->
+                if (state.foregroundShareBanner == banner) {
+                    state.copy(foregroundShareBanner = null)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun openSharedBatch(
+        batchId: String,
+        notificationId: String? = null,
+        recipientUserId: String? = null,
+    ) {
+        val cleanBatchId = batchId.trim()
+        if (cleanBatchId.isEmpty()) return
+
+        sharedBatchJob?.cancel()
+        sharedBatchPollJob?.cancel()
+        sharedBatchPollJob = null
+        val gen = sharedBatchGen.incrementAndGet()
+        val mySessionGen = sessionGen.get()
+
+        val matchedNotifId = notificationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _uiState.value.notificationsInbox.items
+                .firstOrNull { it.readAt == null && it.sharePayload?.batchId == cleanBatchId }
+                ?.id
+
+        _uiState.update { state ->
+            state.copy(
+                notificationsInbox = state.notificationsInbox.copy(isOpen = false),
+                foregroundShareBanner = if (state.foregroundShareBanner?.batchId == cleanBatchId) {
+                    null
+                } else {
+                    state.foregroundShareBanner
+                },
+                sharedBatch = SharedBatchUiState(
+                    isOpen = true,
+                    batchId = cleanBatchId,
+                    recipientUserId = recipientUserId,
+                    isLoading = true,
+                ),
+            )
+        }
+
+        runCatching { ShareNotificationManager.cancelForBatch(appContext, cleanBatchId) }
+        if (matchedNotifId != null) {
+            markNotificationRead(matchedNotifId)
+        }
+
+        val cfg = _uiState.value.config
+        val core = coreClientProvider()
+        val isOffline = cfg.offlineOnly || core == null || core.isOfflineOnly()
+
+        sharedBatchJob = viewModelScope.launch {
+            if (isOffline) {
+                val cached = withContext(ioDispatcher) {
+                    runCatching { shareNotificationStateStore.getCachedPayload(cleanBatchId) }.getOrNull()
+                }
+                val offlineTrack = if (cached?.leadSongId != null &&
+                    cached.leadSongId in _uiState.value.offlineTrackIds &&
+                    core != null
+                ) {
+                    withContext(ioDispatcher) {
+                        runCatching { core.getTracksByIds(listOf(cached.leadSongId)).firstOrNull() }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                if (sharedBatchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        sharedBatch = state.sharedBatch.copy(
+                            isLoading = false,
+                            detail = null,
+                            offlineFallback = cached,
+                            offlineCachedTrack = offlineTrack,
+                            error = if (cached == null) {
+                                "Connect to your server to view shared music."
+                            } else {
+                                null
+                            },
+                            isNotFound = false,
+                            indexingPollActive = false,
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            val fetchResult = withContext(ioDispatcher) {
+                runCatching { core!!.getShareBatch(cleanBatchId, recipientUserId) }
+            }
+            if (sharedBatchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
+
+            fetchResult.onSuccess { detail ->
+                val shouldPoll = detail.indexingCount > 0u
+                _uiState.update { state ->
+                    state.copy(
+                        sharedBatch = state.sharedBatch.copy(
+                            isLoading = false,
+                            detail = detail,
+                            offlineFallback = null,
+                            offlineCachedTrack = null,
+                            error = null,
+                            isNotFound = false,
+                            indexingPollActive = shouldPoll,
+                        ),
+                    )
+                }
+                if (shouldPoll) {
+                    startSharedBatchIndexingPoll(
+                        gen = gen,
+                        mySessionGen = mySessionGen,
+                        batchId = cleanBatchId,
+                        recipientUserId = recipientUserId,
+                    )
+                }
+            }.onFailure { err ->
+                val isNotFound = err is FfiException.ServerHttp && err.status.toInt() == 404
+                val msg = if (isNotFound) {
+                    "This shared item is no longer available"
+                } else {
+                    formatShareError(err)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        sharedBatch = state.sharedBatch.copy(
+                            isLoading = false,
+                            detail = null,
+                            error = msg,
+                            isNotFound = isNotFound,
+                            indexingPollActive = false,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startSharedBatchIndexingPoll(
+        gen: Long,
+        mySessionGen: Long,
+        batchId: String,
+        recipientUserId: String?,
+    ) {
+        sharedBatchPollJob?.cancel()
+        sharedBatchPollJob = viewModelScope.launch {
+            var attempts = 0
+            while (attempts < SHARED_BATCH_POLL_MAX_ATTEMPTS &&
+                sharedBatchGen.get() == gen &&
+                sessionGen.get() == mySessionGen &&
+                _uiState.value.sharedBatch.isOpen &&
+                !_uiState.value.config.offlineOnly
+            ) {
+                delay(SHARED_BATCH_POLL_INTERVAL_MS)
+                attempts++
+                if (sharedBatchGen.get() != gen ||
+                    sessionGen.get() != mySessionGen ||
+                    !_uiState.value.sharedBatch.isOpen ||
+                    _uiState.value.config.offlineOnly
+                ) {
+                    break
+                }
+                val core = coreClientProvider() ?: break
+                if (core.isOfflineOnly()) break
+                val detail = withContext(ioDispatcher) {
+                    runCatching { core.getShareBatch(batchId, recipientUserId) }.getOrNull()
+                } ?: continue
+                if (sharedBatchGen.get() != gen || sessionGen.get() != mySessionGen) break
+                val stillIndexing = detail.indexingCount > 0u
+                _uiState.update { state ->
+                    if (!state.sharedBatch.isOpen || state.sharedBatch.batchId != batchId) return@update state
+                    state.copy(
+                        sharedBatch = state.sharedBatch.copy(
+                            detail = detail,
+                            indexingPollActive = stillIndexing && attempts < SHARED_BATCH_POLL_MAX_ATTEMPTS,
+                        ),
+                    )
+                }
+                if (!stillIndexing) break
+            }
+            if (sharedBatchGen.get() == gen && sessionGen.get() == mySessionGen) {
+                _uiState.update { state ->
+                    if (!state.sharedBatch.isOpen || state.sharedBatch.batchId != batchId) return@update state
+                    state.copy(sharedBatch = state.sharedBatch.copy(indexingPollActive = false))
+                }
+            }
+        }
+    }
+
+    fun refreshSharedBatch() {
+        val current = _uiState.value.sharedBatch
+        if (!current.isOpen || current.batchId.isBlank()) return
+        openSharedBatch(
+            batchId = current.batchId,
+            notificationId = null,
+            recipientUserId = current.recipientUserId,
+        )
+    }
+
+    fun closeSharedBatch() {
+        sharedBatchJob?.cancel()
+        sharedBatchJob = null
+        sharedBatchPollJob?.cancel()
+        sharedBatchPollJob = null
+        sharedBatchGen.incrementAndGet()
+        _uiState.update { it.copy(sharedBatch = SharedBatchUiState()) }
+    }
+
+    internal suspend fun resolveShareTracksForLocalPlayback(
+        tracks: List<FfiShareBatchTrack>,
+    ): List<FfiTrack> {
+        val readyTracks = tracks.filter {
+            it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank()
+        }
+        if (readyTracks.isEmpty()) return emptyList()
+        val songIds = readyTracks.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
+        val core = coreClientProvider()
+        if (core == null) {
+            return readyTracks.map(::shareTrackToFallbackFfiTrack)
+        }
+
+        val byId = LinkedHashMap<String, FfiTrack>()
+        runCatching { core.getTracksByIds(songIds) }
+            .getOrDefault(emptyList())
+            .forEach { byId[it.id] = it }
+
+        val missing = readyTracks.filter { track ->
+            val sid = track.songId?.trim().orEmpty()
+            sid.isNotEmpty() && sid !in byId
+        }
+        if (missing.isNotEmpty() && !core.isOfflineOnly()) {
+            val seenAlbumIds = HashSet<String>()
+            val syncSongIds = ArrayList<String>()
+            for (track in missing) {
+                val sid = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val aid = track.albumId?.trim()?.takeIf { it.isNotEmpty() }
+                if (aid != null) {
+                    if (seenAlbumIds.add(aid)) {
+                        syncSongIds.add(sid)
+                    }
+                } else {
+                    syncSongIds.add(sid)
+                }
+            }
+            for (sid in syncSongIds) {
+                runCatching { core.syncSongById(sid) }
+            }
+            val missingIds = missing.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
+            runCatching { core.getTracksByIds(missingIds) }
+                .getOrDefault(emptyList())
+                .forEach { byId[it.id] = it }
+        }
+
+        return readyTracks.map { track ->
+            val sid = track.songId!!.trim()
+            byId[sid] ?: shareTrackToFallbackFfiTrack(track)
+        }
+    }
+
+    private fun shareTrackToFallbackFfiTrack(track: FfiShareBatchTrack): FfiTrack =
+        buildFallbackFfiTrack(
+            songId = track.songId!!.trim(),
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            coverArtId = track.coverArtId,
+            durationMs = (track.durationS?.toULong() ?: 0uL) * 1_000uL,
+        ).copy(albumId = track.albumId)
+
+    fun playSharedBatch() {
+        val sb = _uiState.value.sharedBatch
+        val detail = sb.detail
+        if (detail == null) {
+            val offlineTrack = sb.offlineCachedTrack ?: return
+            playQueue(
+                tracks = listOf(offlineTrack),
+                startIndex = 0,
+                sourceLabel = sb.offlineFallback?.senderUsername?.takeIf { it.isNotBlank() }?.let { "Shared by $it" }
+                    ?: "Shared Music",
+                isAlbumContext = false,
+            )
+            return
+        }
+        val ready = detail.tracks.filter {
+            it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank()
+        }
+        if (ready.isEmpty()) {
+            showNotice("No ready tracks to play yet")
+            return
+        }
+        val sourceLabel = if (detail.isAlbum && !detail.albumName.isNullOrBlank()) {
+            detail.albumName
+        } else if (detail.isRecipient) {
+            "Shared by ${detail.senderUsername}"
+        } else {
+            "Shared Music"
+        }
+        if (_uiState.value.isRemoteControlling) {
+            val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
+            sendRemoteLoadQueue(songIds = songIds, startIndex = 0, shuffle = false)
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated.isNotEmpty()) {
+                playQueue(
+                    tracks = hydrated,
+                    startIndex = 0,
+                    sourceLabel = sourceLabel,
+                    isAlbumContext = detail.isAlbum,
+                )
+            }
+        }
+    }
+
+    fun enqueueSharedBatchNext() {
+        val sb = _uiState.value.sharedBatch
+        val detail = sb.detail
+        if (detail == null) {
+            val offlineTrack = sb.offlineCachedTrack ?: return
+            enqueueTracksNext(listOf(offlineTrack), sourceLabel = "Up Next")
+            return
+        }
+        val ready = detail.tracks.filter {
+            it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank()
+        }
+        if (ready.isEmpty()) {
+            showNotice("No ready tracks to queue yet")
+            return
+        }
+        if (_uiState.value.isRemoteControlling) {
+            val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(songIds))
+            showNotice(
+                if (songIds.size == 1) "Playing \"${ready.first().title}\" next"
+                else "Playing ${songIds.size} tracks next",
+            )
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated.isNotEmpty()) {
+                enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+            }
+        }
+    }
+
+    fun enqueueSharedBatchLast() {
+        val sb = _uiState.value.sharedBatch
+        val detail = sb.detail
+        if (detail == null) {
+            val offlineTrack = sb.offlineCachedTrack ?: return
+            enqueueTracksLast(listOf(offlineTrack), sourceLabel = "Queue")
+            return
+        }
+        val ready = detail.tracks.filter {
+            it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank()
+        }
+        if (ready.isEmpty()) {
+            showNotice("No ready tracks to queue yet")
+            return
+        }
+        if (_uiState.value.isRemoteControlling) {
+            val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
+            remoteCommandSender(FfiConnectCommand.EnqueueLast(songIds))
+            showNotice(
+                if (songIds.size == 1) "Added \"${ready.first().title}\" to queue"
+                else "Added ${songIds.size} tracks to queue",
+            )
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated.isNotEmpty()) {
+                enqueueTracksLast(hydrated, sourceLabel = "Queue")
+            }
+        }
+    }
+
+    fun playSharedBatchTrack(track: FfiShareBatchTrack) {
+        val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (track.status != FfiShareBatchTrackStatus.READY) return
+        if (_uiState.value.isRemoteControlling) {
+            sendRemoteLoadQueue(songIds = listOf(songId), startIndex = 0, shuffle = null)
+            return
+        }
+        val sender = _uiState.value.sharedBatch.detail?.senderUsername
+        val sourceLabel = if (!sender.isNullOrBlank()) "Shared by $sender" else "Shared Music"
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) {
+                resolveShareTracksForLocalPlayback(listOf(track)).firstOrNull()
+            }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated != null) {
+                playTrack(hydrated, sourceLabel = sourceLabel)
+            }
+        }
+    }
+
+    fun enqueueSharedBatchTrackNext(track: FfiShareBatchTrack) {
+        val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (track.status != FfiShareBatchTrackStatus.READY) return
+        if (_uiState.value.isRemoteControlling) {
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(listOf(songId)))
+            showNotice("Playing \"${track.title}\" next")
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) {
+                resolveShareTracksForLocalPlayback(listOf(track))
+            }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated.isNotEmpty()) {
+                enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+            }
+        }
+    }
+
+    fun enqueueSharedBatchTrackLast(track: FfiShareBatchTrack) {
+        val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (track.status != FfiShareBatchTrackStatus.READY) return
+        if (_uiState.value.isRemoteControlling) {
+            remoteCommandSender(FfiConnectCommand.EnqueueLast(listOf(songId)))
+            showNotice("Added \"${track.title}\" to queue")
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val hydrated = withContext(ioDispatcher) {
+                resolveShareTracksForLocalPlayback(listOf(track))
+            }
+            if (sessionGen.get() != mySessionGen) return@launch
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (hydrated.isNotEmpty()) {
+                enqueueTracksLast(hydrated, sourceLabel = "Queue")
+            }
+        }
+    }
+
+    fun openSharedBatchAlbum() {
+        val detail = _uiState.value.sharedBatch.detail ?: return
+        val albumId = detail.albumId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: detail.tracks.firstNotNullOfOrNull { it.albumId?.trim()?.takeIf(String::isNotEmpty) }
+            ?: return
+        val firstReadySongId = detail.tracks
+            .firstOrNull { it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank() }
+            ?.songId
+            ?.trim()
+        val fallbackTitle = detail.albumName?.takeIf { it.isNotBlank() }
+            ?: detail.tracks.firstOrNull()?.album?.takeIf { it.isNotBlank() }
+            ?: "Album"
+        val fallbackArtist = detail.tracks.firstOrNull()?.artist.orEmpty()
+        val fallbackCover = detail.coverArtId ?: detail.tracks.firstNotNullOfOrNull { it.coverArtId }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
+            val resolvedAlbum = withContext(ioDispatcher) {
+                val core = coreClientProvider()
+                if (core != null) {
+                    val existingTracks = runCatching { core.listTracksByAlbum(albumId) }.getOrDefault(emptyList())
+                    if (existingTracks.isEmpty() && firstReadySongId != null && !core.isOfflineOnly()) {
+                        runCatching { core.syncSongById(firstReadySongId) }
+                    }
+                    val fetched = runCatching {
+                        core.listAlbums(null).firstOrNull { it.id == albumId }
+                    }.getOrNull()
+                    if (fetched != null) return@withContext fetched
+                }
+                _uiState.value.albums.firstOrNull { it.id == albumId } ?: FfiAlbum(
+                    id = albumId,
+                    name = fallbackTitle,
+                    artistId = null,
+                    artistName = fallbackArtist,
+                    year = null,
+                    genre = null,
+                    songCount = detail.tracks.size.toLong(),
+                    durationSecs = detail.tracks.sumOf { it.durationS?.toLong() ?: 0L },
+                    coverArtId = fallbackCover,
+                    starred = false,
+                    createdAt = null,
+                    updatedAt = 0L,
+                )
+            }
+            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            closeSharedBatch()
+            openAlbumDetail(resolvedAlbum)
+        }
+    }
+
+    internal fun consumePendingShareRouteIfReady(cfg: PersistedAppConfig = _uiState.value.config) {
+        if (!cfg.isConfigured) return
+        val inMemory = pendingShareRoute
+        pendingShareRoute = null
+        if (inMemory != null) {
+            viewModelScope.launch(ioDispatcher) {
+                runCatching { shareNotificationStateStore.clearPendingDeepLink() }
+            }
+            when (inMemory) {
+                is IncomingRoute.OpenSharedBatch -> openSharedBatch(
+                    batchId = inMemory.batchId,
+                    notificationId = inMemory.notificationId,
+                )
+                IncomingRoute.OpenNotificationsInbox -> openNotificationsInbox()
+                else -> Unit
+            }
+            return
+        }
+        viewModelScope.launch {
+            val persisted = withContext(ioDispatcher) {
+                runCatching { shareNotificationStateStore.consumePendingDeepLink() }.getOrNull()
+            } ?: return@launch
+            openSharedBatch(
+                batchId = persisted.batchId,
+                notificationId = persisted.notificationId,
+            )
+        }
+    }
+
     fun setShowNowPlayingSheet(show: Boolean) {
         _uiState.update {
             it.copy(
@@ -2769,7 +3812,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (missedDomainChange) {
             lastObservedDomainRefreshEpoch = latestPendingEpoch
         }
+        val latestNotifEpoch = connectController.pendingNotificationsRefreshEpoch.value
+        val missedNotifChange = latestNotifEpoch > lastObservedNotificationsRefreshEpoch
+        if (missedNotifChange) {
+            lastObservedNotificationsRefreshEpoch = latestNotifEpoch
+        }
         val stateSnap = _uiState.value
+        if (missedNotifChange || elapsedSinceLastForegroundMs > 5_000L) {
+            refreshNotifications(forceList = stateSnap.notificationsInbox.isOpen)
+        }
         if (latestRevs != null && missedEpochOrRev) {
             onRevisionsSync(latestRevs.serverEpoch, latestRevs.revisions)
         } else if (!stateSnap.isSyncing &&
@@ -3038,21 +4089,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- TrackRow Queue / Radio / Navigation Ergonomics ---
 
     fun enqueueTrackNext(track: FfiTrack) {
-        if (_uiState.value.isRemoteControlling) {
-            sendRemoteCommand(FfiConnectCommand.EnqueueNext(listOf(track.id)))
-        } else {
-            mediaBridge.enqueueNext(listOf(track), _uiState.value.offlineTrackIds, "Up Next")
-        }
-        showNotice("Playing \"${track.title}\" next")
+        enqueueTracksNext(listOf(track), sourceLabel = "Up Next")
     }
 
     fun enqueueTrackLast(track: FfiTrack) {
+        enqueueTracksLast(listOf(track), sourceLabel = "Queue")
+    }
+
+    fun enqueueTracksNext(tracks: List<FfiTrack>, sourceLabel: String = "Up Next") {
+        if (tracks.isEmpty()) return
         if (_uiState.value.isRemoteControlling) {
-            sendRemoteCommand(FfiConnectCommand.EnqueueLast(listOf(track.id)))
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(tracks.map { it.id }))
         } else {
-            mediaBridge.enqueueLast(listOf(track), _uiState.value.offlineTrackIds, "Queue")
+            enqueueTracksNextLocalAction(tracks, _uiState.value.offlineTrackIds, sourceLabel)
         }
-        showNotice("Added \"${track.title}\" to queue")
+        val message = if (tracks.size == 1) {
+            "Playing \"${tracks.first().title}\" next"
+        } else {
+            "Playing ${tracks.size} tracks next"
+        }
+        showNotice(message)
+    }
+
+    fun enqueueTracksLast(tracks: List<FfiTrack>, sourceLabel: String = "Queue") {
+        if (tracks.isEmpty()) return
+        if (_uiState.value.isRemoteControlling) {
+            remoteCommandSender(FfiConnectCommand.EnqueueLast(tracks.map { it.id }))
+        } else {
+            enqueueTracksLastLocalAction(tracks, _uiState.value.offlineTrackIds, sourceLabel)
+        }
+        val message = if (tracks.size == 1) {
+            "Added \"${tracks.first().title}\" to queue"
+        } else {
+            "Added ${tracks.size} tracks to queue"
+        }
+        showNotice(message)
     }
 
     fun startTrackRadioForTrack(track: FfiTrack) {
@@ -3164,6 +4235,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (cfg.isConfigured) {
                         setShowNowPlayingSheet(true)
                     }
+                }
+            }
+
+            is IncomingRoute.OpenSharedBatch -> {
+                val stateSnap = _uiState.value
+                if (stateSnap.isBooting || !stateSnap.config.isConfigured) {
+                    pendingShareRoute = route
+                    viewModelScope.launch(ioDispatcher) {
+                        runCatching {
+                            shareNotificationStateStore.savePendingDeepLink(
+                                batchId = route.batchId,
+                                notificationId = route.notificationId,
+                            )
+                        }
+                    }
+                } else {
+                    openSharedBatch(
+                        batchId = route.batchId,
+                        notificationId = route.notificationId,
+                    )
+                }
+            }
+
+            IncomingRoute.OpenNotificationsInbox -> {
+                val stateSnap = _uiState.value
+                if (stateSnap.isBooting || !stateSnap.config.isConfigured) {
+                    pendingShareRoute = route
+                } else {
+                    openNotificationsInbox()
                 }
             }
         }
@@ -8504,6 +9604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastServerEpoch = serverEpoch
             appliedRevisions = revisions
             scheduleCoreDomainSync(delayMs = 300L)
+            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
             return
         }
         lastServerEpoch = serverEpoch
@@ -8514,6 +9615,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearOrphanedInFlightStatesAfterRestart()
             scheduleCoreDomainSync()
             scheduleMixesDomainRefresh(alsoSyncCore = false)
+            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
             return
         }
         val needsCoreSync = revisions.library > prevRevs.library ||
@@ -8523,11 +9625,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mixesAdvanced = revisions.mixes > prevRevs.mixes ||
             revisions.discovery > prevRevs.discovery
         val settingsAdvanced = revisions.settings > prevRevs.settings
+        val notificationsAdvanced = revisions.notifications > prevRevs.notifications
         if (needsCoreSync) {
             scheduleCoreDomainSync()
         }
         if (mixesAdvanced || settingsAdvanced) {
             scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
+        }
+        if (notificationsAdvanced) {
+            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
         }
     }
 
@@ -8596,6 +9702,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "mixes" -> cur.mixes
                 "discovery" -> cur.discovery
                 "settings" -> cur.settings
+                "notifications" -> cur.notifications
                 else -> null
             }
         }
@@ -8612,6 +9719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mixes = 0uL,
             discovery = 0uL,
             settings = 0uL,
+            notifications = 0uL,
         )
         appliedRevisions = when (domain) {
             "library" -> baseRevs.copy(library = rev)
@@ -8620,6 +9728,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "mixes" -> baseRevs.copy(mixes = rev)
             "discovery" -> baseRevs.copy(discovery = rev)
             "settings" -> baseRevs.copy(settings = rev)
+            "notifications" -> baseRevs.copy(notifications = rev)
             else -> baseRevs
         }
         when (domain) {
@@ -8629,6 +9738,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshRemoteDiscoveryData(cfg)
             }
             "mixes", "discovery" -> scheduleMixesDomainRefresh(alsoSyncCore = true)
+            "notifications" -> refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
         }
     }
 
@@ -9991,6 +11101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val ORPHAN_INFLIGHT_MAX_TIMEOUT_MS = 15L * 60L * 1_000L
         private const val MANUAL_SEARCH_MAX_POLLS = 60
         private const val MANUAL_SEARCH_POLL_INTERVAL_MS = 1_000L
+        private const val FOREGROUND_SHARE_BANNER_DURATION_MS = 6_000L
+        private const val SHARED_BATCH_POLL_INTERVAL_MS = 3_000L
+        private const val SHARED_BATCH_POLL_MAX_ATTEMPTS = 10
     }
 }
 

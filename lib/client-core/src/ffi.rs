@@ -2346,6 +2346,7 @@ pub struct FfiDomainRevisions {
     pub mixes: u64,
     pub discovery: u64,
     pub settings: u64,
+    pub notifications: u64,
 }
 
 impl From<shared::events::DomainRevisions> for FfiDomainRevisions {
@@ -2357,6 +2358,170 @@ impl From<shared::events::DomainRevisions> for FfiDomainRevisions {
             mixes: r.mixes,
             discovery: r.discovery,
             settings: r.settings,
+            notifications: r.notifications,
+        }
+    }
+}
+
+/// Typed share payload carried by a `share_received` notification.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareNotificationPayload {
+    pub batch_id: String,
+    pub sender_user_id: String,
+    pub sender_username: String,
+    pub is_album: bool,
+    pub track_count: u32,
+    pub already_owned_count: u32,
+    pub lead_title: String,
+    pub lead_artist: String,
+    pub lead_album: String,
+    pub lead_song_id: Option<String>,
+    pub cover_art_id: Option<String>,
+}
+
+impl From<shared::notifications::ShareNotificationPayload> for FfiShareNotificationPayload {
+    fn from(p: shared::notifications::ShareNotificationPayload) -> Self {
+        Self {
+            batch_id: p.batch_id,
+            sender_user_id: p.sender_user_id,
+            sender_username: p.sender_username,
+            is_album: p.is_album,
+            track_count: p.track_count.min(u32::MAX as usize) as u32,
+            already_owned_count: p.already_owned_count.min(u32::MAX as usize) as u32,
+            lead_title: p.lead_title,
+            lead_artist: p.lead_artist,
+            lead_album: p.lead_album,
+            lead_song_id: p.lead_song_id,
+            cover_art_id: p.cover_art_id,
+        }
+    }
+}
+
+/// One notification in the user's inbox or delivered live over WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUserNotification {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub share_payload: Option<FfiShareNotificationPayload>,
+    pub created_at: String,
+    pub read_at: Option<String>,
+}
+
+impl From<shared::notifications::UserNotificationDto> for FfiUserNotification {
+    fn from(n: shared::notifications::UserNotificationDto) -> Self {
+        let share_payload = n.share_payload().map(Into::into);
+        Self {
+            id: n.id,
+            kind: n.kind.as_str().to_string(),
+            title: n.title,
+            body: n.body,
+            share_payload,
+            created_at: n.created_at,
+            read_at: n.read_at,
+        }
+    }
+}
+
+/// Paginated response returned by `GET /api/notifications`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNotificationListPage {
+    pub items: Vec<FfiUserNotification>,
+    pub unread_count: u64,
+    pub next_cursor: Option<String>,
+}
+
+impl From<shared::notifications::NotificationListPage> for FfiNotificationListPage {
+    fn from(p: shared::notifications::NotificationListPage) -> Self {
+        Self {
+            items: p.items.into_iter().map(Into::into).collect(),
+            unread_count: p.unread_count,
+            next_cursor: p.next_cursor,
+        }
+    }
+}
+
+/// Availability status of a track inside a shared batch preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiShareBatchTrackStatus {
+    Ready,
+    Indexing,
+    Removed,
+}
+
+impl From<shared::notifications::ShareBatchTrackStatus> for FfiShareBatchTrackStatus {
+    fn from(s: shared::notifications::ShareBatchTrackStatus) -> Self {
+        match s {
+            shared::notifications::ShareBatchTrackStatus::Ready => Self::Ready,
+            shared::notifications::ShareBatchTrackStatus::Indexing => Self::Indexing,
+            shared::notifications::ShareBatchTrackStatus::Removed => Self::Removed,
+        }
+    }
+}
+
+/// One track inside `FfiShareBatchDetail`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareBatchTrack {
+    pub share_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_s: Option<u32>,
+    pub song_id: Option<String>,
+    pub album_id: Option<String>,
+    pub cover_art_id: Option<String>,
+    pub status: FfiShareBatchTrackStatus,
+}
+
+impl From<shared::notifications::ShareBatchTrackDto> for FfiShareBatchTrack {
+    fn from(t: shared::notifications::ShareBatchTrackDto) -> Self {
+        Self {
+            share_id: t.share_id,
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            duration_s: t.duration_s,
+            song_id: t.song_id,
+            album_id: t.album_id,
+            cover_art_id: t.cover_art_id,
+            status: t.status.into(),
+        }
+    }
+}
+
+/// Role-safe preview returned by `GET /api/shares/batch/{batch_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareBatchDetail {
+    pub batch_id: String,
+    pub sender_username: String,
+    pub recipient_usernames: Vec<String>,
+    pub is_recipient: bool,
+    pub created_at: String,
+    pub is_album: bool,
+    pub album_name: Option<String>,
+    pub album_id: Option<String>,
+    pub cover_art_id: Option<String>,
+    pub already_owned_count: u32,
+    pub indexing_count: u32,
+    pub tracks: Vec<FfiShareBatchTrack>,
+}
+
+impl From<shared::notifications::ShareBatchDetailDto> for FfiShareBatchDetail {
+    fn from(d: shared::notifications::ShareBatchDetailDto) -> Self {
+        Self {
+            batch_id: d.batch_id,
+            sender_username: d.sender_username,
+            recipient_usernames: d.recipient_usernames,
+            is_recipient: d.is_recipient,
+            created_at: d.created_at,
+            is_album: d.is_album,
+            album_name: d.album_name,
+            album_id: d.album_id,
+            cover_art_id: d.cover_art_id,
+            already_owned_count: d.already_owned_count.min(u32::MAX as usize) as u32,
+            indexing_count: d.indexing_count.min(u32::MAX as usize) as u32,
+            tracks: d.tracks.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -2656,6 +2821,7 @@ pub trait TransferEventListener: Send + Sync {
     );
     fn on_acquire_and_play(&self, event: FfiAcquireAndPlayEvent);
     fn on_auto_download(&self, event: FfiAutoDownloadEvent);
+    fn on_notification_received(&self, notification: FfiUserNotification, rev: u64);
     fn on_events_lagged(&self, skipped: u64);
 }
 
@@ -2986,6 +3152,10 @@ impl SoulbeetCoreHandle {
                     },
                     AcquireAndPlay(FfiAcquireAndPlayEvent),
                     AutoDownload(FfiAutoDownloadEvent),
+                    Notification {
+                        notification: FfiUserNotification,
+                        rev: u64,
+                    },
                     EventsLagged {
                         skipped: u64,
                     },
@@ -3028,6 +3198,12 @@ impl SoulbeetCoreHandle {
                         }
                         Ok(TransferEvent::AutoDownload(event)) => {
                             Some(TransferDispatch::AutoDownload(event.into()))
+                        }
+                        Ok(TransferEvent::Notification { notification, rev }) => {
+                            Some(TransferDispatch::Notification {
+                                notification: (*notification).into(),
+                                rev,
+                            })
                         }
                         Ok(TransferEvent::Snapshot(_))
                         | Ok(TransferEvent::DiscoveryProgress(_)) => None,
@@ -3077,6 +3253,9 @@ impl SoulbeetCoreHandle {
                     } => cb.on_domain_changed(domain, rev, curation_patch, resource_id),
                     TransferDispatch::AcquireAndPlay(event) => cb.on_acquire_and_play(event),
                     TransferDispatch::AutoDownload(event) => cb.on_auto_download(event),
+                    TransferDispatch::Notification { notification, rev } => {
+                        cb.on_notification_received(notification, rev)
+                    }
                     TransferDispatch::EventsLagged { skipped } => cb.on_events_lagged(skipped),
                 })
                 .await;
@@ -4361,6 +4540,79 @@ impl SoulbeetCoreHandle {
             core.set_accept_shares(accept_shares)
                 .await
                 .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    // --- User Notifications & Shared Batch Previews ---
+
+    pub async fn list_notifications(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        unread_only: Option<bool>,
+    ) -> Result<FfiNotificationListPage, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let page = core
+                .list_notifications(limit, offset, unread_only)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(page.into())
+        })
+        .await
+    }
+
+    pub async fn get_unread_notification_count(&self) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.get_unread_notification_count()
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn mark_notifications_read(
+        &self,
+        ids: Vec<String>,
+        all: bool,
+    ) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.mark_notifications_read(&ids, all)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn dismiss_notifications(
+        &self,
+        ids: Vec<String>,
+        all: bool,
+    ) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.dismiss_notifications(&ids, all)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn get_share_batch(
+        &self,
+        batch_id: String,
+        recipient_user_id: Option<String>,
+    ) -> Result<FfiShareBatchDetail, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let detail = core
+                .get_share_batch(&batch_id, recipient_user_id.as_deref())
+                .await
+                .map_err(FfiError::from)?;
+            Ok(detail.into())
         })
         .await
     }

@@ -96,6 +96,7 @@ import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
@@ -1148,14 +1149,8 @@ internal fun RemoteTrackRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (trackNumber != null) {
-                Text(
-                    text = "$trackNumber",
-                    style = type.monoSm,
-                    color = colors.textMuted,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.width(24.dp),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
+                TrackIndexCell(number = trackNumber)
+                Spacer(modifier = Modifier.width(8.dp))
             }
 
             if (showCoverArt) {

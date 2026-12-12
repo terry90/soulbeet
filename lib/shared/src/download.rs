@@ -986,6 +986,11 @@ pub enum DownloadEvent {
     DiscoveryProgress(Box<crate::navidrome::DiscoveryProgress>),
     /// Live Library Care artwork/lyrics backfill progress pushed over WebSocket.
     LibraryCareProgress(Box<crate::library_care::BackfillJobStatus>),
+    /// Real-time user notification pushed over WebSocket (requires `events=true&notifications=true`).
+    Notification {
+        notification: Box<crate::notifications::UserNotificationDto>,
+        rev: u64,
+    },
 }
 
 /// Request payload for `POST /api/acquire-and-play`.

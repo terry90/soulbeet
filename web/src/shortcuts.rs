@@ -44,8 +44,10 @@ pub fn use_studio_shortcuts() {
 
                 let cmdk_open = *studio.cmdk_open.peek();
                 let downloads_open = *studio.downloads_drawer_open.peek();
-                let (tag_name, role, is_editable, dom_dialog_open) = inspect_dom_focus(&win_for_cb);
-                let dialog_open = dom_dialog_open || downloads_open;
+                let notifications_open = *studio.notifications_drawer_open.peek();
+                let (tag_name, role, is_editable, dom_dialog_open, native_dialog_open) =
+                    inspect_dom_focus(&win_for_cb);
+                let dialog_open = dom_dialog_open || downloads_open || notifications_open;
 
                 if ui::should_ignore_shortcut_target(
                     &tag_name,
@@ -67,6 +69,11 @@ pub fn use_studio_shortcuts() {
                 }
 
                 if key == "Escape" {
+                    // Let native `<dialog open>` `oncancel` own Escape so modals like
+                    // SharedBatchModal close cleanly without touching background drawers.
+                    if native_dialog_open {
+                        return;
+                    }
                     if *studio.shortcuts_modal_open.peek() {
                         evt.prevent_default();
                         studio.shortcuts_modal_open.set(false);
@@ -76,6 +83,9 @@ pub fn use_studio_shortcuts() {
                     } else if *studio.downloads_drawer_open.peek() {
                         evt.prevent_default();
                         studio.downloads_drawer_open.set(false);
+                    } else if *studio.notifications_drawer_open.peek() {
+                        evt.prevent_default();
+                        studio.notifications_drawer_open.set(false);
                     } else if studio.drawer_tab.peek().is_some() {
                         evt.prevent_default();
                         studio.drawer_tab.set(None);
@@ -223,30 +233,39 @@ impl Drop for ShortcutListenerGuard {
 }
 
 #[cfg(any(feature = "web", test))]
+pub(crate) const NATIVE_DIALOG_SELECTOR: &str = "dialog[open]";
+
+#[cfg(any(feature = "web", test))]
 pub(crate) const MODAL_DIALOG_SELECTOR: &str =
     "dialog[open], [role=\"dialog\"][aria-modal=\"true\"]:not([inert])";
 
 #[cfg(feature = "web")]
-fn inspect_dom_focus(window: &web_sys::Window) -> (String, Option<String>, bool, bool) {
+fn inspect_dom_focus(window: &web_sys::Window) -> (String, Option<String>, bool, bool, bool) {
     use wasm_bindgen::JsCast;
 
     let Some(doc) = window.document() else {
-        return (String::new(), None, false, false);
+        return (String::new(), None, false, false, false);
     };
-    let dialog_open = doc
-        .query_selector(MODAL_DIALOG_SELECTOR)
+    let native_dialog_open = doc
+        .query_selector(NATIVE_DIALOG_SELECTOR)
         .ok()
         .flatten()
         .is_some();
+    let dialog_open = native_dialog_open
+        || doc
+            .query_selector(MODAL_DIALOG_SELECTOR)
+            .ok()
+            .flatten()
+            .is_some();
     let Some(active) = doc.active_element() else {
-        return (String::new(), None, false, dialog_open);
+        return (String::new(), None, false, dialog_open, native_dialog_open);
     };
     let tag = active.tag_name();
     let role = active.get_attribute("role");
     let is_editable = active
         .dyn_ref::<web_sys::HtmlElement>()
         .is_some_and(|el| el.is_content_editable());
-    (tag, role, is_editable, dialog_open)
+    (tag, role, is_editable, dialog_open, native_dialog_open)
 }
 
 #[cfg(not(feature = "web"))]
@@ -254,10 +273,11 @@ pub fn use_studio_shortcuts() {}
 
 #[cfg(test)]
 mod tests {
-    use super::MODAL_DIALOG_SELECTOR;
+    use super::{MODAL_DIALOG_SELECTOR, NATIVE_DIALOG_SELECTOR};
 
     #[test]
     fn modal_dialog_selector_ignores_non_modal_landmarks() {
+        assert_eq!(NATIVE_DIALOG_SELECTOR, "dialog[open]");
         assert!(MODAL_DIALOG_SELECTOR.contains("dialog[open]"));
         assert!(
             MODAL_DIALOG_SELECTOR.contains("[role=\"dialog\"][aria-modal=\"true\"]:not([inert])")

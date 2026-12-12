@@ -14,19 +14,32 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,18 +52,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.ForegroundShareBannerUi
+import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.ShareHistoryUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
+import org.soulbeet.app.SharedBatchUiState
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareScanStatusTone
 import org.soulbeet.app.data.alreadyHasAll
 import org.soulbeet.app.data.formatShareLinkMode
@@ -60,11 +82,17 @@ import org.soulbeet.app.data.hasPartial
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.core.FfiShareBatchDetail
+import org.soulbeet.core.FfiShareBatchTrack
+import org.soulbeet.core.FfiShareBatchTrackStatus
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
+import org.soulbeet.core.FfiUserNotification
 import java.util.Locale
 
 private data class RecipientResultSummary(
@@ -853,6 +881,7 @@ internal fun ShareHistorySheet(
     onDismiss: () -> Unit,
     onSelectDirection: (FfiShareDirection) -> Unit,
     onRefresh: () -> Unit,
+    onOpenEntry: (FfiShareHistoryEntry) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1041,6 +1070,7 @@ internal fun ShareHistorySheet(
                                     entry = entry,
                                     direction = historyState.direction,
                                     currentUsername = currentUsername,
+                                    onOpen = { onOpenEntry(entry) },
                                 )
                             }
                         }
@@ -1062,6 +1092,7 @@ private fun ShareHistoryCard(
     entry: FfiShareHistoryEntry,
     direction: FfiShareDirection,
     currentUsername: String,
+    onOpen: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1081,18 +1112,14 @@ private fun ShareHistoryCard(
         val originLower = entry.origin.trim().lowercase(Locale.ROOT)
         originLower == "migration" || originLower == "migrated"
     }
+    val canOpen = !isMigration && entry.batchId.isNotBlank()
     val subtitle = remember(entry.artist, entry.album) {
         listOf(entry.artist.trim(), entry.album.trim())
             .filter { it.isNotEmpty() }
             .joinToString(" · ")
     }
 
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val cardContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1118,19 +1145,32 @@ private fun ShareHistoryCard(
                     )
                 }
 
-                if (entry.linkMode.isNotBlank()) {
-                    Surface(
-                        color = colors.surfaceHigh,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                    ) {
-                        Text(
-                            text = formatShareLinkMode(entry.linkMode),
-                            style = type.monoXs,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (entry.linkMode.isNotBlank()) {
+                        Surface(
+                            color = colors.surfaceHigh,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                        ) {
+                            Text(
+                                text = formatShareLinkMode(entry.linkMode),
+                                style = type.monoXs,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (canOpen) {
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Preview shared music",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -1174,6 +1214,25 @@ private fun ShareHistoryCard(
             }
         }
     }
+
+    if (canOpen) {
+        Surface(
+            onClick = onOpen,
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+            content = cardContent,
+        )
+    } else {
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+            content = cardContent,
+        )
+    }
 }
 
 private fun resolveHistoryBadge(
@@ -1203,6 +1262,1146 @@ private fun resolveHistoryBadge(
                     Triple("From ${entry.senderUsername}", receivedBg, receivedFg)
                 else ->
                     Triple("${entry.senderUsername} -> ${entry.recipientUsername}", sentBg, sentFg)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ForegroundShareBannerCard(
+    banner: ForegroundShareBannerUi,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        onClick = onOpen,
+        color = colors.surfaceHigh,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.5f)),
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(colors.leafSurface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Notifications,
+                    contentDescription = null,
+                    tint = colors.leafText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = banner.title,
+                    style = type.body,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = banner.body,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                color = colors.leafSurface,
+                shape = SoulbeetShapes.full,
+            ) {
+                Text(
+                    text = "View",
+                    style = type.monoXs,
+                    color = colors.leafText,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Dismiss notification banner",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NotificationsInboxSheet(
+    inboxState: NotificationsInboxUiState,
+    unreadCount: Int,
+    artAuthority: String,
+    notice: UiNotice?,
+    onDismissNotice: () -> Unit,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onOpenNotification: (FfiUserNotification) -> Unit,
+    onDismissNotification: (String) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceHigh,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.scrim,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Notifications",
+                        style = type.titleMd,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (unreadCount > 0) {
+                            TextButton(
+                                onClick = onMarkAllRead,
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text(
+                                    text = "Mark all read",
+                                    style = type.bodySm,
+                                    color = colors.leafText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onRefresh,
+                            enabled = !inboxState.isLoading,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            if (inboxState.isLoading) {
+                                CircularProgressIndicator(
+                                    color = colors.leafSolid,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Refresh notifications",
+                                    tint = colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.borderSubtle)
+
+                when {
+                    inboxState.isLoading && inboxState.items.isEmpty() -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Checking for shared music...",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+
+                    inboxState.error != null && inboxState.items.isEmpty() -> {
+                        Surface(
+                            color = colors.crimsonSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = inboxState.error,
+                                    style = type.bodySm,
+                                    color = colors.crimsonText,
+                                )
+                                OutlinedButton(
+                                    onClick = onRefresh,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        style = type.bodySm,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    inboxState.items.isEmpty() -> {
+                        Surface(
+                            color = colors.surface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp, horizontal = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsNone,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    text = "All caught up",
+                                    style = type.body,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "When someone in your household shares music with you, it will appear here.",
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(inboxState.items, key = { "notif_${it.id}" }) { item ->
+                                NotificationInboxCard(
+                                    notification = item,
+                                    artAuthority = artAuthority,
+                                    onOpen = { onOpenNotification(item) },
+                                    onDismiss = { onDismissNotification(item.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SheetNoticeBanner(
+                notice = notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationInboxCard(
+    notification: FfiUserNotification,
+    artAuthority: String,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val isUnread = notification.readAt == null
+    val timestampLabel = remember(notification.createdAt) { formatShareTimestamp(notification.createdAt) }
+    val payload = notification.sharePayload
+
+    Surface(
+        onClick = onOpen,
+        color = if (isUnread) colors.leafSurface.copy(alpha = 0.55f) else colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(
+            1.dp,
+            if (isUnread) colors.leafText.copy(alpha = 0.35f) else colors.borderSubtle,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isUnread) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(colors.leafGlow),
+                    )
+                }
+            }
+            TrackArtwork(
+                coverArtId = payload?.coverArtId,
+                artAuthority = artAuthority,
+                fallbackTitle = payload?.leadTitle?.ifBlank { notification.title } ?: notification.title,
+                size = 44.dp,
+                shape = SoulbeetShapes.xs,
+                fallbackKind = if (payload?.isAlbum == true) {
+                    ArtworkFallbackKind.ALBUM
+                } else {
+                    ArtworkFallbackKind.TRACK
+                },
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = notification.title,
+                    style = type.body,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = notification.body,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (timestampLabel.isNotBlank()) {
+                    Text(
+                        text = timestampLabel,
+                        style = type.monoXs,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Dismiss notification",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SharedBatchSheet(
+    sharedState: SharedBatchUiState,
+    artAuthority: String,
+    notice: UiNotice?,
+    onDismissNotice: () -> Unit,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlayNextAll: () -> Unit,
+    onAddAllToQueue: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onPlayTrack: (FfiShareBatchTrack) -> Unit,
+    onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
+    onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val detail = sharedState.detail
+    val isMultiTrack = detail != null && detail.tracks.size > 1
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceHigh,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.scrim,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when {
+                    sharedState.isLoading && detail == null -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Loading shared music...",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+
+                    detail != null -> {
+                        SharedBatchDetailContent(
+                            detail = detail,
+                            isHydratingAction = sharedState.isHydratingAction,
+                            indexingPollActive = sharedState.indexingPollActive,
+                            artAuthority = artAuthority,
+                            isMultiTrack = isMultiTrack,
+                            onRefresh = onRefresh,
+                            onPlayAll = onPlayAll,
+                            onPlayNextAll = onPlayNextAll,
+                            onAddAllToQueue = onAddAllToQueue,
+                            onOpenAlbum = onOpenAlbum,
+                            onPlayTrack = onPlayTrack,
+                            onPlayTrackNext = onPlayTrackNext,
+                            onAddTrackToQueue = onAddTrackToQueue,
+                        )
+                    }
+
+                    sharedState.offlineFallback != null -> {
+                        val fallback = sharedState.offlineFallback
+                        val cachedTrack = sharedState.offlineCachedTrack
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = if (fallback.senderUsername.isNotBlank()) {
+                                    "Shared by ${fallback.senderUsername}"
+                                } else {
+                                    "Shared Music"
+                                },
+                                style = type.monoXs,
+                                color = colors.leafText,
+                            )
+                            Text(
+                                text = fallback.leadTitle ?: fallback.title.ifBlank { "Shared music" },
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val fallbackSubtitle = listOfNotNull(
+                                fallback.leadArtist,
+                                fallback.leadAlbum,
+                            ).joinToString(" · ").ifBlank { fallback.body }
+                            if (fallbackSubtitle.isNotBlank()) {
+                                Text(
+                                    text = fallbackSubtitle,
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            HorizontalDivider(color = colors.borderSubtle)
+                            if (cachedTrack != null) {
+                                Text(
+                                    text = "Available offline on this device.",
+                                    style = type.bodySm,
+                                    color = colors.leafText,
+                                )
+                                SharedBatchBulkActionBar(
+                                    primaryLabel = "Play Now",
+                                    enabled = true,
+                                    isHydrating = sharedState.isHydratingAction,
+                                    showOpenAlbum = false,
+                                    onPlayAll = onPlayAll,
+                                    onPlayNextAll = onPlayNextAll,
+                                    onAddAllToQueue = onAddAllToQueue,
+                                    onOpenAlbum = onOpenAlbum,
+                                )
+                            } else {
+                                Surface(
+                                    color = colors.surface,
+                                    shape = SoulbeetShapes.md,
+                                    border = BorderStroke(1.dp, colors.borderSubtle),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Connect to your server to view shared music.",
+                                        style = type.bodySm,
+                                        color = colors.textSecondary,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(text = "Close", style = type.body, color = colors.textPrimary)
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val errorText = sharedState.error ?: "Could not load shared music."
+                        Surface(
+                            color = if (sharedState.isNotFound) colors.surface else colors.crimsonSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(
+                                1.dp,
+                                if (sharedState.isNotFound) colors.borderSubtle else colors.crimsonText.copy(alpha = 0.35f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = errorText,
+                                    style = type.body,
+                                    color = if (sharedState.isNotFound) colors.textPrimary else colors.crimsonText,
+                                )
+                                if (sharedState.isNotFound) {
+                                    OutlinedButton(
+                                        onClick = onDismiss,
+                                        shape = SoulbeetShapes.full,
+                                        border = BorderStroke(1.dp, colors.borderDefault),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text(text = "Close", style = type.body, color = colors.textPrimary)
+                                    }
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = onRefresh,
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp),
+                                        ) {
+                                            Text(text = "Retry", style = type.bodySm, color = colors.textPrimary)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onDismiss,
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.borderDefault),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp),
+                                        ) {
+                                            Text(text = "Close", style = type.bodySm, color = colors.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SheetNoticeBanner(
+                notice = notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailContent(
+    detail: FfiShareBatchDetail,
+    isHydratingAction: Boolean,
+    indexingPollActive: Boolean,
+    artAuthority: String,
+    isMultiTrack: Boolean,
+    onRefresh: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlayNextAll: () -> Unit,
+    onAddAllToQueue: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onPlayTrack: (FfiShareBatchTrack) -> Unit,
+    onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
+    onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val readyTracks = remember(detail.tracks) {
+        detail.tracks.filter { it.status == FfiShareBatchTrackStatus.READY && !it.songId.isNullOrBlank() }
+    }
+    val hasAlbumLink = remember(detail) {
+        !detail.albumId.isNullOrBlank() || detail.tracks.any { !it.albumId.isNullOrBlank() }
+    }
+    val eyebrow = remember(detail) {
+        if (detail.isRecipient) {
+            "Shared by ${detail.senderUsername.ifBlank { "Someone" }}"
+        } else {
+            val recipients = detail.recipientUsernames
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(", ")
+                .ifBlank { "your household" }
+            "Shared with $recipients"
+        }
+    }
+    val heading = remember(detail) {
+        val albumTitle = detail.albumName?.trim()?.takeIf { it.isNotEmpty() }
+        when {
+            detail.isAlbum && albumTitle != null -> albumTitle
+            detail.tracks.size == 1 -> detail.tracks.first().title.ifBlank { "Shared Track" }
+            else -> "${detail.tracks.size} Shared Tracks"
+        }
+    }
+    val leadArtist = remember(detail) {
+        detail.tracks.firstOrNull()?.artist?.trim().orEmpty()
+    }
+    val timestampLabel = remember(detail.createdAt) { formatShareTimestamp(detail.createdAt) }
+    val subtitle = remember(detail, leadArtist, timestampLabel) {
+        buildList {
+            if (leadArtist.isNotBlank()) add(leadArtist)
+            if (detail.isAlbum && detail.tracks.isNotEmpty()) {
+                val n = detail.tracks.size
+                add(if (n == 1) "1 track" else "$n tracks")
+            } else if (!detail.isAlbum && detail.tracks.size == 1) {
+                detail.tracks.first().album.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+            if (timestampLabel.isNotBlank()) add(timestampLabel)
+        }.joinToString(" · ")
+    }
+
+    // Header
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TrackArtwork(
+            coverArtId = detail.coverArtId ?: detail.tracks.firstNotNullOfOrNull { it.coverArtId },
+            artAuthority = artAuthority,
+            fallbackTitle = heading,
+            size = 56.dp,
+            shape = SoulbeetShapes.sm,
+            fallbackKind = if (detail.isAlbum) ArtworkFallbackKind.ALBUM else ArtworkFallbackKind.TRACK,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = eyebrow,
+                style = type.monoXs,
+                color = colors.leafText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = heading,
+                style = type.titleMd,
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (detail.alreadyOwnedCount > 0u) {
+        val count = detail.alreadyOwnedCount.toInt()
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (count == 1) {
+                    "1 track was already in your library"
+                } else {
+                    "$count tracks were already in your library"
+                },
+                style = type.bodySm,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+    }
+
+    if (detail.indexingCount > 0u) {
+        Surface(
+            color = colors.goldSurface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (indexingPollActive) {
+                    CircularProgressIndicator(
+                        color = colors.gold,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = "Finishing up in your library...",
+                    style = type.bodySm,
+                    color = colors.gold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(
+                        text = "Refresh",
+                        style = type.bodySm,
+                        color = colors.gold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = colors.borderSubtle)
+
+    val showTrackList = (isMultiTrack || detail.isAlbum) && detail.tracks.isNotEmpty()
+
+    if (showTrackList) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(detail.tracks, key = { "sbt_${it.shareId}" }) { track ->
+                SharedBatchTrackRow(
+                    track = track,
+                    enabled = !isHydratingAction,
+                    onPlay = { onPlayTrack(track) },
+                    onPlayNext = { onPlayTrackNext(track) },
+                    onAddToQueue = { onAddTrackToQueue(track) },
+                )
+            }
+        }
+    } else if (!detail.isAlbum && detail.tracks.size == 1) {
+        val single = detail.tracks.first()
+        if (single.status == FfiShareBatchTrackStatus.REMOVED) {
+            SharedBatchTrackRow(
+                track = single,
+                enabled = !isHydratingAction,
+                onPlay = { onPlayTrack(single) },
+                onPlayNext = { onPlayTrackNext(single) },
+                onAddToQueue = { onAddTrackToQueue(single) },
+            )
+        }
+    }
+
+    if (showTrackList) {
+        HorizontalDivider(color = colors.borderSubtle)
+    }
+
+    val primaryLabel = when {
+        readyTracks.size <= 1 -> "Play Now"
+        detail.alreadyOwnedCount > 0u -> "Play ${readyTracks.size} New Tracks"
+        else -> "Play All"
+    }
+
+    SharedBatchBulkActionBar(
+        primaryLabel = primaryLabel,
+        enabled = readyTracks.isNotEmpty() && !isHydratingAction,
+        isHydrating = isHydratingAction,
+        showOpenAlbum = hasAlbumLink,
+        onPlayAll = onPlayAll,
+        onPlayNextAll = onPlayNextAll,
+        onAddAllToQueue = onAddAllToQueue,
+        onOpenAlbum = onOpenAlbum,
+    )
+}
+
+@Composable
+private fun SharedBatchTrackRow(
+    track: FfiShareBatchTrack,
+    enabled: Boolean,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    var menuExpanded by remember(track.shareId) { mutableStateOf(false) }
+    val isReady = track.status == FfiShareBatchTrackStatus.READY && !track.songId.isNullOrBlank()
+    val durationText = remember(track.durationS) {
+        track.durationS?.toLong()?.takeIf { it > 0L }?.let { FormattingUtils.formatDurationSecs(it) }
+    }
+    val metaLine = remember(track.artist, track.album, durationText) {
+        buildList {
+            track.artist.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            if (durationText != null) add(durationText)
+        }.joinToString(" · ")
+    }
+
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.sm,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = track.title.ifBlank { "Untitled track" },
+                    style = type.body,
+                    color = if (track.status == FfiShareBatchTrackStatus.REMOVED) {
+                        colors.textMuted
+                    } else {
+                        colors.textPrimary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (track.status == FfiShareBatchTrackStatus.REMOVED) {
+                    Text(
+                        text = "No longer in your library",
+                        style = type.bodySm,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (track.status == FfiShareBatchTrackStatus.INDEXING) {
+                    Text(
+                        text = "Finishing up in your library...",
+                        style = type.bodySm,
+                        color = colors.gold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (isReady) {
+                IconButton(
+                    onClick = onPlay,
+                    enabled = enabled,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Play ${track.title}",
+                        tint = colors.leafText,
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        enabled = enabled,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More options for ${track.title}",
+                            tint = colors.textSecondary,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.surfaceHigh,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Play Next", style = type.bodySm, color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.QueuePlayNext,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onPlayNext()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Add to Queue", style = type.bodySm, color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToQueue()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedBatchBulkActionBar(
+    primaryLabel: String,
+    enabled: Boolean,
+    isHydrating: Boolean,
+    showOpenAlbum: Boolean,
+    onPlayAll: () -> Unit,
+    onPlayNextAll: () -> Unit,
+    onAddAllToQueue: () -> Unit,
+    onOpenAlbum: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(
+            onClick = onPlayAll,
+            enabled = enabled,
+            shape = SoulbeetShapes.full,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.leafSolid,
+                contentColor = colors.leafInk,
+                disabledContainerColor = colors.surface,
+                disabledContentColor = colors.textDisabled,
+            ),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+        ) {
+            if (isHydrating) {
+                CircularProgressIndicator(
+                    color = colors.leafInk,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(text = "Preparing...", style = type.body)
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(text = primaryLabel, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onPlayNextAll,
+                enabled = enabled,
+                shape = SoulbeetShapes.full,
+                border = BorderStroke(1.dp, if (enabled) colors.borderDefault else colors.borderSubtle),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.QueuePlayNext,
+                    contentDescription = null,
+                    tint = if (enabled) colors.textPrimary else colors.textDisabled,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Play Next",
+                    style = type.bodySm,
+                    color = if (enabled) colors.textPrimary else colors.textDisabled,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = onAddAllToQueue,
+                enabled = enabled,
+                shape = SoulbeetShapes.full,
+                border = BorderStroke(1.dp, if (enabled) colors.borderDefault else colors.borderSubtle),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                    contentDescription = null,
+                    tint = if (enabled) colors.textPrimary else colors.textDisabled,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Add to Queue",
+                    style = type.bodySm,
+                    color = if (enabled) colors.textPrimary else colors.textDisabled,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (showOpenAlbum) {
+            TextButton(
+                onClick = onOpenAlbum,
+                enabled = !isHydrating,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Album,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Open Album",
+                    style = type.bodySm,
+                    color = colors.accentText,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }

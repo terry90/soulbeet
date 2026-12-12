@@ -323,6 +323,17 @@ pub async fn share_tracks_fn(input: ShareTracksInput) -> Result<ShareTracksRespo
     .await
     .map_err(failure_error)?;
 
+    for (recipient_user_id, dto) in &report.created_notifications {
+        crate::events::notify_notification(
+            &crate::auth::UserId::new(recipient_user_id),
+            dto.clone(),
+        );
+        tokio::spawn(crate::core::push::dispatch_notification_push(
+            recipient_user_id.clone(),
+            dto.clone(),
+        ));
+    }
+
     let is_admin = auth.0.role.is_admin();
     Ok(ShareTracksResponseDto {
         batch_id: report.batch_id,

@@ -103,7 +103,7 @@ pub fn Modal(props: Props) -> Element {
             ),
             onclick: move |event| event.stop_propagation(),
             // Header Container
-            div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40",
+            div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40 shrink-0",
               div { id: "{id}-title", class: "flex-1 min-w-0", {props.header} }
               button {
                 r#type: "button",
@@ -116,12 +116,12 @@ pub fn Modal(props: Props) -> Element {
             // Scrollable Body. Focus starts here, so the keys scroll it.
             div {
               id: "{id}-body",
-              class: "overflow-y-auto p-5 pb-10 fade-bottom outline-none studio-scrollbar",
+              class: "flex-1 min-h-0 overflow-y-auto p-5 pb-10 fade-bottom outline-none studio-scrollbar",
               tabindex: "-1",
               {props.children}
             }
             if let Some(footer) = props.footer {
-              div { class: "p-4 border-t border-beet-border-subtle bg-beet-sunken/40", {footer} }
+              div { class: "p-4 border-t border-beet-border-subtle bg-beet-sunken/40 shrink-0", {footer} }
             }
           }
         }

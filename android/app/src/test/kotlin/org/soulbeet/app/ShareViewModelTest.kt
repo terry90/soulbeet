@@ -47,6 +47,7 @@ import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
@@ -61,6 +62,7 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiShareBatchDetail
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareHistoryPage
@@ -978,5 +980,12 @@ class ShareViewModelTest {
             FfiEndlessSettings(enabled = true, feel = FfiEndlessFeel.BALANCED, batchSize = 5u, triggerRemaining = 2u, includeDiscovery = false)
         override suspend fun updateEndlessSettings(settings: FfiEndlessSettings): FfiEndlessSettings = settings
         override suspend fun isSonicAvailable(): Boolean = false
+        override suspend fun listNotifications(limit: UInt?, offset: UInt?, unreadOnly: Boolean?): FfiNotificationListPage =
+            FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null)
+        override suspend fun getUnreadNotificationCount(): ULong = 0uL
+        override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong = 0uL
+        override suspend fun dismissNotifications(ids: List<String>, all: Boolean): ULong = 0uL
+        override suspend fun getShareBatch(batchId: String, recipientUserId: String?): FfiShareBatchDetail =
+            throw UnsupportedOperationException()
     }
 }

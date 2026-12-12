@@ -1,0 +1,303 @@
+//! Server functions for per-user inbox notifications, Web Push subscriptions, and
+//! role-safe shared batch previews.
+
+use dioxus::prelude::*;
+use shared::notifications::{
+    NotificationListPage, ShareBatchDetailDto, UnreadCountResponse, VapidPublicKeyResponse,
+};
+
+#[cfg(feature = "server")]
+use axum::http::HeaderMap;
+#[cfg(feature = "server")]
+use shared::events::StateDomain;
+
+#[cfg(feature = "server")]
+use super::{failure_error, forbidden_error, not_found_error, refusal_error, server_error};
+#[cfg(feature = "server")]
+use crate::core::delete_guard::Guard;
+#[cfg(feature = "server")]
+use crate::core::push::{ensure_vapid_keypair_in, validate_subscription};
+#[cfg(feature = "server")]
+use crate::core::tracks::share::get_share_batch_in;
+#[cfg(feature = "server")]
+use crate::models::{notification, push_subscription};
+#[cfg(feature = "server")]
+use crate::AuthSession;
+
+#[cfg(feature = "server")]
+const MAX_BATCH_IDS: usize = 200;
+
+#[cfg(feature = "server")]
+fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+}
+
+/// Lists active (non-dismissed) notifications for the authenticated user, newest first.
+#[get("/api/notifications?limit&offset&unread_only", auth: AuthSession)]
+pub async fn list_notifications(
+    limit: Option<usize>,
+    offset: Option<usize>,
+    unread_only: Option<bool>,
+) -> Result<NotificationListPage, ServerFnError> {
+    let limit = limit.unwrap_or(30).clamp(1, 100);
+    let offset = offset.unwrap_or(0);
+    let unread_only = unread_only.unwrap_or(false);
+    notification::list_for_user_in(&crate::db::DB, &auth.0.user_id, limit, offset, unread_only)
+        .await
+        .map_err(server_error)
+}
+
+/// Returns the current active unread notification count for the authenticated user.
+#[get("/api/notifications/unread-count", auth: AuthSession)]
+pub async fn get_unread_notification_count() -> Result<UnreadCountResponse, ServerFnError> {
+    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+        .await
+        .map_err(server_error)?;
+    Ok(UnreadCountResponse { unread_count })
+}
+
+/// Marks specified notifications (or all active notifications when `all == true`) as read.
+/// Flat wire payload: `{"ids": [...], "all": false}`.
+#[post("/api/notifications/read", auth: AuthSession, headers: HeaderMap)]
+pub async fn mark_notifications_read(
+    ids: Vec<String>,
+    all: bool,
+) -> Result<UnreadCountResponse, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    if ids.len() > MAX_BATCH_IDS {
+        return Err(refusal_error(format!(
+            "Cannot mark more than {MAX_BATCH_IDS} notifications at once."
+        )));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let affected = notification::mark_read_in(&crate::db::DB, &auth.0.user_id, &ids, all, now)
+        .await
+        .map_err(server_error)?;
+    if affected > 0 {
+        crate::events::notify_user(&auth.0.id(), &[StateDomain::Notifications], None, None);
+    }
+    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+        .await
+        .map_err(server_error)?;
+    Ok(UnreadCountResponse { unread_count })
+}
+
+/// Dismisses specified notifications (or all active notifications when `all == true`).
+/// Flat wire payload: `{"ids": [...], "all": false}`.
+#[post("/api/notifications/dismiss", auth: AuthSession, headers: HeaderMap)]
+pub async fn dismiss_notifications(
+    ids: Vec<String>,
+    all: bool,
+) -> Result<UnreadCountResponse, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    if ids.len() > MAX_BATCH_IDS {
+        return Err(refusal_error(format!(
+            "Cannot dismiss more than {MAX_BATCH_IDS} notifications at once."
+        )));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let affected = notification::dismiss_in(&crate::db::DB, &auth.0.user_id, &ids, all, now)
+        .await
+        .map_err(server_error)?;
+    if affected > 0 {
+        crate::events::notify_user(&auth.0.id(), &[StateDomain::Notifications], None, None);
+    }
+    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+        .await
+        .map_err(server_error)?;
+    Ok(UnreadCountResponse { unread_count })
+}
+
+/// Returns the server's base64url-encoded VAPID application server public key,
+/// lazily provisioning an encrypted keypair in `app_config` on first use.
+#[get("/api/notifications/push/vapid-key", auth: AuthSession)]
+pub async fn get_vapid_public_key() -> Result<VapidPublicKeyResponse, ServerFnError> {
+    let _ = &auth;
+    let keypair = ensure_vapid_keypair_in(&crate::db::DB, crate::secret_key::current())
+        .await
+        .map_err(server_error)?;
+    Ok(VapidPublicKeyResponse {
+        public_key: keypair.public_key_b64,
+    })
+}
+
+/// Registers or refreshes a Web Push / UnifiedPush subscription for the signed-in user.
+/// Flat wire payload: `{"platform": "web", "endpoint": "...", "p256dh": "...", "auth_key": "...", "user_agent": ...}`.
+#[post("/api/notifications/push/subscribe", auth: AuthSession, headers: HeaderMap)]
+pub async fn subscribe_push(
+    platform: String,
+    endpoint: String,
+    p256dh: String,
+    auth_key: String,
+    user_agent: Option<String>,
+) -> Result<(), ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    let validated = validate_subscription(
+        &platform,
+        &endpoint,
+        &p256dh,
+        &auth_key,
+        user_agent.as_deref(),
+    )
+    .map_err(refusal_error)?;
+
+    // Ensure a VAPID keypair exists before storing subscriptions tied to it.
+    let _ = ensure_vapid_keypair_in(&crate::db::DB, crate::secret_key::current())
+        .await
+        .map_err(server_error)?;
+
+    let now = chrono::Utc::now().timestamp();
+    push_subscription::upsert_in(
+        &crate::db::DB,
+        &auth.0.user_id,
+        &validated.platform,
+        &validated.endpoint,
+        &validated.p256dh,
+        &validated.auth,
+        validated.user_agent.as_deref(),
+        now,
+    )
+    .await
+    .map_err(server_error)?;
+    Ok(())
+}
+
+/// Removes a push subscription owned by the signed-in user.
+/// Flat wire payload: `{"endpoint": "..."}`.
+#[post("/api/notifications/push/unsubscribe", auth: AuthSession, headers: HeaderMap)]
+pub async fn unsubscribe_push(endpoint: String) -> Result<(), ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    push_subscription::delete_for_user_in(&crate::db::DB, &auth.0.user_id, trimmed)
+        .await
+        .map_err(server_error)?;
+    Ok(())
+}
+
+/// Loads role-safe preview details for a track/album share batch.
+/// Returns 404 for unknown batches, migration batches, or non-participants.
+#[get("/api/shares/batch/{batch_id}?recipient_user_id", auth: AuthSession)]
+pub async fn get_share_batch(
+    batch_id: String,
+    recipient_user_id: Option<String>,
+) -> Result<ShareBatchDetailDto, ServerFnError> {
+    let guard = Guard::live();
+    match get_share_batch_in(&guard, &auth.0, &batch_id, recipient_user_id.as_deref())
+        .await
+        .map_err(failure_error)?
+    {
+        Some(detail) => Ok(detail),
+        None => Err(not_found_error("This shared item is no longer available")),
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{HeaderValue, Request, StatusCode};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use dioxus::fullstack::payloads::Query;
+    use serde::{Deserialize, Serialize};
+    use tower::ServiceExt;
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct ListNotifsQuery {
+        limit: Option<usize>,
+        offset: Option<usize>,
+        unread_only: Option<bool>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct MarkReadPayload {
+        ids: Vec<String>,
+        all: bool,
+    }
+
+    #[test]
+    fn cross_site_fetch_detection_blocks_cross_site_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_cross_site_fetch(&headers));
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!is_cross_site_fetch(&headers));
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(is_cross_site_fetch(&headers));
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("Cross-Site"));
+        assert!(is_cross_site_fetch(&headers));
+    }
+
+    #[tokio::test]
+    async fn notification_query_and_post_wire_contracts_parse_cleanly() {
+        let app = Router::new()
+            .route(
+                "/api/notifications",
+                get(|Query(q): Query<ListNotifsQuery>| async move { Json(q) }),
+            )
+            .route(
+                "/api/notifications/read",
+                post(|Json(body): Json<MarkReadPayload>| async move { Json(body) }),
+            );
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/notifications?limit=25&offset=10&unread_only=true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let parsed: ListNotifsQuery =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            parsed,
+            ListNotifsQuery {
+                limit: Some(25),
+                offset: Some(10),
+                unread_only: Some(true),
+            }
+        );
+
+        let post_resp = app
+            .oneshot(
+                Request::post("/api/notifications/read")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"ids":["n-1","n-2"],"all":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_resp.status(), StatusCode::OK);
+        let body: MarkReadPayload = serde_json::from_slice(
+            &to_bytes(post_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            MarkReadPayload {
+                ids: vec!["n-1".into(), "n-2".into()],
+                all: false,
+            }
+        );
+    }
+}

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -566,6 +567,31 @@ fun CompactStarBadge(
             softWrap = false,
         )
     }
+}
+
+/**
+ * Canonical centered track-number gutter cell for numbered track lists on Android.
+ *
+ * Uses a centered fixed-width (`24.dp`) tabular-mono slot instead of `TextAlign.End` so single-,
+ * double-, and triple-digit numbers sit optically centered when paired with matching row start
+ * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer).
+ */
+@Composable
+fun TrackIndexCell(
+    number: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Text(
+        text = "$number",
+        style = type.monoSm,
+        color = colors.textMuted,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier.widthIn(min = 24.dp),
+    )
 }
 
 /**

@@ -43,6 +43,30 @@ pub trait Listeners: Send + Sync {
         user: &UserId,
         id: &str,
     ) -> Result<Option<NativeSong>, NavidromeLookupError>;
+    /// Batched native lookup for `ids` as `user` sees them. Defaults to looping over
+    /// `native_song` for test doubles; `LiveListeners` uses Navidrome's batched `get_native_songs`.
+    async fn native_songs(
+        &self,
+        user: &UserId,
+        ids: &[String],
+    ) -> Result<Vec<NativeSong>, NavidromeLookupError> {
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(song) = self.native_song(user, id).await? {
+                out.push(song);
+            }
+        }
+        Ok(out)
+    }
+    /// Recently added native songs visible to `user`. Defaults to empty for test doubles.
+    async fn newest_songs(
+        &self,
+        _user: &UserId,
+        _start: u32,
+        _end: u32,
+    ) -> Result<Vec<NativeSong>, NavidromeLookupError> {
+        Ok(Vec::new())
+    }
     /// getSong as `user`; None when they cannot see it.
     async fn song(
         &self,
@@ -132,6 +156,32 @@ impl Listeners for LiveListeners {
     ) -> Result<Option<NativeSong>, NavidromeLookupError> {
         let navi = client(user).await?;
         navi.get_native_song(id)
+            .await
+            .map_err(NavidromeLookupError::Client)
+    }
+
+    async fn native_songs(
+        &self,
+        user: &UserId,
+        ids: &[String],
+    ) -> Result<Vec<NativeSong>, NavidromeLookupError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let navi = client(user).await?;
+        navi.get_native_songs(ids)
+            .await
+            .map_err(NavidromeLookupError::Client)
+    }
+
+    async fn newest_songs(
+        &self,
+        user: &UserId,
+        start: u32,
+        end: u32,
+    ) -> Result<Vec<NativeSong>, NavidromeLookupError> {
+        let navi = client(user).await?;
+        navi.newest_songs(start, end)
             .await
             .map_err(NavidromeLookupError::Client)
     }

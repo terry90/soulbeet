@@ -218,6 +218,29 @@ pub fn broadcast_library_care_progress(
     send_user_event_now(user, DownloadEvent::LibraryCareProgress(Box::new(status)));
 }
 
+/// Atomically bumps `StateDomain::Notifications` for `user` and broadcasts
+/// `DownloadEvent::Notification { notification, rev }` over WebSocket.
+pub fn notify_notification(
+    user: &UserId,
+    dto: shared::notifications::UserNotificationDto,
+) -> u64 {
+    let rev = {
+        let mut store = REVISIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        let global_offset = store.global_offsets.get(StateDomain::Notifications);
+        let entry = store.per_user.entry(user.clone()).or_default();
+        let local = entry.bump(StateDomain::Notifications);
+        local.saturating_add(global_offset)
+    };
+    send_user_event_now(
+        user,
+        DownloadEvent::Notification {
+            notification: Box::new(dto),
+            rev,
+        },
+    );
+    rev
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +349,39 @@ mod tests {
                 assert_eq!(domain, StateDomain::Settings);
                 assert_eq!(rev, conn_after.settings);
                 assert_eq!(resource_id.as_deref(), Some("global-config"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn notify_notification_bumps_notifications_domain_and_broadcasts_payload() {
+        let user = UserId::new(&format!("events-notif-{}", uuid::Uuid::new_v4()));
+        let sender = crate::globals::get_or_create_user_channel(&user).await;
+        let mut rx = sender.subscribe();
+
+        let before = current_revisions(&user);
+        let dto = shared::notifications::UserNotificationDto {
+            id: "notif-1".into(),
+            kind: shared::notifications::NotificationKind::ShareReceived,
+            title: "alice shared a track".into(),
+            body: "Teardrop · Massive Attack".into(),
+            payload: serde_json::json!({"batch_id": "b-1"}),
+            created_at: "2026-12-12T12:00:00Z".into(),
+            read_at: None,
+        };
+        let rev = notify_notification(&user, dto.clone());
+        let after = current_revisions(&user);
+        assert_eq!(rev, before.notifications + 1);
+        assert_eq!(after.notifications, rev);
+
+        match rx.recv().await.expect("notification event") {
+            DownloadEvent::Notification {
+                notification,
+                rev: ev_rev,
+            } => {
+                assert_eq!(*notification, dto);
+                assert_eq!(ev_rev, rev);
             }
             other => panic!("unexpected event: {other:?}"),
         }

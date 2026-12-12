@@ -257,6 +257,7 @@ async fn share_tracks(
     let work = async move {
         // Run the mutation phase in a detached task so a client disconnect mid-share never
         // aborts between filesystem linking, beets registration, Navidrome scan, and audit writes.
+        let db_for_push = db.clone();
         let handle = tokio::spawn(async move {
             let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
             core_share_tracks(
@@ -274,7 +275,20 @@ async fn share_tracks(
             .await
         });
         match handle.await {
-            Ok(Ok(report)) => Keyed::Kept(share_answer(report, is_admin)),
+            Ok(Ok(report)) => {
+                for (recipient_user_id, dto) in &report.created_notifications {
+                    crate::events::notify_notification(
+                        &crate::auth::UserId::new(recipient_user_id),
+                        dto.clone(),
+                    );
+                    tokio::spawn(crate::core::push::dispatch_notification_push_in(
+                        db_for_push.clone(),
+                        recipient_user_id.clone(),
+                        dto.clone(),
+                    ));
+                }
+                Keyed::Kept(share_answer(report, is_admin))
+            }
             Ok(Err(f)) => Keyed::Released(failed(share_call_error(f, same_call))),
             Err(e) => {
                 let f = Failure::new(

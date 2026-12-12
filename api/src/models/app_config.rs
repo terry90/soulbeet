@@ -21,6 +21,10 @@ pub mod keys {
     /// household listeners stay non-admins in Navidrome.
     pub const NAVIDROME_ADMIN_USERNAME: &str = "navidrome_admin_username";
     pub const NAVIDROME_ADMIN_PASSWORD: &str = "navidrome_admin_password";
+    /// VAPID P-256 keypair for Web Push (RFC 8292). The private key (PKCS#8 PEM) is
+    /// encrypted under the current SECRET_KEY via `crate::crypto::encrypt`.
+    pub const WEB_PUSH_VAPID_PRIVATE_KEY: &str = "web_push_vapid_private_key";
+    pub const WEB_PUSH_VAPID_PUBLIC_KEY: &str = "web_push_vapid_public_key";
 
     /// The key that holds `"true"` while an admin has the backend `id` turned on.
     pub fn backend_enabled(id: &str) -> String {

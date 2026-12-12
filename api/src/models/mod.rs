@@ -25,6 +25,10 @@ pub mod navidrome_library;
 #[cfg(feature = "server")]
 pub mod navidrome_read_failure;
 #[cfg(feature = "server")]
+pub mod notification;
+#[cfg(feature = "server")]
+pub mod push_subscription;
+#[cfg(feature = "server")]
 pub mod revoked_session;
 #[cfg(feature = "server")]
 pub mod track_audio_features;

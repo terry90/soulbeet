@@ -3519,6 +3519,48 @@ impl DesktopStudio {
                 );
                 self.show_notice(format!("Added to queue on {remote_name}"));
             }
+            PlayerCommand::EnqueueNextBatch(tracks) => {
+                let song_ids: Vec<String> = tracks
+                    .into_iter()
+                    .map(|t| t.id)
+                    .filter(|id| !id.trim().is_empty())
+                    .collect();
+                if song_ids.is_empty() {
+                    return;
+                }
+                let n = song_ids.len();
+                self.send_remote_connect_command(
+                    target_id,
+                    ConnectCommandDto::EnqueueNext { song_ids },
+                );
+                let msg = if n == 1 {
+                    format!("Queued next on {remote_name}")
+                } else {
+                    format!("Queued {n} tracks next on {remote_name}")
+                };
+                self.show_notice(msg);
+            }
+            PlayerCommand::EnqueueLastBatch(tracks) => {
+                let song_ids: Vec<String> = tracks
+                    .into_iter()
+                    .map(|t| t.id)
+                    .filter(|id| !id.trim().is_empty())
+                    .collect();
+                if song_ids.is_empty() {
+                    return;
+                }
+                let n = song_ids.len();
+                self.send_remote_connect_command(
+                    target_id,
+                    ConnectCommandDto::EnqueueLast { song_ids },
+                );
+                let msg = if n == 1 {
+                    format!("Added to queue on {remote_name}")
+                } else {
+                    format!("Added {n} tracks to queue on {remote_name}")
+                };
+                self.show_notice(msg);
+            }
             PlayerCommand::RemoveFromQueue(idx) => {
                 let remote_index = self.remote_index_for_row(&target_id, idx);
                 self.send_remote_connect_command(
@@ -3764,6 +3806,8 @@ impl DesktopStudio {
             }
             PlayerCommand::EnqueueNext(_)
             | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_)
             | PlayerCommand::MoveQueueItem { .. } => {
                 self.schedule_gapless_prefetch(player);
             }
@@ -4788,6 +4832,9 @@ impl DesktopStudio {
                                     );
                                 }
                                 applied_revisions.set(domain, rev);
+                                if domain == StateDomain::Notifications {
+                                    continue;
+                                }
                                 if matches!(
                                     domain,
                                     StateDomain::Mixes
@@ -4804,6 +4851,17 @@ impl DesktopStudio {
                                     my_gen,
                                     studio,
                                 );
+                            }
+                            Ok(TransferEvent::Notification { notification, rev }) => {
+                                if rev > applied_revisions.get(StateDomain::Notifications) {
+                                    applied_revisions.set(StateDomain::Notifications, rev);
+                                }
+                                let summary = if notification.body.trim().is_empty() {
+                                    notification.title.clone()
+                                } else {
+                                    format!("{}: {}", notification.title, notification.body)
+                                };
+                                studio.status_toast.set(Some(summary));
                             }
                             Ok(TransferEvent::DiscoveryProgress(progress)) => {
                                 let prev = studio.discovery_progress.peek().clone();
@@ -8579,29 +8637,15 @@ fn apply_connect_command(
                     studio.auto_control_dismissed_for.set(None);
                     studio.exit_remote_control_mode(player, true);
                 }
-                let was_empty = player.state_signal().peek().queue.is_empty();
                 let mut pos = *player.position_signal().peek();
                 let mut dur = *player.duration_signal().peek();
                 {
                     let mut st_sig = player.state_signal();
-                    let mut w = st_sig.write();
-                    if was_empty {
-                        for track in tracks {
-                            w.apply_local_command(
-                                &PlayerCommand::EnqueueLast(track),
-                                &mut pos,
-                                &mut dur,
-                            );
-                        }
-                    } else {
-                        for track in tracks.into_iter().rev() {
-                            w.apply_local_command(
-                                &PlayerCommand::EnqueueNext(track),
-                                &mut pos,
-                                &mut dur,
-                            );
-                        }
-                    }
+                    st_sig.write().apply_local_command(
+                        &PlayerCommand::EnqueueNextBatch(tracks),
+                        &mut pos,
+                        &mut dur,
+                    );
                 }
                 player.set_progress(pos, dur);
                 studio.schedule_gapless_prefetch(player);
@@ -8635,14 +8679,11 @@ fn apply_connect_command(
                 let mut dur = *player.duration_signal().peek();
                 {
                     let mut st_sig = player.state_signal();
-                    let mut w = st_sig.write();
-                    for track in tracks {
-                        w.apply_local_command(
-                            &PlayerCommand::EnqueueLast(track),
-                            &mut pos,
-                            &mut dur,
-                        );
-                    }
+                    st_sig.write().apply_local_command(
+                        &PlayerCommand::EnqueueLastBatch(tracks),
+                        &mut pos,
+                        &mut dur,
+                    );
                 }
                 player.set_progress(pos, dur);
                 studio.schedule_gapless_prefetch(player);

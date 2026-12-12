@@ -448,6 +448,7 @@ class AcquireAndSyncLifecycleTest {
             mixes = 1uL,
             discovery = 3uL,
             settings = 1uL,
+            notifications = 0uL,
         )
 
         listener!!.onAcquireAndPlay(acqEvent)

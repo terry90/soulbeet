@@ -4,10 +4,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
+use shared::notifications::{
+    NotificationKind, ShareBatchDetailDto, ShareBatchTrackDto, ShareBatchTrackStatus,
+    ShareNotificationPayload, UserNotificationDto,
+};
 use shared::recommendation::normalize_for_matching;
 use soulbeet::navidrome::models::NativeSong;
 use soulbeet::{ImportMode, ImportOutcome, ImportedItem, RegisterDuplicates, SkipReason};
@@ -196,6 +202,10 @@ pub struct ShareTracksReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_status: Option<String>,
     pub entries: Vec<ShareResultEntry>,
+    /// Notifications persisted to `user_notifications` in `guard.db` for each recipient.
+    /// Callers broadcast these over WebSocket and spawn async Web Push delivery.
+    #[serde(skip)]
+    pub created_notifications: Vec<(String, UserNotificationDto)>,
 }
 
 pub struct ShareTracksRequest {
@@ -1403,6 +1413,19 @@ pub(crate) async fn share_tracks(
         .filter(|e| e.status == ShareItemStatus::Failed)
         .count();
 
+    let mut created_notifications: Vec<(String, UserNotificationDto)> = Vec::new();
+    if !req.dry_run && req.origin != ShareOrigin::Migration && shared_count > 0 {
+        let is_album_selection = matches!(req.selection, TrackSelection::Album(_));
+        created_notifications = create_share_notifications_in(
+            guard.db,
+            ctx,
+            &batch_id,
+            is_album_selection,
+            &entries,
+        )
+        .await;
+    }
+
     if !req.dry_run && shared_count > 0 {
         let mut affected: Vec<crate::auth::UserId> = vec![crate::auth::UserId::new(&ctx.user_id)];
         for entry in &entries {
@@ -1428,6 +1451,7 @@ pub(crate) async fn share_tracks(
         failed_count,
         scan_status,
         entries,
+        created_notifications,
     })
 }
 
@@ -1637,6 +1661,811 @@ pub fn summarize_link_modes(entries: &[ShareResultEntry]) -> HashMap<String, usi
         }
     }
     counts
+}
+
+/// Inserts one `user_notifications` row per recipient that received at least one newly
+/// shared track in `batch_id`. Uses `db` (`guard.db`) exclusively so tests stay isolated.
+async fn create_share_notifications_in(
+    db: &SqlitePool,
+    sender: &UserCtx,
+    batch_id: &str,
+    is_album_selection: bool,
+    entries: &[ShareResultEntry],
+) -> Vec<(String, UserNotificationDto)> {
+    let mut recipient_order: Vec<String> = Vec::new();
+    let mut shared_by_recipient: HashMap<String, Vec<&ShareResultEntry>> = HashMap::new();
+    let mut owned_by_recipient: HashMap<String, usize> = HashMap::new();
+
+    for entry in entries {
+        if !recipient_order.contains(&entry.recipient_user_id) {
+            recipient_order.push(entry.recipient_user_id.clone());
+        }
+        match entry.status {
+            ShareItemStatus::Shared => {
+                shared_by_recipient
+                    .entry(entry.recipient_user_id.clone())
+                    .or_default()
+                    .push(entry);
+            }
+            ShareItemStatus::AlreadyInLibrary => {
+                *owned_by_recipient
+                    .entry(entry.recipient_user_id.clone())
+                    .or_insert(0) += 1;
+            }
+            ShareItemStatus::WouldShare | ShareItemStatus::Failed => {}
+        }
+    }
+
+    let sender_name = {
+        let trimmed = sender.username.trim();
+        if trimmed.is_empty() {
+            "Someone"
+        } else {
+            trimmed
+        }
+    };
+    let dedup_key = format!("share:{batch_id}");
+    let mut created = Vec::new();
+
+    for recipient_id in recipient_order {
+        let Some(shared_entries) = shared_by_recipient.get(&recipient_id) else {
+            continue;
+        };
+        if shared_entries.is_empty() {
+            continue;
+        }
+        let already_owned_count = owned_by_recipient.get(&recipient_id).copied().unwrap_or(0);
+        let n = shared_entries.len();
+
+        let distinct_albums: HashSet<String> = shared_entries
+            .iter()
+            .map(|e| normalize_for_matching(&e.album))
+            .filter(|a| !a.is_empty())
+            .collect();
+        let is_single_album_multi = n > 1 && distinct_albums.len() == 1;
+        let is_album = is_album_selection || is_single_album_multi;
+
+        let lead = shared_entries[0];
+        let lead_title = {
+            let t = lead.title.trim();
+            if t.is_empty() { "Untitled Track" } else { t }
+        };
+        let lead_artist = {
+            let a = lead.artist.trim();
+            if a.is_empty() { "Unknown Artist" } else { a }
+        };
+        let lead_album = {
+            let a = lead.album.trim();
+            if a.is_empty() { "Album" } else { a }
+        };
+
+        let (title, body) = if is_album && (n > 1 || is_album_selection) {
+            let title = format!("{sender_name} shared an album");
+            let body = if already_owned_count > 0 {
+                let noun = if n == 1 { "new track" } else { "new tracks" };
+                format!("{lead_album} · {lead_artist} ({n} {noun})")
+            } else if n > 1 {
+                format!("{lead_album} · {lead_artist} ({n} tracks)")
+            } else {
+                format!("{lead_album} · {lead_artist}")
+            };
+            (title, body)
+        } else if n == 1 {
+            (
+                format!("{sender_name} shared a track"),
+                format!("{lead_title} · {lead_artist}"),
+            )
+        } else {
+            (
+                format!("{sender_name} shared {n} tracks"),
+                format!("{lead_title} and {} more", n - 1),
+            )
+        };
+
+        // Strictly use the recipient's own target_song_id (never sender's source_song_id).
+        let recipient_lead_song_id = shared_entries
+            .iter()
+            .find_map(|e| e.target_song_id.clone());
+
+        let payload = ShareNotificationPayload {
+            batch_id: batch_id.to_string(),
+            sender_user_id: sender.user_id.clone(),
+            sender_username: sender_name.to_string(),
+            is_album,
+            track_count: n,
+            already_owned_count,
+            lead_title: lead.title.clone(),
+            lead_artist: lead.artist.clone(),
+            lead_album: lead.album.clone(),
+            lead_song_id: recipient_lead_song_id.clone(),
+            cover_art_id: recipient_lead_song_id,
+        };
+        let Ok(payload_json) = serde_json::to_string(&payload) else {
+            continue;
+        };
+
+        match crate::models::notification::insert_in(
+            db,
+            &crate::models::notification::NewNotification {
+                user_id: &recipient_id,
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some(&dedup_key),
+                title: &title,
+                body: &body,
+                payload_json: &payload_json,
+            },
+        )
+        .await
+        {
+            Ok(Some(dto)) => created.push((recipient_id, dto)),
+            Ok(None) => {}
+            Err(e) => warn!("Could not persist share notification for user {recipient_id}: {e}"),
+        }
+    }
+
+    created
+}
+
+const LAZY_RESOLVE_COOLDOWN: Duration = Duration::from_secs(3);
+const MAX_LAZY_ITEM_LOOKUPS: usize = 5;
+
+static LAZY_RESOLVE_COOLDOWNS: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn try_claim_lazy_resolve_cooldown(user_id: &str, batch_id: &str) -> bool {
+    let now = Instant::now();
+    let mut map = LAZY_RESOLVE_COOLDOWNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    map.retain(|_, ts| now.saturating_duration_since(*ts) < Duration::from_secs(60));
+    let key = (user_id.to_string(), batch_id.to_string());
+    if let Some(prev) = map.get(&key) {
+        if now.saturating_duration_since(*prev) < LAZY_RESOLVE_COOLDOWN {
+            return false;
+        }
+    }
+    map.insert(key, now);
+    true
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ShareBatchQueryRow {
+    id: String,
+    sender_user_id: String,
+    sender_username: String,
+    recipient_user_id: String,
+    recipient_username: String,
+    source_song_id: String,
+    target_song_id: Option<String>,
+    target_path: String,
+    artist: String,
+    album: String,
+    title: String,
+    created_at: String,
+}
+
+fn non_empty_owned(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn song_duration_secs(song: &NativeSong) -> Option<u32> {
+    (song.duration > 0.0 && song.duration.is_finite()).then(|| song.duration.round() as u32)
+}
+
+/// Role-safe preview loader for `GET /api/shares/batch/{batch_id}`.
+///
+/// - Excludes `origin = 'migration'` rows (returns `Ok(None)` -> 404).
+/// - Uses `LEFT JOIN users` with `"Former user"` fallback so deleted senders do not break views.
+/// - Returns `Ok(None)` when caller is neither sender nor recipient of `batch_id`.
+/// - Recipient view enriches strictly against the caller's own Navidrome and own `target_path`,
+///   lazily backfilling `NULL` `target_song_id` values in one SQLite transaction.
+/// - Sender view enriches strictly against the sender's own Navidrome using `source_song_id`
+///   and never queries another user's Navidrome or stats another user's disk paths.
+pub async fn get_share_batch_in(
+    guard: &Guard<'_>,
+    caller: &UserCtx,
+    batch_id: &str,
+    recipient_user_id_filter: Option<&str>,
+) -> Result<Option<ShareBatchDetailDto>, Failure> {
+    let batch_id = batch_id.trim();
+    if batch_id.is_empty() {
+        return Ok(None);
+    }
+
+    let rows = sqlx::query_as::<_, ShareBatchQueryRow>(
+        "SELECT ts.id, ts.sender_user_id,
+                COALESCE(NULLIF(TRIM(su.username), ''), 'Former user') AS sender_username,
+                ts.recipient_user_id,
+                COALESCE(NULLIF(TRIM(ru.username), ''), 'Former user') AS recipient_username,
+                ts.source_song_id, ts.target_song_id, ts.target_path,
+                ts.artist, ts.album, ts.title, ts.created_at
+         FROM track_shares ts
+         LEFT JOIN users su ON su.id = ts.sender_user_id
+         LEFT JOIN users ru ON ru.id = ts.recipient_user_id
+         WHERE ts.batch_id = ?
+           AND ts.origin != 'migration'
+           AND (ts.recipient_user_id = ? OR ts.sender_user_id = ?)
+         ORDER BY ts.rowid ASC",
+    )
+    .bind(batch_id)
+    .bind(&caller.user_id)
+    .bind(&caller.user_id)
+    .fetch_all(guard.db)
+    .await
+    .map_err(|e| database_failure(Stage::Share, e))?;
+
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let caller_uid = UserId::new(&caller.user_id);
+    let recently_deleted =
+        crate::core::catalog::load_recently_deleted_song_ids(Some(guard.db), &caller.user_id).await;
+
+    let is_recipient = rows.iter().any(|r| r.recipient_user_id == caller.user_id);
+
+    if is_recipient {
+        let recipient_rows: Vec<ShareBatchQueryRow> = rows
+            .into_iter()
+            .filter(|r| r.recipient_user_id == caller.user_id)
+            .collect();
+        if recipient_rows.is_empty() {
+            return Ok(None);
+        }
+
+        let sender_username = recipient_rows[0].sender_username.clone();
+        let created_at = recipient_rows[0].created_at.clone();
+        let recipient_usernames = vec![recipient_rows[0].recipient_username.clone()];
+
+        // Look up optional stored share notification payload for already_owned_count / is_album hint.
+        let notif_hint: Option<ShareNotificationPayload> = sqlx::query_scalar::<_, String>(
+            "SELECT payload_json FROM user_notifications WHERE user_id = ? AND dedup_key = ?",
+        )
+        .bind(&caller.user_id)
+        .bind(format!("share:{batch_id}"))
+        .fetch_optional(guard.db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok());
+
+        // 1. Batch-fetch all known target_song_ids in 1 HTTP call.
+        let known_ids: Vec<String> = recipient_rows
+            .iter()
+            .filter_map(|r| r.target_song_id.as_deref())
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+
+        let (navi_reachable, mut songs_by_id): (bool, HashMap<String, NativeSong>) =
+            if known_ids.is_empty() {
+                (true, HashMap::new())
+            } else {
+                match guard.listeners.native_songs(&caller_uid, &known_ids).await {
+                    Ok(list) => (
+                        true,
+                        list.into_iter().map(|s| (s.id.clone(), s)).collect(),
+                    ),
+                    Err(e) => {
+                        warn!("Could not batch-fetch recipient songs for share batch {batch_id}: {e}");
+                        (false, HashMap::new())
+                    }
+                }
+            };
+
+        // 2. Check disk existence for each recipient target_path.
+        let mut exists_on_disk = Vec::with_capacity(recipient_rows.len());
+        for row in &recipient_rows {
+            let exists = tokio::fs::try_exists(&row.target_path)
+                .await
+                .unwrap_or(false);
+            exists_on_disk.push(exists);
+        }
+
+        // 3. Lazily resolve NULL target_song_id rows whose files exist on disk (3s cooldown).
+        let unresolved_indices: Vec<usize> = recipient_rows
+            .iter()
+            .enumerate()
+            .filter(|(idx, r)| {
+                r.target_song_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                    && exists_on_disk[*idx]
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let mut backfilled_ids: HashMap<usize, String> = HashMap::new();
+        if !unresolved_indices.is_empty()
+            && try_claim_lazy_resolve_cooldown(&caller.user_id, batch_id)
+        {
+            backfilled_ids = lazy_resolve_recipient_rows(
+                guard,
+                &caller_uid,
+                &recipient_rows,
+                &unresolved_indices,
+                &recently_deleted,
+                &mut songs_by_id,
+            )
+            .await;
+        }
+
+        let mut tracks = Vec::with_capacity(recipient_rows.len());
+        for (idx, row) in recipient_rows.iter().enumerate() {
+            let effective_id = row
+                .target_song_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| backfilled_ids.get(&idx).cloned());
+
+            if !exists_on_disk[idx] {
+                tracks.push(ShareBatchTrackDto {
+                    share_id: row.id.clone(),
+                    title: row.title.clone(),
+                    artist: row.artist.clone(),
+                    album: row.album.clone(),
+                    duration_s: None,
+                    song_id: None,
+                    album_id: None,
+                    cover_art_id: None,
+                    status: ShareBatchTrackStatus::Removed,
+                });
+                continue;
+            }
+
+            match effective_id {
+                Some(song_id) => {
+                    if recently_deleted.contains(&song_id) {
+                        tracks.push(ShareBatchTrackDto {
+                            share_id: row.id.clone(),
+                            title: row.title.clone(),
+                            artist: row.artist.clone(),
+                            album: row.album.clone(),
+                            duration_s: None,
+                            song_id: None,
+                            album_id: None,
+                            cover_art_id: None,
+                            status: ShareBatchTrackStatus::Removed,
+                        });
+                    } else if let Some(song) = songs_by_id.get(&song_id) {
+                        if song.missing {
+                            tracks.push(ShareBatchTrackDto {
+                                share_id: row.id.clone(),
+                                title: row.title.clone(),
+                                artist: row.artist.clone(),
+                                album: row.album.clone(),
+                                duration_s: None,
+                                song_id: None,
+                                album_id: None,
+                                cover_art_id: None,
+                                status: ShareBatchTrackStatus::Removed,
+                            });
+                        } else {
+                            tracks.push(ShareBatchTrackDto {
+                                share_id: row.id.clone(),
+                                title: non_empty_owned(&song.title)
+                                    .unwrap_or_else(|| row.title.clone()),
+                                artist: non_empty_owned(&song.artist)
+                                    .unwrap_or_else(|| row.artist.clone()),
+                                album: non_empty_owned(&song.album)
+                                    .unwrap_or_else(|| row.album.clone()),
+                                duration_s: song_duration_secs(song),
+                                song_id: Some(song.id.clone()),
+                                album_id: non_empty_owned(&song.album_id),
+                                cover_art_id: Some(song.id.clone()),
+                                status: ShareBatchTrackStatus::Ready,
+                            });
+                        }
+                    } else if navi_reachable {
+                        tracks.push(ShareBatchTrackDto {
+                            share_id: row.id.clone(),
+                            title: row.title.clone(),
+                            artist: row.artist.clone(),
+                            album: row.album.clone(),
+                            duration_s: None,
+                            song_id: None,
+                            album_id: None,
+                            cover_art_id: None,
+                            status: ShareBatchTrackStatus::Removed,
+                        });
+                    } else {
+                        tracks.push(ShareBatchTrackDto {
+                            share_id: row.id.clone(),
+                            title: row.title.clone(),
+                            artist: row.artist.clone(),
+                            album: row.album.clone(),
+                            duration_s: None,
+                            song_id: None,
+                            album_id: None,
+                            cover_art_id: None,
+                            status: ShareBatchTrackStatus::Indexing,
+                        });
+                    }
+                }
+                None => {
+                    tracks.push(ShareBatchTrackDto {
+                        share_id: row.id.clone(),
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        album: row.album.clone(),
+                        duration_s: None,
+                        song_id: None,
+                        album_id: None,
+                        cover_art_id: None,
+                        status: ShareBatchTrackStatus::Indexing,
+                    });
+                }
+            }
+        }
+
+        let already_owned_count = notif_hint
+            .as_ref()
+            .map(|h| h.already_owned_count)
+            .unwrap_or(0);
+        let hint_is_album = notif_hint.as_ref().map(|h| h.is_album);
+
+        return Ok(Some(assemble_batch_detail(
+            batch_id.to_string(),
+            sender_username,
+            recipient_usernames,
+            true,
+            created_at,
+            already_owned_count,
+            hint_is_album,
+            tracks,
+        )));
+    }
+
+    // Sender view: strictly uses sender's own Navidrome + source_song_id, never recipient state.
+    let filter_recip = recipient_user_id_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let sender_rows: Vec<ShareBatchQueryRow> = rows
+        .into_iter()
+        .filter(|r| {
+            r.sender_user_id == caller.user_id
+                && filter_recip.is_none_or(|want| r.recipient_user_id == want)
+        })
+        .collect();
+    if sender_rows.is_empty() {
+        return Ok(None);
+    }
+
+    let sender_username = sender_rows[0].sender_username.clone();
+    let created_at = sender_rows[0].created_at.clone();
+
+    let mut recipient_usernames: Vec<String> = Vec::new();
+    let mut seen_song_ids: HashSet<String> = HashSet::new();
+    let mut deduped_rows: Vec<ShareBatchQueryRow> = Vec::new();
+    for row in sender_rows {
+        if !recipient_usernames.contains(&row.recipient_username) {
+            recipient_usernames.push(row.recipient_username.clone());
+        }
+        if seen_song_ids.insert(row.source_song_id.clone()) {
+            deduped_rows.push(row);
+        }
+    }
+
+    let source_ids: Vec<String> = deduped_rows
+        .iter()
+        .map(|r| r.source_song_id.clone())
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+
+    let (navi_reachable, songs_by_id): (bool, HashMap<String, NativeSong>) =
+        if source_ids.is_empty() {
+            (true, HashMap::new())
+        } else {
+            match guard.listeners.native_songs(&caller_uid, &source_ids).await {
+                Ok(list) => (
+                    true,
+                    list.into_iter().map(|s| (s.id.clone(), s)).collect(),
+                ),
+                Err(e) => {
+                    warn!("Could not batch-fetch sender songs for share batch {batch_id}: {e}");
+                    (false, HashMap::new())
+                }
+            }
+        };
+
+    let mut tracks = Vec::with_capacity(deduped_rows.len());
+    for row in &deduped_rows {
+        if recently_deleted.contains(&row.source_song_id) {
+            tracks.push(ShareBatchTrackDto {
+                share_id: row.id.clone(),
+                title: row.title.clone(),
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                duration_s: None,
+                song_id: None,
+                album_id: None,
+                cover_art_id: None,
+                status: ShareBatchTrackStatus::Removed,
+            });
+        } else if let Some(song) = songs_by_id.get(&row.source_song_id) {
+            if song.missing {
+                tracks.push(ShareBatchTrackDto {
+                    share_id: row.id.clone(),
+                    title: row.title.clone(),
+                    artist: row.artist.clone(),
+                    album: row.album.clone(),
+                    duration_s: None,
+                    song_id: None,
+                    album_id: None,
+                    cover_art_id: None,
+                    status: ShareBatchTrackStatus::Removed,
+                });
+            } else {
+                tracks.push(ShareBatchTrackDto {
+                    share_id: row.id.clone(),
+                    title: non_empty_owned(&song.title).unwrap_or_else(|| row.title.clone()),
+                    artist: non_empty_owned(&song.artist).unwrap_or_else(|| row.artist.clone()),
+                    album: non_empty_owned(&song.album).unwrap_or_else(|| row.album.clone()),
+                    duration_s: song_duration_secs(song),
+                    song_id: Some(song.id.clone()),
+                    album_id: non_empty_owned(&song.album_id),
+                    cover_art_id: Some(song.id.clone()),
+                    status: ShareBatchTrackStatus::Ready,
+                });
+            }
+        } else {
+            let status = if navi_reachable {
+                ShareBatchTrackStatus::Removed
+            } else {
+                ShareBatchTrackStatus::Indexing
+            };
+            tracks.push(ShareBatchTrackDto {
+                share_id: row.id.clone(),
+                title: row.title.clone(),
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                duration_s: None,
+                song_id: None,
+                album_id: None,
+                cover_art_id: None,
+                status,
+            });
+        }
+    }
+
+    Ok(Some(assemble_batch_detail(
+        batch_id.to_string(),
+        sender_username,
+        recipient_usernames,
+        false,
+        created_at,
+        0,
+        None,
+        tracks,
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_batch_detail(
+    batch_id: String,
+    sender_username: String,
+    recipient_usernames: Vec<String>,
+    is_recipient: bool,
+    created_at: String,
+    already_owned_count: usize,
+    hint_is_album: Option<bool>,
+    tracks: Vec<ShareBatchTrackDto>,
+) -> ShareBatchDetailDto {
+    let indexing_count = tracks
+        .iter()
+        .filter(|t| t.status == ShareBatchTrackStatus::Indexing)
+        .count();
+
+    let distinct_albums: HashSet<String> = tracks
+        .iter()
+        .map(|t| normalize_for_matching(&t.album))
+        .filter(|a| !a.is_empty())
+        .collect();
+    let inferred_album = tracks.len() > 1 && distinct_albums.len() == 1;
+    let is_album = hint_is_album.unwrap_or(inferred_album);
+
+    let album_name = if is_album {
+        tracks
+            .iter()
+            .find_map(|t| non_empty_owned(&t.album))
+    } else {
+        None
+    };
+
+    let ready_album_ids: HashSet<&str> = tracks
+        .iter()
+        .filter(|t| t.status == ShareBatchTrackStatus::Ready)
+        .filter_map(|t| t.album_id.as_deref())
+        .collect();
+    let album_id = if ready_album_ids.len() == 1 {
+        ready_album_ids.into_iter().next().map(str::to_string)
+    } else {
+        None
+    };
+
+    let cover_art_id = tracks
+        .iter()
+        .find(|t| t.status == ShareBatchTrackStatus::Ready)
+        .and_then(|t| t.cover_art_id.clone());
+
+    ShareBatchDetailDto {
+        batch_id,
+        sender_username,
+        recipient_usernames,
+        is_recipient,
+        created_at,
+        is_album,
+        album_name,
+        album_id,
+        cover_art_id,
+        already_owned_count,
+        indexing_count,
+        tracks,
+    }
+}
+
+/// Resolves unresolved `target_song_id IS NULL` recipient rows by matching canonical disk paths
+/// against coalesced Navidrome queries, strictly enforcing ownership and non-discovery rules,
+/// and batch-backfills all matches in one SQLite transaction.
+async fn lazy_resolve_recipient_rows(
+    guard: &Guard<'_>,
+    caller_uid: &UserId,
+    rows: &[ShareBatchQueryRow],
+    unresolved_indices: &[usize],
+    recently_deleted: &HashSet<String>,
+    songs_by_id: &mut HashMap<String, NativeSong>,
+) -> HashMap<usize, String> {
+    let mut target_by_canon: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for &idx in unresolved_indices {
+        if let Ok(canon) = tokio::fs::canonicalize(&rows[idx].target_path).await {
+            target_by_canon.entry(canon).or_default().push(idx);
+        }
+    }
+    if target_by_canon.is_empty() {
+        return HashMap::new();
+    }
+
+    let policy_folders = match PolicyRows::load_in(guard.db).await {
+        Ok(r) => r.inputs().0,
+        Err(e) => {
+            warn!("Could not load policy folders during lazy share resolution: {e}");
+            return HashMap::new();
+        }
+    };
+
+    let mut candidate_pool: Vec<NativeSong> = Vec::new();
+    let mut seen_cand_ids: HashSet<String> = HashSet::new();
+
+    // 1. Coalesced newest_songs fetch (1 HTTP call covers recently scanned single tracks and albums).
+    if let Ok(newest) = guard.listeners.newest_songs(caller_uid, 0, 200).await {
+        for cand in newest {
+            if !cand.missing
+                && !recently_deleted.contains(&cand.id)
+                && seen_cand_ids.insert(cand.id.clone())
+            {
+                candidate_pool.push(cand);
+            }
+        }
+    }
+
+    let mut matched: HashMap<usize, NativeSong> = HashMap::new();
+    match_candidates_to_paths(
+        guard,
+        caller_uid,
+        &policy_folders,
+        &target_by_canon,
+        &candidate_pool,
+        &mut matched,
+    )
+    .await;
+
+    // 2. For any still-unresolved rows, perform bounded coalesced songs_for_item queries.
+    let mut queried_keys: HashSet<(String, String)> = HashSet::new();
+    let mut lookup_count = 0usize;
+    for &idx in unresolved_indices {
+        if matched.contains_key(&idx) || lookup_count >= MAX_LAZY_ITEM_LOOKUPS {
+            continue;
+        }
+        let row = &rows[idx];
+        let dedup_key = (
+            normalize_for_matching(&row.artist),
+            normalize_for_matching(&row.title),
+        );
+        if !queried_keys.insert(dedup_key) {
+            continue;
+        }
+        lookup_count += 1;
+        let item = ImportedItem {
+            path: PathBuf::from(&row.target_path),
+            recording_mbid: None,
+            artist: row.artist.clone(),
+            title: row.title.clone(),
+            album: row.album.clone(),
+            beets_id: None,
+            release_mbid: None,
+            match_per_mille: None,
+        };
+        if let Ok(Some(cands)) = guard.listeners.songs_for_item(caller_uid, &item).await {
+            let fresh: Vec<NativeSong> = cands
+                .into_iter()
+                .filter(|c| {
+                    !c.missing
+                        && !recently_deleted.contains(&c.id)
+                        && seen_cand_ids.insert(c.id.clone())
+                })
+                .collect();
+            if !fresh.is_empty() {
+                match_candidates_to_paths(
+                    guard,
+                    caller_uid,
+                    &policy_folders,
+                    &target_by_canon,
+                    &fresh,
+                    &mut matched,
+                )
+                .await;
+            }
+        }
+    }
+
+    if matched.is_empty() {
+        return HashMap::new();
+    }
+
+    // Batch-backfill resolved target_song_id values in a single SQLite transaction.
+    let mut backfilled_ids: HashMap<usize, String> = HashMap::with_capacity(matched.len());
+    if let Ok(mut tx) = guard.db.begin().await {
+        for (idx, song) in &matched {
+            let _ = sqlx::query(
+                "UPDATE track_shares SET target_song_id = ? WHERE id = ? AND target_song_id IS NULL",
+            )
+            .bind(&song.id)
+            .bind(&rows[*idx].id)
+            .execute(&mut *tx)
+            .await;
+        }
+        let _ = tx.commit().await;
+    }
+
+    for (idx, song) in matched {
+        backfilled_ids.insert(idx, song.id.clone());
+        songs_by_id.insert(song.id.clone(), song);
+    }
+
+    backfilled_ids
+}
+
+async fn match_candidates_to_paths(
+    guard: &Guard<'_>,
+    caller_uid: &UserId,
+    policy_folders: &[PolicyFolder],
+    target_by_canon: &HashMap<PathBuf, Vec<usize>>,
+    candidates: &[NativeSong],
+    matched: &mut HashMap<usize, NativeSong>,
+) {
+    for cand in candidates {
+        let Ok((local, _)) =
+            paths::local_file_learning(guard.db, cand, guard.music_path, caller_uid).await
+        else {
+            continue;
+        };
+        let Ok(owning_root) = rules::owning_folders(&local, policy_folders, caller_uid) else {
+            continue;
+        };
+        if is_under_discovery_root(&local, owning_root) {
+            continue;
+        }
+        if let Some(indices) = target_by_canon.get(&local) {
+            for &idx in indices {
+                matched.entry(idx).or_insert_with(|| cand.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2694,5 +3523,283 @@ mod tests {
             no_recips_check.blocked_reason,
             Some(ShareBlockReason::LegacyFolder)
         );
+    }
+
+    #[tokio::test]
+    async fn share_notifications_cover_single_album_partial_mixed_and_blank_sender() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        crate::core::folder_of(&db, "bob").await;
+        crate::core::folder_of(&db, "carol").await;
+
+        let make_entry = |song_id: &str,
+                          title: &str,
+                          artist: &str,
+                          album: &str,
+                          recip: &str,
+                          status: ShareItemStatus,
+                          target_song_id: Option<&str>| {
+            ShareResultEntry {
+                song_id: song_id.into(),
+                title: title.into(),
+                artist: artist.into(),
+                album: album.into(),
+                recipient_user_id: recip.into(),
+                recipient_username: recip.into(),
+                status,
+                link_mode: Some(LinkMode::Hardlink),
+                target_path: Some(format!("/music/{recip}/{title}.flac")),
+                target_song_id: target_song_id.map(str::to_string),
+                failure: None,
+                warnings: Vec::new(),
+            }
+        };
+
+        // 1. Single track with target_song_id == None -> cover_art_id MUST be None (never source_song_id).
+        let created = create_share_notifications_in(
+            &db,
+            &test_ctx("alice"),
+            "batch-single",
+            false,
+            &[make_entry(
+                "src-1",
+                "Teardrop",
+                "Massive Attack",
+                "Mezzanine",
+                "bob",
+                ShareItemStatus::Shared,
+                None,
+            )],
+        )
+        .await;
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].0, "bob");
+        assert_eq!(created[0].1.title, "alice shared a track");
+        assert_eq!(created[0].1.body, "Teardrop · Massive Attack");
+        let p1 = created[0].1.share_payload().unwrap();
+        assert!(!p1.is_album);
+        assert_eq!(p1.cover_art_id, None);
+        assert_eq!(p1.lead_song_id, None);
+
+        // 2. Partial album (2 shared + 3 already owned for bob, 5 already owned for carol -> only bob notified).
+        let partial_entries = vec![
+            make_entry("s1", "Track 1", "Massive Attack", "Mezzanine", "bob", ShareItemStatus::Shared, Some("bob-t1")),
+            make_entry("s2", "Track 2", "Massive Attack", "Mezzanine", "bob", ShareItemStatus::Shared, Some("bob-t2")),
+            make_entry("s3", "Track 3", "Massive Attack", "Mezzanine", "bob", ShareItemStatus::AlreadyInLibrary, Some("bob-t3")),
+            make_entry("s4", "Track 4", "Massive Attack", "Mezzanine", "bob", ShareItemStatus::AlreadyInLibrary, None),
+            make_entry("s5", "Track 5", "Massive Attack", "Mezzanine", "bob", ShareItemStatus::AlreadyInLibrary, None),
+            make_entry("s1", "Track 1", "Massive Attack", "Mezzanine", "carol", ShareItemStatus::AlreadyInLibrary, None),
+        ];
+        let created2 = create_share_notifications_in(
+            &db,
+            &test_ctx("alice"),
+            "batch-partial-album",
+            true,
+            &partial_entries,
+        )
+        .await;
+        assert_eq!(created2.len(), 1);
+        assert_eq!(created2[0].0, "bob");
+        assert_eq!(created2[0].1.title, "alice shared an album");
+        assert_eq!(
+            created2[0].1.body,
+            "Mezzanine · Massive Attack (2 new tracks)"
+        );
+        let p2 = created2[0].1.share_payload().unwrap();
+        assert!(p2.is_album);
+        assert_eq!(p2.track_count, 2);
+        assert_eq!(p2.already_owned_count, 3);
+        assert_eq!(p2.cover_art_id.as_deref(), Some("bob-t1"));
+
+        // 3. Mixed multi-track with blank sender username -> "Someone" fallback.
+        let mut blank_sender = test_ctx("alice");
+        blank_sender.username = "   ".into();
+        let created3 = create_share_notifications_in(
+            &db,
+            &blank_sender,
+            "batch-mixed",
+            false,
+            &[
+                make_entry("s1", "Song One", "Artist A", "Album A", "carol", ShareItemStatus::Shared, Some("c1")),
+                make_entry("s2", "Song Two", "Artist B", "Album B", "carol", ShareItemStatus::Shared, Some("c2")),
+            ],
+        )
+        .await;
+        assert_eq!(created3.len(), 1);
+        assert_eq!(created3[0].1.title, "Someone shared 2 tracks");
+        assert_eq!(created3[0].1.body, "Song One and 1 more");
+        assert!(!created3[0].1.share_payload().unwrap().is_album);
+    }
+
+    #[tokio::test]
+    async fn get_share_batch_enforces_role_isolation_lazy_backfill_and_removed_detection() {
+        let db = test_db::migrated().await;
+        let tmp = tempfile::tempdir().unwrap();
+        // Use unique per-test user and song IDs so process-wide recently-deleted caches
+        // populated by other parallel tests (which also use "alice"/"s1") cannot interfere.
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let alice = format!("batch-alice-{run}");
+        let bob = format!("batch-bob-{run}");
+        let carol = format!("batch-carol-{run}");
+        let s1 = format!("batch-s1-{run}");
+        let s2 = format!("batch-s2-{run}");
+        let s3 = format!("batch-s3-{run}");
+        let s4 = format!("batch-s4-{run}");
+        let b1 = format!("batch-b1-{run}");
+        let b2 = format!("batch-b2-{run}");
+        let b3 = format!("batch-b3-{run}");
+
+        let alice_dir = tmp.path().join("alice");
+        let bob_dir = tmp.path().join("bob");
+        let carol_dir = tmp.path().join("carol");
+        insert_user_with_folder(&db, &alice, &alice_dir).await;
+        insert_user_with_folder(&db, &bob, &bob_dir).await;
+        insert_user_with_folder(&db, &carol, &carol_dir).await;
+
+        let rel1 = "Artist/Album/01 Ready.flac";
+        let rel2 = "Artist/Album/02 Backfill.flac";
+        let rel3 = "Artist/Album/03 Deleted.flac";
+        let rel4 = "Artist/Album/04 Indexing.flac";
+        write_audio(&alice_dir, rel1, b"flac-1");
+        write_audio(&alice_dir, rel2, b"flac-2");
+        write_audio(&bob_dir, rel1, b"flac-1");
+        write_audio(&bob_dir, rel2, b"flac-2");
+        // rel3 intentionally missing from bob_dir on disk -> Removed
+        write_audio(&bob_dir, rel4, b"flac-4");
+
+        let fake = FakeNavidrome::default();
+        // Sender's Navidrome has source songs s1, s2
+        fake.file(
+            make_native_song(&s1, "Track 1", "Artist", "Album", 1, &alice_dir, rel1, 6, None),
+            "alb-a",
+        );
+        fake.sees(&alice, &s1);
+        fake.file(
+            make_native_song(&s2, "Track 2", "Artist", "Album", 1, &alice_dir, rel2, 6, None),
+            "alb-a",
+        );
+        fake.sees(&alice, &s2);
+        // Recipient's Navidrome has b1 (known) and b2 (indexed after share -> lazy backfill), not b4.
+        fake.file(
+            make_native_song(&b1, "Track 1", "Artist", "Album", 2, &bob_dir, rel1, 6, None),
+            "alb-b",
+        );
+        fake.sees(&bob, &b1);
+        fake.file(
+            make_native_song(&b2, "Track 2", "Artist", "Album", 2, &bob_dir, rel2, 6, None),
+            "alb-b",
+        );
+        fake.sees(&bob, &b2);
+
+        let batch_id = format!("batch-test-{run}");
+        let rows_to_insert = [
+            (s1.as_str(), Some(b1.as_str()), rel1, "Track 1"),
+            (s2.as_str(), None, rel2, "Track 2"),
+            (s3.as_str(), Some(b3.as_str()), rel3, "Track 3"),
+            (s4.as_str(), None, rel4, "Track 4"),
+        ];
+        for (src_id, tgt_id, rel, title) in rows_to_insert {
+            TrackShareRow::insert_in(
+                &db,
+                &NewTrackShare {
+                    batch_id: &batch_id,
+                    sender_user_id: &alice,
+                    recipient_user_id: &bob,
+                    source_song_id: src_id,
+                    target_song_id: tgt_id,
+                    source_path: &alice_dir.join(rel).to_string_lossy(),
+                    target_path: &bob_dir.join(rel).to_string_lossy(),
+                    artist: "Artist",
+                    album: "Album",
+                    title,
+                    link_mode: LinkMode::Hardlink,
+                    origin: ShareOrigin::Ui,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Also insert a migration batch -> must return None (404).
+        let migration_batch_id = format!("batch-migration-hidden-{run}");
+        TrackShareRow::insert_in(
+            &db,
+            &NewTrackShare {
+                batch_id: &migration_batch_id,
+                sender_user_id: &alice,
+                recipient_user_id: &bob,
+                source_song_id: &s1,
+                target_song_id: Some(&b1),
+                source_path: &alice_dir.join(rel1).to_string_lossy(),
+                target_path: &bob_dir.join(rel1).to_string_lossy(),
+                artist: "Artist",
+                album: "Album",
+                title: "Migrated",
+                link_mode: LinkMode::Hardlink,
+                origin: ShareOrigin::Migration,
+            },
+        )
+        .await
+        .unwrap();
+
+        let guard = Guard::new(&db, &fake, None);
+
+        // 1. Third-party user (carol) gets None (404).
+        assert!(
+            get_share_batch_in(&guard, &test_ctx(&carol), &batch_id, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // 2. Migration batch gets None (404) even for participants.
+        assert!(
+            get_share_batch_in(&guard, &test_ctx(&bob), &migration_batch_id, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 3. Recipient (bob) view: b1 Ready, b2 lazily backfilled -> Ready, b3 missing on disk -> Removed, b4 unindexed -> Indexing.
+        let bob_view = get_share_batch_in(&guard, &test_ctx(&bob), &batch_id, None)
+            .await
+            .unwrap()
+            .expect("bob view");
+        assert!(bob_view.is_recipient);
+        assert_eq!(bob_view.sender_username, alice);
+        assert!(bob_view.is_album);
+        assert_eq!(bob_view.indexing_count, 1);
+        assert_eq!(bob_view.tracks.len(), 4);
+        assert_eq!(bob_view.tracks[0].status, ShareBatchTrackStatus::Ready);
+        assert_eq!(bob_view.tracks[0].song_id.as_deref(), Some(b1.as_str()));
+        assert_eq!(bob_view.tracks[1].status, ShareBatchTrackStatus::Ready);
+        assert_eq!(bob_view.tracks[1].song_id.as_deref(), Some(b2.as_str()));
+        assert_eq!(bob_view.tracks[2].status, ShareBatchTrackStatus::Removed);
+        assert_eq!(bob_view.tracks[2].song_id, None);
+        assert_eq!(bob_view.tracks[3].status, ShareBatchTrackStatus::Indexing);
+        assert_eq!(bob_view.tracks[3].song_id, None);
+
+        // Verify target_song_id was backfilled in SQLite for Track 2!
+        let persisted_b2: Option<String> = sqlx::query_scalar(
+            "SELECT target_song_id FROM track_shares WHERE batch_id = ? AND source_song_id = ?",
+        )
+        .bind(&batch_id)
+        .bind(&s2)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(persisted_b2.as_deref(), Some(b2.as_str()));
+
+        // 4. Sender (alice) view: strictly uses sender's own source_song_id (s1, s2 Ready; s3, s4 absent in alice's Navi -> Removed).
+        let alice_view = get_share_batch_in(&guard, &test_ctx(&alice), &batch_id, None)
+            .await
+            .unwrap()
+            .expect("alice view");
+        assert!(!alice_view.is_recipient);
+        assert_eq!(alice_view.recipient_usernames, vec![bob.clone()]);
+        assert_eq!(alice_view.tracks[0].song_id.as_deref(), Some(s1.as_str()));
+        assert_eq!(alice_view.tracks[0].status, ShareBatchTrackStatus::Ready);
+        assert_eq!(alice_view.tracks[1].song_id.as_deref(), Some(s2.as_str()));
+        assert_eq!(alice_view.tracks[1].status, ShareBatchTrackStatus::Ready);
+        assert_eq!(alice_view.tracks[2].status, ShareBatchTrackStatus::Removed);
+        assert_eq!(alice_view.tracks[3].status, ShareBatchTrackStatus::Removed);
     }
 }

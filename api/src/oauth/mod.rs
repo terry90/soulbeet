@@ -160,6 +160,10 @@ pub fn start_prune_task() {
                 Ok(codes) => tracing::debug!("Pruned {codes} expired device handoff codes"),
                 Err(e) => tracing::error!("Could not prune device handoff codes: {e}"),
             }
+            match crate::models::notification::prune_in(&crate::db::DB, now_unix()).await {
+                Ok(count) => tracing::debug!("Pruned {count} expired user notifications"),
+                Err(e) => tracing::error!("Could not prune user notifications: {e}"),
+            }
         }
     });
 }

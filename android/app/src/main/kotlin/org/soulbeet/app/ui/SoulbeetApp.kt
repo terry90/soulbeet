@@ -43,6 +43,8 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +75,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
@@ -97,10 +101,12 @@ import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
+import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
+import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.devicePlatformIcon
 import org.soulbeet.app.ui.screens.OnboardingScreen
@@ -111,6 +117,7 @@ import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
 import org.soulbeet.app.ui.screens.ShareHistorySheet
+import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
 import kotlin.math.abs
@@ -241,6 +248,8 @@ private fun MainStudioShell(
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         state.activeSourcePicker != null ||
+        state.sharedBatch.isOpen ||
+        state.notificationsInbox.isOpen ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumGuardSheetPreview != null ||
@@ -265,6 +274,8 @@ private fun MainStudioShell(
             vibeStudioState.soundSheetSeed != null -> viewModel.dismissTrackSoundSheet()
             vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
             state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
+            state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
+            state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumGuardSheetPreview != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
@@ -295,11 +306,13 @@ private fun MainStudioShell(
             SoulbeetTopAppBar(
                 title = state.selectedTab.label,
                 offlineOnly = state.config.offlineOnly,
+                unreadNotifications = state.unreadNotificationCount,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
                 showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices),
                 isRemoteControlling = state.isRemoteControlling,
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
+                onOpenNotifications = viewModel::openNotificationsInbox,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
                 onToggleOffline = viewModel::toggleOfflineOnly,
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
@@ -718,6 +731,7 @@ private fun MainStudioShell(
             onToggleAcceptShares = viewModel::setAcceptShares,
             onRetryAcceptShares = viewModel::loadAcceptShares,
             onOpenShareHistory = viewModel::openShareHistory,
+            onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
             onDismissChangePassword = viewModel::dismissChangePasswordDialog,
             onSubmitChangePassword = viewModel::submitChangePassword,
@@ -1005,7 +1019,59 @@ private fun MainStudioShell(
             onDismiss = viewModel::closeShareHistory,
             onSelectDirection = viewModel::setShareHistoryDirection,
             onRefresh = viewModel::refreshShareHistory,
+            onOpenEntry = viewModel::openSharedBatchFromHistory,
         )
+    }
+
+    if (state.notificationsInbox.isOpen) {
+        NotificationsInboxSheet(
+            inboxState = state.notificationsInbox,
+            unreadCount = state.unreadNotificationCount,
+            artAuthority = viewModel.artAuthority,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::closeNotificationsInbox,
+            onRefresh = { viewModel.refreshNotifications(forceList = true) },
+            onMarkAllRead = viewModel::markAllNotificationsRead,
+            onOpenNotification = viewModel::openNotification,
+            onDismissNotification = viewModel::dismissNotification,
+        )
+    }
+
+    if (state.sharedBatch.isOpen) {
+        SharedBatchSheet(
+            sharedState = state.sharedBatch,
+            artAuthority = viewModel.artAuthority,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::closeSharedBatch,
+            onRefresh = viewModel::refreshSharedBatch,
+            onPlayAll = viewModel::playSharedBatch,
+            onPlayNextAll = viewModel::enqueueSharedBatchNext,
+            onAddAllToQueue = viewModel::enqueueSharedBatchLast,
+            onOpenAlbum = viewModel::openSharedBatchAlbum,
+            onPlayTrack = viewModel::playSharedBatchTrack,
+            onPlayTrackNext = viewModel::enqueueSharedBatchTrackNext,
+            onAddTrackToQueue = viewModel::enqueueSharedBatchTrackLast,
+        )
+    }
+
+    state.foregroundShareBanner?.let { banner ->
+        Popup(
+            alignment = Alignment.TopCenter,
+            properties = PopupProperties(
+                focusable = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+                clippingEnabled = false,
+            ),
+        ) {
+            ForegroundShareBannerCard(
+                banner = banner,
+                onOpen = viewModel::onClickForegroundShareBanner,
+                onDismiss = viewModel::dismissForegroundShareBanner,
+            )
+        }
     }
 }
 
@@ -1013,11 +1079,13 @@ private fun MainStudioShell(
 private fun SoulbeetTopAppBar(
     title: String,
     offlineOnly: Boolean,
+    unreadNotifications: Int,
     activeTransfers: Int,
     needsAttentionTransfers: Int,
     showConnectAction: Boolean,
     isRemoteControlling: Boolean,
     onOpenConnect: () -> Unit,
+    onOpenNotifications: () -> Unit,
     onOpenTransfers: () -> Unit,
     onToggleOffline: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1035,19 +1103,19 @@ private fun SoulbeetTopAppBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .padding(horizontal = 16.dp),
+                .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SoulbeetPixelLogo(size = 32.dp)
+                SoulbeetPixelLogo(size = 26.dp)
                 Text(
                     text = title,
-                    style = type.titleLg,
+                    style = type.titleMd,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1056,7 +1124,7 @@ private fun SoulbeetTopAppBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 if (showConnectAction) {
                     IconButton(
@@ -1070,6 +1138,56 @@ private fun SoulbeetTopAppBar(
                         )
                     }
                 }
+
+                // Notification Bell button with unread badge (9+ cap)
+                val hasUnread = unreadNotifications > 0
+                val notifBadgeText = if (unreadNotifications > 9) "9+" else "$unreadNotifications"
+                val notifDescription = if (hasUnread) {
+                    "Notifications: $unreadNotifications unread"
+                } else {
+                    "Notifications"
+                }
+                IconButton(
+                    onClick = onOpenNotifications,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = if (hasUnread) {
+                                Icons.Rounded.Notifications
+                            } else {
+                                Icons.Rounded.NotificationsNone
+                            },
+                            contentDescription = notifDescription,
+                            tint = if (hasUnread) colors.leafText else colors.textSecondary,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        if (hasUnread) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 5.dp, end = 3.dp)
+                                    .heightIn(min = 16.dp)
+                                    .widthIn(min = 16.dp)
+                                    .clip(SoulbeetShapes.full)
+                                    .background(colors.leafSolid)
+                                    .border(1.dp, colors.canvas, SoulbeetShapes.full)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .clearAndSetSemantics {},
+                            ) {
+                                Text(
+                                    text = notifBadgeText,
+                                    style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                    color = colors.leafInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val hasAttention = needsAttentionTransfers > 0
                 val hasActive = activeTransfers > 0
                 val showBadge = hasAttention || hasActive
@@ -1096,7 +1214,7 @@ private fun SoulbeetTopAppBar(
                 }
                 IconButton(
                     onClick = onOpenTransfers,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -1111,7 +1229,7 @@ private fun SoulbeetTopAppBar(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 4.dp)
+                                    .padding(top = 5.dp, end = 3.dp)
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
@@ -1132,19 +1250,26 @@ private fun SoulbeetTopAppBar(
                     }
                 }
 
-                // Global Online / Offline Only Pill (48dp touch target wrapping compact pill visual)
+                // Compact Online status indicator (expands to "Offline" pill when Offline Only is active)
                 val offlineGold = colors.gold
                 val offlineGoldSurface = colors.goldSurface
                 val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
+                val statusDescription = if (offlineOnly) {
+                    "Offline Only active. Tap to go online"
+                } else {
+                    "Online. Tap to switch to Offline Only"
+                }
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 44.dp)
+                        .widthIn(min = 44.dp)
                         .clip(SoulbeetShapes.full)
+                        .semantics { contentDescription = statusDescription }
                         .clickable(role = Role.Button, onClick = onToggleOffline),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(30.dp),
                         color = if (offlineOnly) offlineGoldSurface else colors.surface,
                         shape = SoulbeetShapes.full,
                         border = BorderStroke(
@@ -1153,16 +1278,23 @@ private fun SoulbeetTopAppBar(
                         ),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = if (offlineOnly) 9.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             if (offlineOnly) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = "Offline Only",
+                                    contentDescription = null,
                                     tint = offlineGold,
                                     modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Offline",
+                                    style = type.monoXs,
+                                    color = offlineGold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             } else {
                                 Box(
@@ -1171,26 +1303,19 @@ private fun SoulbeetTopAppBar(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(7.dp)
+                                            .size(8.dp)
                                             .clip(CircleShape)
                                             .background(colors.leafGlow),
                                     )
                                 }
                             }
-                            Text(
-                                text = if (offlineOnly) "Offline Only" else "Online",
-                                style = type.monoXs,
-                                color = if (offlineOnly) offlineGold else colors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
 
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,

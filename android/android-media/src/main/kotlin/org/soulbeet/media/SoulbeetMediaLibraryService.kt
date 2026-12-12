@@ -133,6 +133,105 @@ internal fun deduplicateUpcomingItems(
 }
 
 /**
+ * Enqueues [items] as "Play Next" on [player].
+ *
+ * When the queue is empty, explicitly disables [Player.setPlayWhenReady] before [Player.prepare]
+ * so queuing on an empty, ended, or cleared queue never auto-starts playback, and applies
+ * sequential shuffle order (`0 until items.size`) when shuffle is enabled so multi-track shared
+ * albums retain exact track order.
+ */
+@OptIn(UnstableApi::class)
+internal fun enqueueNextOnPlayer(
+    player: Player,
+    items: List<MediaItem>,
+    applyShuffleOrder: (IntArray) -> Unit,
+) {
+    if (items.isEmpty()) return
+    if (player.mediaItemCount == 0) {
+        player.playWhenReady = false
+        player.setMediaItems(items, 0, 0L)
+        if (player.shuffleModeEnabled) {
+            applyShuffleOrder(IntArray(items.size) { it })
+        }
+        player.prepare()
+    } else {
+        val curIdx = player.currentMediaItemIndex
+        val insertAt = (curIdx + 1).coerceIn(0, player.mediaItemCount)
+        val oldOrder = if (player.shuffleModeEnabled) {
+            ShuffleOrderHelper.extractShuffleOrder(player)
+        } else {
+            null
+        }
+        player.addMediaItems(insertAt, items)
+        if (oldOrder != null && player.shuffleModeEnabled) {
+            val newOrder = ShuffleOrderHelper.insertAfterCurrent(
+                oldOrder = oldOrder,
+                insertRawIndex = insertAt,
+                insertCount = items.size,
+                currentRawIndex = curIdx,
+            )
+            applyShuffleOrder(newOrder)
+        }
+    }
+}
+
+/**
+ * Enqueues [items] as "Add to Queue" on [player].
+ *
+ * When the queue is empty, explicitly disables [Player.setPlayWhenReady] before [Player.prepare]
+ * so queuing on an empty, ended, or cleared queue never auto-starts playback, and applies
+ * sequential shuffle order (`0 until items.size`) when shuffle is enabled so multi-track shared
+ * albums retain exact track order.
+ */
+@OptIn(UnstableApi::class)
+internal fun enqueueLastOnPlayer(
+    player: Player,
+    items: List<MediaItem>,
+    applyShuffleOrder: (IntArray) -> Unit,
+) {
+    if (items.isEmpty()) return
+    if (player.mediaItemCount == 0) {
+        player.playWhenReady = false
+        player.setMediaItems(items, 0, 0L)
+        if (player.shuffleModeEnabled) {
+            applyShuffleOrder(IntArray(items.size) { it })
+        }
+        player.prepare()
+    } else {
+        val curIdx = player.currentMediaItemIndex
+        val countBefore = player.mediaItemCount
+        val searchStart = if (curIdx in 0 until countBefore) curIdx + 1 else 0
+        val firstLinearEndless = (searchStart until countBefore).firstOrNull { idx ->
+            AutoBrowseTree.isEndlessFromExtras(
+                player.getMediaItemAt(idx).mediaMetadata.extras,
+            )
+        }
+        val insertAt = firstLinearEndless ?: countBefore
+        val oldOrder = if (player.shuffleModeEnabled) {
+            ShuffleOrderHelper.extractShuffleOrder(player)
+        } else {
+            null
+        }
+        player.addMediaItems(insertAt, items)
+        if (oldOrder != null && player.shuffleModeEnabled) {
+            val newOrder = ShuffleOrderHelper.insertBeforeEndless(
+                oldOrder = oldOrder,
+                insertRawIndex = insertAt,
+                insertCount = items.size,
+                currentRawIndex = curIdx,
+                isEndlessAtNewRaw = { rawIdx ->
+                    rawIdx in 0 until player.mediaItemCount &&
+                        AutoBrowseTree.isEndlessFromExtras(
+                            player.getMediaItemAt(rawIdx).mediaMetadata.extras,
+                        )
+                },
+            )
+            applyShuffleOrder(newOrder)
+        }
+    }
+}
+
+/**
  * Thread-safe bounded LRU cache for Android Auto `onSearch` -> `onGetSearchResult` queries,
  * keyed by `(normalizedQuery, offlineOnly)`.
  */
@@ -2962,35 +3061,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
                 isMutatingEndlessTail = true
                 try {
-                    if (currentPlayer.mediaItemCount == 0) {
-                        currentPlayer.setMediaItems(items, 0, 0L)
-                        if (currentPlayer.shuffleModeEnabled) {
-                            val order = ShuffleOrderHelper.buildFreshShuffleOrder(
-                                count = items.size,
-                                currentIndex = 0,
-                                endlessIndices = collectEndlessRawIndices(currentPlayer),
-                            )
-                            applyCustomShuffleOrder(currentPlayer, order)
-                        }
-                        currentPlayer.prepare()
-                    } else {
-                        val curIdx = currentPlayer.currentMediaItemIndex
-                        val insertAt = (curIdx + 1).coerceIn(0, currentPlayer.mediaItemCount)
-                        val oldOrder = if (currentPlayer.shuffleModeEnabled) {
-                            ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
-                        } else {
-                            null
-                        }
-                        currentPlayer.addMediaItems(insertAt, items)
-                        if (oldOrder != null && currentPlayer.shuffleModeEnabled) {
-                            val newOrder = ShuffleOrderHelper.insertAfterCurrent(
-                                oldOrder = oldOrder,
-                                insertRawIndex = insertAt,
-                                insertCount = items.size,
-                                currentRawIndex = curIdx,
-                            )
-                            applyCustomShuffleOrder(currentPlayer, newOrder)
-                        }
+                    enqueueNextOnPlayer(currentPlayer, items) { order ->
+                        applyCustomShuffleOrder(currentPlayer, order)
                     }
                     syncRepositoryQueueFromPlayer(currentPlayer)
                 } finally {
@@ -3004,48 +3076,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
                 isMutatingEndlessTail = true
                 try {
-                    if (currentPlayer.mediaItemCount == 0) {
-                        currentPlayer.setMediaItems(items, 0, 0L)
-                        if (currentPlayer.shuffleModeEnabled) {
-                            val order = ShuffleOrderHelper.buildFreshShuffleOrder(
-                                count = items.size,
-                                currentIndex = 0,
-                                endlessIndices = collectEndlessRawIndices(currentPlayer),
-                            )
-                            applyCustomShuffleOrder(currentPlayer, order)
-                        }
-                        currentPlayer.prepare()
-                    } else {
-                        val curIdx = currentPlayer.currentMediaItemIndex
-                        val countBefore = currentPlayer.mediaItemCount
-                        val searchStart = if (curIdx in 0 until countBefore) curIdx + 1 else 0
-                        val firstLinearEndless = (searchStart until countBefore).firstOrNull { idx ->
-                            AutoBrowseTree.isEndlessFromExtras(
-                                currentPlayer.getMediaItemAt(idx).mediaMetadata.extras,
-                            )
-                        }
-                        val insertAt = firstLinearEndless ?: countBefore
-                        val oldOrder = if (currentPlayer.shuffleModeEnabled) {
-                            ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
-                        } else {
-                            null
-                        }
-                        currentPlayer.addMediaItems(insertAt, items)
-                        if (oldOrder != null && currentPlayer.shuffleModeEnabled) {
-                            val newOrder = ShuffleOrderHelper.insertBeforeEndless(
-                                oldOrder = oldOrder,
-                                insertRawIndex = insertAt,
-                                insertCount = items.size,
-                                currentRawIndex = curIdx,
-                                isEndlessAtNewRaw = { rawIdx ->
-                                    rawIdx in 0 until currentPlayer.mediaItemCount &&
-                                        AutoBrowseTree.isEndlessFromExtras(
-                                            currentPlayer.getMediaItemAt(rawIdx).mediaMetadata.extras,
-                                        )
-                                },
-                            )
-                            applyCustomShuffleOrder(currentPlayer, newOrder)
-                        }
+                    enqueueLastOnPlayer(currentPlayer, items) { order ->
+                        applyCustomShuffleOrder(currentPlayer, order)
                     }
                     syncRepositoryQueueFromPlayer(currentPlayer)
                 } finally {

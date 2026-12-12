@@ -13,6 +13,7 @@ pub mod library_care;
 pub mod library_import;
 pub mod metadata;
 pub mod navidrome;
+pub mod notifications;
 pub mod oauth;
 pub mod playlist_import;
 pub mod recommendation;
