@@ -9506,7 +9506,7 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
     for i in 0..32 {
         upsert_track(
             core.pool(),
-            &make_track(&format!("other-{i}"), &format!("Artist {i}"), 4, false, Some(-7.0)),
+            &make_track(&format!("other-{i}"), &format!("Artist {i}"), 4, false, Some(-4.0)),
             false,
         )
         .await
