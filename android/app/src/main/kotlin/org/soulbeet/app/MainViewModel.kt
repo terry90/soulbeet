@@ -1087,6 +1087,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var enqueueTracksLastLocalAction: (List<FfiTrack>, Set<String>, String?) -> Unit =
         { tracks, offlineIds, label -> mediaBridge.enqueueLast(tracks, offlineIds, label) }
     internal var remoteCommandSender: (FfiConnectCommand) -> Unit = { sendRemoteCommand(it) }
+    internal var scheduleShareNotificationWorkAction: () -> Unit =
+        { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
+    internal var cancelShareNotificationWorkAction: () -> Unit =
+        { ShareNotificationWorkScheduler.cancel(appContext) }
+    internal var setOfflineOnlyPrefAction: suspend (Boolean) -> Unit =
+        { prefsStore.setOfflineOnly(it) }
     internal var dropAlbumAction: suspend (PersistedAppConfig, String, String, Boolean) -> Result<AlbumCurationResultUi> =
         { cfg, albumId, idempotencyKey, protectOnly ->
             apiClient.dropAlbum(
@@ -1121,10 +1127,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastObservedNotificationsRefreshEpoch: Long = 0L
     @Volatile
     internal var pendingShareRoute: IncomingRoute? = null
+    private var pendingDeepLinkSaveJob: Job? = null
     private var notificationsFetchJob: Job? = null
     private val notificationsFetchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var sharedBatchJob: Job? = null
     private val sharedBatchGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var sharedBatchActionJob: Job? = null
+    private val sharedBatchActionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var sharedBatchPollJob: Job? = null
     private var foregroundBannerJob: Job? = null
     private var bannerClearJob: Job? = null
@@ -1576,17 +1585,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (bootCompleted) {
+                var shareNotifsEnabled = true
                 if (snapshotCfg.isConfigured) {
-                    viewModelScope.launch(ioDispatcher) {
-                        val switched = runCatching {
+                    val switched = withContext(ioDispatcher) {
+                        runCatching {
                             shareNotificationStateStore.ensureAccountScope(
                                 serverUrl = snapshotCfg.serverUrl,
                                 username = snapshotCfg.username,
                             )
                         }.getOrDefault(false)
-                        if (switched) {
-                            runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
-                        }
+                    }
+                    if (switched) {
+                        runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+                    }
+                    shareNotifsEnabled = withContext(ioDispatcher) {
+                        runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
                     }
                 }
                 if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
@@ -1596,7 +1609,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (readyCore != null) {
                     connectWsIfOnline(readyCore, snapshotCfg)
                     if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
-                        runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
+                        if (shareNotifsEnabled) {
+                            runCatching { scheduleShareNotificationWorkAction() }
+                        } else {
+                            runCatching { cancelShareNotificationWorkAction() }
+                        }
                         scheduleCoreDomainSync(delayMs = 300L)
                         refreshNotifications(forceList = false)
                         if (snapshotCfg.role.isBlank()) {
@@ -1613,6 +1630,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                    } else if (snapshotCfg.isConfigured) {
+                        runCatching { cancelShareNotificationWorkAction() }
                     }
                 }
                 if (snapshotCfg.isConfigured) {
@@ -1824,9 +1843,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (switchedAccount) {
                     runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
                 }
+                val shareNotifsEnabled = withContext(ioDispatcher) {
+                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
+                }
                 if (!savedConfig.offlineOnly) {
-                    runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
+                    if (shareNotifsEnabled) {
+                        runCatching { scheduleShareNotificationWorkAction() }
+                    } else {
+                        runCatching { cancelShareNotificationWorkAction() }
+                    }
                     refreshNotifications(forceList = false)
+                } else {
+                    runCatching { cancelShareNotificationWorkAction() }
                 }
                 connectWsIfOnline(core, savedConfig)
                 showNotice("Connected to Soulbeet")
@@ -1887,12 +1915,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastObservedDomainRefreshEpoch = 0L
             lastObservedNotificationsRefreshEpoch = 0L
             pendingShareRoute = null
+            val priorSaveDeepLinkJob = pendingDeepLinkSaveJob
+            pendingDeepLinkSaveJob = null
+            priorSaveDeepLinkJob?.cancel()
             notificationsFetchJob?.cancel()
             notificationsFetchJob = null
             notificationsFetchGen.incrementAndGet()
             sharedBatchJob?.cancel()
             sharedBatchJob = null
             sharedBatchGen.incrementAndGet()
+            sharedBatchActionJob?.cancel()
+            sharedBatchActionJob = null
+            sharedBatchActionGen.incrementAndGet()
             sharedBatchPollJob?.cancel()
             sharedBatchPollJob = null
             foregroundBannerJob?.cancel()
@@ -2013,9 +2047,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
                     wm.cancelUniqueWork(WORK_IMMEDIATE_AUTO_CACHE)
-                    ShareNotificationWorkScheduler.cancel(appContext)
                 }
+                runCatching { cancelShareNotificationWorkAction() }
                 runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+                runCatching { priorSaveDeepLinkJob?.join() }
                 runCatching { shareNotificationStateStore.clearForSignOut() }
 
                 // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
@@ -2190,23 +2225,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         offlineToggleJob = viewModelScope.launch {
             previousJob?.join()
             ensureActive()
-            prefsStore.setOfflineOnly(next)
-            val core = SoulbeetCoreProvider.getOrNull()
+            setOfflineOnlyPrefAction(next)
+            val core = coreClientProvider()
             core?.setOfflineOnly(next)
             SoulbeetMediaRepository.shared.setOfflineOnly(next)
 
             if (next) {
-                withContext(Dispatchers.IO) {
+                runCatching { cancelShareNotificationWorkAction() }
+                withContext(ioDispatcher) {
                     runCatching { core?.disconnectWs() }
                     runCatching { core?.disconnectTransfersWs() }
                 }
-            } else if (core != null) {
-                connectWsIfOnline(core)
-                SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
-                runCatching { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
-                scheduleCoreDomainSync(delayMs = 500L)
-                refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
-                shareController.onReturnOnline()
+            } else {
+                val notificationsEnabled = withContext(ioDispatcher) {
+                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
+                }
+                if (notificationsEnabled && _uiState.value.config.isConfigured) {
+                    runCatching { scheduleShareNotificationWorkAction() }
+                } else {
+                    runCatching { cancelShareNotificationWorkAction() }
+                }
+                if (core != null) {
+                    connectWsIfOnline(core)
+                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                    scheduleCoreDomainSync(delayMs = 500L)
+                    refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+                    shareController.onReturnOnline()
+                }
             }
 
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
@@ -2865,7 +2910,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(ioDispatcher) {
             runCatching { shareNotificationStateStore.setNotificationsEnabled(enabled) }
             if (!enabled) {
+                runCatching { cancelShareNotificationWorkAction() }
                 runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
+            } else {
+                val cfg = _uiState.value.config
+                if (cfg.isConfigured && !cfg.offlineOnly) {
+                    runCatching { scheduleShareNotificationWorkAction() }
+                }
             }
         }
     }
@@ -2983,8 +3034,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
-                    runCatching {
-                        ShareNotificationManager.reconcileActiveNotifications(appContext, unreadIds)
+                    if (ShareNotificationManager.shouldReconcileUnreadPage(
+                            unreadCount = page.unreadCount,
+                            fetchedUnreadCount = unreadIds.size,
+                            unreadOnly = !shouldFetchFull,
+                            nextCursor = page.nextCursor,
+                        )
+                    ) {
+                        runCatching {
+                            ShareNotificationManager.reconcileActiveNotifications(appContext, unreadIds)
+                        }
                     }
                 }
                 if (notificationsFetchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
@@ -3226,6 +3285,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanBatchId.isEmpty()) return
 
         sharedBatchJob?.cancel()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = null
+        sharedBatchActionGen.incrementAndGet()
         sharedBatchPollJob?.cancel()
         sharedBatchPollJob = null
         val gen = sharedBatchGen.incrementAndGet()
@@ -3412,6 +3474,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeSharedBatch() {
         sharedBatchJob?.cancel()
         sharedBatchJob = null
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = null
+        sharedBatchActionGen.incrementAndGet()
         sharedBatchPollJob?.cancel()
         sharedBatchPollJob = null
         sharedBatchGen.incrementAndGet()
@@ -3513,18 +3578,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated.isNotEmpty()) {
-                playQueue(
-                    tracks = hydrated,
-                    startIndex = 0,
-                    sourceLabel = sourceLabel,
-                    isAlbumContext = detail.isAlbum,
-                )
+            try {
+                val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated.isNotEmpty()) {
+                    playQueue(
+                        tracks = hydrated,
+                        startIndex = 0,
+                        sourceLabel = sourceLabel,
+                        isAlbumContext = detail.isAlbum,
+                    )
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3554,13 +3635,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated.isNotEmpty()) {
-                enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+            try {
+                val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated.isNotEmpty()) {
+                    enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3590,13 +3687,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated.isNotEmpty()) {
-                enqueueTracksLast(hydrated, sourceLabel = "Queue")
+            try {
+                val hydrated = withContext(ioDispatcher) { resolveShareTracksForLocalPlayback(ready) }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated.isNotEmpty()) {
+                    enqueueTracksLast(hydrated, sourceLabel = "Queue")
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3611,15 +3724,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sender = _uiState.value.sharedBatch.detail?.senderUsername
         val sourceLabel = if (!sender.isNullOrBlank()) "Shared by $sender" else "Shared Music"
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) {
-                resolveShareTracksForLocalPlayback(listOf(track)).firstOrNull()
-            }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated != null) {
-                playTrack(hydrated, sourceLabel = sourceLabel)
+            try {
+                val hydrated = withContext(ioDispatcher) {
+                    resolveShareTracksForLocalPlayback(listOf(track)).firstOrNull()
+                }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated != null) {
+                    playTrack(hydrated, sourceLabel = sourceLabel)
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3633,15 +3762,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) {
-                resolveShareTracksForLocalPlayback(listOf(track))
-            }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated.isNotEmpty()) {
-                enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+            try {
+                val hydrated = withContext(ioDispatcher) {
+                    resolveShareTracksForLocalPlayback(listOf(track))
+                }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated.isNotEmpty()) {
+                    enqueueTracksNext(hydrated, sourceLabel = "Up Next")
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3655,15 +3800,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mySessionGen = sessionGen.get()
-        viewModelScope.launch {
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val hydrated = withContext(ioDispatcher) {
-                resolveShareTracksForLocalPlayback(listOf(track))
-            }
-            if (sessionGen.get() != mySessionGen) return@launch
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
-            if (hydrated.isNotEmpty()) {
-                enqueueTracksLast(hydrated, sourceLabel = "Queue")
+            try {
+                val hydrated = withContext(ioDispatcher) {
+                    resolveShareTracksForLocalPlayback(listOf(track))
+                }
+                if (sessionGen.get() != mySessionGen ||
+                    sharedBatchGen.get() != myBatchGen ||
+                    sharedBatchActionGen.get() != myActionGen
+                ) {
+                    return@launch
+                }
+                if (hydrated.isNotEmpty()) {
+                    enqueueTracksLast(hydrated, sourceLabel = "Queue")
+                }
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
         }
     }
@@ -3683,37 +3844,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val fallbackArtist = detail.tracks.firstOrNull()?.artist.orEmpty()
         val fallbackCover = detail.coverArtId ?: detail.tracks.firstNotNullOfOrNull { it.coverArtId }
 
-        viewModelScope.launch {
+        val mySessionGen = sessionGen.get()
+        val myBatchGen = sharedBatchGen.get()
+        val myActionGen = sharedBatchActionGen.incrementAndGet()
+        sharedBatchActionJob?.cancel()
+        sharedBatchActionJob = viewModelScope.launch {
             _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = true)) }
-            val resolvedAlbum = withContext(ioDispatcher) {
-                val core = coreClientProvider()
-                if (core != null) {
-                    val existingTracks = runCatching { core.listTracksByAlbum(albumId) }.getOrDefault(emptyList())
-                    if (existingTracks.isEmpty() && firstReadySongId != null && !core.isOfflineOnly()) {
-                        runCatching { core.syncSongById(firstReadySongId) }
+            val resolvedAlbum = try {
+                withContext(ioDispatcher) {
+                    val core = coreClientProvider()
+                    if (core != null) {
+                        val existingTracks = runCatching { core.listTracksByAlbum(albumId) }.getOrDefault(emptyList())
+                        if (existingTracks.isEmpty() && firstReadySongId != null && !core.isOfflineOnly()) {
+                            runCatching { core.syncSongById(firstReadySongId) }
+                        }
+                        val fetched = runCatching {
+                            core.listAlbums(null).firstOrNull { it.id == albumId }
+                        }.getOrNull()
+                        if (fetched != null) return@withContext fetched
                     }
-                    val fetched = runCatching {
-                        core.listAlbums(null).firstOrNull { it.id == albumId }
-                    }.getOrNull()
-                    if (fetched != null) return@withContext fetched
+                    _uiState.value.albums.firstOrNull { it.id == albumId } ?: FfiAlbum(
+                        id = albumId,
+                        name = fallbackTitle,
+                        artistId = null,
+                        artistName = fallbackArtist,
+                        year = null,
+                        genre = null,
+                        songCount = detail.tracks.size.toLong(),
+                        durationSecs = detail.tracks.sumOf { it.durationS?.toLong() ?: 0L },
+                        coverArtId = fallbackCover,
+                        starred = false,
+                        createdAt = null,
+                        updatedAt = 0L,
+                    )
                 }
-                _uiState.value.albums.firstOrNull { it.id == albumId } ?: FfiAlbum(
-                    id = albumId,
-                    name = fallbackTitle,
-                    artistId = null,
-                    artistName = fallbackArtist,
-                    year = null,
-                    genre = null,
-                    songCount = detail.tracks.size.toLong(),
-                    durationSecs = detail.tracks.sumOf { it.durationS?.toLong() ?: 0L },
-                    coverArtId = fallbackCover,
-                    starred = false,
-                    createdAt = null,
-                    updatedAt = 0L,
-                )
+            } finally {
+                if (sessionGen.get() == mySessionGen &&
+                    sharedBatchGen.get() == myBatchGen &&
+                    sharedBatchActionGen.get() == myActionGen
+                ) {
+                    _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+                }
             }
-            _uiState.update { it.copy(sharedBatch = it.sharedBatch.copy(isHydratingAction = false)) }
+            if (sessionGen.get() != mySessionGen ||
+                sharedBatchGen.get() != myBatchGen ||
+                sharedBatchActionGen.get() != myActionGen
+            ) {
+                return@launch
+            }
             closeSharedBatch()
+            closeShareHistory()
+            closeNotificationsInbox()
+            setShowSettingsSheet(false)
             openAlbumDetail(resolvedAlbum)
         }
     }
@@ -3722,8 +3904,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!cfg.isConfigured) return
         val inMemory = pendingShareRoute
         pendingShareRoute = null
+        val priorSaveJob = pendingDeepLinkSaveJob
+        pendingDeepLinkSaveJob = null
         if (inMemory != null) {
+            priorSaveJob?.cancel()
             viewModelScope.launch(ioDispatcher) {
+                runCatching { priorSaveJob?.join() }
                 runCatching { shareNotificationStateStore.clearPendingDeepLink() }
             }
             when (inMemory) {
@@ -3736,10 +3922,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        val expectedSessionGen = sessionGen.get()
         viewModelScope.launch {
             val persisted = withContext(ioDispatcher) {
+                runCatching { priorSaveJob?.join() }
                 runCatching { shareNotificationStateStore.consumePendingDeepLink() }.getOrNull()
             } ?: return@launch
+            if (sessionGen.get() != expectedSessionGen || !_uiState.value.config.isConfigured) {
+                return@launch
+            }
             openSharedBatch(
                 batchId = persisted.batchId,
                 notificationId = persisted.notificationId,
@@ -4242,7 +4433,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val stateSnap = _uiState.value
                 if (stateSnap.isBooting || !stateSnap.config.isConfigured) {
                     pendingShareRoute = route
-                    viewModelScope.launch(ioDispatcher) {
+                    pendingDeepLinkSaveJob?.cancel()
+                    pendingDeepLinkSaveJob = viewModelScope.launch(ioDispatcher) {
                         runCatching {
                             shareNotificationStateStore.savePendingDeepLink(
                                 batchId = route.batchId,

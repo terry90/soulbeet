@@ -176,4 +176,4 @@ How inbound proxy authentication behaves:
 
 -   **Signing out** of Soulbeet does not sign you out of the provider. On a shared computer, sign out at the provider too, or the next person to click **Sign in with ...** gets your account.
 -   **MCP clients**: signing in from an MCP client's authorization page goes back to it afterwards, as a password sign-in does, also after a failed single sign-on: the error page keeps the request. See [mcp.md](mcp.md).
--   **Changing provider**: unlink each account in Settings > Users, set a password on the accounts marked as having none, and have users sign in with the new provider, which joins plain user accounts by name, or link it in Settings. Admins link theirs in Settings.
+-   **Changing provider**: unlink each account in **Settings > Users & Libraries**, set a password on the accounts marked as having none, and have users sign in with the new provider, which joins plain user accounts by name, or link it in **Settings > Account & Apps**. Admins link theirs in **Settings > Account & Apps**.

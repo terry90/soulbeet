@@ -112,6 +112,14 @@ pub fn forbidden_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+pub fn bad_request_error<E: std::fmt::Display>(e: E) -> ServerFnError {
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: 400,
+        details: None,
+    }
+}
+
 pub fn unauthorized_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     ServerFnError::ServerError {
         message: e.to_string(),
@@ -137,6 +145,15 @@ pub fn rate_limited_error<E: std::fmt::Display>(e: E) -> ServerFnError {
         code: RATE_LIMITED_CODE,
         details: None,
     }
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn is_cross_site_fetch(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
 }
 
 /// Remove `dir` if empty, then each empty parent above it, stopping below

@@ -645,10 +645,10 @@ pub fn StudioTopBar(
                     onclick: move |_| on_open_palette.call(()),
                     span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
                         span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
-                        span { class: "sm:hidden truncate", "Search…" }
-                        span { class: "hidden sm:inline truncate", "Jump to view, track, or command…" }
+                        span { class: "md:hidden truncate", "Search…" }
+                        span { class: "hidden md:inline truncate", "Jump to view, track, or command…" }
                     }
-                    span { class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
+                    span { class: "hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
                         IconCommand { size: 10 }
                         "K"
                     }
@@ -716,13 +716,13 @@ pub fn StudioTopBar(
                     } else if active_transfers_count > 0 {
                         "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] sm:w-auto sm:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] md:w-auto md:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
                     if needs_attention_count > 0 {
-                        span { class: "sm:hidden leading-none", "{needs_attention_count}" }
-                        span { class: "hidden sm:inline",
+                        span { class: "md:hidden leading-none", "{needs_attention_count}" }
+                        span { class: "hidden md:inline",
                             if active_transfers_count > 0 {
                                 "{needs_attention_count} Attention · {active_transfers_count} Active"
                             } else {
@@ -730,10 +730,10 @@ pub fn StudioTopBar(
                             }
                         }
                     } else if active_transfers_count > 0 {
-                        span { class: "sm:hidden leading-none", "{active_transfers_count}" }
-                        span { class: "hidden sm:inline", "{active_transfers_count} Active" }
+                        span { class: "md:hidden leading-none", "{active_transfers_count}" }
+                        span { class: "hidden md:inline", "{active_transfers_count} Active" }
                     } else {
-                        span { class: "hidden sm:inline", "Transfers" }
+                        span { class: "hidden md:inline", "Transfers" }
                     }
                 }
 
@@ -806,7 +806,7 @@ pub fn StudioTopBar(
                         r#type: "button",
                         aria_label: "Sign out",
                         title: "Sign out",
-                        class: "hidden sm:inline-flex lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
+                        class: "hidden md:inline-flex lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                         onclick: move |_| logout_cb.call(()),
                         IconLogOut { size: 17 }
                     }

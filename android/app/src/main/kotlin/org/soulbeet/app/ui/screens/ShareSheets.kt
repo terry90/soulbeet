@@ -1128,21 +1128,27 @@ private fun ShareHistoryCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    color = badgeBg,
-                    shape = SoulbeetShapes.full,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = badgeText,
-                        style = type.monoXs,
-                        color = badgeFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
+                    Surface(
+                        color = badgeBg,
+                        shape = SoulbeetShapes.full,
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = type.monoXs,
+                            color = badgeFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
 
                 Row(
@@ -1341,7 +1347,7 @@ internal fun ForegroundShareBannerCard(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -1412,7 +1418,7 @@ internal fun NotificationsInboxSheet(
                         if (unreadCount > 0) {
                             TextButton(
                                 onClick = onMarkAllRead,
-                                modifier = Modifier.heightIn(min = 44.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(
                                     text = "Mark all read",
@@ -1426,7 +1432,7 @@ internal fun NotificationsInboxSheet(
                         IconButton(
                             onClick = onRefresh,
                             enabled = !inboxState.isLoading,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             if (inboxState.isLoading) {
                                 CircularProgressIndicator(
@@ -1652,7 +1658,7 @@ private fun NotificationInboxCard(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -1740,6 +1746,7 @@ internal fun SharedBatchSheet(
                             indexingPollActive = sharedState.indexingPollActive,
                             artAuthority = artAuthority,
                             isMultiTrack = isMultiTrack,
+                            onDismiss = onDismiss,
                             onRefresh = onRefresh,
                             onPlayAll = onPlayAll,
                             onPlayNextAll = onPlayNextAll,
@@ -1908,6 +1915,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
     indexingPollActive: Boolean,
     artAuthority: String,
     isMultiTrack: Boolean,
+    onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onPlayAll: () -> Unit,
     onPlayNextAll: () -> Unit,
@@ -2058,7 +2066,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
                 )
                 TextButton(
                     onClick = onRefresh,
-                    modifier = Modifier.heightIn(min = 44.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
                         text = "Refresh",
@@ -2116,16 +2124,36 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
         else -> "Play All"
     }
 
-    SharedBatchBulkActionBar(
-        primaryLabel = primaryLabel,
-        enabled = readyTracks.isNotEmpty() && !isHydratingAction,
-        isHydrating = isHydratingAction,
-        showOpenAlbum = hasAlbumLink,
-        onPlayAll = onPlayAll,
-        onPlayNextAll = onPlayNextAll,
-        onAddAllToQueue = onAddAllToQueue,
-        onOpenAlbum = onOpenAlbum,
-    )
+    if (readyTracks.isEmpty() && detail.indexingCount == 0u) {
+        OutlinedButton(
+            onClick = onDismiss,
+            shape = SoulbeetShapes.full,
+            border = BorderStroke(1.dp, colors.borderDefault),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+        ) {
+            Text(
+                text = "Close",
+                style = type.body,
+                color = colors.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    } else {
+        SharedBatchBulkActionBar(
+            primaryLabel = primaryLabel,
+            enabled = readyTracks.isNotEmpty() && !isHydratingAction,
+            isHydrating = isHydratingAction,
+            showOpenAlbum = hasAlbumLink,
+            onPlayAll = onPlayAll,
+            onPlayNextAll = onPlayNextAll,
+            onAddAllToQueue = onAddAllToQueue,
+            onOpenAlbum = onOpenAlbum,
+        )
+    }
 }
 
 @Composable
@@ -2386,7 +2414,7 @@ private fun SharedBatchBulkActionBar(
                 enabled = !isHydrating,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Album,

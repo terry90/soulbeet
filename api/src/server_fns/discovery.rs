@@ -1416,6 +1416,20 @@ struct QueuedTrack {
     culture_bucket: Option<String>,
     /// Expected duration in seconds from the selected source metadata, when known.
     expected_duration_s: Option<u32>,
+    /// True once this track's claim has been released from `TransferRegistry::global()`.
+    released: bool,
+}
+
+#[cfg(feature = "server")]
+impl QueuedTrack {
+    /// Synchronously releases this track's claim from `TransferRegistry::global()` and marks
+    /// it released so subsequent drops are no-ops.
+    fn release(&mut self) {
+        if !self.released {
+            TransferRegistry::global().release(&self.key, &self.batch.owner);
+            self.released = true;
+        }
+    }
 }
 
 /// The track's import is done or abandoned once it is dropped, so whoever
@@ -1423,7 +1437,122 @@ struct QueuedTrack {
 #[cfg(feature = "server")]
 impl Drop for QueuedTrack {
     fn drop(&mut self) {
-        TransferRegistry::global().release_batch(&self.batch.owner);
+        if !self.released {
+            TransferRegistry::global().release(&self.key, &self.batch.owner);
+            TransferRegistry::global().release_batch(&self.batch.owner);
+            self.released = true;
+        }
+    }
+}
+
+/// RAII guard for a single freshly claimed key while `enqueue_claimed` is awaiting, ensuring
+/// task cancellation mid-enqueue cannot leak the claim in `TransferRegistry::global()`.
+#[cfg(feature = "server")]
+struct PendingClaimGuard {
+    key: TransferKey,
+    owner: TransferOwner,
+    armed: bool,
+}
+
+#[cfg(feature = "server")]
+impl PendingClaimGuard {
+    fn new(key: TransferKey, owner: TransferOwner) -> Self {
+        Self {
+            key,
+            owner,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for PendingClaimGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            TransferRegistry::global().release(&self.key, &self.owner);
+        }
+    }
+}
+
+/// RAII guard owning a round's queued discovery tracks.
+///
+/// If a round exits early via `?` DB error, cancellation, or panic, `Drop` synchronously
+/// releases every still-claimed `(key, owner)` from `TransferRegistry::global()` and, if
+/// transfers have not yet been settled by `stop_waiting` and a Tokio runtime is active,
+/// spawns best-effort cancellation for active backend transfers. Once Phase 3 releases each
+/// track normally, `Drop` is a no-op.
+#[cfg(feature = "server")]
+struct QueuedTracksGuard {
+    tracks: Vec<QueuedTrack>,
+    backend: Arc<dyn soulbeet::DownloadBackend>,
+    transfers_settled: bool,
+}
+
+#[cfg(feature = "server")]
+impl QueuedTracksGuard {
+    fn new(backend: Arc<dyn soulbeet::DownloadBackend>) -> Self {
+        Self {
+            tracks: Vec::new(),
+            backend,
+            transfers_settled: false,
+        }
+    }
+
+    fn push(&mut self, track: QueuedTrack) {
+        self.tracks.push(track);
+    }
+
+    fn mark_transfers_settled(&mut self) {
+        self.transfers_settled = true;
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::ops::Deref for QueuedTracksGuard {
+    type Target = [QueuedTrack];
+
+    fn deref(&self) -> &Self::Target {
+        &self.tracks
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::ops::DerefMut for QueuedTracksGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.tracks
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for QueuedTracksGuard {
+    fn drop(&mut self) {
+        let registry = TransferRegistry::global();
+        let mut to_cancel: Vec<(String, String)> = Vec::new();
+        for qt in &mut self.tracks {
+            if !qt.released {
+                registry.release(&qt.key, &qt.batch.owner);
+                registry.release_batch(&qt.batch.owner);
+                qt.released = true;
+                if !self.transfers_settled {
+                    to_cancel.push((qt.key.peer.clone(), qt.transfer_id.clone()));
+                    to_cancel.extend(qt.abandoned.iter().cloned());
+                }
+            }
+        }
+        if !to_cancel.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let backend = Arc::clone(&self.backend);
+                handle.spawn(async move {
+                    for (peer, id) in to_cancel {
+                        cancel_abandoned(&backend, &peer, &id).await;
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -1533,7 +1662,7 @@ async fn settle_poll(
             // Its key stays claimed until the import is done.
             Outcome::Succeeded => {}
             Outcome::Cancelled => {
-                registry.release(&qt.key, &qt.batch.owner);
+                qt.release();
                 failed.insert(id);
             }
             Outcome::Failed => {
@@ -1572,7 +1701,7 @@ async fn settle_poll(
                     }
                     None => {
                         cancel_abandoned(backend, &qt.key.peer, &id).await;
-                        registry.release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         failed.insert(id);
                     }
                 }
@@ -2073,7 +2202,7 @@ pub async fn generate_discovery_playlist_for_profiles(
             }
 
             // Phase 1: Search and queue downloads
-            let mut queued: Vec<QueuedTrack> = Vec::new();
+            let mut queued = QueuedTracksGuard::new(Arc::clone(&backend));
             let mut batch_skipped_seen: usize = 0;
 
             // Over-queue by 50% to absorb import failures without another retry round
@@ -2185,6 +2314,8 @@ pub async fn generate_discovery_playlist_for_profiles(
                         stats.downloads_failed += 1;
                         continue;
                     }
+                    let mut claim_guard =
+                        PendingClaimGuard::new(transfer.clone(), track_batch.owner.clone());
                     // Discovery keeps no ledger, so nothing reads its request back.
                     let request = backend.new_request();
                     let download_results =
@@ -2218,6 +2349,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                     {
                         stats.downloads_queued += 1;
                         seen.insert(key.clone());
+                        claim_guard.disarm();
                         queued.push(QueuedTrack {
                             artist: candidate.artist.clone(),
                             track: candidate.track.clone(),
@@ -2235,6 +2367,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                             reason_json: None,
                             culture_bucket: None,
                             expected_duration_s: item.duration,
+                            released: false,
                         });
                         DiscoveryCandidateRow::mark_used(
                             user_id,
@@ -2369,7 +2502,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                 // carries slskd's entire retained history (#78). Rebuilt each
                 // pass so a failover's new peer is included.
                 let mut sources: Vec<String> = Vec::new();
-                for track in &queued {
+                for track in queued.iter() {
                     if !sources.contains(&track.key.peer) {
                         sources.push(track.key.peer.clone());
                     }
@@ -2390,6 +2523,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                 .await;
             }
             stop_waiting(&queued, &mut pending_ids, &backend).await;
+            queued.mark_transfers_settled();
 
             stats.downloads_timed_out += pending_ids.len() as u32;
             stats.downloads_failed += failed_ids.len() as u32;
@@ -2425,8 +2559,9 @@ pub async fn generate_discovery_playlist_for_profiles(
                 .filter(|q| !skip_ids.contains(&q.transfer_id))
                 .count() as u32;
             let mut import_idx = 0u32;
-            for qt in &queued {
+            for qt in queued.iter_mut() {
                 if skip_ids.contains(&qt.transfer_id) {
+                    qt.release();
                     continue;
                 }
                 import_idx += 1;
@@ -2453,7 +2588,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                             "Could not find downloaded file for '{}' - {} (slskd: {})",
                             qt.artist, qt.track, qt.key.filename
                         );
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         stats.imports_file_missing += 1;
                         continue;
                     }
@@ -2483,7 +2618,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                             failure.message
                         );
                         discard_download(&src, &download_base).await;
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         stats.imports_failed += 1;
                         continue;
                     }
@@ -2493,7 +2628,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                             qt.artist, qt.track, join_err
                         );
                         discard_download(&src, &download_base).await;
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         stats.imports_failed += 1;
                         continue;
                     }
@@ -2519,7 +2654,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                     .await
                     .wait()
                     .await;
-                TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                qt.release();
                 let result = &outcome.result;
                 match classify_discovery(&result.outcome) {
                     DiscoveryImport::Imported => {
@@ -3280,7 +3415,7 @@ async fn generate_seasonal_packs_with_work(
             }
 
             let queue_target = remaining + remaining.div_ceil(2);
-            let mut queued: Vec<QueuedTrack> = Vec::new();
+            let mut queued = QueuedTracksGuard::new(Arc::clone(backend));
 
             while cand_cursor < candidates.len() && queued.len() < queue_target {
                 let candidate = &candidates[cand_cursor];
@@ -3351,6 +3486,8 @@ async fn generate_seasonal_packs_with_work(
                     if claim.claimed.is_empty() {
                         continue;
                     }
+                    let mut claim_guard =
+                        PendingClaimGuard::new(transfer.clone(), track_batch.owner.clone());
                     let request = backend.new_request();
                     let download_results =
                         match enqueue_claimed(backend, vec![item.clone()], &track_batch, &request)
@@ -3368,6 +3505,7 @@ async fn generate_seasonal_packs_with_work(
                             .iter()
                             .position(|i| i.source == item.source && i.id == item.id)
                             .unwrap_or(0);
+                        claim_guard.disarm();
                         queued.push(QueuedTrack {
                             artist: candidate.artist.clone(),
                             track: candidate.track.clone(),
@@ -3382,6 +3520,7 @@ async fn generate_seasonal_packs_with_work(
                             reason_json: reason_json.clone(),
                             culture_bucket: culture_bucket.clone(),
                             expected_duration_s: item.duration,
+                            released: false,
                         });
                         enqueued = true;
                         break;
@@ -3432,7 +3571,7 @@ async fn generate_seasonal_packs_with_work(
                 )
                 .await;
                 let mut sources: Vec<String> = Vec::new();
-                for track in &queued {
+                for track in queued.iter() {
                     if !sources.contains(&track.key.peer) {
                         sources.push(track.key.peer.clone());
                     }
@@ -3451,6 +3590,7 @@ async fn generate_seasonal_packs_with_work(
                 .await;
             }
             stop_waiting(&queued, &mut pending_ids, backend).await;
+            queued.mark_transfers_settled();
 
             let skip_ids: std::collections::HashSet<&String> =
                 pending_ids.iter().chain(failed_ids.iter()).collect();
@@ -3461,8 +3601,9 @@ async fn generate_seasonal_packs_with_work(
                 .min(needed.saturating_sub(pack_imported)) as u32;
             let mut import_idx = 0u32;
 
-            for qt in &queued {
+            for qt in queued.iter_mut() {
                 if skip_ids.contains(&qt.transfer_id) {
+                    qt.release();
                     continue;
                 }
                 if pack_imported >= needed {
@@ -3479,7 +3620,7 @@ async fn generate_seasonal_packs_with_work(
                             .await;
                         discard_download(&src, &download_base).await;
                     }
-                    TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                    qt.release();
                     continue;
                 }
                 import_idx += 1;
@@ -3501,7 +3642,7 @@ async fn generate_seasonal_packs_with_work(
                 let src = match resolved {
                     Ok(p) => p,
                     Err(_) => {
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         continue;
                     }
                 };
@@ -3530,7 +3671,7 @@ async fn generate_seasonal_packs_with_work(
                             failure.message
                         );
                         discard_download(&src, &download_base).await;
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         continue;
                     }
                     Err(join_err) => {
@@ -3539,7 +3680,7 @@ async fn generate_seasonal_packs_with_work(
                             qt.artist, qt.track, join_err
                         );
                         discard_download(&src, &download_base).await;
-                        TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                        qt.release();
                         continue;
                     }
                 }
@@ -3563,7 +3704,7 @@ async fn generate_seasonal_packs_with_work(
                     .await
                     .wait()
                     .await;
-                TransferRegistry::global().release(&qt.key, &qt.batch.owner);
+                qt.release();
 
                 match classify_discovery(&outcome.result.outcome) {
                     DiscoveryImport::Imported => {
@@ -4571,6 +4712,7 @@ mod tests {
             reason_json: None,
             culture_bucket: None,
             expected_duration_s: None,
+            released: false,
         }
     }
 
@@ -6446,5 +6588,76 @@ mod tests {
         assert!(!super::should_regenerate_stale_batch(30, 30, 0, 10, true));
         // Empty batch -> handled by empty-pool branch.
         assert!(!super::should_regenerate_stale_batch(0, 0, 0, 10, false));
+    }
+
+    #[tokio::test]
+    async fn queued_tracks_guard_releases_all_claims_and_cancels_on_early_drop() {
+        use super::{PendingClaimGuard, QueuedTracksGuard};
+        use crate::server_fns::download::test_support::StubBackend;
+
+        let stub_backend = StubBackend::new(vec![]);
+        let backend: Arc<dyn DownloadBackend> = stub_backend.clone();
+        let registry = TransferRegistry::global();
+
+        let t1 = queued_track(
+            vec![item("peer_guard_1", "Song 1", "guard/01.flac")],
+            &backend,
+        );
+        let t2 = queued_track(
+            vec![item("peer_guard_2", "Song 2", "guard/02.flac")],
+            &backend,
+        );
+        let k1 = t1.key.clone();
+        let k2 = t2.key.clone();
+
+        // Simulate a `?` DB error or panic dropping the guard before Phase 3 completes.
+        {
+            let mut guard = QueuedTracksGuard::new(Arc::clone(&backend));
+            guard.push(t1);
+            guard.push(t2);
+            let probe = batch("probe-other-user");
+            assert!(
+                registry.claim(&[k1.clone(), k2.clone()], &probe).claimed.is_empty(),
+                "both keys must be held while QueuedTracksGuard is alive"
+            );
+        }
+
+        // Synchronous Drop must have released both claims immediately.
+        let probe = batch("probe-after-drop");
+        let reclaimed = registry.claim(&[k1.clone(), k2.clone()], &probe);
+        assert_eq!(
+            reclaimed.claimed.len(),
+            2,
+            "dropping QueuedTracksGuard early must release all TransferRegistry claims"
+        );
+        registry.release_batch(&probe.owner);
+
+        // Give the spawned best-effort cancellation task a moment to run.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let cancelled = stub_backend.cancelled();
+        assert!(
+            cancelled
+                .iter()
+                .any(|c| c.peer == "peer_guard_1" && c.id == "t-guard/01.flac"),
+            "expected best-effort cancel for t1, got {cancelled:?}"
+        );
+        assert!(
+            cancelled
+                .iter()
+                .any(|c| c.peer == "peer_guard_2" && c.id == "t-guard/02.flac"),
+            "expected best-effort cancel for t2, got {cancelled:?}"
+        );
+
+        // Also verify PendingClaimGuard releases a mid-enqueue claim on drop.
+        let k3 = transfer_key(backend.id(), "peer_guard_3", "guard/03.flac");
+        let b3 = batch("mid-enqueue");
+        assert_eq!(registry.claim(std::slice::from_ref(&k3), &b3).claimed.len(), 1);
+        {
+            let _pending = PendingClaimGuard::new(k3.clone(), b3.owner.clone());
+        }
+        let reclaimed3 = registry.claim(std::slice::from_ref(&k3), &probe);
+        assert_eq!(reclaimed3.claimed.len(), 1);
+        registry.release_batch(&probe.owner);
     }
 }

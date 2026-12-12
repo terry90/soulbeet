@@ -7,7 +7,7 @@ use crate::core::metadata::hydrate_album_tracks;
 use crate::core::settings;
 use crate::core::sources::{self, Usable, FLAGGED_FAILURES, RECENT_FAILURES_SECS};
 use crate::core::{backend_unavailable, database_failure};
-use crate::globals::get_or_create_user_channel;
+use crate::globals::{get_or_create_user_channel, send_user_event, UserTaskGuard};
 use crate::ledger::store;
 use crate::ledger::{
     DuplicateRule, JobEvent, JobKind, JobState, Ledger, NewJob, NewSearch, LEDGER,
@@ -312,10 +312,8 @@ pub(crate) async fn run_search(
     backends: &dyn Backends,
     mut run: AutoRun,
 ) {
-    let tx = get_or_create_user_channel(&ctx.id()).await;
-    let send = |event| {
-        let _ = tx.send(DownloadEvent::AutoDownload(event));
-    };
+    let user_id = ctx.id();
+    let _task_guard = UserTaskGuard::acquire(user_id.clone()).await;
 
     // Build search description for logging and events
     let query_desc = query
@@ -341,11 +339,15 @@ pub(crate) async fn run_search(
             groups
         }
         None => {
-            send(AutoDownloadEvent::Searching {
-                batch_id: run.batch_id.clone(),
-                query: query_desc.clone(),
-                backend_count: usable.primary.len(),
-            });
+            send_user_event(
+                &user_id,
+                DownloadEvent::AutoDownload(AutoDownloadEvent::Searching {
+                    batch_id: run.batch_id.clone(),
+                    query: query_desc.clone(),
+                    backend_count: usable.primary.len(),
+                }),
+            )
+            .await;
             let had_tracks = !query.tracks.is_empty();
             if let Err(failure) = hydrate_album_tracks(&mut query).await {
                 info!(
@@ -381,11 +383,15 @@ pub(crate) async fn run_search(
                     query_desc,
                     usable.last_resort.len()
                 );
-                send(AutoDownloadEvent::Searching {
-                    batch_id: run.batch_id.clone(),
-                    query: query_desc.clone(),
-                    backend_count: usable.primary.len() + usable.last_resort.len(),
-                });
+                send_user_event(
+                    &user_id,
+                    DownloadEvent::AutoDownload(AutoDownloadEvent::Searching {
+                        batch_id: run.batch_id.clone(),
+                        query: query_desc.clone(),
+                        backend_count: usable.primary.len() + usable.last_resort.len(),
+                    }),
+                )
+                .await;
                 let last = sources::search_tier(&usable.last_resort, album, tracks).await;
                 found = found.then(last);
             }
@@ -438,11 +444,15 @@ pub(crate) async fn run_search(
         .map(|g| g.score)
         .fold(0.0_f64, f64::max);
 
-    send(AutoDownloadEvent::ScoringResults {
-        batch_id: run.batch_id.clone(),
-        result_count: all_groups.len(),
-        best_score,
-    });
+    send_user_event(
+        &user_id,
+        DownloadEvent::AutoDownload(AutoDownloadEvent::ScoringResults {
+            batch_id: run.batch_id.clone(),
+            result_count: all_groups.len(),
+            best_score,
+        }),
+    )
+    .await;
 
     info!(
         "Auto-download: {} results, best score {:.2} for '{}'",
@@ -463,26 +473,34 @@ pub(crate) async fn run_search(
             ledger.record(JobEvent::NeedsSourceChoice {
                 job: run.job.clone(),
             });
-            send(AutoDownloadEvent::FallbackToManual {
-                batch_id: run.batch_id.clone(),
-                search_id: run.search_id.clone(),
-                results: all_groups,
-                best_score,
-                threshold: AUTO_SELECT_SCORE_THRESHOLD,
-                reason,
-            });
+            send_user_event(
+                &user_id,
+                DownloadEvent::AutoDownload(AutoDownloadEvent::FallbackToManual {
+                    batch_id: run.batch_id.clone(),
+                    search_id: run.search_id.clone(),
+                    results: all_groups,
+                    best_score,
+                    threshold: AUTO_SELECT_SCORE_THRESHOLD,
+                    reason,
+                }),
+            )
+            .await;
             return;
         }
     };
     let picked = all_groups.remove(picked);
 
-    send(AutoDownloadEvent::PickedSource {
-        batch_id: run.batch_id.clone(),
-        source: picked.source.clone(),
-        score: picked.score,
-        quality: picked.quality.clone(),
-        track_count: picked.items.len(),
-    });
+    send_user_event(
+        &user_id,
+        DownloadEvent::AutoDownload(AutoDownloadEvent::PickedSource {
+            batch_id: run.batch_id.clone(),
+            source: picked.source.clone(),
+            score: picked.score,
+            quality: picked.quality.clone(),
+            track_count: picked.items.len(),
+        }),
+    )
+    .await;
 
     info!(
         "Auto-download: picked source '{}' (score {:.2}, {} tracks) for '{}'",
@@ -543,7 +561,9 @@ pub(crate) async fn run_search(
     .await;
     match enqueue_outcome(run.batch_id.clone(), &outcome) {
         AutoDownloadEvent::Failed { failure, .. } => fail_job(&ledger, &ctx, &run, failure).await,
-        event => send(event),
+        event => {
+            send_user_event(&user_id, DownloadEvent::AutoDownload(event)).await;
+        }
     }
 }
 
@@ -555,12 +575,14 @@ pub(crate) async fn fail_job(ledger: &Ledger, ctx: &UserCtx, run: &AutoRun, fail
         state: JobState::Failed,
         failure: Some(failure.clone()),
     });
-    let _ = get_or_create_user_channel(&ctx.id())
-        .await
-        .send(DownloadEvent::AutoDownload(AutoDownloadEvent::Failed {
+    send_user_event(
+        &ctx.id(),
+        DownloadEvent::AutoDownload(AutoDownloadEvent::Failed {
             batch_id: run.batch_id.clone(),
             failure,
-        }));
+        }),
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -1741,6 +1763,47 @@ mod tests {
         assert!(
             joined[0].alternates.is_empty(),
             "LossyFallback::Never must exclude MP3 failover alternates for a FLAC album"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_search_acquires_and_releases_user_task_guard() {
+        let uid = format!("auto-guard-{}", uuid::Uuid::new_v4());
+        let ctx = test_ctx(&uid);
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, _recorded) = Ledger::recording();
+        let run = auto_run(Some(vec![]));
+        let usable = Usable {
+            primary: vec![],
+            last_resort: vec![],
+            lossy: LossyFallback::Ask,
+        };
+        let backends = StubBackends::default();
+
+        run_search(
+            ledger,
+            ctx.clone(),
+            folder_at(&dir, &ctx),
+            DownloadQuery {
+                album: None,
+                tracks: vec![],
+                backend: None,
+                direct: None,
+            },
+            usable,
+            &backends,
+            run,
+        )
+        .await;
+
+        let map = crate::globals::USER_CHANNELS.read().await;
+        let ch = map
+            .get(&ctx.id())
+            .expect("UserTaskGuard must register user channel");
+        assert_eq!(
+            ch.task_count(),
+            0,
+            "UserTaskGuard must unregister task when run_search exits"
         );
     }
 }

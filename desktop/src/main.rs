@@ -124,6 +124,13 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
+    let mut status_toast_gen = use_signal(|| 0u64);
+    use_effect(move || {
+        if studio.status_toast.read().is_some() {
+            let next = status_toast_gen.peek().wrapping_add(1);
+            status_toast_gen.set(next);
+        }
+    });
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -476,6 +483,21 @@ fn DesktopShell() -> Element {
                     on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                     on_start_radio: move |track| studio.start_local_radio(player, track),
                     on_share: move |track| studio.open_share_track(&track),
+                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
+                        player.play_track(track);
+                    })),
+                    on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
+                        let title = track.title.clone();
+                        player.enqueue_next(track);
+                        studio.show_notice(format!("Playing \"{title}\" next"));
+                    })),
+                    on_add_to_queue_inspected: Some(EventHandler::new(
+                        move |track: ui::PlayerTrack| {
+                            let title = track.title.clone();
+                            player.enqueue_last(track);
+                            studio.show_notice(format!("Added \"{title}\" to queue"));
+                        },
+                    )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {
                         studio.open_artist_by_name(artist);
                     })),
@@ -620,6 +642,7 @@ fn DesktopShell() -> Element {
                         message: msg,
                         action_label: "OK".to_string(),
                         duration_ms: 3500,
+                        key_id: Some(format!("status-toast-{}", status_toast_gen())),
                         on_undo: move |_| studio.status_toast.set(None),
                         on_dismiss: move |_| studio.status_toast.set(None),
                     }

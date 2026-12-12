@@ -329,4 +329,181 @@ class ShareNotificationsViewModelTest {
         assertEquals("2 new shared items", vm.uiState.value.foregroundShareBanner?.title)
         assertEquals(2, vm.uiState.value.foregroundShareBanner?.coalescedCount)
     }
+
+    @Test
+    fun shareNotificationsToggleCancelsAndReschedulesPeriodicWorker() = runTest(testDispatcher) {
+        val (vm, store) = newViewModel(storeFileName = "toggle_work.preferences_pb")
+        advanceUntilIdle()
+        var scheduleCount = 0
+        var cancelCount = 0
+        vm.scheduleShareNotificationWorkAction = { scheduleCount++ }
+        vm.cancelShareNotificationWorkAction = { cancelCount++ }
+
+        vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg(), shareNotificationsEnabled = true) }
+
+        vm.setShareNotificationsEnabled(false)
+        advanceUntilIdle()
+        assertFalse(store.isNotificationsEnabled())
+        assertEquals(1, cancelCount)
+        assertEquals(0, scheduleCount)
+
+        vm.setShareNotificationsEnabled(true)
+        advanceUntilIdle()
+        assertTrue(store.isNotificationsEnabled())
+        assertEquals(1, scheduleCount)
+
+        // While offline, enabling share notifications must NOT schedule background work.
+        vm.updateUiStateForTest { it.copy(config = configuredCfg().copy(offlineOnly = true)) }
+        vm.setShareNotificationsEnabled(true)
+        advanceUntilIdle()
+        assertEquals(1, scheduleCount)
+    }
+
+    @Test
+    fun offlineToggleCancelsWorkerAndReschedulesOnlyWhenNotificationsEnabled() = runTest(testDispatcher) {
+        val (vm, store) = newViewModel(storeFileName = "offline_work.preferences_pb")
+        advanceUntilIdle()
+        var scheduleCount = 0
+        var cancelCount = 0
+        vm.scheduleShareNotificationWorkAction = { scheduleCount++ }
+        vm.cancelShareNotificationWorkAction = { cancelCount++ }
+        vm.setOfflineOnlyPrefAction = {}
+
+        vm.updateUiStateForTest {
+            it.copy(
+                isBooting = false,
+                config = configuredCfg().copy(offlineOnly = false),
+                shareNotificationsEnabled = true,
+            )
+        }
+
+        // Go offline -> cancels periodic share notification worker
+        vm.toggleOfflineOnly()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.config.offlineOnly)
+        assertEquals(1, cancelCount)
+        assertEquals(0, scheduleCount)
+
+        // Disable share notifications while offline, then go back online -> must NOT reschedule
+        store.setNotificationsEnabled(false)
+        vm.toggleOfflineOnly()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.config.offlineOnly)
+        assertEquals(0, scheduleCount)
+        assertEquals(2, cancelCount)
+
+        // Enable notifications, toggle offline then online -> reschedules cleanly
+        store.setNotificationsEnabled(true)
+        vm.toggleOfflineOnly()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.config.offlineOnly)
+        assertEquals(3, cancelCount)
+
+        vm.toggleOfflineOnly()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.config.offlineOnly)
+        assertEquals(1, scheduleCount)
+    }
+
+    @Test
+    fun openSharedBatchAlbumClosesShareHistoryAndSettingsAndRespectsBatchGuard() = runTest(testDispatcher) {
+        val albumDetail = FfiShareBatchDetail(
+            batchId = "batch-album",
+            senderUsername = "bob",
+            recipientUsernames = listOf("alice"),
+            isRecipient = true,
+            createdAt = "2026-12-12T12:00:00Z",
+            isAlbum = true,
+            albumName = "Mezzanine",
+            albumId = "al-mezz",
+            coverArtId = "song-1",
+            alreadyOwnedCount = 0u,
+            indexingCount = 0u,
+            tracks = listOf(
+                FfiShareBatchTrack(
+                    shareId = "sh-1",
+                    title = "Angel",
+                    artist = "Massive Attack",
+                    album = "Mezzanine",
+                    durationS = 378u,
+                    songId = "song-1",
+                    albumId = "al-mezz",
+                    coverArtId = "song-1",
+                    status = FfiShareBatchTrackStatus.READY,
+                ),
+            ),
+        )
+        val core = ShareBatchFakeCoreClient(batches = mapOf("batch-album" to albumDetail))
+        val (vm, _) = newViewModel(core = core, storeFileName = "open_album.preferences_pb")
+        vm.updateUiStateForTest {
+            it.copy(
+                isBooting = false,
+                config = configuredCfg(),
+                showSettingsSheet = true,
+                shareHistory = it.shareHistory.copy(isOpen = true),
+                sharedBatch = SharedBatchUiState(
+                    isOpen = true,
+                    batchId = "batch-album",
+                    detail = albumDetail,
+                ),
+            )
+        }
+
+        vm.openSharedBatchAlbum()
+        advanceUntilIdle()
+
+        assertFalse("Shared batch sheet must close", vm.uiState.value.sharedBatch.isOpen)
+        assertFalse("Share history sheet must close so album detail is visible", vm.uiState.value.shareHistory.isOpen)
+        assertFalse("Settings sheet must close so album detail is visible", vm.uiState.value.showSettingsSheet)
+        assertEquals("al-mezz", vm.uiState.value.selectedContainer?.id)
+    }
+
+    @Test
+    fun closingSharedBatchMidActionCancelsStaleEnqueue() = runTest(testDispatcher) {
+        val detail = FfiShareBatchDetail(
+            batchId = "batch-guard",
+            senderUsername = "bob",
+            recipientUsernames = listOf("alice"),
+            isRecipient = true,
+            createdAt = "2026-12-12T12:00:00Z",
+            isAlbum = false,
+            albumName = "Mezzanine",
+            albumId = "al-1",
+            coverArtId = "s-1",
+            alreadyOwnedCount = 0u,
+            indexingCount = 0u,
+            tracks = listOf(
+                FfiShareBatchTrack(
+                    shareId = "sh-1",
+                    title = "Teardrop",
+                    artist = "Massive Attack",
+                    album = "Mezzanine",
+                    durationS = 330u,
+                    songId = "s-1",
+                    albumId = "al-1",
+                    coverArtId = "s-1",
+                    status = FfiShareBatchTrackStatus.READY,
+                ),
+            ),
+        )
+        val core = ShareBatchFakeCoreClient(initialTracks = mapOf("s-1" to sampleTrack("s-1")))
+        val (vm, _) = newViewModel(core = core, storeFileName = "batch_guard.preferences_pb")
+        var enqueuedCount = 0
+        vm.enqueueTracksNextLocalAction = { _, _, _ -> enqueuedCount++ }
+        vm.updateUiStateForTest {
+            it.copy(
+                isBooting = false,
+                config = configuredCfg(),
+                sharedBatch = SharedBatchUiState(isOpen = true, batchId = "batch-guard", detail = detail),
+            )
+        }
+
+        // Launch enqueue then immediately close the shared batch before hydration finishes
+        vm.enqueueSharedBatchNext()
+        vm.closeSharedBatch()
+        advanceUntilIdle()
+
+        assertEquals("Closed shared batch must cancel stale enqueue action", 0, enqueuedCount)
+        assertFalse(vm.uiState.value.sharedBatch.isHydratingAction)
+    }
 }

@@ -1330,6 +1330,7 @@ pub(crate) async fn share_tracks(
     }
 
     // 5. Trigger one Navidrome scan and learn recipient library roots + target song IDs.
+    let mut persisted_share_recipients: HashSet<String> = HashSet::new();
     let scan_status = if !req.dry_run && !linked.is_empty() {
         let outcome = match navidrome.navidrome_of(&sender).await {
             Ok(own_navi) => {
@@ -1368,7 +1369,7 @@ pub(crate) async fn share_tracks(
                 None
             };
             entries[rec.entry_idx].target_song_id = target_song_id.clone();
-            let _ = TrackShareRow::insert_in(
+            match TrackShareRow::insert_in(
                 guard.db,
                 &NewTrackShare {
                     batch_id: &batch_id,
@@ -1385,7 +1386,18 @@ pub(crate) async fn share_tracks(
                     origin: req.origin,
                 },
             )
-            .await;
+            .await
+            {
+                Ok(_) => {
+                    persisted_share_recipients.insert(rec.recipient_id.clone());
+                }
+                Err(e) => {
+                    warn!(
+                        "Could not persist track_shares row for batch {batch_id}, recipient {}, song {}: {e}",
+                        rec.recipient_id, rec.song.id
+                    );
+                }
+            }
             info!(
                 "Shared '{}' to {} via {} ({})",
                 rec.song.title,
@@ -1414,7 +1426,10 @@ pub(crate) async fn share_tracks(
         .count();
 
     let mut created_notifications: Vec<(String, UserNotificationDto)> = Vec::new();
-    if !req.dry_run && req.origin != ShareOrigin::Migration && shared_count > 0 {
+    if !req.dry_run
+        && req.origin != ShareOrigin::Migration
+        && !persisted_share_recipients.is_empty()
+    {
         let is_album_selection = matches!(req.selection, TrackSelection::Album(_));
         created_notifications = create_share_notifications_in(
             guard.db,
@@ -1422,6 +1437,7 @@ pub(crate) async fn share_tracks(
             &batch_id,
             is_album_selection,
             &entries,
+            Some(&persisted_share_recipients),
         )
         .await;
     }
@@ -1639,7 +1655,7 @@ async fn learn_recipient_song(
     if let Err(e) = paths::learn_in(guard.db, &candidates, target_file).await {
         warn!("Could not learn recipient Navidrome library root: {e}");
     }
-    let canon_target = std::fs::canonicalize(target_file).ok()?;
+    let canon_target = tokio::fs::canonicalize(target_file).await.ok()?;
     for cand in candidates {
         if let Ok((local, _)) =
             paths::local_file_learning(guard.db, &cand, guard.music_path, &recipient).await
@@ -1671,6 +1687,7 @@ async fn create_share_notifications_in(
     batch_id: &str,
     is_album_selection: bool,
     entries: &[ShareResultEntry],
+    persisted_recipients: Option<&HashSet<String>>,
 ) -> Vec<(String, UserNotificationDto)> {
     let mut recipient_order: Vec<String> = Vec::new();
     let mut shared_by_recipient: HashMap<String, Vec<&ShareResultEntry>> = HashMap::new();
@@ -1708,6 +1725,9 @@ async fn create_share_notifications_in(
     let mut created = Vec::new();
 
     for recipient_id in recipient_order {
+        if persisted_recipients.is_some_and(|set| !set.contains(&recipient_id)) {
+            continue;
+        }
         let Some(shared_entries) = shared_by_recipient.get(&recipient_id) else {
             continue;
         };
@@ -1874,7 +1894,7 @@ pub async fn get_share_batch_in(
     }
 
     let rows = sqlx::query_as::<_, ShareBatchQueryRow>(
-        "SELECT ts.id, ts.sender_user_id,
+        "SELECT ts.id, COALESCE(ts.sender_user_id, '') AS sender_user_id,
                 COALESCE(NULLIF(TRIM(su.username), ''), 'Former user') AS sender_username,
                 ts.recipient_user_id,
                 COALESCE(NULLIF(TRIM(ru.username), ''), 'Former user') AS recipient_username,
@@ -3570,6 +3590,7 @@ mod tests {
                 ShareItemStatus::Shared,
                 None,
             )],
+            None,
         )
         .await;
         assert_eq!(created.len(), 1);
@@ -3596,6 +3617,7 @@ mod tests {
             "batch-partial-album",
             true,
             &partial_entries,
+            None,
         )
         .await;
         assert_eq!(created2.len(), 1);
@@ -3623,12 +3645,31 @@ mod tests {
                 make_entry("s1", "Song One", "Artist A", "Album A", "carol", ShareItemStatus::Shared, Some("c1")),
                 make_entry("s2", "Song Two", "Artist B", "Album B", "carol", ShareItemStatus::Shared, Some("c2")),
             ],
+            None,
         )
         .await;
         assert_eq!(created3.len(), 1);
         assert_eq!(created3[0].1.title, "Someone shared 2 tracks");
         assert_eq!(created3[0].1.body, "Song One and 1 more");
         assert!(!created3[0].1.share_payload().unwrap().is_album);
+
+        // 4. Recipients without persisted track_shares rows are not notified.
+        let mut persisted = HashSet::new();
+        persisted.insert("bob".to_string());
+        let created4 = create_share_notifications_in(
+            &db,
+            &test_ctx("alice"),
+            "batch-filtered-persisted",
+            false,
+            &[
+                make_entry("s1", "Song One", "Artist A", "Album A", "bob", ShareItemStatus::Shared, None),
+                make_entry("s1", "Song One", "Artist A", "Album A", "carol", ShareItemStatus::Shared, None),
+            ],
+            Some(&persisted),
+        )
+        .await;
+        assert_eq!(created4.len(), 1);
+        assert_eq!(created4[0].0, "bob");
     }
 
     #[tokio::test]
@@ -3801,5 +3842,69 @@ mod tests {
         assert_eq!(alice_view.tracks[1].status, ShareBatchTrackStatus::Ready);
         assert_eq!(alice_view.tracks[2].status, ShareBatchTrackStatus::Removed);
         assert_eq!(alice_view.tracks[3].status, ShareBatchTrackStatus::Removed);
+    }
+
+    #[tokio::test]
+    async fn deleting_sender_preserves_recipient_share_batch_and_history_with_former_user_fallback()
+    {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::jobs::runner::Acquire;
+        use crate::models::track_share::ShareDirection;
+        use crate::test_navidrome::NavidromeFor;
+
+        let lib = Library::new().await;
+        let (acq, _effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        // Execute a real share from alice to bob through share_tracks.
+        let report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s1".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.shared_count, 1);
+        assert_eq!(report.created_notifications.len(), 1);
+
+        // Delete the sender account through the real user deletion pipeline.
+        crate::server_fns::user::delete_user_in(&lib.db, &acq.queue, "alice")
+            .await
+            .unwrap();
+        assert!(User::find_by_id_in(&lib.db, "alice").await.unwrap().is_none());
+
+        // Recipient's batch detail view still succeeds with "Former user" fallback.
+        let bob_batch = get_share_batch_in(&guard, &test_ctx("bob"), &report.batch_id, None)
+            .await
+            .unwrap()
+            .expect("recipient batch survives sender deletion");
+        assert!(bob_batch.is_recipient);
+        assert_eq!(bob_batch.sender_username, "Former user");
+        assert_eq!(bob_batch.tracks.len(), 1);
+
+        // Recipient's share history (Incoming and All) still succeeds with "Former user".
+        for dir in [ShareDirection::Incoming, ShareDirection::All] {
+            let page = TrackShareRow::page_for_user_in(&lib.db, "bob", dir, 50, 0)
+                .await
+                .unwrap();
+            assert_eq!(page.entries.len(), 1, "expected 1 entry for {dir:?}");
+            assert_eq!(page.entries[0].batch_id, report.batch_id);
+            assert_eq!(page.entries[0].sender_username, "Former user");
+            assert_eq!(page.entries[0].sender_user_id, "");
+        }
+
+        // Recipient's notification remains intact.
+        let notifs = crate::models::notification::list_for_user_in(&lib.db, "bob", 10, 0, false)
+            .await
+            .unwrap();
+        assert_eq!(notifs.items.len(), 1);
     }
 }

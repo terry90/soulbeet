@@ -18,7 +18,7 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 |----------|-------------|---------|
 | `DATABASE_URL` | Connection string for SQLite. The folder of the database file also holds `secret.key` and `beets-libraries`, the beets library database of each music folder (see [Library databases](beets.md#library-databases)). Keep it on a local disk: SQLite cannot lock files on most network shares | `sqlite:soulbeet.db` |
 | `DOWNLOAD_PATH` | Path where slskd saves downloads | `/downloads` |
-| `SECRET_KEY` | Signs sessions and encrypts stored Navidrome passwords. Optional: when unset, a key is generated on the first start and stored in `secret.key` next to the database, where it is read on later starts. A key you set of at least 32 bytes (`openssl rand -hex 32`) wins over that file. A shorter key is not used: Soulbeet signs with the generated key instead, and **Settings > System & Health** lists it under Security Checks until you remove it or set a longer one. Changing the key signs everyone out and makes stored Navidrome passwords unreadable until each user enters theirs again, by signing in with it or under Connect Navidrome in **Settings > Account & Apps** | generated |
+| `SECRET_KEY` | Signs sessions and encrypts stored Navidrome passwords and the server's Web Push VAPID private key. Optional: when unset, a key is generated on the first start and stored in `secret.key` next to the database, where it is read on later starts. A key you set of at least 32 bytes (`openssl rand -hex 32`) wins over that file. A shorter key is not used: Soulbeet signs with the generated key instead, and **Settings > System & Health** lists it under Security Checks until you remove it or set a longer one. Changing or losing the key signs everyone out, makes stored Navidrome passwords unreadable until each user enters theirs again (by signing in with it or under Connect Navidrome in **Settings > Account & Apps**), and regenerates the VAPID keypair while clearing existing browser push subscriptions until users re-enable Browser Notifications | generated |
 | `SLSKD_URL` | Optional initial slskd server URL (for example `http://slskd:5030`). When no slskd URL is saved in the database yet, Soulbeet seeds this value on startup so fresh stacks work without manual first-run wiring | |
 | `SLSKD_API_KEY` | Optional initial slskd API key seeded alongside `SLSKD_URL` on first startup when no slskd config exists in the database yet | |
 | `NAVIDROME_URL` | Your Navidrome server URL. Optional: without it you log in with local accounts, and discovery playlists, rating sync and auto-delete are unavailable | |
@@ -34,6 +34,7 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 | `BEETS_PYTHON` | Python interpreter that runs beets imports and the config check. By default it is read from the `#!` line of `beet` (`/usr/bin/python3` in the image) | |
 | `BEETS_ALBUM_MODE` | How UI downloads choose album vs singleton beets import mode: `auto` (albums as albums, tracks as singletons), `true` / `1` / `yes` (always album mode), or `false` / `0` / `no` (always singletons). See [Album mode](beets.md#album-mode-beets_album_mode) | `auto` |
 | `PUBLIC_URL` | Optional. The public address (`https://host[:port]`, no path). When set, Soulbeet uses it instead of reading the address from request headers | |
+| `VAPID_SUBJECT` | Optional. `https://` or `mailto:` contact identifier used as the VAPID `sub` claim when sending opt-in Web Push notifications to browser push services | `PUBLIC_URL` if set, else `https://soulbeet.app` |
 | `TRUST_PROXY_HEADERS` | Whether to trust `Forwarded`, `X-Forwarded-Proto`, and `X-Forwarded-Host` headers when `PUBLIC_URL` is unset (`true` / `false`). Set to `false` when Soulbeet is exposed directly without a reverse proxy so callers cannot spoof forwarded host or scheme headers | `true` |
 | `TRUST_PROXY_AUTH_HEADER` | Optional. Inbound HTTP header name (for example `Remote-User` or `X-Authentik-Username`) trusted for forward-auth proxy sign-in (`POST /api/auth/proxy-login`). Disabled by default and never honored unless `TRUST_PROXY_AUTH_CIDRS` is also explicitly configured. See [sso.md](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth) | disabled |
 | `TRUST_PROXY_AUTH_CIDRS` | Optional. Comma-separated IPv4/IPv6 CIDR allowlist (for example `127.0.0.1/32,172.18.0.0/16,::1/128`) of reverse-proxy peer socket IPs permitted to supply `TRUST_PROXY_AUTH_HEADER`. Any invalid CIDR fails closed and disables inbound proxy header auth | disabled |
@@ -80,13 +81,19 @@ Usernames are unique without regard to letter case, so `Bob` and `bob` are the s
 
 Settings are organized into clear category tabs (URL-synced at `/settings?tab=...`) and stay synchronized across open clients via reactive real-time `DomainChanged` WebSocket invalidation:
 
-- **Settings > General & Playback:** Appearance, **Audio & Loudness** (ReplayGain volume normalization mode and preamp dB), and **Endless Playback** preferences.
+- **Settings > General & Playback:** Appearance, **Browser Notifications** (opt-in Web Push alerts for household shares; requires HTTPS or `localhost`, and on iOS Safari requires installing Soulbeet to the Home Screen as a PWA), **Audio & Loudness** (ReplayGain volume normalization mode and preamp dB), and **Endless Playback** preferences.
 - **Settings > Library & Quality:** Per-user library folder, Existing Library Import, Auto-delete, YouTube Music policy, and Deletion Checks.
 - **Settings > Discovery & Taste:** Discovery rolling profiles, ListenBrainz username/token, optional Deezer recommendations, Cultural Taste DNA, and optional weather city for Moment Mixes.
 - **Settings > Account & Apps:** Password / SSO link / Connect Navidrome, **Link a Device** (QR + pairing code), and Connected Apps (MCP).
 - **Settings > Users & Libraries** (admin): User management and Folder Administration.
 - **Settings > Connections & Backends** (admin): slskd and download source connections plus Navidrome Admin Service Account.
 - **Settings > System & Health:** Plain-English **System Readiness** checklist and **Audio Analysis** (`:full` worker status and admin controls), plus admin Connection Status, Storage Health, Security Checks, and Remote Access (MCP).
+
+### Browser Notifications (Web Push)
+
+Under **Settings > General & Playback > Browser Notifications**, each user can opt in to native browser push alerts when another household member shares tracks or albums with them. Web Push requires serving Soulbeet over HTTPS (or `localhost` during local testing). On iOS Safari, Apple requires adding Soulbeet to the Home Screen as a PWA before push permissions can be granted.
+
+Soulbeet automatically generates and persists a server VAPID keypair in `soulbeet.db` (private key encrypted under `SECRET_KEY`), encrypts every notification payload end-to-end (`aes128gcm`), and clears subscriptions when you turn Browser Notifications off, sign out, or reset your password. You can optionally set `VAPID_SUBJECT` (`https://...` or `mailto:...`) to override the VAPID `sub` claim sent to browser push services.
 
 ### Audio & Loudness (ReplayGain)
 

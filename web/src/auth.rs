@@ -104,12 +104,14 @@ fn render_auth_provider(
         }
     });
 
-    // Clear per-tab playback session whenever auth finishes resolving as signed out
-    // (explicit sign-out, 401 session expiry, or landing on login) so another user
-    // signing into this tab never inherits the previous user's playback queue.
+    // Clear per-tab playback session and local browser push subscription whenever auth
+    // finishes resolving as signed out (explicit sign-out, 401 session expiry, or landing
+    // on login) so another user signing into this browser never inherits the previous
+    // user's playback queue or Web Push alerts.
     use_effect(move || {
         if *initialized.read() && !auth.is_logged_in() {
             crate::web_player::clear_persisted_web_session();
+            crate::push_bridge::unsubscribe_local_best_effort();
         }
     });
 

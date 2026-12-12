@@ -1328,8 +1328,18 @@ pub(crate) async fn upsert_mix_definition_in(
             .map(|c| c.trim().to_ascii_uppercase())
             .filter(|c| !c.is_empty())
             .collect(),
-        owned_ratio: req.owned_ratio.clamp(0.0, 1.0),
-        default_local_ratio: req.default_local_ratio.map(|r| r.clamp(0.0, 1.0)),
+        owned_ratio: if req.owned_ratio.is_finite() {
+            req.owned_ratio.clamp(0.0, 1.0)
+        } else {
+            match req.kind {
+                ContextualMixKind::Moment => 0.75,
+                ContextualMixKind::Seasonal | ContextualMixKind::Rolling => 0.0,
+            }
+        },
+        default_local_ratio: req
+            .default_local_ratio
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(0.0, 1.0)),
         exclude_from_core_taste: req.exclude_from_core_taste,
         offline_priority: req.offline_priority,
         target_tracks: req.target_tracks.clamp(5, 200),
@@ -10555,5 +10565,83 @@ mod tests {
         SONIC.remove_song_ids_in(&db, &song_ids).await;
         crate::core::catalog::invalidate_user_catalog_cache(&uid);
         invalidate_mix_plan_cache(&uid);
+    }
+
+    #[tokio::test]
+    async fn upsert_mix_definition_sanitizes_non_finite_owned_and_local_ratios() {
+        let db = test_db::migrated().await;
+        let uid = format!("nan-ratio-{}", uuid::Uuid::new_v4());
+        crate::core::folder_of(&db, &uid).await;
+        let ctx = UserCtx {
+            user_id: uid.clone(),
+            username: uid.clone(),
+            role: Role::User,
+        };
+
+        let moment = upsert_mix_definition_in(
+            &db,
+            &ctx,
+            UpsertContextualMixRequest {
+                slug: String::new(),
+                kind: ContextualMixKind::Moment,
+                custom_name: Some("Finite Moment".into()),
+                custom_description: None,
+                global: false,
+                enabled: Some(true),
+                theme_tags: vec!["chill".into()],
+                international_queries: vec![],
+                calendar_window: None,
+                hour_window: None,
+                days_of_week: vec![],
+                weather_conditions: vec![],
+                always_surfaced: true,
+                countries: vec![],
+                owned_ratio: f32::NAN,
+                default_local_ratio: Some(f32::INFINITY),
+                exclude_from_core_taste: false,
+                offline_priority: false,
+                target_tracks: 25,
+                sync_to_navidrome: false,
+                selection_rules: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(moment.owned_ratio.is_finite());
+        assert!((moment.owned_ratio - 0.75).abs() < 1e-6);
+        assert!(moment.default_local_ratio.is_none());
+
+        let seasonal = upsert_mix_definition_in(
+            &db,
+            &ctx,
+            UpsertContextualMixRequest {
+                slug: String::new(),
+                kind: ContextualMixKind::Seasonal,
+                custom_name: Some("Finite Seasonal".into()),
+                custom_description: None,
+                global: false,
+                enabled: Some(true),
+                theme_tags: vec!["winter".into()],
+                international_queries: vec![],
+                calendar_window: None,
+                hour_window: None,
+                days_of_week: vec![],
+                weather_conditions: vec![],
+                always_surfaced: true,
+                countries: vec![],
+                owned_ratio: f32::NEG_INFINITY,
+                default_local_ratio: Some(f32::NAN),
+                exclude_from_core_taste: false,
+                offline_priority: false,
+                target_tracks: 25,
+                sync_to_navidrome: false,
+                selection_rules: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(seasonal.owned_ratio.is_finite());
+        assert_eq!(seasonal.owned_ratio, 0.0);
+        assert!(seasonal.default_local_ratio.is_none());
     }
 }

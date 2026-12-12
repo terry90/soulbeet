@@ -101,7 +101,11 @@ impl Auth {
     /// If it is, logs the user out locally.
     /// Returns true if the error was handled (user logged out), false otherwise.
     pub fn handle_error(&mut self, error: &ServerFnError) -> bool {
-        if let ServerFnError::ServerError { code: 401, .. } = error {
+        if matches!(
+            error,
+            ServerFnError::ServerError { code: 401, .. }
+                | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401))
+        ) {
             self.state.set(None);
             return true;
         }
@@ -260,6 +264,41 @@ mod tests {
             assert!(auth.password_change_required());
             auth.password_chosen();
             assert!(!auth.password_change_required());
+            assert!(auth.is_logged_in());
+        });
+    }
+
+    #[test]
+    fn handle_error_clears_session_on_server_and_request_401() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let sample_user = || AuthResponse {
+                username: "ann".to_string(),
+                user_id: "u1".to_string(),
+                navidrome_status: Default::default(),
+                role: Default::default(),
+                rename_allowed: false,
+                password_change_required: false,
+            };
+
+            let mut auth = Auth::new(Signal::new(Some(sample_user())));
+            assert!(auth.handle_error(&ServerFnError::ServerError {
+                message: "Unauthorized".to_string(),
+                code: 401,
+                details: None,
+            }));
+            assert!(!auth.is_logged_in());
+
+            let mut auth = Auth::new(Signal::new(Some(sample_user())));
+            assert!(auth.handle_error(&ServerFnError::Request(
+                dioxus::fullstack::RequestError::Status("Unauthorized".to_string(), 401)
+            )));
+            assert!(!auth.is_logged_in());
+
+            let mut auth = Auth::new(Signal::new(Some(sample_user())));
+            assert!(!auth.handle_error(&ServerFnError::Request(
+                dioxus::fullstack::RequestError::Status("Service Unavailable".to_string(), 503)
+            )));
             assert!(auth.is_logged_in());
         });
     }

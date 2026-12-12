@@ -15,15 +15,13 @@ docker-compose.dev.yml
 compose.yaml
 
 # Environment & Config
-.env
+**/.env
 .DS_Store
 *.swp
 
 # Local Data & Runtime Scratch
-soulbeet.db
-soulbeet.db-shm
-soulbeet.db-wal
-secret.key
+**/soulbeet.db*
+**/secret.key
 .runtime/
 .runtime-dev/
 .pytest_cache/

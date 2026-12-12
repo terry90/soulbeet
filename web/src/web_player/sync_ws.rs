@@ -456,6 +456,12 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         return;
                     }
                     s.dirty_domains.write().remove(&StateDomain::Notifications);
+                    let known_before: HashSet<String> = s
+                        .notifications
+                        .peek()
+                        .iter()
+                        .map(|n| n.id.clone())
+                        .collect();
                     if let Ok(page) = auth
                         .call(api::list_notifications(Some(30), Some(0), Some(false)))
                         .await
@@ -464,12 +470,11 @@ pub(super) fn use_downloads_and_state_sync_ws(
                             && *s.session_gen.peek() == expected_session
                             && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
                         {
-                            if *s.notifications.peek() != page.items {
-                                s.notifications.set(page.items);
-                            }
-                            if *s.unread_notifications.peek() != page.unread_count {
-                                s.unread_notifications.set(page.unread_count);
-                            }
+                            s.apply_fetched_notifications_page(
+                                &known_before,
+                                page.items,
+                                page.unread_count,
+                            );
                             if !*s.notifications_loaded.peek() {
                                 s.notifications_loaded.set(true);
                             }
@@ -695,9 +700,6 @@ pub(super) fn use_downloads_and_state_sync_ws(
                             if list.len() > 100 {
                                 list.truncate(100);
                             }
-                        }
-                        if !*s.notifications_loaded.peek() {
-                            s.notifications_loaded.set(true);
                         }
                         if was_unread {
                             let next_unread = s.unread_notifications.peek().saturating_add(1);

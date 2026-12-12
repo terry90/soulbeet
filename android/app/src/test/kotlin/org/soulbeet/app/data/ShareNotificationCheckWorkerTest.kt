@@ -165,7 +165,7 @@ class ShareNotificationCheckWorkerTest {
     }
 
     @Test
-    fun multipleNewNotificationsCollapseIntoOneSummaryNotification() = runTest {
+    fun multipleNewNotificationsPostChildrenWithSingleAlertAndSilentSummary() = runTest {
         val store = newStore("summary.preferences_pb")
         store.ensureAccountScope("https://music.example.com", "alice")
         store.markBaselineInitialized(mapOf("n-old" to "b-old"))
@@ -182,9 +182,10 @@ class ShareNotificationCheckWorkerTest {
                 )
             },
         )
-        var singlePosted = 0
+        val postedChildren = mutableListOf<Pair<String, Boolean>>()
         var summaryCount = 0
         var summaryLines: List<String> = emptyList()
+        var summarySilent: Boolean? = null
 
         val result = executeShareNotificationPoll(
             runAttemptCount = 0,
@@ -197,20 +198,66 @@ class ShareNotificationCheckWorkerTest {
             onNotifyInAppChanged = {},
             reconcileActiveNotifications = {},
             cancelAllNotifications = {},
-            postSingleShare = { _, _, _, _, _ -> singlePosted++; true },
-            postSummaryNotification = { count, lines, _ ->
+            postSingleShare = { notifId, _, _, _, silent ->
+                postedChildren.add(notifId to silent)
+                true
+            },
+            postSummaryNotification = { count, lines, silent ->
                 summaryCount = count
                 summaryLines = lines
+                summarySilent = silent
                 true
             },
         )
 
         assertEquals(ListenableWorker.Result.success(), result)
-        assertEquals(0, singlePosted)
+        assertEquals(
+            "First new child alerts once; subsequent children are silenced",
+            listOf("n-new-1" to false, "n-new-2" to true),
+            postedChildren,
+        )
         assertEquals(2, summaryCount)
+        assertEquals(true, summarySilent)
         assertEquals(2, summaryLines.size)
         assertTrue(summaryLines[0].contains("Track One"))
         assertTrue(summaryLines[1].contains("LP"))
+    }
+
+    @Test
+    fun truncatedUnreadPageSkipsShadeReconciliationToAvoidCancellingOlderUnread() = runTest {
+        val store = newStore("truncated.preferences_pb")
+        store.ensureAccountScope("https://music.example.com", "alice")
+        store.markBaselineInitialized(mapOf("n-1" to "b-1"))
+
+        val n1 = sampleNotification("n-1", "b-1")
+        val core = PollFakeCoreClient(
+            listHandler = {
+                FfiNotificationListPage(
+                    items = listOf(n1),
+                    unreadCount = 25uL,
+                    nextCursor = "20",
+                )
+            },
+        )
+        var reconcileCalls = 0
+
+        val result = executeShareNotificationPoll(
+            runAttemptCount = 0,
+            configProvider = { configuredConfig() },
+            stateStore = store,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+            isExplicitlyUnconfiguredProvider = { false },
+            isAppInForegroundProvider = { false },
+            onNotifyInAppChanged = {},
+            reconcileActiveNotifications = { reconcileCalls++ },
+            cancelAllNotifications = {},
+            postSingleShare = { _, _, _, _, _ -> true },
+            postSummaryNotification = { _, _, _ -> true },
+        )
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals("Truncated unread page must not reconcile active shade notifications", 0, reconcileCalls)
     }
 
     @Test

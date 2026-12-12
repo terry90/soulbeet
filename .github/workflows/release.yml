@@ -25,7 +25,7 @@ on:
         default: false
         type: boolean
       play_track:
-        description: 'Google Play track (auto = alpha / closed testing for prereleases, beta for stable)'
+        description: 'Google Play track (auto = alpha for alpha prereleases, alpha,beta for beta/rc prereleases, beta for stable)'
         required: false
         default: 'auto'
         type: choice
@@ -33,6 +33,7 @@ on:
           - auto
           - internal
           - alpha
+          - alpha,beta
           - beta
           - production
           - skip
@@ -51,6 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: v${{ steps.bump.outputs.new_version }}
+      version: ${{ steps.bump.outputs.new_version }}
     permissions:
       contents: write
     steps:
@@ -101,6 +103,7 @@ jobs:
       ref: ${{ needs.bump-version.outputs.tag || github.ref_name }}
       tags: |
         type=raw,value=${{ needs.bump-version.outputs.tag || github.ref_name }}
+        type=raw,value=${{ needs.bump-version.outputs.version || 'noop' }},enable=${{ needs.bump-version.outputs.version != '' }}
         type=raw,value=latest,enable=${{ inputs.promote_latest == true || !contains(needs.bump-version.outputs.tag || github.ref_name, '-') }}
     secrets: inherit
 
@@ -161,7 +164,7 @@ jobs:
           key: android-core
 
       - name: Install cargo-ndk
-        run: cargo install --locked cargo-ndk
+        run: cargo install --locked cargo-ndk --version 4.1.2
 
       - name: Build client-core JNI libraries and Kotlin bindings
         run: ./scripts/build-android-core.sh --profile release --abis "arm64-v8a armeabi-v7a x86_64"
@@ -699,8 +702,10 @@ jobs:
           REQUESTED_STATUS: ${{ inputs.play_status || vars.GOOGLE_PLAY_DEFAULT_STATUS || 'completed' }}
         run: |
           if [[ "$REQUESTED_TRACK" == "auto" ]]; then
-            if [[ "$RELEASE_TAG" == *-* ]]; then
+            if [[ "$RELEASE_TAG" == *-alpha* ]]; then
               TRACK="alpha"
+            elif [[ "$RELEASE_TAG" == *-* ]]; then
+              TRACK="alpha,beta"
             else
               TRACK="beta"
             fi

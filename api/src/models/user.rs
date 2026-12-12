@@ -252,16 +252,23 @@ impl User {
         password: &str,
     ) -> Result<i64, String> {
         let password_hash = hash_password(password)?;
-        sqlx::query_scalar(
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        let version: Option<i64> = sqlx::query_scalar(
             "UPDATE users SET password_hash = ?, credentials_version = credentials_version + 1 \
              WHERE id = ? RETURNING credentials_version",
         )
         .bind(password_hash)
         .bind(id)
-        .fetch_optional(db)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| UserChangeError::NotFound.to_string())
+        .map_err(|e| e.to_string())?;
+        let Some(version) = version else {
+            let _ = tx.rollback().await;
+            return Err(UserChangeError::NotFound.to_string());
+        };
+        super::push_subscription::delete_all_for_user_in(&mut *tx, id).await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(version)
     }
 
     /// An admin's new password for another account: it also removes the
@@ -273,18 +280,22 @@ impl User {
         password: &str,
     ) -> Result<(), String> {
         let password_hash = hash_password(password)?;
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let done = sqlx::query(
             "UPDATE users SET password_hash = ?, oidc_issuer = NULL, oidc_subject = NULL, \
              oidc_username = NULL, credentials_version = credentials_version + 1 WHERE id = ?",
         )
         .bind(password_hash)
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
         if done.rows_affected() == 0 {
+            let _ = tx.rollback().await;
             return Err(UserChangeError::NotFound.to_string());
         }
+        super::push_subscription::delete_all_for_user_in(&mut *tx, id).await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -564,18 +575,23 @@ impl User {
     }
 
     /// Removes the account's OpenID Connect identity, so it no longer signs
-    /// in through the provider. Ends the account's sessions, as a password
-    /// change does. False when the account had none.
+    /// in through the provider. Ends the account's sessions and clears push
+    /// subscriptions, as a password change does. False when the account had none.
     pub(crate) async fn unlink_oidc_identity_in(db: &SqlitePool, id: &str) -> Result<bool, String> {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let done = sqlx::query(
             "UPDATE users SET oidc_issuer = NULL, oidc_subject = NULL, oidc_username = NULL, \
              credentials_version = credentials_version + 1 \
              WHERE id = ? AND oidc_subject IS NOT NULL",
         )
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        if done.rows_affected() == 1 {
+            super::push_subscription::delete_all_for_user_in(&mut *tx, id).await?;
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -1107,5 +1123,101 @@ mod tests {
         };
         let json = serde_json::to_value(user).unwrap();
         assert!(json.get("navidrome_token").is_none() && json.get("credentials_version").is_none());
+    }
+
+    #[tokio::test]
+    async fn password_update_and_admin_reset_clear_only_target_user_push_subscriptions() {
+        let db = test_db::migrated().await;
+        let alice = User::create_in(&db, "alice", "pw1").await.unwrap();
+        let bob = User::create_in(&db, "bob", "pw2").await.unwrap();
+
+        crate::models::push_subscription::upsert_in(
+            &db,
+            &alice.id,
+            "web",
+            "https://push.example/alice-1",
+            "p256-a1",
+            "auth-a1",
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        crate::models::push_subscription::upsert_in(
+            &db,
+            &alice.id,
+            "android_unifiedpush",
+            "https://push.example/alice-2",
+            "p256-a2",
+            "auth-a2",
+            None,
+            101,
+        )
+        .await
+        .unwrap();
+        crate::models::push_subscription::upsert_in(
+            &db,
+            &bob.id,
+            "web",
+            "https://push.example/bob-1",
+            "p256-b1",
+            "auth-b1",
+            None,
+            102,
+        )
+        .await
+        .unwrap();
+
+        // Self-service password change clears all of Alice's subscriptions, leaving Bob's intact.
+        User::update_password_in(&db, &alice.id, "new-pw-1")
+            .await
+            .unwrap();
+        assert!(crate::models::push_subscription::list_for_user_in(&db, &alice.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            crate::models::push_subscription::list_for_user_in(&db, &bob.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Re-subscribe Alice, then admin-reset Bob's password: only Bob's subscriptions are cleared.
+        crate::models::push_subscription::upsert_in(
+            &db,
+            &alice.id,
+            "web",
+            "https://push.example/alice-3",
+            "p256-a3",
+            "auth-a3",
+            None,
+            200,
+        )
+        .await
+        .unwrap();
+        User::reset_password_in(&db, &bob.id, "reset-pw-2")
+            .await
+            .unwrap();
+        assert!(crate::models::push_subscription::list_for_user_in(&db, &bob.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let alice_subs = crate::models::push_subscription::list_for_user_in(&db, &alice.id)
+            .await
+            .unwrap();
+        assert_eq!(alice_subs.len(), 1);
+        assert_eq!(alice_subs[0].endpoint, "https://push.example/alice-3");
+
+        // Unlinking an OIDC identity also invalidates sessions and clears push subscriptions.
+        User::link_oidc_identity_in(&db, &alice.id, "https://idp.example", "sub-alice", "alice")
+            .await
+            .unwrap();
+        assert!(User::unlink_oidc_identity_in(&db, &alice.id).await.unwrap());
+        assert!(crate::models::push_subscription::list_for_user_in(&db, &alice.id)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

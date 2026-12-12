@@ -255,12 +255,12 @@ async fn share_tracks(
     );
     let same_call = args.same_call();
     let work = async move {
-        // Run the mutation phase in a detached task so a client disconnect mid-share never
-        // aborts between filesystem linking, beets registration, Navidrome scan, and audit writes.
-        let db_for_push = db.clone();
+        // Run the mutation phase and post-share WS/Push notifications in a detached task so
+        // a client disconnect mid-share never aborts between filesystem linking, beets
+        // registration, Navidrome scan, audit writes, and notification delivery.
         let handle = tokio::spawn(async move {
             let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
-            core_share_tracks(
+            let res = core_share_tracks(
                 &guard,
                 navidrome.as_ref(),
                 &queue,
@@ -272,23 +272,24 @@ async fn share_tracks(
                     origin: ShareOrigin::Mcp,
                 },
             )
-            .await
-        });
-        match handle.await {
-            Ok(Ok(report)) => {
+            .await;
+            if let Ok(ref report) = res {
                 for (recipient_user_id, dto) in &report.created_notifications {
                     crate::events::notify_notification(
                         &crate::auth::UserId::new(recipient_user_id),
                         dto.clone(),
                     );
                     tokio::spawn(crate::core::push::dispatch_notification_push_in(
-                        db_for_push.clone(),
+                        db.clone(),
                         recipient_user_id.clone(),
                         dto.clone(),
                     ));
                 }
-                Keyed::Kept(share_answer(report, is_admin))
             }
+            res
+        });
+        match handle.await {
+            Ok(Ok(report)) => Keyed::Kept(share_answer(report, is_admin)),
             Ok(Err(f)) => Keyed::Released(failed(share_call_error(f, same_call))),
             Err(e) => {
                 let f = Failure::new(

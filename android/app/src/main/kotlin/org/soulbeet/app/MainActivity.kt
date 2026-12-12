@@ -1,8 +1,8 @@
 package org.soulbeet.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -15,9 +15,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.core.content.ContextCompat
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingIntentRouter
+import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.ui.SoulbeetApp
 
 /**
@@ -41,13 +41,13 @@ class MainActivity : ComponentActivity() {
             window.decorView.setBackgroundColor(Color.BLACK)
         }
         if (savedInstanceState == null) {
-            requestNotificationPermissionIfNeeded()
             handleIncomingIntent(intent)
         }
         setContent {
             SoulbeetApp(
                 viewModel = viewModel,
                 onLaunchCustomTab = ::launchAuthCustomTab,
+                onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
             )
         }
     }
@@ -92,14 +92,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
+    private fun promptNotificationPermissionOnce() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (ShareNotificationManager.hasPostNotificationsPermission(this)) return
+        if (hasPromptedNotificationPermission(this)) return
+        markNotificationPermissionPrompted(this)
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    companion object {
+        private const val PERMISSION_PREFS_NAME = "soulbeet_permission_prefs"
+        private const val KEY_POST_NOTIFICATIONS_PROMPTED = "post_notifications_prompted"
+
+        internal fun hasPromptedNotificationPermission(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_POST_NOTIFICATIONS_PROMPTED, false)
+
+        internal fun markNotificationPermissionPrompted(context: Context) {
+            context.applicationContext
+                .getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_POST_NOTIFICATIONS_PROMPTED, true)
+                .apply()
         }
     }
 }

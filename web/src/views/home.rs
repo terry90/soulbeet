@@ -938,7 +938,7 @@ pub fn HomePage() -> Element {
                                 span { class: "w-7 h-7 rounded-full bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
                                     IconSparkles { size: 14 }
                                 }
-                                p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                p { class: "text-[13px] font-medium text-beet-text-primary leading-snug",
                                     span { class: "tabular-nums-mono font-semibold text-beet-accent-text", "{count} " }
                                     "fresh discovery {noun} ready to review"
                                 }

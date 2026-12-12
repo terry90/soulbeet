@@ -20,13 +20,27 @@ pub fn blend(
         .collect();
     let total_weight: f64 = sources.iter().map(|(_, weight, _)| weight).sum();
     let source_count = sources.len();
+    let use_equal_shares = !total_weight.is_finite() || total_weight <= 0.0;
+    let equal_share = if source_count > 0 {
+        1.0 / (source_count as f64)
+    } else {
+        0.0
+    };
 
     let mut merged = CandidateSet::new();
     let mut found_in: HashMap<String, usize> = HashMap::new();
     for (name, weight, set) in sources {
-        let share = weight / total_weight;
+        let share = if use_equal_shares {
+            equal_share
+        } else {
+            weight / total_weight
+        };
         let max = set.max_score();
-        let scale = if max > 0.0 { share / max } else { 0.0 };
+        let scale = if max.is_finite() && max > 0.0 {
+            share / max
+        } else {
+            0.0
+        };
         info!(
             "Blending {} candidates from '{}' at {:.2} of the blend",
             set.len(),
@@ -133,5 +147,37 @@ mod tests {
         assert_eq!(a.source, "blended");
         assert_eq!(a.signals, ["artist_hop1", "dz_radio"]);
         assert_eq!(summary.cross_source_matches, 1);
+    }
+
+    #[test]
+    fn zero_or_non_finite_weights_fall_back_to_equal_shares_without_nan() {
+        let (zeroed, summary) = blend(
+            vec![
+                ("catalog", 0.0, set("catalog", &[("A", 2.0, "artist_hop1")])),
+                ("deezer", 0.0, set("deezer", &[("B", 4.0, "dz_radio")])),
+            ],
+            &balanced(),
+        );
+        assert_eq!(summary.sources, 2);
+        assert!(score_of(&zeroed, "A").is_finite());
+        assert!(score_of(&zeroed, "B").is_finite());
+        assert!((score_of(&zeroed, "A") - 0.5).abs() < 1e-9);
+        assert!((score_of(&zeroed, "B") - 0.5).abs() < 1e-9);
+
+        let (nan_weights, _) = blend(
+            vec![
+                (
+                    "catalog",
+                    f64::NAN,
+                    set("catalog", &[("A", 2.0, "artist_hop1")]),
+                ),
+                ("deezer", 0.5, set("deezer", &[("B", 1.0, "dz_radio")])),
+            ],
+            &balanced(),
+        );
+        assert!(score_of(&nan_weights, "A").is_finite());
+        assert!(score_of(&nan_weights, "B").is_finite());
+        assert!((score_of(&nan_weights, "A") - 0.5).abs() < 1e-9);
+        assert!((score_of(&nan_weights, "B") - 0.5).abs() < 1e-9);
     }
 }

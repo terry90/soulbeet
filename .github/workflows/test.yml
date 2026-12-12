@@ -227,3 +227,66 @@ jobs:
 
       - name: Test web audio engine
         run: node --test web/tests/audio_engine/*.test.mjs
+
+      - name: Test web push client
+        run: node --test web/tests/push/*.test.mjs
+
+  # Android unit tests (with UniFFI Kotlin bindings generated from host client-core).
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Configure Android SDK (API 36)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$SDK_ROOT" ]]; then
+            echo "ERROR: Android SDK not found at ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          SDKMANAGER="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$SDKMANAGER" || ! -x "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found under ${SDK_ROOT}/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-unit-tests
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/core-bindings/src/main/kotlin
+          cargo build -p client-core --lib --locked
+          cargo run -p client-core --features bindgen-cli --bin uniffi-bindgen --locked -- \
+            generate \
+            --library target/debug/libclient_core.so \
+            --config lib/client-core/uniffi.toml \
+            --language kotlin \
+            --out-dir android/core-bindings/src/main/kotlin
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --no-daemon

@@ -182,14 +182,38 @@ class ShareNotificationManagerTest {
             channelId = ShareNotificationManager.CHANNEL_ID,
         )
 
-        // n-1 read on Web, n-2 still unread -> cancel only n-1, keep n-2, summary, and playback
-        val partialCancel = ShareNotificationManager.computeReconcileCancellations(
+        // n-1 read on Web, n-2 still unread (only 1 child left) -> cancel n-1 AND stale summary, keep n-2 and playback
+        val partialCancelOneLeft = ShareNotificationManager.computeReconcileCancellations(
             active = listOf(mediaPlayback, child1, child2, summary),
             activeUnreadNotificationIds = setOf("n-2"),
         )
         assertEquals(
+            listOf(
+                ShareNotificationManager.CancellationTarget("share:b-1", child1.id),
+                ShareNotificationManager.CancellationTarget(
+                    ShareNotificationManager.SUMMARY_TAG,
+                    ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+                ),
+            ),
+            partialCancelOneLeft,
+        )
+
+        val child3 = ShareNotificationManager.ActiveNotificationInfo(
+            tag = "share:b-3",
+            id = ShareNotificationManager.notificationIdFor("n-3"),
+            notificationIdExtra = "n-3",
+            groupKey = ShareNotificationManager.GROUP_KEY,
+            isGroupSummary = false,
+            channelId = ShareNotificationManager.CHANNEL_ID,
+        )
+        // n-1 read on Web, n-2 and n-3 still unread (2 children left) -> cancel only n-1, keep summary for refresh
+        val partialCancelTwoLeft = ShareNotificationManager.computeReconcileCancellations(
+            active = listOf(mediaPlayback, child1, child2, child3, summary),
+            activeUnreadNotificationIds = setOf("n-2", "n-3"),
+        )
+        assertEquals(
             listOf(ShareNotificationManager.CancellationTarget("share:b-1", child1.id)),
-            partialCancel,
+            partialCancelTwoLeft,
         )
 
         // All children read -> cancel both children AND summary, never media playback
@@ -231,14 +255,29 @@ class ShareNotificationManagerTest {
             clearStandaloneSummary,
         )
 
-        // cancelForNotificationId cancels only matching notification and leaves other unread intact
-        val notifIdCancel = ShareNotificationManager.computeNotificationIdCancellations(
-            active = listOf(mediaPlayback, child1, child2, summary),
+        // cancelForNotificationId with 3 children cancels only matching notification and keeps summary
+        val notifIdCancelThree = ShareNotificationManager.computeNotificationIdCancellations(
+            active = listOf(mediaPlayback, child1, child2, child3, summary),
             notificationId = "n-1",
         )
         assertEquals(
             listOf(ShareNotificationManager.CancellationTarget("share:b-1", child1.id)),
-            notifIdCancel,
+            notifIdCancelThree,
+        )
+        // cancelForNotificationId leaving 1 child cancels both matching notification and stale summary
+        val notifIdCancelTwo = ShareNotificationManager.computeNotificationIdCancellations(
+            active = listOf(mediaPlayback, child1, child2, summary),
+            notificationId = "n-1",
+        )
+        assertEquals(
+            listOf(
+                ShareNotificationManager.CancellationTarget("share:b-1", child1.id),
+                ShareNotificationManager.CancellationTarget(
+                    ShareNotificationManager.SUMMARY_TAG,
+                    ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+                ),
+            ),
+            notifIdCancelTwo,
         )
         val lastChildNotifIdCancel = ShareNotificationManager.computeNotificationIdCancellations(
             active = listOf(mediaPlayback, child1, summary),
@@ -255,14 +294,28 @@ class ShareNotificationManagerTest {
             lastChildNotifIdCancel,
         )
 
-        // cancelForBatch cancels matching batch and leaves others alone
-        val batchCancel = ShareNotificationManager.computeBatchCancellations(
-            active = listOf(mediaPlayback, child1, child2, summary),
+        // cancelForBatch cancels matching batch; keeps summary when 2+ children remain, clears when <= 1 remain
+        val batchCancelThree = ShareNotificationManager.computeBatchCancellations(
+            active = listOf(mediaPlayback, child1, child2, child3, summary),
             batchId = "b-1",
         )
         assertEquals(
             listOf(ShareNotificationManager.CancellationTarget("share:b-1", child1.id)),
-            batchCancel,
+            batchCancelThree,
+        )
+        val batchCancelTwo = ShareNotificationManager.computeBatchCancellations(
+            active = listOf(mediaPlayback, child1, child2, summary),
+            batchId = "b-1",
+        )
+        assertEquals(
+            listOf(
+                ShareNotificationManager.CancellationTarget("share:b-1", child1.id),
+                ShareNotificationManager.CancellationTarget(
+                    ShareNotificationManager.SUMMARY_TAG,
+                    ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+                ),
+            ),
+            batchCancelTwo,
         )
 
         // cancelAllShareNotifications skips mediaPlayback
@@ -271,6 +324,109 @@ class ShareNotificationManagerTest {
         )
         assertEquals(3, allShareCancel.size)
         assertFalse(allShareCancel.any { it.id == mediaPlayback.id })
+    }
+
+    @Test
+    fun groupedChildAndSummaryLifecycleHandlesTapPartialReadAndAllRead() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(context)
+        shadowApp.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(nm)
+
+        // 1. Existing child notif1 posted alone -> no group summary yet
+        assertTrue(
+            ShareNotificationManager.postSingleShare(
+                context = context,
+                notificationId = "n-1",
+                batchId = "b-1",
+                title = "Alice shared a track",
+                body = "Teardrop",
+                silent = false,
+            ),
+        )
+        assertNotNull(shadowNm.getNotification("share:b-1", ShareNotificationManager.notificationIdFor("n-1")))
+        assertEquals(
+            null,
+            shadowNm.getNotification(
+                ShareNotificationManager.SUMMARY_TAG,
+                ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+            ),
+        )
+
+        // 2. Poll receives notif2 (alerting) and notif3 (silenced) + refreshes summary for all 3 active children
+        assertTrue(
+            ShareNotificationManager.postSingleShare(
+                context = context,
+                notificationId = "n-2",
+                batchId = "b-2",
+                title = "Bob shared a track",
+                body = "Angel",
+                silent = false,
+            ),
+        )
+        assertTrue(
+            ShareNotificationManager.postSingleShare(
+                context = context,
+                notificationId = "n-3",
+                batchId = "b-3",
+                title = "Carol shared an album",
+                body = "Discovery",
+                silent = true,
+            ),
+        )
+        assertTrue(ShareNotificationManager.refreshGroupSummary(context, silent = true))
+
+        val summary3 = shadowNm.getNotification(
+            ShareNotificationManager.SUMMARY_TAG,
+            ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+        )
+        assertNotNull(summary3)
+        assertEquals("3 new shared items", summary3.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString())
+
+        // Edge case 1: tapping notif1 cancels notif1 ONLY and updates summary for notif2 + notif3
+        ShareNotificationManager.cancelForBatch(context, "b-1")
+        assertEquals(null, shadowNm.getNotification("share:b-1", ShareNotificationManager.notificationIdFor("n-1")))
+        assertNotNull(shadowNm.getNotification("share:b-2", ShareNotificationManager.notificationIdFor("n-2")))
+        assertNotNull(shadowNm.getNotification("share:b-3", ShareNotificationManager.notificationIdFor("n-3")))
+        val summary2 = shadowNm.getNotification(
+            ShareNotificationManager.SUMMARY_TAG,
+            ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+        )
+        assertNotNull("Summary must remain for 2 unread children", summary2)
+        assertEquals("2 new shared items", summary2.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString())
+
+        // Edge case 2: notif2 read on Web while notif3 stays unread -> cancels notif2 and removes stale summary
+        ShareNotificationManager.reconcileActiveNotifications(context, setOf("n-3"))
+        assertEquals(null, shadowNm.getNotification("share:b-2", ShareNotificationManager.notificationIdFor("n-2")))
+        assertNotNull("Unread notif3 must remain in shade", shadowNm.getNotification("share:b-3", ShareNotificationManager.notificationIdFor("n-3")))
+        assertEquals(
+            "Stale summary must be removed when only 1 child remains",
+            null,
+            shadowNm.getNotification(
+                ShareNotificationManager.SUMMARY_TAG,
+                ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
+            ),
+        )
+
+        // Edge case 3: all read on Web -> remaining child and any summary are cancelled
+        ShareNotificationManager.reconcileActiveNotifications(context, emptySet())
+        assertTrue("All share notifications must be cleared when unread set is empty", shadowNm.allNotifications.isEmpty())
+    }
+
+    @Test
+    fun shouldReconcileUnreadPageSkipsTruncatedPages() {
+        assertTrue(ShareNotificationManager.shouldReconcileUnreadPage(0uL, 0, unreadOnly = false, nextCursor = "50"))
+        assertTrue(ShareNotificationManager.shouldReconcileUnreadPage(3uL, 3, unreadOnly = false, nextCursor = "50"))
+        assertTrue(ShareNotificationManager.shouldReconcileUnreadPage(20uL, 19, unreadOnly = true, nextCursor = null))
+        assertFalse(
+            "Must not reconcile when unread-only page is truncated by page limit",
+            ShareNotificationManager.shouldReconcileUnreadPage(25uL, 20, unreadOnly = true, nextCursor = "20"),
+        )
+        assertFalse(
+            "Must not reconcile when mixed page did not include all unread notifications",
+            ShareNotificationManager.shouldReconcileUnreadPage(10uL, 4, unreadOnly = false, nextCursor = "50"),
+        )
     }
 
     @Test

@@ -126,6 +126,7 @@ import kotlin.math.abs
 fun SoulbeetApp(
     viewModel: MainViewModel,
     onLaunchCustomTab: (String) -> Unit = {},
+    onPromptNotificationPermissionOnce: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
@@ -138,6 +139,11 @@ fun SoulbeetApp(
         (context as? Activity)?.window?.decorView?.setBackgroundColor(
             if (oledMode) android.graphics.Color.BLACK else 0xFF0F0518.toInt(),
         )
+    }
+    LaunchedEffect(state.isBooting, state.config.isConfigured, state.shareNotificationsEnabled) {
+        if (!state.isBooting && state.config.isConfigured && state.shareNotificationsEnabled) {
+            onPromptNotificationPermissionOnce()
+        }
     }
 
     SoulbeetTheme(oledMode = oledMode) {

@@ -220,6 +220,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let vibe_initial_filter = use_signal(|| None::<VibeFilter>);
     let vibe_editing_mix = use_signal(|| None::<ContextualMixDefinition>);
     let transfer_gen = use_signal(|| 0u64);
+    let remote_enqueue_gen_bumps = use_signal(|| 0u64);
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
     let archival_upgrades = use_signal(Vec::<ArchivalUpgradeJob>::new);
@@ -337,6 +338,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         vibe_initial_filter,
         vibe_editing_mix,
         transfer_gen,
+        remote_enqueue_gen_bumps,
         radio_req_gen,
         search_query_override,
         archival_upgrades,
@@ -544,13 +546,17 @@ pub fn WebStudioProvider(children: Element) -> Element {
             let mut studio_notifs = studio;
             let auth_notifs = auth;
             spawn(async move {
+                let known_before: HashSet<String> = HashSet::new();
                 if let Ok(page) = auth_notifs
                     .call(api::list_notifications(Some(30), Some(0), Some(false)))
                     .await
                 {
                     if *boot_gen.peek() == my_boot_gen {
-                        studio_notifs.notifications.set(page.items);
-                        studio_notifs.unread_notifications.set(page.unread_count);
+                        studio_notifs.apply_fetched_notifications_page(
+                            &known_before,
+                            page.items,
+                            page.unread_count,
+                        );
                     }
                 }
                 if *boot_gen.peek() == my_boot_gen {

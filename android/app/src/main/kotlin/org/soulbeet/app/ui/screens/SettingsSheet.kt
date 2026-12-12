@@ -1,8 +1,18 @@
 package org.soulbeet.app.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +85,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.MainActivity
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
@@ -135,9 +147,68 @@ fun SettingsSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val outbox = state.outboxSummary
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var hasOsNotificationPermission by remember(context) {
+        mutableStateOf(ShareNotificationManager.hasPostNotificationsPermission(context))
+    }
+    var hasPromptedNotificationPermission by remember(context) {
+        mutableStateOf(MainActivity.hasPromptedNotificationPermission(context))
+    }
+    var permissionCheckRevision by remember { mutableStateOf(0) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasOsNotificationPermission = granted || ShareNotificationManager.hasPostNotificationsPermission(context)
+        hasPromptedNotificationPermission = true
+        permissionCheckRevision += 1
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOsNotificationPermission = ShareNotificationManager.hasPostNotificationsPermission(context)
+                hasPromptedNotificationPermission = MainActivity.hasPromptedNotificationPermission(context)
+                permissionCheckRevision += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val canRequestNotificationRuntimePermission = remember(
+        context,
+        hasOsNotificationPermission,
+        hasPromptedNotificationPermission,
+        permissionCheckRevision,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasOsNotificationPermission) {
+            false
+        } else {
+            val activity = context.findActivity()
+            !hasPromptedNotificationPermission ||
+                (activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(
+                        activity,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ))
+        }
+    }
+    val openAppNotificationSettings: () -> Unit = {
+        val appSettingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+        runCatching { context.startActivity(appSettingsIntent) }
+    }
+    val requestNotificationPermissionOrOpenSettings: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canRequestNotificationRuntimePermission) {
+            MainActivity.markNotificationPermissionPrompted(context)
+            hasPromptedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openAppNotificationSettings()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -872,7 +943,18 @@ fun SettingsSheet(
                     Spacer(Modifier.width(8.dp))
                     Switch(
                         checked = state.shareNotificationsEnabled,
-                        onCheckedChange = onToggleShareNotifications,
+                        onCheckedChange = { enabled ->
+                            onToggleShareNotifications(enabled)
+                            if (enabled &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !hasOsNotificationPermission &&
+                                canRequestNotificationRuntimePermission
+                            ) {
+                                MainActivity.markNotificationPermissionPrompted(context)
+                                hasPromptedNotificationPermission = true
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = colors.leafInk,
                             checkedTrackColor = colors.leafSolid,
@@ -880,6 +962,58 @@ fun SettingsSheet(
                             uncheckedTrackColor = colors.surface,
                         ),
                     )
+                }
+
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasOsNotificationPermission &&
+                    state.shareNotificationsEnabled
+                ) {
+                    Surface(
+                        color = colors.goldSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (canRequestNotificationRuntimePermission) {
+                                    "Allow notifications in Android so you can receive alerts when someone shares music with you."
+                                } else {
+                                    "Android notifications are blocked for Soulbeet. Open Android settings to receive alerts when someone shares music with you."
+                                },
+                                style = type.bodySm,
+                                color = colors.gold,
+                            )
+                            OutlinedButton(
+                                onClick = requestNotificationPermissionOrOpenSettings,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    text = if (canRequestNotificationRuntimePermission) {
+                                        "Allow Notifications"
+                                    } else {
+                                        "Open Android Settings"
+                                    },
+                                    style = type.bodySm,
+                                    color = colors.gold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Notification Sound & Style system channel link
@@ -943,7 +1077,7 @@ fun SettingsSheet(
                         }
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Open notification channel settings",
+                            contentDescription = "Open notification sound and style settings",
                             tint = colors.textMuted,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1415,4 +1549,10 @@ private fun SegmentedOptionChip(
             )
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
