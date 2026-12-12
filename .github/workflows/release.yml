@@ -334,7 +334,7 @@ jobs:
           key: desktop-linux-ubuntu2204
 
       - name: Cache self-contained audio-only libmpv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/audio-mpv-prefix
           key: audio-mpv-ubuntu-22.04-${{ hashFiles('desktop/packaging/build-audio-libmpv.sh') }}
@@ -414,7 +414,7 @@ jobs:
           cache-targets: false
 
       - name: Cache flatpak-builder module state
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/flatpak-state
           key: flatpak-state-gnome50-${{ hashFiles('desktop/packaging/flatpak/org.soulbeet.Desktop.yml') }}
