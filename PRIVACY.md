@@ -1,6 +1,6 @@
 # Privacy Policy for Soulbeet
 
-**Effective date:** December 7, 2026  
+**Effective date:** December 12, 2026  
 **Application:** Soulbeet (`soulbeet.insynia.fr`)  
 **Developer contact:** contact@insynia.fr  
 **Source code:** https://github.com/terry90/soulbeet
@@ -15,26 +15,36 @@ The developer does **not** operate any central backend for the app, does **not**
 
 To function as a client for your own server, the app handles the following information strictly between your device and the server URL you enter:
 
-- **Server connection and authentication:** Your self-hosted server URL, username, and session tokens. On Android, session credentials are encrypted on-device using Android Keystore (AES-256-GCM) and stored locally.
-- **Music library metadata and offline cache:** Track, album, artist, and playlist metadata mirrored into a local on-device SQLite database, along with cached audio files, cover art, and compact top-15 sonic neighbor graphs (when connected to a `:full` server) for offline playback, offline Endless continuations, and Android Auto browsing.
-- **Playback state and curation actions:** Ratings, favorites, play history, Endless preferences, and Soulbeet Connect device presence are synced only with your configured self-hosted Soulbeet and Navidrome servers.
+- **Server connection and authentication:** Your self-hosted server URL, username, and session tokens (obtained via password sign-in, QR device pairing, or native Browser SSO). On Android, session credentials are encrypted on-device using Android Keystore (AES-256-GCM) and stored locally.
+- **Music library metadata and offline cache:** Track, album, artist, and playlist metadata mirrored into a local on-device SQLite database, along with cached audio files, cover art, and compact top-15 similarity neighbor graphs (when connected to a `:full` server) for offline playback, offline Endless continuations, offline Track Sound Profile similarity, and Android Auto browsing.
+- **Playback state and curation actions:** Ratings, favorites, play history, Endless preferences, Living Mixes, and Soulbeet Connect device presence are synced only with your configured self-hosted Soulbeet and Navidrome servers.
 - **Voice search (Android Auto):** Voice queries handled by Android Auto are resolved locally against the on-device library index or sent to your configured self-hosted server.
+- **Shared links (OS Share Sheet):** Links you explicitly share to Soulbeet from other apps (Spotify, YouTube Music, Deezer, or ListenBrainz) are sent only to your own Soulbeet server to match against your library or queue a download.
 
 None of this data is transmitted to the developer or to third-party trackers.
 
-## Local Sonic Audio Analysis (`:full` Server Image)
+## Optional Android Permissions
 
-When you run the optional `:full` Soulbeet server image, Sonic audio decoding (`ffmpeg`) and embedding extraction (`discogs-effnet-bsdynamic-1` via `onnxruntime`) execute 100% locally on your own server:
+Soulbeet requests optional permissions only when you choose to use the corresponding feature:
 
-- **Zero external audio or embedding uploads:** No audio files, decoded waveforms, or neural embeddings ever leave your server.
-- **Authenticated client sync only:** Compact top-15 nearest-neighbor edges (`GET /api/client/sonic-neighbors`) are served exclusively to your own authenticated Soulbeet clients so Desktop, Android, and Android Auto can continue Endless playback offline.
+- **Camera (`CAMERA`, optional):** Used strictly on-device when you open the QR scanner during onboarding (**Link a Device**) to scan a pairing QR code from your own Soulbeet server. QR decoding runs locally with FOSS CameraX and ZXing (no Google Play Services); camera frames are never recorded, stored, or uploaded.
+- **Approximate Location (`ACCESS_COARSE_LOCATION`, optional):** Off by default. Used only if you explicitly opt in to live weather for weather-reactive Moment Mixes. Coordinates are rounded to `0.1` degrees (roughly neighborhood/city precision) before your server requests weather conditions.
+- **Notifications (`POST_NOTIFICATIONS`, optional):** Used locally on-device for playback controls (lockscreen and Quick Settings media notifications) and offline sync/transfer status.
+
+## Local Audio Analysis (`:full` Server Image)
+
+When you run the optional `:full` Soulbeet server image, local audio decoding (`ffmpeg`) and feature extraction (`discogs-effnet-bsdynamic-1` and its 11 MTG-UPF Essentia classification/regression heads via `onnxruntime`) execute 100% locally on your own server:
+
+- **Zero external audio or feature uploads:** No audio files, decoded waveforms, or extracted audio features ever leave your server.
+- **Authenticated client sync only:** Compact top-15 nearest-neighbor edges (`GET /api/client/sonic-neighbors`) are served exclusively to your own authenticated Soulbeet clients so Desktop, Android, and Android Auto can continue Endless playback and Track Sound Profile similarity offline.
 
 ## Third-Party Services
 
-The Android app itself does not embed third-party analytics, crash-reporting services, or ad networks. Any external metadata, lyrics, or download lookups are configured and performed by your own self-hosted server according to your server settings:
+The Android app itself does not embed third-party analytics, crash-reporting services, or ad networks. Any external metadata, lyrics, weather, or download lookups are configured and performed by your own self-hosted server according to your server settings:
 
 - **MusicBrainz, ListenBrainz, and LRCLIB:** Used by your server for metadata enrichment, discovery, and lyrics. For Endless and Start Radio, your server may query ListenBrainz Labs `similar-recordings` (keyless metadata query using MusicBrainz recording IDs, cached locally for 30 days) and similar-artist/tag endpoints.
-- **Optional Deezer recommendations:** Only when you explicitly opt in (`deezer_recommendations` in **Settings > Library**), your server queries Deezer's `/artist/{id}/related` endpoint with artist names (cached locally for 30 days). This option is off by default.
+- **Weather-reactive Moment Mixes (Open-Meteo and GeoJS):** To surface weather-matched mixes without storing fine location history, your server queries Open-Meteo (`api.open-meteo.com`, plus `geocoding-api.open-meteo.com` if you set a saved city) with coordinates rounded to `0.1` degrees (cached for 30 minutes). Only when neither opt-in coarse coordinates nor a saved city is provided does your server fall back to GeoJS (`get.geojs.io`) IP geolocation.
+- **Optional Deezer recommendations:** Only when you explicitly opt in (`deezer_recommendations` in **Settings > Discovery & Taste**), your server queries Deezer's `/artist/{id}/related` endpoint with artist names (cached locally for 30 days). This option is off by default.
 
 ## Data Retention and Deletion
 

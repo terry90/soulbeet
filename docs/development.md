@@ -80,7 +80,7 @@ cargo test -p desktop
 cargo run -p desktop
 ```
 
-Build a self-contained Linux AppImage (bundles audio-only `libmpv.so.2` and `libxdo.so.3` with `RPATH=$ORIGIN/../lib`):
+Build a self-contained Linux AppImage (bundles audio-only `libmpv.so.2`, `libxdo.so.3`, GTK 3, and WebKitGTK 4.1 via `linuxdeploy` + `linuxdeploy-plugin-gtk.sh`):
 
 ```bash
 ./desktop/packaging/build-linux-appimage.sh
@@ -109,7 +109,7 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
+The pictures in [screenshots](../screenshots) (`home.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
 
 1. Build the app (the stack runs the release binary) from the repository root:
    ```bash

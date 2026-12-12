@@ -12,11 +12,11 @@ Soulbeet ships three image tiers. They are strictly additive: `full` is a supers
 | --- | --- | --- | --- |
 | light | `musicbrainz`, `mbtwopass` | baseline | You want the smallest image. Tagging via MusicBrainz only. |
 | medium | light + `chroma` | +~40-60 MB | You want fingerprint matching (AcoustID) to catch files MusicBrainz alone can't match by length. |
-| full | medium + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`[^rg], plus several zero-cost convenience plugins, the YouTube Music download source tools[^yt], and local Sonic audio analysis (`/opt/sonic`)[^sonic] | +~150-200 MB on top of medium, plus ~120 MB (~47 MB compressed) for YouTube Music tools and ~95 MB for Sonic (`onnxruntime` + `discogs-effnet-bsdynamic-1`) | You want a complete tagging pipeline (cover art, lyrics, genres, normalization), YouTube Music, or local Sonic audio analysis for Endless playback. |
+| full | medium + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`[^rg], plus several zero-cost convenience plugins, the YouTube Music download source tools[^yt], and local audio analysis (`/opt/sonic`)[^sonic] | +~150-200 MB on top of medium, plus ~120 MB (~47 MB compressed) for YouTube Music tools and local ONNX audio analysis models (`onnxruntime` + `discogs-effnet-bsdynamic-1` and 11 semantic/mood heads) | You want a complete tagging pipeline (cover art, lyrics, genres, normalization), YouTube Music, or local audio analysis for Endless playback, Daily Mixes, Play a Mood, Track Sound Profiles, and Your Sound. |
 
 [^yt]: yt-dlp, ytmusicapi and the deno JS runtime, in `/opt/ytdlp`, apart from beets. They do nothing until an admin turns YouTube Music on; see [ytdlp.md](ytdlp.md). The light and medium images do not have them.
 
-[^sonic]: Local Sonic audio analysis (`SONIC=true`): `onnxruntime`, `numpy`, and the MTG-UPF Essentia `discogs-effnet-bsdynamic-1.onnx` model in `/opt/sonic`, completely isolated from beets (`/opt/venv`) and yt-dlp (`/opt/ytdlp`). Powers sonic Endless playback and unified Start Radio with zero idle RAM; see [endless.md](endless.md) and [NOTICE](../NOTICE) for CC-BY-NC-SA 4.0 model weight licensing. The light and medium images set `SONIC=false` and add 0 bytes.
+[^sonic]: Local audio analysis (`SONIC=true`): `onnxruntime`, `numpy`, MTG-UPF Essentia `discogs-effnet-bsdynamic-1.onnx`, and 11 classification/regression heads in `/opt/sonic`, completely isolated from beets (`/opt/venv`) and yt-dlp (`/opt/ytdlp`). Powers Endless playback, unified Start Radio, Daily Mixes, Play a Mood, Track Sound Profiles, and Your Sound with zero idle RAM; see [endless.md](endless.md) and [NOTICE](../NOTICE) for CC-BY-NC-SA 4.0 model weight licensing. The light and medium images set `SONIC=false` and add 0 bytes.
 
 [^rg]: The full tier wires `replaygain: { backend: ffmpeg, overwrite: yes }` in its baked `beets_config.yaml`. Override with care. See "Per-plugin configuration" below.
 
@@ -84,7 +84,7 @@ Active by default in `:full`:
 
 Not beets plugins, also in `:full` only:
 - The YouTube Music download source's yt-dlp, ytmusicapi and deno (`/opt/ytdlp`), which `build/requirements-ytdlp.txt` pins by hash. The tier files set `YTDLP=true` for full only.
-- The local Sonic audio analysis runtime (`/opt/sonic`): `onnxruntime`, `numpy`, `worker.py`, and `models/discogs-effnet-bsdynamic-1.onnx` (verified by SHA-256 in `build/sonic/model.sha256` and pinned by hash in `build/requirements-sonic.txt`). The tier files set `SONIC=true` for full only (`SONIC=false` on `light` and `medium`, adding 0 bytes). See [endless.md](endless.md) and [NOTICE](../NOTICE).
+- The local audio analysis runtime (`/opt/sonic`): `onnxruntime`, `numpy`, `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx`, and 11 Essentia semantic and mood/theme heads (all verified by SHA-256 in `build/sonic/model.sha256` and pinned by hash in `build/requirements-sonic.txt`). The tier files set `SONIC=true` for full only (`SONIC=false` on `light` and `medium`, adding 0 bytes). See [endless.md](endless.md) and [NOTICE](../NOTICE).
 
 Available in `:full` but **not** enabled by default (need user config to be useful):
 

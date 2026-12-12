@@ -1,36 +1,39 @@
-# Endless Playback & Local Sonic Analysis
+# Endless Playback & Local Audio Analysis
 
 Endless keeps music playing seamlessly after your queued tracks finish by picking matching songs from your own Navidrome library. It is **ON by default** across Web, Desktop, Android, and Android Auto, and works on every Soulbeet image tier.
 
 - On `:light` (`:latest`) and `:medium` (`:latest-medium`), Endless blends music knowledge graphs (ListenBrainz Labs similar recordings and similar artists, plus optional Deezer related artists) with Navidrome metadata (genres, moods, languages, groupings, BPM, musical key, ReplayGain loudness, release era, play history, ratings, and stars).
-- On `:full` (`:latest-full`), Soulbeet adds a **100% local Sonic audio analysis engine** (`/opt/sonic` with `onnxruntime` and `discogs-effnet-bsdynamic-1.onnx`) that extracts 1280-dimensional audio embeddings, BPM, Camelot key, and energy directly on your server so transitions match how tracks actually sound, even for obscure releases with sparse tags.
+- On `:full` (`:latest-full`), Soulbeet adds a **100% local audio analysis engine** (`/opt/sonic`) that extracts audio embeddings, Discogs-400 style activations, 11 Essentia semantic and mood/theme heads, BPM, Camelot key, and energy directly on your server so Endless transitions, Daily Mixes, Play a Mood, Living Mixes, Track Sound Profiles, and Your Sound reflect how tracks actually sound, even for obscure releases with sparse tags.
 
-## How Endless works across tiers
+## How capabilities scale across tiers
 
 | Capability | `:light` / `:medium` | `:full` |
 | --- | --- | --- |
-| Endless continuation (`POST /api/endless/next`) | Included (Graph + Metadata) | Included (Sonic + Graph + Metadata) |
-| Unified Start Radio (`POST /api/radio/start`) | Included (Graph + Metadata) | Included (Sonic + Graph + Metadata) |
-| Local audio embeddings (`discogs-effnet-bsdynamic-1.onnx`) | Not bundled (`SONIC=false`) | Bundled in `/opt/sonic` (`SONIC=true`) |
+| Endless continuation (`POST /api/endless/next`) | Included (Graph + Metadata) | Included (Audio Analysis + Graph + Metadata) |
+| Unified Start Radio (`POST /api/radio/start`) | Included (Graph + Metadata) | Included (Audio Analysis + Graph + Metadata) |
+| Play a Mood & Living Mixes (`POST /api/vibe/preview`) | `LibraryOnly` tier (genres, moods, eras, ID3 BPM, ratings) | `FullAudio` tier (full energy, pace, feel chips, analyzed styles, eras, rotation) |
+| Daily Mixes (Taste Islands) | Tag & library-based grouping | Audio-embedding + style-guided Taste Islands + specialty separation |
+| Track Sound Profile & Your Sound | Metadata traits + library similarity | Full human-translated sound traits, `Sounds Like This`, `Drift From Here`, and audio portrait |
+| Local ONNX audio models (`/opt/sonic`) | Not bundled (`SONIC=false`) | Bundled in `/opt/sonic` (`SONIC=true`) |
 | Extracted BPM, Camelot key, and energy | Uses existing Navidrome tags when present | Computed locally from audio and cached in SQLite |
-| Offline Endless on Desktop / Android / Android Auto | Local SQLite metadata, artist, genre, and rating scoring | Delta-synced top-15 sonic neighbor graph (`track_sonic_neighbors`), falling back to local metadata |
+| Offline Endless & Track Sound fallback on Desktop / Android / Android Auto | Local SQLite metadata, artist, genre, and rating scoring | Delta-synced top-15 neighbor graph (`track_sonic_neighbors`), falling back to local metadata |
 
-When `:full` is running and tracks are still being indexed in the background, Endless uses sonic similarity for every analyzed track and blends seamlessly with graph and metadata signals for tracks that have not been analyzed yet.
+When `:full` is running and tracks are still being indexed in the background, Endless uses audio similarity for every analyzed track and blends seamlessly with graph and metadata signals for tracks that have not been analyzed yet. Play a Mood automatically adapts through three tiers (`LibraryOnly` -> `BasicAudio` -> `FullAudio` once 40+ tracks have full profiles).
 
 ## Queue Drawer / Queue Sheet UX
 
 In the Web Studio Player, Desktop app, and Android Now Playing sheet, the playback queue is split into two clear sections:
 
 - **`Up Next` (Manual queue):** Tracks you explicitly queued from an album, playlist, search result, or track menu (`QueueItemOrigin::Manual`). Endless never overwrites or reorders your manual queue.
-- **`Endless` (Continuation queue):** Tracks appended automatically behind `Up Next` (`QueueItemOrigin::Endless`). Each Endless track displays a short reason chip (such as `Sonic match`, `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, or `From your favorites`).
+- **`Endless` (Continuation queue):** Tracks appended automatically behind `Up Next` (`QueueItemOrigin::Endless`). Each Endless track displays a short reason chip (such as `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, or `From your favorites`).
 
 Inside the `Endless` header you can:
 
 - **Toggle Endless ON or OFF:** Turning Endless off immediately clears upcoming unplayed Endless tracks while leaving your current track and `Up Next` untouched.
 - **Switch Feel (`Tight`, `Balanced`, `Adventurous`):**
-  - **Tight:** Stays close to your current session's sonic texture, tempo, key, and artist neighborhood.
-  - **Balanced** (default): Smoothly blends sonic match, related artists, mood, harmonic/tempo flow, and favorites or forgotten gems.
-  - **Adventurous:** Widens sampling temperature and reaches further across related genres, deeper library cuts, and broader sonic neighbors.
+  - **Tight:** Stays close to your current session's texture, tempo, key, and artist neighborhood.
+  - **Balanced** (default): Smoothly blends audio similarity, related artists, mood, harmonic/tempo flow, and favorites or forgotten gems.
+  - **Adventurous:** Widens exploration and reaches further across related genres, deeper library cuts, and broader musical neighbors.
 - **Refresh:** Discards the queued Endless suggestions and immediately requests a fresh batch.
 - **Promote into `Up Next`:** Dragging or moving an Endless track upward into the `Up Next` section converts its origin to `Manual` so it stays locked in your queue even if you refresh or toggle Endless off.
 
@@ -50,32 +53,36 @@ Endless state travels with Soulbeet Connect sessions. Remote controllers can tog
 
 Endless adapts in real time to what you listen through and what you skip:
 
-- **Session recency profile:** The most recently played tracks (up to 5 seeds, exponentially weighted toward the latest track) define your active session centroid in embedding space as well as seed artists, genres, moods, BPM, and key.
-- **Early-skip steering:** Skipping a track early (before `min(30s, 30% of track duration)`) records it in `recent_skipped_ids` instead of `recent_played_ids`. The engine immediately excludes skipped tracks, pushes the session embedding away from skipped tracks (sonic repulsion), and strongly penalizes the skipped artist for upcoming picks.
+- **Session recency profile:** The most recently played tracks (up to 5 seeds, exponentially weighted toward the latest track) define your active session profile alongside seed artists, genres, moods, BPM, and key.
+- **Early-skip steering:** Skipping a track early (before `min(30s, 30% of track duration)`) records it in `recent_skipped_ids` instead of `recent_played_ids`. The engine immediately excludes skipped tracks, steers the session away from skipped tracks, and strongly penalizes the skipped artist for upcoming picks.
 - **Hard guardrails (never relaxed):**
   - **1-star tracks are never played:** Any track with `rating == 1` is unconditionally excluded.
-  - **Staged Discovery tracks are opt-in:** Pending tracks in `Discovery/` folders are excluded by default (`endless_include_discovery = false`). Turn on **Include staged Discovery tracks** in **Settings > Config > Endless Playback** (or **Settings** on Android) if you want Endless to mix unreviewed discovery tracks into your sessions.
+  - **Staged Discovery tracks are opt-in:** Pending tracks in `Discovery/` folders are excluded by default (`endless_include_discovery = false`). Turn on **Include staged Discovery tracks** in **Settings > General & Playback > Endless Playback** (or **Settings** on Android) if you want Endless to mix unreviewed discovery tracks into your sessions.
   - **Cooldowns:** Endless enforces artist cooldowns (4-track window) and album cooldowns (6-track window) so consecutive picks stay varied.
 
-## Local Sonic engine (`:full` image)
+## Technical architecture: local Sonic engine (`:full` image)
 
-On `:full` builds (`SONIC=true` in `build/tiers/full.env`), Soulbeet ships a self-contained Sonic runtime in `/opt/sonic`, completely isolated from beets (`/opt/venv`) and yt-dlp (`/opt/ytdlp`) so Python wheel pins never collide.
+This section documents internal container and model details for operators running `:latest-full`. On `:full` builds (`SONIC=true` in `build/tiers/full.env`), Soulbeet ships a self-contained runtime in `/opt/sonic`, completely isolated from beets (`/opt/venv`) and yt-dlp (`/opt/ytdlp`) so Python wheel pins never collide.
 
 ### Feature extraction pipeline
 
-- **Model:** MTG-UPF Essentia `discogs-effnet-bsdynamic-1.onnx` (verified by SHA-256 at build time in `build/sonic/model.sha256`), running CPU-only via `onnxruntime` and `numpy`.
+- **Base extractor:** MTG-UPF Essentia `discogs-effnet-bsdynamic-1.onnx` (verified by SHA-256 at build time in `build/sonic/model.sha256`), running CPU-only via `onnxruntime` and `numpy`. Produces:
+  - 1280-dimensional L2-normalized audio embeddings (stored compactly as IEEE 754 `float16` little-endian, `2,560` bytes per track) plus pre-normalization norm.
+  - Discogs-400 style activations (`[400]` class probabilities) used for Taste Islands (Daily Mixes), Play a Mood style matching, and Your Sound.
+- **11 semantic and mood/theme heads** (all verified by SHA-256 in `build/sonic/model.sha256` and evaluated on the raw 1280-dim embeddings):
+  - 10 scalar classification/regression heads: `voice_instrumental`, `danceability`, `mood_acoustic`, `mood_aggressive`, `mood_relaxed`, `mood_happy`, `mood_sad`, `mood_party`, `engagement_regression`, and `approachability_regression`.
+  - `mtg_jamendo_moodtheme-discogs-effnet-1.onnx` (multi-label mood and theme activations powering feel chips and Track Sound Profiles).
 - **Audio decode:** Static `ffmpeg` / `ffprobe` decodes a **60-second middle crop** at 16 kHz mono so long mixes and live sets analyze in seconds while capturing the core of each track.
-- **Computed features:**
-  - 1280-dimensional L2-normalized audio embedding, stored compactly as IEEE 754 `float16` little-endian (`2,560` bytes per track) in the `track_audio_features` SQLite table alongside `file_size`, `file_mtime`, and `analyzer_version`.
-  - BPM estimate (onset flux + harmonic autocorrelation), Camelot key (chromagram + Krumhansl-Schmuckler tonal profiles), and normalized RMS energy (`0.0` to `1.0`).
+- **Pure-NumPy musical features:** BPM estimate (onset flux + harmonic autocorrelation), Camelot key (chromagram + Krumhansl-Schmuckler tonal profiles), and normalized RMS energy (`0.0` to `1.0`).
+- **Persistence:** Cached in `track_audio_features` alongside `file_size`, `file_mtime`, and `analyzer_version` so upgraded analyzer versions backfill cleanly while unchanged tracks are skipped.
 - **Stream fallback:** The indexer reads local audio files directly whenever Navidrome's path maps to a mounted disk path inside Soulbeet. If a file is not locally accessible on disk, the worker automatically falls back to Navidrome's authenticated `/rest/stream` endpoint.
 
 ### NAS-friendly background indexing
 
-Sonic analysis is designed to stay invisible on modest home servers and NAS boxes:
+Audio analysis is designed to stay invisible on modest home servers and NAS boxes:
 
 - **Low CPU priority:** Each worker runs as `python3 -I /opt/sonic/worker.py` (wrapped with `nice -n 15` when available on `PATH`, and calling `os.nice(15)` in-process inside `worker.py` so low-priority execution works inside the distroless `:full` container too) with `OMP_NUM_THREADS=1` and ONNX Runtime `intra_op_num_threads = 1`.
-- **1 worker by default:** Defaults to `SOULBEET_SONIC_WORKERS=1` (configurable from `1` to `4` via environment variable or **Settings > Config > Sonic Audio Analysis**).
+- **1 worker by default:** Defaults to `SOULBEET_SONIC_WORKERS=1` (configurable from `1` to `4` via environment variable or **Settings > System & Health > Audio Analysis**).
 - **Automatic yielding:** The indexer continuously monitors Soulbeet activity and pauses itself (`Yielding`) whenever active downloads, beets imports, or library import batches are running. After a short grace period (`15s`), yielding workers shut down cleanly to free RAM.
 - **Zero idle RAM:** Once pending tracks finish, all Python/ONNX worker processes exit completely (0 MB idle worker RAM). A lightweight periodic sweep checks every 10 minutes for newly added library tracks.
 - **Immediate post-import priority:** Newly imported tracks from downloads or library imports are pushed to the front of the priority queue and analyzed right away once the import finishes.
@@ -83,26 +90,27 @@ Sonic analysis is designed to stay invisible on modest home servers and NAS boxe
 
 ### Admin controls and API endpoints
 
-Admins can monitor and control the Sonic indexer in **Settings > Config > Sonic Audio Analysis** or via API:
+Monitor progress in **Settings > System & Health** (admins can pause, resume, rescan, or adjust worker count) or via API:
 
 - `GET /api/system/sonic` (authenticated): returns `SonicIndexStatus` (`available`, `state`, `analyzed_tracks`, `total_tracks`, `pending_tracks`, `failed_tracks`, `workers`, `paused`, `yield_reason`, `model_name`, `last_error`).
 - `POST /api/system/sonic/control` (admin only): accepts Dioxus 0.7's parameter-wrapped JSON body (the outer `"action"` key is the server function parameter name): `{"action": {"action": "pause"}}`, `{"action": {"action": "resume"}}`, `{"action": {"action": "rescan"}}`, or `{"action": {"action": "set_workers", "workers": 2}}` (with `workers` from `1` to `4`).
-- `GET /api/client/bootstrap` advertises `capabilities.sonic_analysis` so clients know whether the connected server has Sonic enabled.
+- `GET /api/client/bootstrap` advertises `capabilities.sonic_analysis` so clients know whether the connected server has local audio analysis enabled.
 
-## Offline Sonic Endless (`client-core`, Desktop, Android, Android Auto)
+## Offline Endless & similarity (`client-core`, Desktop, Android, Android Auto)
 
-Native clients built on `lib/client-core` provide seamless Endless playback even without a network connection:
+Native clients built on `lib/client-core` provide seamless Endless playback and Track Sound Profile similarity even without a network connection:
 
-1. **Delta neighbor graph sync:** During sync, `client-core` calls `GET /api/client/sonic-neighbors?since_version=<rev>`. The server exports the top-15 nearest sonic neighbors per track plus BPM, Camelot key, and energy, skipping the payload whenever the revision has not changed. Edges are persisted locally in the client's `track_sonic_neighbors` SQLite table.
-2. **Online-first with 1.5s fallback:** When online, `client-core` calls `POST /api/endless/next` with a **1.5-second timeout** so you get the full server-side Sonic + Graph + Metadata ranking. If the server is unreachable, offline, or slower than 1.5 seconds, `client-core` seamlessly computes the next Endless batch locally from `track_sonic_neighbors` (walking neighbor edges from recent seeds with early-skip repulsion, feel calibration, and artist/album cooldowns).
-3. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no sonic neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and star similarity.
-4. **Headless Android Auto:** `SoulbeetMediaLibraryService` triggers Endless refills directly inside the media service (without needing the phone UI open) so car playback continues smoothly through dead zones and underground garages, and exposes Endless state in Android Auto.
+1. **Delta neighbor graph sync:** During sync, `client-core` calls `GET /api/client/sonic-neighbors?since_version=<rev>`. The server exports the top-15 nearest neighbors per track plus BPM, Camelot key, and energy, skipping the payload whenever the revision has not changed. Edges are persisted locally in the client's `track_sonic_neighbors` SQLite table.
+2. **Online-first with 1.5s fallback:** When online, `client-core` calls `POST /api/endless/next` with a **1.5-second timeout** so you get the full server-side ranking. If the server is unreachable, offline, or slower than 1.5 seconds, `client-core` seamlessly computes the next Endless batch locally from `track_sonic_neighbors` (walking neighbor edges from recent seeds with early-skip repulsion, feel calibration, and artist/album cooldowns).
+3. **Offline Track Sound Profile fallback:** Desktop and Android use the same synced `track_sonic_neighbors` and local SQLite metadata to power `Sounds Like This` and `Drift From Here` while offline.
+4. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and star similarity.
+5. **Headless Android Auto:** `SoulbeetMediaLibraryService` triggers Endless refills directly inside the media service (without needing the phone UI open) so car playback continues smoothly through dead zones and underground garages, and exposes Endless state in Android Auto.
 
 ## Unified Start Radio
 
-All **Start Radio** actions across Web (track menus, album/artist views, shortcut `R`, Command Palette), Desktop, Android, and Android Auto call the unified `POST /api/radio/start` endpoint backed by the same Sonic + Graph + Metadata engine as Endless. Starting radio seeds a tailored station from your chosen track or artist and pairs naturally with Endless continuation once the station plays through.
+All **Start Radio** actions across Web (track menus, album/artist views, shortcut `R`, Command Palette), Desktop, Android, and Android Auto call the unified `POST /api/radio/start` endpoint backed by the same engine as Endless. Starting radio seeds a tailored station from your chosen track or artist and pairs naturally with Endless continuation once the station plays through.
 
 ## Privacy & Third-Party Licensing
 
-- **100% local audio processing:** Audio files and embeddings never leave your server. See [PRIVACY.md](../PRIVACY.md) for full details on local Sonic processing, ListenBrainz Labs `similar-recordings` (keyless, cached 30 days), and optional opt-in Deezer related artists (cached 30 days).
-- **Third-party model notice:** The `discogs-effnet-bsdynamic-1.onnx` model weights bundled in `:full` are licensed under **CC-BY-NC-SA 4.0** by MTG-UPF. Soulbeet's source code remains MIT-licensed, and `:light` / `:medium` images do not include these weights. See [NOTICE](../NOTICE).
+- **100% local audio processing:** Audio files and extracted audio features never leave your server. See [PRIVACY.md](../PRIVACY.md) for full details on local audio analysis, ListenBrainz Labs `similar-recordings` (keyless, cached 30 days), optional Open-Meteo/GeoJS weather lookups, and optional opt-in Deezer related artists (cached 30 days).
+- **Third-party model notice:** The MTG-UPF Essentia ONNX model weights bundled in `:full` (`discogs-effnet-bsdynamic-1.onnx` and its 11 classification/regression heads) are licensed under **CC-BY-NC-SA 4.0** by MTG-UPF. Soulbeet's source code remains MIT-licensed, and `:light` / `:medium` images do not include these weights. See [NOTICE](../NOTICE).

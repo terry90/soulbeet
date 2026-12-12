@@ -24,7 +24,33 @@ Read the [warning about names](#warning-the-same-name-joins-the-same-account) be
       - OIDC_CLIENT_SECRET=<client secret>
       - OIDC_PROVIDER_NAME=Pocket ID
     ```
-3.  Restart. A configuration error leaves single sign-on off. It is logged at startup and shown in Settings > Config > Security Checks.
+3.  Restart. A configuration error leaves single sign-on off. It is logged at startup and shown in **Settings > System & Health > Security Checks**.
+
+## Native Browser SSO and QR Device Pairing
+
+Once OpenID Connect is enabled for the Web UI, native Android and Desktop clients work immediately with **no additional redirect URIs** required at your identity provider (Authentik, Authelia, Pocket ID, Keycloak, etc.).
+
+### Zero-reconfig Native Browser SSO (Android & Desktop)
+
+Instead of asking your identity provider to redirect directly to a mobile custom scheme or localhost port, Soulbeet bounces native sign-ins through its existing web callback (`/api/auth/oidc/callback`) and hands a short-lived, single-use, PKCE-bound (`S256`) handoff code back to the native app:
+
+1. The native client opens the system browser (Chrome Custom Tabs on Android; the default desktop browser on Linux/Windows) to Soulbeet's OIDC start endpoint with a `code_challenge`, `client_state`, and `native_redirect`.
+2. Soulbeet strictly allowlists only two native return targets:
+   - **Android:** exact `soulbeet://auth/callback`
+   - **Desktop:** RFC 8252 IPv4 loopback `http://127.0.0.1:<port>/callback` (`port >= 1024`)
+3. Your identity provider authenticates the user and returns to your already-registered `/api/auth/oidc/callback` URL.
+4. Soulbeet verifies the OIDC flow, mints a single-use handoff code, and redirects the browser to the native callback (`soulbeet://auth/callback` or `http://127.0.0.1:<port>/callback`).
+5. The native app verifies `state` and redeems the code alongside its PKCE `code_verifier` via `POST /api/auth/handoff/exchange` to receive a scoped session token.
+
+Because the identity provider only ever sees `/api/auth/oidc/callback`, adding Android or Desktop clients requires zero provider reconfiguration.
+
+### QR Device Pairing (`Link a Device`)
+
+Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone or desktop client in seconds without typing server URLs or passwords:
+
+1. Open **Settings > Account & Apps > Link a Device** in the Soulbeet web UI to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
+2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, switch to the **Pairing Code** tab and enter the code.
+3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the browser polls `GET /api/auth/pairing/status` and shows confirmation (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`).
 
 ## Settings
 
@@ -46,10 +72,10 @@ Read the [warning about names](#warning-the-same-name-joins-the-same-account) be
 
 -   An account is tied to the provider's user (its issuer and `sub`), so renaming the user at the provider does not change accounts.
 -   **The same name joins the same account**: when a plain user account already has the name `OIDC_USERNAME_CLAIM` gives (ignoring letter case, like every sign-in) and no single sign-on link yet, a first sign-in joins that account and links it, which signs the account out of its other sessions. An account linked to another identity is never joined. Read the [warning](#warning-the-same-name-joins-the-same-account) on when to turn this off.
--   **Admin accounts are never joined by name**: a first sign-in under the name of an admin account is refused, as if `OIDC_LINK_BY_USERNAME` were `false`. The admin signs in with their password and links single sign-on in Settings > Users.
+-   **Admin accounts are never joined by name**: a first sign-in under the name of an admin account is refused, as if `OIDC_LINK_BY_USERNAME` were `false`. The admin signs in with their password and links single sign-on in **Settings > Account & Apps**.
 -   **No account of that name**: a first sign-in creates one as a plain user when `OIDC_AUTO_REGISTER` is on. `OIDC_AUTO_REGISTER` is on by default only with `REGISTRATION=open`.
     -   With Navidrome, an account that single sign-on creates takes that name: if the Navidrome user of that name is someone else, they cannot sign in until an admin deletes that account.
-    -   When `OIDC_AUTO_REGISTER` is off, the sign-in is refused and the user gets an account the way they would without single sign-on: with `REGISTRATION=navidrome` by signing in once with their Navidrome password, with `REGISTRATION=admin` from an admin in Settings > Users. Their next single sign-on then joins that account, or, with `OIDC_LINK_BY_USERNAME=false`, they sign in with that password and link single sign-on in Settings.
+    -   When `OIDC_AUTO_REGISTER` is off, the sign-in is refused and the user gets an account the way they would without single sign-on: with `REGISTRATION=navidrome` by signing in once with their Navidrome password, with `REGISTRATION=admin` from an admin in **Settings > Users & Libraries**. Their next single sign-on then joins that account, or, with `OIDC_LINK_BY_USERNAME=false`, they sign in with that password and link single sign-on in **Settings > Account & Apps**.
 -   **Email as the username**: with `OIDC_USERNAME_CLAIM=email`, a sign-in is accepted only when the provider says the address is verified (`email_verified` is `true`). A missing or any other value is refused.
 
 ## Warning: the same name joins the same account
@@ -71,23 +97,23 @@ Set `OIDC_LINK_BY_USERNAME=false` if any of these is true:
 -   Soulbeet runs with `REGISTRATION=open`, or strangers can create accounts in it some other way. Someone can register a name with a password first; the real person's first single sign-on then joins that account, and the stranger keeps the password.
 -   Soulbeet runs with `REGISTRATION=navidrome`, and a Navidrome user may have the same name as a different person at the provider. A Navidrome user who signed in to Soulbeet once has an account, and the first single sign-on under that name joins it, with that user's Navidrome library, ratings and playlists.
 
-With it off, a first sign-in under the name of an existing account is refused. The owner signs in with their password and links single sign-on in Settings > Users.
+With it off, a first sign-in under the name of an existing account is refused. The owner signs in with their password and links single sign-on in **Settings > Account & Apps**.
 
 ## Linking and unlinking
 
--   **Linking**: signed in, a user can also link single sign-on in Settings > Users, for example when their name at the provider is not their Soulbeet name.
+-   **Linking**: signed in, a user can also link single sign-on in **Settings > Account & Apps**, for example when their name at the provider is not their Soulbeet name.
     -   They enter their current password first, the one the login form takes (their Navidrome password for an account that has only that), so a session left open is not enough to link someone else's identity to the account.
     -   Linking sends them to the provider and back. Soulbeet asks the provider to make them sign in there again, and Settings then shows the name of the identity linked, so they can check that it is theirs and not a provider session someone else left open in that browser.
     -   An identity is linked to one account only, and an account to one identity.
 -   **Changing their own password** asks for the current one the same way, so such a session cannot set a new one first. A user who changes their own password keeps their link.
--   **Unlinking**: a user can unlink their own account in Settings > Users while it keeps another way in (a password of its own, or a stored Navidrome password).
--   **Admins** see in Settings > Users which accounts use single sign-on, with the name of the identity at the provider, and which have no password, and can unlink any of them. An admin who sets the password of another account also removes its link, so whoever held that identity is out (see the [warning](#warning-the-same-name-joins-the-same-account) for a link made by name).
+-   **Unlinking**: a user can unlink their own account in **Settings > Account & Apps** while it keeps another way in (a password of its own, or a stored Navidrome password).
+-   **Admins** see in **Settings > Users & Libraries** which accounts use single sign-on, with the name of the identity at the provider, and which have no password, and can unlink any of them. An admin who sets the password of another account also removes its link, so whoever held that identity is out (see the [warning](#warning-the-same-name-joins-the-same-account) for a link made by name).
 -   **An account with no password at all** gets one from an admin, which also removes its single sign-on link, so the user's next single sign-on joins it again by name (a plain user account only), or they link it in Settings.
 -   Linking, unlinking or a new password signs the account out everywhere else.
 
 ## Navidrome
 
-An account created through single sign-on has no password and no Navidrome password yet, and a banner says so. A Navidrome login with the same username does not join it, because the provider and Navidrome may give that name to different people. Instead, the user enters their Navidrome password under **Connect Navidrome** in Settings > Users. Soulbeet checks it with Navidrome for the account's own username and stores it. Any account can do this, also to store a Navidrome password that changed.
+An account created through single sign-on has no password and no Navidrome password yet, and a banner says so. A Navidrome login with the same username does not join it, because the provider and Navidrome may give that name to different people. Instead, the user enters their Navidrome password under **Connect Navidrome** in **Settings > Account & Apps**. Soulbeet checks it with Navidrome for the account's own username and stores it. Any account can do this, also to store a Navidrome password that changed.
 
 Alternatively, if you run Navidrome with **Externalized Authentication** (`ND_REVERSEPROXYWHITELIST` and `ND_REVERSEPROXYUSERHEADER`), see the section below to let Soulbeet authenticate to Navidrome with a trusted user header instead of storing plaintext Navidrome passwords.
 

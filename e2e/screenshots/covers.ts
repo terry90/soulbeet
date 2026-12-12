@@ -248,11 +248,33 @@ function sleeve(release: FixtureRelease, index: number): string {
 }
 
 /**
- * Answers the page's Cover Art Archive requests with drawn sleeves. A release
- * the dataset does not hold gets the archive's own answer for a release
- * without art: 404.
+ * Answers the page's Cover Art Archive requests with drawn sleeves and routes
+ * `/api/cover-art/*` to the local mock Navidrome SVG sleeve endpoint when
+ * available (since Soulbeet's production cover-art proxy intentionally filters
+ * non-raster SVG responses).
  */
 export async function drawCovers(page: Page): Promise<void> {
+  const mockNavidromePort = process.env.NAVIDROME_PORT ?? '14533';
+  await page.route('**/api/cover-art/*', async (route) => {
+    const reqUrl = new URL(route.request().url());
+    const id = decodeURIComponent(reqUrl.pathname.replace(/^\/api\/cover-art\//, ''));
+    const size = reqUrl.searchParams.get('size') ?? '300';
+    try {
+      const upstream = await route.fetch({
+        url: `http://127.0.0.1:${mockNavidromePort}/rest/getCoverArt?id=${encodeURIComponent(id)}&size=${encodeURIComponent(size)}`,
+      });
+      if (upstream.ok()) {
+        const body = await upstream.body();
+        const contentType = upstream.headers()['content-type'] ?? 'image/svg+xml; charset=utf-8';
+        await route.fulfill({ status: 200, contentType, body });
+        return;
+      }
+    } catch {
+      // Fall through to the real endpoint when running without mock-navidrome.
+    }
+    await route.continue();
+  });
+
   await page.route('https://coverartarchive.org/release/*/front-250', (route) => {
     const mbid = new URL(route.request().url()).pathname.split('/')[2];
     const index = releases.findIndex((release) => release.releaseMbid === mbid);

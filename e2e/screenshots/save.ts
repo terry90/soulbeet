@@ -1,5 +1,6 @@
-// What the screenshot specs share: a new account on the stub stack with the
-// pictures' search done, and where a picture is saved.
+// Shared helpers for repository screenshots: staging the browser, starting
+// seeded playback so the Studio player bar is alive, and saving crisp PNGs
+// into `screenshots/<name>.png` at the repository root.
 
 import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -10,35 +11,85 @@ import { e2eRoot } from '../helpers/env.js';
 import { drawCovers } from './covers.js';
 import { stageApp, stageOutside } from './stage.js';
 
-/** What the pictures search for: five albums and EPs of two artists. */
-const QUERY = nightGarden.title;
+/** Default search query: Night Garden (returns rich local + catalog results). */
+export const DEFAULT_SEARCH_QUERY = nightGarden.title;
 
 /**
- * Stages the page (see stage.ts and covers.ts), signs a new account in and
- * searches albums for QUERY once every service reads online. Returns the
- * outside URLs the page asked for, which stay refused.
+ * Stages external blocking, local showcase endpoints, and procedural covers,
+ * ensures an authenticated session (reusing seeded dev autologin when active),
+ * and opens Studio Home (`/`).
  */
-export async function showSearch(page: Page): Promise<string[]> {
+export async function openSeededStudio(page: Page): Promise<string[]> {
   const outside = await stageOutside(page);
   await stageApp(page);
   await drawCovers(page);
-  const user = uniqueUser('shots');
-  await registerUser(page.request, user);
-  await loginViaApi(page.context(), user);
+
+  const me = await page.request.get('/api/auth/me');
+  if (!me.ok()) {
+    const user = uniqueUser('shots');
+    await registerUser(page.request, user);
+    await loginViaApi(page.context(), user);
+  }
+
   await page.goto('/');
-  await openSoulseekSearch(page);
-  // The first health answers come while beets is still being checked.
-  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
-  await performSearch(page, QUERY, 'ALBUM');
+  await expect(page.getByRole('heading', { name: 'Jump Back In' })).toBeVisible({ timeout: 30_000 });
   return outside;
 }
 
-/** Saves the visible page as `screenshots/<name>.png` at the repository root, once it has settled. */
+/**
+ * Opens the seeded Night Garden album via SPA navigation and starts playing
+ * "Moth Lantern" as a single track so the Studio player bar shows real cover
+ * art, FLAC 24/96 metadata, and live playback progress, while leaving Endless
+ * ready to append continuation tracks right under Now Playing.
+ */
+export async function startSeededPlayback(page: Page): Promise<void> {
+  await page.getByText('Night Garden').first().click();
+  await expect(page).toHaveURL(/\/album\/al-night-garden/, { timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Night Garden' })).toBeVisible({ timeout: 20_000 });
+  const trackBtn = page.getByRole('button', { name: /Moth Lantern/ }).first();
+  await expect(trackBtn).toBeVisible({ timeout: 15_000 });
+  await trackBtn.click();
+  // Wait for the bottom player bar (desktop or mobile) to enter Playing state.
+  await expect(page.getByRole('button', { name: 'Pause' }).first()).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(1_200);
+}
+
+/**
+ * Legacy helper retained for standalone search capture.
+ */
+export async function showSearch(page: Page): Promise<string[]> {
+  const outside = await openSeededStudio(page);
+  await openSoulseekSearch(page);
+  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
+  await performSearch(page, DEFAULT_SEARCH_QUERY, 'ALL');
+  return outside;
+}
+
+/**
+ * Waits for fonts, network idle, and visible cover art images to finish
+ * decoding, then saves `screenshots/<name>.png` at the repository root.
+ */
 export async function save(page: Page, name: string): Promise<void> {
-  // Off every control, so no row shows its hover look.
+  // Move cursor away from interactive controls so no hover outline lingers.
   await page.mouse.move(1, 1);
-  await page.waitForLoadState('networkidle');
-  await page.evaluate(() => document.fonts.ready);
+  await page.waitForLoadState('networkidle').catch(() => {});
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const imgs = Array.from(document.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.addEventListener('load', () => resolve(), { once: true });
+                img.addEventListener('error', () => resolve(), { once: true });
+                setTimeout(resolve, 4_000);
+              }),
+      ),
+    );
+  });
+  await page.waitForTimeout(250);
   await page.screenshot({
     path: join(dirname(e2eRoot), 'screenshots', `${name}.png`),
     animations: 'disabled',

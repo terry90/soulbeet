@@ -31,7 +31,7 @@ Long work goes on in Soulbeet after the chat ends: a batch of downloads keeps ru
 - **A public name, for hosted clients.** Hosted assistants such as claude.ai connect from their vendor's servers, not from your browser, so the name must resolve to public addresses. For claude.ai the name needs an `A` record, and every address it resolves to must be globally routable: not `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, loopback or link-local. A name with only an `AAAA` record does not work. A client that runs on your own machine or on your LAN only needs to reach the https address of Soulbeet. Soulbeet does not check that its own name is public: it requires https, or a loopback address.
 - **https with a certificate the client trusts.** Soulbeet refuses the OAuth and `/mcp` endpoints over plain http, except on a loopback address for local tests.
 - **Soulbeet at the root of that name.** Soulbeet cannot run under a sub-path: `https://music.example.com` works, `https://example.com/music` does not.
-- **The Security Checks in Settings > Config pass.** Until they do, the OAuth and `/mcp` endpoints answer `mcp_unavailable`. The two checks are:
+- **The Security Checks in Settings > System & Health pass.** Until they do, the OAuth and `/mcp` endpoints answer `mcp_unavailable`. The two checks are:
   - `SECRET_KEY` is unset (Soulbeet then generates a key) or at least 32 bytes. A shorter one is not used at all: Soulbeet signs sessions with the key in `secret.key` instead. Settings shows: "SECRET_KEY is shorter than 32 bytes, so Soulbeet does not use it and signs sessions with the key stored in secret.key next to the database. Remove SECRET_KEY, or set it to a random value of at least 32 bytes, for example the output of `openssl rand -hex 32`. Setting a new SECRET_KEY ends every session and makes the stored Navidrome passwords unreadable: each user enters theirs again once, by signing in with it or under Connect Navidrome in Settings > Users."
   - The seeded `admin` account no longer has the password `admin`. Signing in with that password asks for a new one before anything else. Settings shows: "The seeded admin account still has the password 'admin'. Change it in Settings > Users."
 
@@ -161,7 +161,7 @@ Two Cloudflare limits:
 
 ## Check the address
 
-Admins find **Remote access** in Settings > Config. It shows:
+Admins find **Remote access** in **Settings > System & Health**. It shows:
 
 - the address Soulbeet derived for the page's own request ("Soulbeet sees this page's request at {address}"); open Settings at your public address, so the request passes through the same proxy as the MCP clients' requests;
 - where the host and the scheme came from: `forwarded`, `x_forwarded_host`, `host`, `authority`, `public_url` or `missing` for the host, and `forwarded`, `x_forwarded_proto`, `local_host_is_http`, `named_host_is_https`, `public_url` or `unread` for the scheme;
@@ -210,7 +210,7 @@ Every person connects their own Soulbeet account, and an app connected by one pe
 
 ### Multi-account admin library access
 
-When a Soulbeet **Admin** wants an assistant to inspect libraries across household accounts or migrate retired legacy/shared folders into per-user personal libraries, they can turn on **Admin library access (all users' folders)** for their own connected app in **Settings > Users > Connected apps**. It starts off for every new connection and is only available on grants owned by an Admin account.
+When a Soulbeet **Admin** wants an assistant to inspect libraries across household accounts or migrate retired legacy/shared folders into per-user personal libraries, they can turn on **Admin library access (all users' folders)** for their own connected app in **Settings > Account & Apps > Connected apps**. It starts off for every new connection and is only available on grants owned by an Admin account.
 
 With **Admin library access (all users' folders)** enabled:
 
@@ -231,7 +231,7 @@ Soulbeet remembers what Navidrome said of each account for 15 minutes, so it doe
 
 ## Connected apps
 
-**Settings > Users > Connected apps** lists the apps you connected. Each row shows the app's host (for example `claude.ai`), "It calls itself "{name}"." when the app gave a name, "Last used {date}" or "Never used", the **Allow managing library files (delete, move, re-tag)** box (only on your own apps) and **Disconnect**.
+**Settings > Account & Apps > Connected apps** lists the apps you connected. Each row shows the app's host (for example `claude.ai`), "It calls itself "{name}"." when the app gave a name, "Last used {date}" or "Never used", the **Allow managing library files (delete, move, re-tag)** box (only on your own apps) and **Disconnect**.
 
 - **Allow managing library files (delete, move, re-tag)** is off for every new connection. Turning it on asks first:
 

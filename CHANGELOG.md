@@ -1,18 +1,18 @@
 # Changelog
 
-## 1.0.0 - 2026-12-07
+## 1.0.0 - 2026-12-12
 
-### Endless playback, local Sonic audio analysis, Studio player, and native apps
+### Play a Mood, Living Mixes, Library Care Studio, QR pairing, and native apps
 
-Soulbeet now plays your Navidrome library on Web, Linux, Windows, Android, and Android Auto with Endless continuous playback, optional local Sonic analysis in `:full`, ReplayGain normalization, Connect 2.0 handoff, Discovery 2.0, five download sources, and admin MCP tools.
+Soulbeet now plays your Navidrome library across Web, Linux, Windows, Android, and Android Auto with Play a Mood, Living Mixes, Daily Mixes, Endless continuous playback, Library Care Studio, QR device pairing, zero-reconfig native Browser SSO, five download sources, and admin MCP tools.
 
-- **Endless playback and unified Start Radio**: Endless mode is on by default in the Queue drawer and Android queue sheet with `Tight`, `Balanced`, and `Adventurous` feel modes, one-tap Refresh, reason chips, move-to-promote into `Up Next`, early-skip steering, Connect 2.0 `SetEndless` sync, and unified Start Radio across Web, Desktop, Android, and Android Auto.
-- **Local Sonic audio analysis in `:full` and offline sync**: An isolated `/opt/sonic` worker runs `onnxruntime` with `discogs-effnet-bsdynamic-1`, BPM, Camelot key, and energy extraction using a gentle yielding worker with zero idle RAM and Settings > Config admin controls, while Desktop, Android, and Android Auto delta-sync compact top-15 sonic neighbors for 100% offline Endless playback.
-- **Studio Web player, native apps, and ReplayGain**: Stream straight from Navidrome with synced LRCLIB lyrics, ReplayGain volume normalization (`Track`, `Album`, `Auto`, `Off` plus preamp dB) across Web, Desktop, and Android, Web Media Session OS controls, reactive cross-client sync, heart favorites, Soulbeet Connect 2.0 device handoff, and offline caching.
-- **Discovery 2.0 and playlists**: Mix your library with fresh picks using Moment Mixes, Seasonal Packs with cultural steering, and a fast Triage Deck with undo, plus separated Soulbeet Mixes and accurate smart playlist track counts.
-- **Five download backends and admin MCP tools**: Search your library and MusicBrainz together across Soulseek, Internet Archive, YouTube Music, NetEase, and Direct Connect with 1-tap Acquire and Play, background FLAC upgrades, Enrich In-Place library imports, and multi-account admin MCP access.
+- **Play a Mood, Living Mixes, Track Sound Profile, and Your Sound**: Launch 1-tap Quick Moods or dial in energy, pace, feel, style, era, and rotation, save custom weather and schedule Living Mixes alongside Daily Mixes and weather-reactive Moment Mixes, explore Track Sound Profiles with Sounds Like This and Drift From Here (including offline fallback on Desktop and Android), and view your Your Sound listening portrait.
+- **Library Care Studio and System Readiness**: Audit missing cover art and lyrics with dry-run previews and cancellable background backfill, clean up duplicate tracks guarded by household deletion safety, upgrade low-bitrate files to lossless FLAC, retag or rematch tracks in place without breaking playlists, and review plain-English System Readiness in Settings.
+- **Zero-friction household setup and mobile experience**: Link Android and Desktop apps in 3 seconds via QR Link a Device or zero-reconfig native Browser SSO, share tracks, albums, and playlists from Spotify, YouTube Music, Deezer, or ListenBrainz via the Android Share Sheet or Web PWA, and enjoy Smart Auto quality (Wi-Fi FLAC and Cellular Opus), Sleep Timer, lockscreen controls, a 4x2 Glance Home Screen widget, offline Android Auto parity, and self-contained Linux AppImage, Linux Flatpak, and Windows desktop builds.
+- **Web Studio Player, Endless playback, and local audio analysis**: Stream with URL-synced tabs, persistent desktop right drawer (Queue, synced lyrics, Track Inspector), unified Transfers drawer, inline star rating, `?` shortcuts, ReplayGain normalization, Connect 2.0 handoff, and ON-by-default Endless playback with live skip steering and optional 100% local audio analysis in `:full`.
+- **Discovery, five download backends, and MCP**: Curate Seasonal Packs and rolling profiles with fast 5-second undo Triage, acquire missing music in one tap across Soulseek, Internet Archive, YouTube Music, NetEase, and Direct Connect with on-keep archival FLAC upgrades, and connect AI assistants over OAuth MCP.
 
-[Endless playback guide](https://github.com/terry90/soulbeet/blob/master/docs/endless.md)
+[Clients and setup guide](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
 
 ## 0.10.0 - 2026-11-22
 

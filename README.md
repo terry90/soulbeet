@@ -33,9 +33,9 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
 3. **Create your Navidrome account and sign in to Soulbeet**:
    - Open Navidrome at **`http://localhost:4533`** and create your first admin user (using the same username you want in Soulbeet, such as `admin`).
    - Open Soulbeet at **`http://localhost:9765`**, sign in with `admin` / `admin`, and choose your new password. Your personal library folder (`/music/admin`) is created automatically, and no manual `SECRET_KEY` or `beets_config.yaml` setup is needed.
-   - Follow the **Admin Setup Checklist** on the Home page to link your Navidrome account (**Settings > Users**), add your slskd API key (or enable another download source in **Settings > Config > Connections**; `SLSKD_URL` is pre-filled from `compose.yaml`), and verify beets and storage mount health.
+   - Follow the **Admin Setup Checklist** on the Home page to link your Navidrome account (**Settings > Account & Apps**), add your slskd API key (or enable another download source in **Settings > Connections & Backends**; `SLSKD_URL` is pre-filled from `compose.yaml`), and check plain-English **System Readiness** under **Settings > System & Health**.
 
-Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local Sonic audio analysis for Endless playback (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
+Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local audio analysis for Endless playback, Daily Mixes, Play a Mood, and Track Sound Profiles (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
 
 <table>
   <thead>
@@ -51,7 +51,7 @@ Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain
       <td><strong>light</strong></td>
       <td><code>:latest</code></td>
       <td align="center" width="165"><a href="https://hub.docker.com/r/docccccc/soulbeet/tags"><img src="https://img.shields.io/docker/image-size/docccccc/soulbeet/latest" alt="Docker Image Size (light)" /></a></td>
-      <td>Lean baseline: beets (<code>musicbrainz</code>, <code>mbtwopass</code>). Endless uses music graph + metadata matching (<code>SONIC=false</code>).</td>
+      <td>Lean baseline: beets (<code>musicbrainz</code>, <code>mbtwopass</code>). Endless, Play a Mood, and Daily Mixes use music graph and library metadata matching (<code>SONIC=false</code>).</td>
     </tr>
     <tr>
       <td><strong>medium</strong></td>
@@ -63,19 +63,19 @@ Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain
       <td><strong>full</strong></td>
       <td><code>:latest-full</code></td>
       <td align="center" width="165"><a href="https://hub.docker.com/r/docccccc/soulbeet/tags"><img src="https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-full" alt="Docker Image Size (full)" /></a></td>
-      <td><code>medium</code> + <code>mbenrich</code>, <code>fetchart</code>, <code>embedart</code>, <code>lyrics</code>, <code>lastgenre</code>, <code>scrub</code>, <code>replaygain</code>, static <code>ffmpeg</code>, <code>/opt/ytdlp</code> (<code>YTDLP=true</code>), and <code>/opt/sonic</code> (<code>SONIC=true</code>: <code>onnxruntime</code> + <code>discogs-effnet-bsdynamic-1</code> local audio embeddings).</td>
+      <td><code>medium</code> + <code>mbenrich</code>, <code>fetchart</code>, <code>embedart</code>, <code>lyrics</code>, <code>lastgenre</code>, <code>scrub</code>, <code>replaygain</code>, static <code>ffmpeg</code>, <code>/opt/ytdlp</code> (<code>YTDLP=true</code>), and <code>/opt/sonic</code> (<code>SONIC=true</code>: <code>onnxruntime</code> + local audio analysis models for style, mood, tempo, key, and energy).</td>
     </tr>
   </tbody>
 </table>
 
-See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NOTICE) for third-party model and binary licensing in the `:full` image (`discogs-effnet-bsdynamic-1.onnx` is licensed under CC-BY-NC-SA 4.0; Soulbeet's own source code remains MIT-licensed).
+See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NOTICE) for third-party model and binary licensing in the `:full` image (MTG-UPF Essentia ONNX model weights are licensed under CC-BY-NC-SA 4.0; Soulbeet's own source code remains MIT-licensed).
 
 ## Bringing an Existing Music Library?
 
 Already have MP3s or FLACs on disk? You can import them into Soulbeet in one click (even when 0 tracks are currently indexed):
 
 1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
-2. Open **Settings > Library** (or use **Import Existing Library** from the Home setup card) and select **Import Existing Library**.
+2. Open **Settings > Library & Quality** (or use **Import Existing Library** from the Home setup card) and select **Import Existing Library**.
 3. Pick an import mode:
    - **Tag & Organize** (recommended): matches tracks with MusicBrainz, writes clean tags, and organizes files neatly into your library folder.
    - **Tag In-Place**: updates tags without moving or renaming your existing files.
@@ -84,9 +84,13 @@ Already have MP3s or FLACs on disk? You can import them into Soulbeet in one cli
 
 ## Screenshots
 
-| Discovery 2.0 & Fast Triage | Library Stats Bento |
+| Play a Mood | Library Care Studio |
 | :---: | :---: |
-| ![Soulbeet Discovery 2.0](screenshots/discover.png) | ![Soulbeet Library Stats Bento](screenshots/dashboard.png) |
+| ![Soulbeet Play a Mood](screenshots/vibe.png) | ![Soulbeet Library Care Studio](screenshots/library-care.png) |
+
+| Discovery & Daily Mixes | Library Stats Bento |
+| :---: | :---: |
+| ![Soulbeet Discovery](screenshots/discover.png) | ![Soulbeet Library Stats Bento](screenshots/dashboard.png) |
 
 | Unified Multi-Backend Search | Active Transfers |
 | :---: | :---: |
@@ -96,15 +100,16 @@ Already have MP3s or FLACs on disk? You can import them into Soulbeet in one cli
   <img src="screenshots/mobile.png" alt="Soulbeet Mobile" width="280" />
 </p>
 
-More screenshots (`home`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
+More screenshots (`home`, `vibe`, `library-care`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
 
 ## Core Features
 
-- **Web Studio Player & Native Clients**: Stream directly from Navidrome with synced karaoke lyrics, keyboard shortcuts, command palette (`Ctrl+K`), Library Stats Bento, and **Soulbeet Connect** playback handoff across the Web UI, Linux/Windows Desktop app, Android, and Android Auto (offline SQLite mirror, FLAC/Opus cache, background sync). See [Clients](docs/clients.md).
-- **Endless Continuous Playback & Local Sonic Analysis**: Keep music flowing automatically after your queue ends with ON-by-default **Endless** mode (`Tight`, `Balanced`, `Adventurous`), live skip steering, unified **Start Radio**, and offline sonic continuation on Desktop, Android, and Android Auto. On `:latest-full`, an isolated `/opt/sonic` worker runs local `discogs-effnet-bsdynamic-1` audio embeddings plus BPM, Camelot key, and energy extraction on your own server with zero cloud uploads and zero idle RAM. See [Endless](docs/endless.md).
-- **1-Tap Acquire & Play across Multiple Backends**: Search your library and MusicBrainz in one place, then tap any unowned track to acquire and start playing automatically. Supports **Soulseek** (via slskd) plus optional **Internet Archive**, **YouTube Music**, **NetEase (GD Studio)**, and **Direct Connect (AirDC++)**. See [Download Backends](docs/download-backends.md).
-- **Discovery 2.0**: Personalized **Seasonal Packs**, on-demand **Moment Mixes** (Drive, Morning, Focus, Late Night), fast **Triage Mode** (Keep / Drop with undo), and rolling discovery profiles powered by your Navidrome and ListenBrainz listening history. See [Discovery](docs/discovery.md).
-- **1-Click Household Track & Album Sharing**: Each user gets a personal library folder (`/music/<username>`) and dedicated Navidrome library. Share any track or full album with household members in one click using CoW reflinks (or filesystem hardlinks on ext4): zero extra disk space, independent libraries, and independent 1-star deletion (deleting a shared track only removes your copy, never anyone else's). For multi-user households, keep listener accounts as non-admin in Navidrome and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Library**.
+- **Play a Mood, Living Mixes, Track Sound Profile & Your Sound**: Start instantly with 1-tap Quick Moods (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`) or dial in energy, pace, feel, style, era, and rotation in **Play a Mood**. Save any session as a custom **Living Mix** with weather, schedule, and taste rules alongside adaptive **Daily Mixes** and weather-reactive **Moment Mixes**. Open any track's **Track Sound Profile** for **Sounds Like This** and **Drift From Here** (with offline fallback on Desktop and Android), and explore your **Your Sound** listening portrait. See [Discovery](docs/discovery.md).
+- **Library Care Studio & System Readiness**: Audit your personal library for missing cover art and lyrics with dry-run previews and cancellable background backfill, clean up duplicate tracks protected by household deletion safety, find and upgrade low-bitrate tracks to lossless FLAC, safely retag or rematch tracks in place without breaking Navidrome playlists, and review plain-English **System Readiness** under **Settings > System & Health**. See [Health Check](docs/health-check.md).
+- **Zero-Friction Household & Mobile Experience**: Link phones and desktops in 3 seconds with QR **Link a Device** (`Settings > Account & Apps`), sign in with zero-reconfig native Browser SSO on Android and Desktop, and send tracks, albums, or playlists from Spotify, YouTube Music, Deezer, or ListenBrainz via the Android OS Share Sheet or Web PWA share target. Android adds Smart Auto quality (Wi-Fi FLAC / Cellular Opus), Sleep Timer, lockscreen media controls, a 4x2 Glance Home Screen widget, and offline Android Auto parity, while Desktop ships as a self-contained Linux AppImage, single-file Linux Flatpak, and Windows app. See [Clients](docs/clients.md) and [Single Sign-On](docs/sso.md).
+- **Web Studio Player & Endless Continuous Playback**: Stream directly from Navidrome with URL-synced tabs, a persistent desktop right drawer (Queue, synced karaoke Lyrics, Track Inspector), a unified Transfers drawer, inline star rating, `?` keyboard shortcuts, Command Palette (`Ctrl+K`), ReplayGain volume normalization, and **Soulbeet Connect** playback handoff across devices. Keep music flowing automatically with ON-by-default **Endless** mode (`Tight`, `Balanced`, `Adventurous`), live skip steering, unified **Start Radio**, and optional 100% local audio analysis on `:latest-full` with zero cloud uploads and zero idle RAM. See [Endless](docs/endless.md).
+- **1-Tap Acquire & Play across Multiple Backends**: Search your library and MusicBrainz in one place, then tap any unowned track to acquire and start playing automatically. Supports **Soulseek** (via slskd) plus optional **Internet Archive**, **YouTube Music**, **NetEase (GD Studio)**, and **Direct Connect (AirDC++)**, with optional background FLAC upgrades when you keep or star a track. See [Download Backends](docs/download-backends.md).
+- **1-Click Household Track & Album Sharing**: Each user gets a personal library folder (`/music/<username>`) and dedicated Navidrome library. Share any track or full album with household members in one click using CoW reflinks (or filesystem hardlinks on ext4): zero extra disk space, independent libraries, and independent 1-star deletion (deleting a shared track only removes your copy, never anyone else's). For multi-user households, keep listener accounts as non-admin in Navidrome and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Connections & Backends**.
 - **AI Assistant Ready (MCP Server)**: Connect Claude, ChatGPT, Cursor, or any MCP client over OAuth (`https://your-domain/mcp`) and ask for albums, playlists, or library audits in plain English. See [MCP Server](docs/mcp.md).
 
 ## Documentation
@@ -112,12 +117,12 @@ More screenshots (`home`, `discover`, `search`, `album`, `dashboard`, `downloads
 | Category | Guide | What it covers |
 | :--- | :--- | :--- |
 | **Setup & Ops** | [Configuration](docs/configuration.md) | Environment variables, `compose.yaml` defaults, reverse proxy & WebSockets, single-folder libraries, and web UI settings |
-| **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` endpoint for Docker Compose and Kubernetes probes |
-| **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login with Pocket ID, Authelia, Authentik, or Keycloak |
+| **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` probes, plain-English System Readiness, Library Care Studio overview, and `:full` audio analysis diagnostics |
+| **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login, zero-reconfig native Browser SSO (Android & Desktop), QR Device Pairing, and reverse-proxy header auth |
 | **Setup & Ops** | [Upgrading](docs/upgrading.md) | Upgrade notes, legacy folder migration, and breaking changes |
-| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Desktop app, and Android / Android Auto |
-| **Listening** | [Endless](docs/endless.md) | Endless continuous playback, local Sonic audio analysis (`:full`), offline sonic sync, and unified Start Radio |
-| **Listening** | [Discovery](docs/discovery.md) | Discovery 2.0, Seasonal Packs, Moment Mixes, Triage Mode, and auto-delete |
+| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Linux/Windows Desktop apps, and Android / Android Auto |
+| **Listening** | [Endless](docs/endless.md) | Endless continuous playback, local audio analysis (`:full`), offline neighbor sync, and unified Start Radio |
+| **Listening** | [Discovery](docs/discovery.md) | Play a Mood, Living Mixes, Daily Mixes, Weather Moment Mixes, Track Sound Profile, Your Sound, Seasonal Packs, and Triage Mode |
 | **Tagging** | [Beets](docs/beets.md) | Existing library import, import flags, skipped matches, album mode, and library databases |
 | **Tagging** | [Beets Plugins](docs/beets-plugins.md) | Image tiers (`:latest`, `:latest-medium`, `:latest-full`) and custom drop-in plugins |
 | **Sources** | [Download Backends](docs/download-backends.md) | Unified search, multi-backend acquisition, and 1-tap Acquire & Play |
