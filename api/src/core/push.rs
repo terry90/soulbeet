@@ -10,6 +10,7 @@ use aes_gcm::{
     Aes128Gcm, Nonce,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures::stream::{self, StreamExt};
 use hkdf::Hkdf;
 use p256::{
     ecdh::diffie_hellman,
@@ -40,8 +41,13 @@ const PUSH_RESPONSE_CAP_BYTES: usize = 4096;
 const VAPID_EXPIRY_SECS: i64 = 12 * 3600;
 const RECORD_SIZE: u32 = 4096;
 const DEFAULT_VAPID_SUBJECT: &str = "https://soulbeet.app";
+const MAX_CONCURRENT_PUSH_DISPATCHES: usize = 24;
+const PER_USER_PUSH_CONCURRENCY: usize = 4;
+const USER_PUSH_DISPATCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 static VAPID_INIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static PUSH_DISPATCH_SEMAPHORE: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_PUSH_DISPATCHES));
 
 static PUSH_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -206,7 +212,10 @@ pub(crate) async fn ensure_vapid_keypair_in(
     let _guard = VAPID_INIT_LOCK.lock().await;
 
     // Re-check inside lock and transaction to eliminate TOCTOU races.
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     let existing: Option<String> = sqlx::query_scalar("SELECT value FROM app_config WHERE key = ?")
         .bind(keys::WEB_PUSH_VAPID_PRIVATE_KEY)
         .fetch_optional(&mut *tx)
@@ -546,6 +555,45 @@ pub(crate) async fn send_single_push_with_client(
     plaintext: &[u8],
     now: i64,
 ) {
+    // Defense-in-depth SSRF check for IP literals (custom DNS resolvers are skipped for raw IPs).
+    match Url::parse(&sub.endpoint) {
+        Ok(parsed) => {
+            if parsed.scheme() != "https" {
+                warn!(
+                    "Refusing Web Push delivery to non-HTTPS endpoint for subscription {}",
+                    sub.id
+                );
+                let _ = push_subscription::record_failure_in(db, &sub.id, MAX_CONSECUTIVE_FAILURES)
+                    .await;
+                return;
+            }
+            let blocked_ip = match parsed.host() {
+                Some(Host::Ipv4(v4)) => !is_global(IpAddr::V4(v4)),
+                Some(Host::Ipv6(v6)) => !is_global(IpAddr::V6(v6)),
+                Some(Host::Domain(_)) => false,
+                None => true,
+            };
+            if blocked_ip {
+                warn!(
+                    "Refusing Web Push delivery to non-global IP endpoint for subscription {}",
+                    sub.id
+                );
+                let _ = push_subscription::record_failure_in(db, &sub.id, MAX_CONSECUTIVE_FAILURES)
+                    .await;
+                return;
+            }
+        }
+        Err(e) => {
+            warn!(
+                "Could not parse Web Push endpoint URL for subscription {}: {e}",
+                sub.id
+            );
+            let _ =
+                push_subscription::record_failure_in(db, &sub.id, MAX_CONSECUTIVE_FAILURES).await;
+            return;
+        }
+    }
+
     let body = match encrypt_aes128gcm(&sub.p256dh, &sub.auth, plaintext) {
         Ok(b) => b,
         Err(e) => {
@@ -644,8 +692,27 @@ pub(crate) async fn dispatch_notification_push_in(
     let subject = current_vapid_subject();
     let now = chrono::Utc::now().timestamp();
 
-    for sub in subs {
-        send_single_push_with_client(&db, client, &keypair, &subject, &sub, &plaintext, now).await;
+    let dispatch_fut = stream::iter(subs).for_each_concurrent(PER_USER_PUSH_CONCURRENCY, |sub| {
+        let db = &db;
+        let keypair = &keypair;
+        let subject = &subject;
+        let plaintext = &plaintext;
+        async move {
+            let Ok(_permit) = PUSH_DISPATCH_SEMAPHORE.acquire().await else {
+                return;
+            };
+            send_single_push_with_client(db, client, keypair, subject, &sub, plaintext, now).await;
+        }
+    });
+
+    if tokio::time::timeout(USER_PUSH_DISPATCH_TIMEOUT, dispatch_fut)
+        .await
+        .is_err()
+    {
+        warn!(
+            "Web Push dispatch for user {recipient_user_id} timed out after {}s",
+            USER_PUSH_DISPATCH_TIMEOUT.as_secs()
+        );
     }
 }
 
@@ -970,5 +1037,60 @@ mod tests {
         let kp3 = ensure_vapid_keypair_in(&db, &key3).await.unwrap();
         assert_ne!(kp3.public_key_b64, kp2.public_key_b64);
         assert!(push_subscription::list_for_user_in(&db, "u1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_single_push_blocks_non_global_ip_literals_before_network_io() {
+        let db = test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ('u1', 'u1', 'x')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let ua_secret = SecretKey::random(&mut OsRng);
+        let pub_b64 = secret_key_to_public_b64(&ua_secret);
+        let auth_b64 = URL_SAFE_NO_PAD.encode([5u8; 16]);
+        let (sk, _pem, vapid_pub) = generate_vapid_keypair().unwrap();
+        let kp = VapidKeypair {
+            signing_key: SigningKey::from(&sk),
+            public_key_b64: vapid_pub,
+        };
+        let client = PUSH_HTTP_CLIENT.as_ref().unwrap();
+
+        for blocked_endpoint in [
+            "https://127.0.0.1/push",
+            "https://[::ffff:0:127.0.0.1]/push",
+            "https://[2001:20::1]/push",
+        ] {
+            push_subscription::upsert_in(
+                &db,
+                "u1",
+                "web",
+                blocked_endpoint,
+                &pub_b64,
+                &auth_b64,
+                None,
+                100,
+            )
+            .await
+            .unwrap();
+        }
+
+        let subs = push_subscription::list_for_user_in(&db, "u1").await.unwrap();
+        assert_eq!(subs.len(), 3);
+        for sub in &subs {
+            send_single_push_with_client(
+                &db,
+                client,
+                &kp,
+                DEFAULT_VAPID_SUBJECT,
+                sub,
+                b"{}",
+                200,
+            )
+            .await;
+        }
+        let after = push_subscription::list_for_user_in(&db, "u1").await.unwrap();
+        assert_eq!(after.len(), 3);
+        assert!(after.iter().all(|s| s.failure_count == 1));
     }
 }

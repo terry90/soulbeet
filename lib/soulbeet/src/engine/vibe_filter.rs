@@ -159,11 +159,13 @@ pub fn evaluate_vibe_candidates<'a, 'm, F>(
 where
     F: Fn(&str) -> Option<&'m SonicTrackMeta>,
 {
-    let normalized_styles: Vec<String> = filter
+    let style_chips: Vec<(&str, String)> = filter
         .styles
         .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
+        .filter_map(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| (trimmed, trimmed.to_ascii_lowercase()))
+        })
         .collect();
 
     let mut matches = Vec::with_capacity(tracks.len().min(512));
@@ -218,12 +220,10 @@ where
                     fit_parts += 1;
                 }
                 None => {
-                    // In LibraryOnly mode when a 1-tap preset combines BPM with feels/styles,
-                    // allow tracks without ID3 BPM to still qualify via metadata feel/style tags
-                    // rather than rejecting the whole library.
-                    if tier != AudioAnalysisTier::LibraryOnly
-                        || (filter.feels.is_empty() && normalized_styles.is_empty())
-                    {
+                    // When this candidate lacks audio or ID3 BPM and a preset/filter combines BPM
+                    // with feels or styles, allow it to qualify via feel/style matching rather
+                    // than collapsing partially analyzed libraries to near-zero matches.
+                    if filter.feels.is_empty() && style_chips.is_empty() {
                         continue;
                     }
                 }
@@ -232,12 +232,9 @@ where
 
         // 4. Energy bounds.
         if filter.energy_min.is_some() || filter.energy_max.is_some() {
-            let energy_opt = match tier {
-                AudioAnalysisTier::FullAudio | AudioAnalysisTier::BasicAudio => eff_energy,
-                AudioAnalysisTier::LibraryOnly => {
-                    eff_energy.or_else(|| infer_library_energy(track, eff_bpm))
-                }
-            };
+            // Gate metadata energy fallback per-track whenever this candidate lacks audio-derived
+            // energy analysis, rather than disabling fallback globally once 1 track is analyzed.
+            let energy_opt = eff_energy.or_else(|| infer_library_energy(track, eff_bpm));
             match energy_opt {
                 Some(e) => {
                     let pct = (e.clamp(0.0, 1.0)) * 100.0;
@@ -261,12 +258,10 @@ where
                     fit_parts += 1;
                 }
                 None => {
-                    // If BasicAudio or LibraryOnly has no energy hint for this track, skip when
-                    // energy is the sole audio constraint; in LibraryOnly with other filters active,
-                    // defer to feel/style matching.
-                    if tier != AudioAnalysisTier::LibraryOnly
-                        || (filter.feels.is_empty() && normalized_styles.is_empty())
-                    {
+                    // If this track has neither measured audio energy nor a metadata energy hint,
+                    // skip when energy is the sole audio constraint; when feel/style chips are
+                    // active, defer to feel/style matching.
+                    if filter.feels.is_empty() && style_chips.is_empty() {
                         continue;
                     }
                 }
@@ -296,9 +291,8 @@ where
 
         // 6. Style / genre chips (OR-matched).
         let mut matched_style = None;
-        if !normalized_styles.is_empty() {
-            let Some((style_label, style_fit)) =
-                match_style_chips(track, meta, &normalized_styles, &filter.styles)
+        if !style_chips.is_empty() {
+            let Some((style_label, style_fit)) = match_style_chips(track, meta, &style_chips)
             else {
                 continue;
             };
@@ -1250,21 +1244,21 @@ fn score_feel_fallback(
             .any(|tag| needles.iter().any(|n| tag.contains(n)))
     };
 
-    // In BasicAudio, use measured energy/BPM directly for energy-driven feels first.
-    if tier == AudioAnalysisTier::BasicAudio {
-        if let Some(e) = eff_energy {
-            match feel {
-                VibeFeel::Chill if e <= 0.48 => return Some((1.0 - e).clamp(0.55, 0.95)),
-                VibeFeel::LateNight if e <= 0.55 => return Some((0.95 - e * 0.6).clamp(0.55, 0.92)),
-                VibeFeel::HighEnergy if e >= 0.66 => return Some(e.clamp(0.65, 1.0)),
-                VibeFeel::Upbeat if e >= 0.56 => return Some(e.clamp(0.60, 0.95)),
-                VibeFeel::Party if e >= 0.62 && eff_bpm.is_none_or(|b| b >= 105.0) => {
-                    return Some(e.clamp(0.60, 0.95));
-                }
-                _ => {}
+    // When measured audio energy is present on this track (BasicAudio or v1 track without
+    // semantic heads), use it directly for energy-driven feels first.
+    if let Some(e) = eff_energy {
+        match feel {
+            VibeFeel::Chill if e <= 0.48 => return Some((1.0 - e).clamp(0.55, 0.95)),
+            VibeFeel::LateNight if e <= 0.55 => return Some((0.95 - e * 0.6).clamp(0.55, 0.92)),
+            VibeFeel::HighEnergy if e >= 0.66 => return Some(e.clamp(0.65, 1.0)),
+            VibeFeel::Upbeat if e >= 0.56 => return Some(e.clamp(0.60, 0.95)),
+            VibeFeel::Party if e >= 0.62 && eff_bpm.is_none_or(|b| b >= 105.0) => {
+                return Some(e.clamp(0.60, 0.95));
             }
+            _ => {}
         }
     }
+    let _ = tier;
 
     let matched = match feel {
         VibeFeel::Acoustic => has_any_tag(&[
@@ -1462,8 +1456,7 @@ fn infer_library_energy(track: &VibeTrackInput<'_>, bpm: Option<f32>) -> Option<
 fn match_style_chips(
     track: &VibeTrackInput<'_>,
     meta: Option<&SonicTrackMeta>,
-    normalized_styles: &[String],
-    raw_styles: &[String],
+    style_chips: &[(&str, String)],
 ) -> Option<(String, f32)> {
     let mut best: Option<(String, f32)> = None;
 
@@ -1474,7 +1467,7 @@ fn match_style_chips(
             }
             let display = discogs_display_label(class_idx);
             let parent = discogs_parent_genre(class_idx);
-            for (idx, needle) in normalized_styles.iter().enumerate() {
+            for (raw, needle) in style_chips {
                 let hit_exact = display.is_some_and(|d| d.eq_ignore_ascii_case(needle));
                 let hit_parent = parent.is_some_and(|p| p.eq_ignore_ascii_case(needle));
                 if hit_exact || hit_parent {
@@ -1483,12 +1476,8 @@ fn match_style_chips(
                     } else {
                         (0.55 + prob * 0.25).min(0.85)
                     };
-                    let label = raw_styles
-                        .get(idx)
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_else(|| needle.clone());
                     if best.as_ref().is_none_or(|(_, s)| score > *s) {
-                        best = Some((label, score));
+                        best = Some(((*raw).to_string(), score));
                     }
                 }
             }
@@ -1498,15 +1487,11 @@ fn match_style_chips(
                 break;
             }
             if let Some(label_str) = moodtheme_display_label(mt_idx) {
-                for (idx, needle) in normalized_styles.iter().enumerate() {
+                for (raw, needle) in style_chips {
                     if label_str.eq_ignore_ascii_case(needle) {
                         let score = (0.60 + prob * 0.30).min(0.95);
-                        let label = raw_styles
-                            .get(idx)
-                            .map(|s| s.trim().to_string())
-                            .unwrap_or_else(|| label_str.to_string());
                         if best.as_ref().is_none_or(|(_, s)| score > *s) {
-                            best = Some((label, score));
+                            best = Some(((*raw).to_string(), score));
                         }
                     }
                 }
@@ -1520,15 +1505,11 @@ fn match_style_chips(
         .chain(track.moods.iter())
         .chain(track.groupings.iter())
     {
-        for (idx, needle) in normalized_styles.iter().enumerate() {
+        for (raw, needle) in style_chips {
             if tag == needle || tag.contains(needle.as_str()) {
                 let score = if tag == needle { 0.85 } else { 0.68 };
-                let label = raw_styles
-                    .get(idx)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|| needle.clone());
                 if best.as_ref().is_none_or(|(_, s)| score > *s) {
-                    best = Some((label, score));
+                    best = Some(((*raw).to_string(), score));
                 }
             }
         }
@@ -2229,5 +2210,202 @@ mod tests {
         assert_eq!(format_with_commas(1_000), "1,000");
         assert_eq!(format_with_commas(18_420), "18,420");
         assert_eq!(format_with_commas(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn partial_indexing_in_basic_and_full_audio_preserves_unanalyzed_matches() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 11, 20, 0, 0).unwrap();
+        let genres_calm = vec!["ambient".into(), "cool jazz".into()];
+        let raw_calm = vec!["Ambient".into(), "Cool Jazz".into()];
+        let moods_calm = vec!["late night".into(), "calm".into()];
+        let genres_upbeat = vec!["disco".into(), "funk".into()];
+        let raw_upbeat = vec!["Disco".into(), "Funk".into()];
+        let moods_upbeat = vec!["upbeat".into(), "sunny".into()];
+        let empty: Vec<String> = Vec::new();
+
+        // 200 tracks total: 100 calm/ambient (no ID3 BPM) + 100 upbeat/disco (no ID3 BPM).
+        let ids: Vec<String> = (0..200).map(|i| format!("t-{i}")).collect();
+        let artist_keys: Vec<String> = (0..200).map(|i| format!("artist-{i}")).collect();
+        let tracks: Vec<VibeTrackInput<'_>> = (0..200)
+            .map(|i| {
+                let is_calm = i < 100;
+                VibeTrackInput {
+                    song_id: ids[i].as_str(),
+                    title: if is_calm { "Night Song" } else { "Disco Song" },
+                    artist: "Artist",
+                    artist_key: artist_keys[i].as_str(),
+                    album: "Album",
+                    album_key: "album",
+                    cover_art_id: None,
+                    duration_s: Some(240),
+                    year: 2020,
+                    rating: 4,
+                    starred: false,
+                    play_count: 5,
+                    play_date: Some(now - chrono::Duration::days(10)),
+                    created_at: Some(now - chrono::Duration::days(100)),
+                    id3_bpm: None,
+                    id3_camelot: None,
+                    genres: if is_calm { &genres_calm } else { &genres_upbeat },
+                    raw_genres: if is_calm { &raw_calm } else { &raw_upbeat },
+                    moods: if is_calm { &moods_calm } else { &moods_upbeat },
+                    groupings: &empty,
+                }
+            })
+            .collect();
+
+        let calm_meta = sample_meta(
+            76.0,
+            0.22,
+            "6A",
+            [
+                Some(0.82),
+                Some(0.20),
+                Some(0.88),
+                Some(0.05),
+                Some(0.86),
+                Some(0.25),
+                Some(0.30),
+                Some(0.05),
+                Some(0.35),
+                Some(0.60),
+            ],
+            &[(212, 0.80)],
+            &[(MT_CALM, 0.82)],
+        );
+        let upbeat_meta = sample_meta(
+            122.0,
+            0.84,
+            "8A",
+            [
+                Some(0.10),
+                Some(0.90),
+                Some(0.15),
+                Some(0.12),
+                Some(0.15),
+                Some(0.88),
+                Some(0.08),
+                Some(0.80),
+                Some(0.82),
+                Some(0.75),
+            ],
+            &[(52, 0.85)],
+            &[(MT_UPBEAT, 0.85)],
+        );
+
+        let presets = curated_vibe_presets();
+        let late_night = &presets[0].filter;
+        let upbeat_sunny = &presets[1].filter;
+        let focus_inst = &presets[2].filter;
+
+        // Case 1: Only 1 of 200 tracks analyzed (BasicAudio tier).
+        let tier_basic = determine_audio_tier(1, 0);
+        assert_eq!(tier_basic, AudioAnalysisTier::BasicAudio);
+        let one_meta = SonicTrackMeta {
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.84),
+            semantic: None,
+        };
+        let basic_calm = evaluate_vibe_candidates(&tracks, late_night, tier_basic, now, |id| {
+            (id == "t-100").then_some(&one_meta)
+        });
+        assert_eq!(
+            basic_calm.len(),
+            100,
+            "all 100 unanalyzed calm tracks must still match Late Night Calm in BasicAudio"
+        );
+        let basic_upbeat =
+            evaluate_vibe_candidates(&tracks, upbeat_sunny, tier_basic, now, |id| {
+                (id == "t-100").then_some(&one_meta)
+            });
+        assert_eq!(
+            basic_upbeat.len(),
+            100,
+            "analyzed upbeat track plus 99 unanalyzed upbeat tracks must match Upbeat & Sunny"
+        );
+        let basic_focus = evaluate_vibe_candidates(&tracks, focus_inst, tier_basic, now, |id| {
+            (id == "t-100").then_some(&one_meta)
+        });
+        assert_eq!(basic_focus.len(), 100);
+
+        // Case 2: 50 of 200 tracks analyzed with full semantic profiles (FullAudio tier:
+        // 25 calm + 25 upbeat analyzed, 75 calm + 75 upbeat still unanalyzed).
+        let tier_full = determine_audio_tier(50, 50);
+        assert_eq!(tier_full, AudioAnalysisTier::FullAudio);
+        let full_lookup = |id: &str| {
+            let idx: usize = id.strip_prefix("t-")?.parse().ok()?;
+            if idx < 25 {
+                Some(&calm_meta)
+            } else if (100..125).contains(&idx) {
+                Some(&upbeat_meta)
+            } else {
+                None
+            }
+        };
+        let full_calm =
+            evaluate_vibe_candidates(&tracks, late_night, tier_full, now, full_lookup);
+        assert_eq!(
+            full_calm.len(),
+            100,
+            "25 analyzed + 75 unanalyzed calm tracks must match Late Night Calm in FullAudio"
+        );
+        let full_upbeat =
+            evaluate_vibe_candidates(&tracks, upbeat_sunny, tier_full, now, full_lookup);
+        assert_eq!(
+            full_upbeat.len(),
+            100,
+            "25 analyzed + 75 unanalyzed upbeat tracks must match Upbeat & Sunny in FullAudio"
+        );
+
+        // Energy-only filter still respects inferred metadata energy on unanalyzed tracks:
+        // calm tracks infer energy ~0.22 (matches <= 45), upbeat tracks infer ~0.72 (excluded).
+        let energy_only = VibeFilter {
+            energy_max: Some(45),
+            ..Default::default()
+        };
+        let low_energy =
+            evaluate_vibe_candidates(&tracks, &energy_only, tier_full, now, full_lookup);
+        assert_eq!(low_energy.len(), 100);
+    }
+
+    #[test]
+    fn style_chip_matching_preserves_raw_label_when_blank_entries_precede_it() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 11, 20, 0, 0).unwrap();
+        let genres = vec!["cool jazz".into()];
+        let raw_genres = vec!["Cool Jazz".into()];
+        let empty: Vec<String> = Vec::new();
+        let tracks = vec![VibeTrackInput {
+            song_id: "s1",
+            title: "Blue in Green",
+            artist: "Miles Davis",
+            artist_key: "miles davis",
+            album: "Kind of Blue",
+            album_key: "kind of blue",
+            cover_art_id: None,
+            duration_s: Some(337),
+            year: 1959,
+            rating: 5,
+            starred: true,
+            play_count: 10,
+            play_date: None,
+            created_at: None,
+            id3_bpm: Some(72.0),
+            id3_camelot: None,
+            genres: &genres,
+            raw_genres: &raw_genres,
+            moods: &empty,
+            groupings: &empty,
+        }];
+        let filter = VibeFilter {
+            styles: vec!["".into(), "   ".into(), "  Cool Jazz  ".into()],
+            ..Default::default()
+        };
+        let matches =
+            evaluate_vibe_candidates(&tracks, &filter, AudioAnalysisTier::LibraryOnly, now, |_| {
+                None
+            });
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].matched_style.as_deref(), Some("Cool Jazz"));
     }
 }

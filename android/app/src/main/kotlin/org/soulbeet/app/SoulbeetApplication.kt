@@ -134,11 +134,33 @@ class SoulbeetApplication : Application() {
         val client = SoulbeetCoreProvider.open(config)
         client.setOfflineOnly(snapshot.offlineOnly)
 
+        val switchedAccount = runCatching {
+            shareNotificationStateStore.ensureAccountScope(snapshot.serverUrl, snapshot.username)
+        }.getOrDefault(false)
+        if (switchedAccount) {
+            runCatching { ShareNotificationManager.cancelAllShareNotifications(this) }
+        }
+        val notificationsEnabled = runCatching {
+            shareNotificationStateStore.isNotificationsEnabled()
+        }.getOrDefault(true)
+
         connectController.attachCore(client)
         if (!snapshot.offlineOnly) {
-            connectController.connectWsIfOnline(client, snapshot)
+            if (isAppInForeground.value || SoulbeetMediaRepository.shared.playbackState.value.isPlaying) {
+                connectController.connectWsIfOnline(client, snapshot)
+            }
+            if (notificationsEnabled) {
+                runCatching {
+                    ShareNotificationWorkScheduler.schedulePeriodic(this)
+                }
+            } else {
+                runCatching {
+                    ShareNotificationWorkScheduler.cancel(this)
+                }
+            }
+        } else {
             runCatching {
-                ShareNotificationWorkScheduler.schedulePeriodic(this)
+                ShareNotificationWorkScheduler.cancel(this)
             }
         }
 

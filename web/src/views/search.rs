@@ -3689,7 +3689,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         r#type: "button",
                                         class: "inline-flex items-center gap-1 text-[12px] text-beet-leaf-text font-semibold cursor-pointer hover:underline rounded mt-0.5",
                                         onclick: move |_| {
-                                            studio.downloads_drawer_open.set(true);
+                                            studio.open_downloads_drawer();
                                             queued_notice.set(None);
                                         },
                                         "View Transfers"

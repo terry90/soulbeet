@@ -16,6 +16,7 @@ The built-in web UI browses your Navidrome library, loads cover art, scrobbles, 
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
 - **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition.
+- **Clickable Share Notifications & opt-in Web Push:** When a household member shares tracks or an album with you, live alerts appear in the **Notifications** drawer (and as clickable native browser notifications if you opt in under **Settings > General & Playback > Browser Notifications**, requiring HTTPS and, on iOS, adding the PWA to the Home Screen). Opening any share notification or `/shared/:batch_id` deep-link launches the non-hijacking **"Shared With You"** preview (`Play Now`, `Play Next`, `Add to Queue`, `Open Album`) without interrupting what is currently playing.
 
 ### Navidrome URL, built-in proxy, and CORS
 
@@ -161,6 +162,7 @@ The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-modu
 - **3-second QR Device Pairing:** Open **Settings > Account & Apps > Link a Device** on your browser and scan the QR code from Android Onboarding using the built-in FOSS **CameraX + ZXing** scanner (no Google Play Services required), or enter the short pairing code manually.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
 - **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap.
+- **Share Notifications (no FCM):** Household track and album shares trigger clickable Android notifications fetched directly from your own Soulbeet server via the live WebSocket connection plus a periodic 15-minute Android WorkManager background poll, with zero dependency on Google Firebase Cloud Messaging (FCM). Toggle them under **Settings > Share Notifications**. Tapping a notification opens `soulbeet://share/<batch_id>` into the non-hijacking **"Shared With You"** preview (`Play Now`, `Play Next`, `Add to Queue`, `Open Album`) so current playback is never interrupted, or `soulbeet://notifications` for the full notifications inbox.
 
 ### Mobile listening ergonomics & Discover studio
 
@@ -217,6 +219,6 @@ Every GitHub Release attaches an installable Android APK alongside `SHA256SUMS.t
 
 To enable automated Google Play uploads on every signed release, add the `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` repository secret containing the JSON key for a Google Play Console API service account with release permissions on `soulbeet.insynia.fr`:
 
-- Prerelease tags (such as `v1.0.0-alpha-1`) automatically upload to the `alpha` (closed testing) track; stable tags (`v1.0.0`) default to `beta`.
-- Manual `workflow_dispatch` runs accept `play_track` (`auto`, `internal`, `alpha`, `beta`, `production`, `skip`) and `play_status` (`completed` or `draft`). While the app is still in Play Console's initial Draft state before first review approval, either dispatch with `play_status=draft` or set repository variable `GOOGLE_PLAY_DEFAULT_STATUS=draft`.
+- Alpha prerelease tags (such as `v1.0.0-alpha-1`) automatically upload to the `alpha` (closed testing) track, beta and RC prerelease tags (such as `v1.0.0-beta-0`) automatically upload to both `alpha` and `beta` (`alpha,beta`, closed and open testing), and stable tags (`v1.0.0`) default to `beta`.
+- Manual `workflow_dispatch` runs accept `play_track` (`auto`, `internal`, `alpha`, `alpha,beta`, `beta`, `production`, `skip`) and `play_status` (`completed` or `draft`). While the app is still in Play Console's initial Draft state before first review approval, either dispatch with `play_status=draft` or set repository variable `GOOGLE_PLAY_DEFAULT_STATUS=draft`.
 - Note that Google Play requires uploading the very first signed `.aab` manually in Play Console to enroll the app in Play App Signing before API uploads succeed.

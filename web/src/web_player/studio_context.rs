@@ -131,6 +131,8 @@ pub struct WebStudioContext {
     pub vibe_editing_mix: Signal<Option<ContextualMixDefinition>>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub transfer_gen: Signal<u64>,
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub remote_enqueue_gen_bumps: Signal<u64>,
     pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
@@ -209,23 +211,80 @@ impl WebStudioContext {
         }));
     }
 
-    /// Toggles the Notifications inbox drawer while keeping it mutually exclusive with Transfers.
+    /// Toggles the Notifications inbox drawer while keeping it mutually exclusive with Transfers
+    /// (and with the contextual right drawer when in `< xl` overlay mode).
     pub fn toggle_notifications_drawer(&mut self) {
         let next = !*self.notifications_drawer_open.peek();
         if next {
             self.downloads_drawer_open.set(false);
+            if is_overlay_viewport_now() {
+                self.drawer_tab.set(None);
+            }
             self.dismiss_live_notification_toast();
         }
         self.notifications_drawer_open.set(next);
     }
 
-    /// Toggles the Transfers drawer while keeping it mutually exclusive with Notifications.
+    /// Toggles the Transfers drawer while keeping it mutually exclusive with Notifications
+    /// (and with the contextual right drawer when in `< xl` overlay mode).
     pub fn toggle_downloads_drawer(&mut self) {
         let next = !*self.downloads_drawer_open.peek();
         if next {
             self.notifications_drawer_open.set(false);
+            if is_overlay_viewport_now() {
+                self.drawer_tab.set(None);
+            }
         }
         self.downloads_drawer_open.set(next);
+    }
+
+    /// Opens the Transfers drawer while closing mutually exclusive transient drawers.
+    pub fn open_downloads_drawer(&mut self) {
+        self.notifications_drawer_open.set(false);
+        if is_overlay_viewport_now() {
+            self.drawer_tab.set(None);
+        }
+        self.downloads_drawer_open.set(true);
+    }
+
+    /// Merges a fetched notifications page into local state without losing live WS
+    /// notifications that arrived while the HTTP request was in flight.
+    pub fn apply_fetched_notifications_page(
+        &mut self,
+        known_before_fetch: &HashSet<String>,
+        page_items: Vec<UserNotificationDto>,
+        page_unread_count: u64,
+    ) {
+        let (merged_items, merged_unread) = merge_notification_page(
+            &self.notifications.peek(),
+            known_before_fetch,
+            page_items,
+            page_unread_count,
+        );
+        if *self.notifications.peek() != merged_items {
+            self.notifications.set(merged_items);
+        }
+        if *self.unread_notifications.peek() != merged_unread {
+            self.unread_notifications.set(merged_unread);
+        }
+    }
+
+    /// Current generation of destructive queue transitions (excluding non-destructive
+    /// remote `EnqueueNext` / `EnqueueLast` completions so concurrent enqueues never
+    /// cancel one another while still advancing `transfer_gen` for Connect snapshots).
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub fn destructive_transfer_gen(&self) -> u64 {
+        self.transfer_gen
+            .peek()
+            .wrapping_sub(*self.remote_enqueue_gen_bumps.peek())
+    }
+
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub fn record_remote_enqueue_delta(&mut self, delta: u64) {
+        if delta > 0 {
+            let next = self.remote_enqueue_gen_bumps.peek().wrapping_add(delta);
+            self.remote_enqueue_gen_bumps.set(next);
+        }
     }
 
     /// Dismisses the top-right clickable live notification toast immediately.
@@ -1011,6 +1070,8 @@ impl WebStudioContext {
         if current == Some(tab) {
             self.drawer_tab.set(None);
         } else {
+            self.notifications_drawer_open.set(false);
+            self.downloads_drawer_open.set(false);
             self.drawer_tab.set(Some(tab));
         }
     }
@@ -1019,6 +1080,8 @@ impl WebStudioContext {
         self.apply_curation_overrides(&mut track);
         let song_id = track.id.clone();
         self.inspected_track.set(Some(track));
+        self.notifications_drawer_open.set(false);
+        self.downloads_drawer_open.set(false);
         self.drawer_tab.set(Some(DrawerTab::Inspector));
         if !song_id.is_empty() {
             self.fetch_guard_preview(auth, song_id);
@@ -1779,6 +1842,63 @@ impl WebStudioContext {
 }
 
 
+fn is_overlay_viewport_now() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.match_media("(max-width: 1279px)").ok().flatten())
+            .is_some_and(|mql| mql.matches())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+/// Merges a freshly fetched notification page with any live WebSocket notifications
+/// that arrived while the HTTP request was in flight (present in `current` and absent
+/// from both `known_before_fetch` and `page_items`), preserving newest-first order.
+pub(crate) fn merge_notification_page(
+    current: &[UserNotificationDto],
+    known_before_fetch: &HashSet<String>,
+    mut page_items: Vec<UserNotificationDto>,
+    page_unread_count: u64,
+) -> (Vec<UserNotificationDto>, u64) {
+    let page_ids: HashSet<String> = page_items.iter().map(|n| n.id.clone()).collect();
+    let local_read_by_id: HashMap<&str, &str> = current
+        .iter()
+        .filter_map(|n| n.read_at.as_deref().map(|r| (n.id.as_str(), r)))
+        .collect();
+
+    let mut adjusted_unread = page_unread_count;
+    for item in &mut page_items {
+        if item.is_unread() {
+            if let Some(&local_read) = local_read_by_id.get(item.id.as_str()) {
+                item.read_at = Some(local_read.to_string());
+                adjusted_unread = adjusted_unread.saturating_sub(1);
+            }
+        }
+    }
+
+    let mut live_extras: Vec<UserNotificationDto> = Vec::new();
+    let mut extra_unread = 0u64;
+    for item in current {
+        if !known_before_fetch.contains(&item.id) && !page_ids.contains(&item.id) {
+            if item.is_unread() {
+                extra_unread = extra_unread.saturating_add(1);
+            }
+            live_extras.push(item.clone());
+        }
+    }
+
+    live_extras.extend(page_items);
+    if live_extras.len() > 100 {
+        live_extras.truncate(100);
+    }
+
+    (live_extras, adjusted_unread.saturating_add(extra_unread))
+}
+
 pub(super) fn classify_playlists_in_place(
     playlists: &mut [SubsonicPlaylistSummary],
     mixes: &[ContextualMixSummary],
@@ -1826,4 +1946,57 @@ pub(super) fn spawn_mix_playlist_live_count_sync(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::notifications::NotificationKind;
+
+    fn sample_notif(id: &str, read_at: Option<&str>) -> UserNotificationDto {
+        UserNotificationDto {
+            id: id.to_string(),
+            kind: NotificationKind::ShareReceived,
+            title: format!("Title {id}"),
+            body: String::new(),
+            payload: serde_json::json!({}),
+            created_at: "2026-12-12T00:00:00Z".to_string(),
+            read_at: read_at.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn merge_notification_page_preserves_live_ws_notifications_arrived_during_boot() {
+        let current = vec![sample_notif("live-1", None)];
+        let known_before = HashSet::new();
+        let page = vec![
+            sample_notif("boot-1", None),
+            sample_notif("boot-2", Some("2026-12-12T00:01:00Z")),
+        ];
+
+        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
+        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["live-1", "boot-1", "boot-2"]);
+        assert_eq!(unread, 2);
+    }
+
+    #[test]
+    fn merge_notification_page_drops_remotely_dismissed_and_preserves_local_read() {
+        let current = vec![
+            sample_notif("live-new", None),
+            sample_notif("dismissed-remotely", None),
+            sample_notif("read-locally", Some("2026-12-12T00:05:00Z")),
+        ];
+        let known_before: HashSet<String> = ["dismissed-remotely", "read-locally"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let page = vec![sample_notif("read-locally", None)];
+
+        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
+        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["live-new", "read-locally"]);
+        assert!(merged[1].read_at.is_some());
+        assert_eq!(unread, 1);
+    }
 }

@@ -62,7 +62,7 @@ pub fn NotificationsDrawer() -> Element {
         let prev_open = *was_open.peek();
         if now_open && !prev_open {
             focus_element(close_button.peek().clone());
-        } else if !now_open && prev_open {
+        } else if !now_open && prev_open && studio.shared_batch_modal.peek().is_none() {
             focus_element(studio.notifications_toggle_ref.peek().clone());
         }
         was_open.set(now_open);
@@ -70,7 +70,6 @@ pub fn NotificationsDrawer() -> Element {
 
     let mut close_drawer = move || {
         studio.notifications_drawer_open.set(false);
-        focus_element(studio.notifications_toggle_ref.peek().clone());
     };
 
     let open = (studio.notifications_drawer_open)();
@@ -433,7 +432,7 @@ pub fn LiveNotificationToast() -> Element {
 
                 button {
                     r#type: "button",
-                    class: "min-h-[40px] sm:min-h-[32px] px-3.5 sm:px-3 rounded-full bg-beet-accent-solid hover:brightness-110 text-beet-text-primary text-[12px] font-semibold transition-[filter] inline-flex items-center justify-center cursor-pointer shrink-0",
+                    class: "min-h-[44px] sm:min-h-[32px] px-3.5 sm:px-3 rounded-full bg-beet-accent-solid hover:brightness-110 text-beet-text-primary text-[12px] font-semibold transition-[filter] inline-flex items-center justify-center cursor-pointer shrink-0",
                     onclick: move |evt| {
                         evt.stop_propagation();
                         open_from_cta();
@@ -444,7 +443,7 @@ pub fn LiveNotificationToast() -> Element {
                 button {
                     r#type: "button",
                     aria_label: "Dismiss notification",
-                    class: "w-10 h-10 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0 -mr-1",
+                    class: "w-11 h-11 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0 -mr-1",
                     onclick: move |evt| {
                         evt.stop_propagation();
                         studio.dismiss_live_notification_toast();

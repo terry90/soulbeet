@@ -1,6 +1,6 @@
 //! SQLite persistence for Web Push / UnifiedPush subscriptions (`push_subscriptions`).
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 use uuid::Uuid;
 
 pub const MAX_SUBSCRIPTIONS_PER_USER: i64 = 20;
@@ -102,6 +102,34 @@ pub(crate) async fn delete_for_user_in(
         .await
         .map_err(|e| e.to_string())?;
     Ok(res.rows_affected())
+}
+
+pub(crate) async fn delete_all_for_user_in<'e>(
+    db: impl SqliteExecutor<'e>,
+    user_id: &str,
+) -> Result<u64, String> {
+    let res = sqlx::query("DELETE FROM push_subscriptions WHERE user_id = ?")
+        .bind(user_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
+pub(crate) async fn exists_for_user_in(
+    db: &SqlitePool,
+    user_id: &str,
+    endpoint: &str,
+) -> Result<bool, String> {
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?)",
+    )
+    .bind(user_id)
+    .bind(endpoint)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(exists != 0)
 }
 
 pub(crate) async fn delete_by_id_in(db: &SqlitePool, id: &str) -> Result<u64, String> {
@@ -258,5 +286,31 @@ mod tests {
             .iter()
             .all(|s| !s.endpoint.ends_with("/sub/0") && !s.endpoint.ends_with("/sub/4")));
         assert!(alice_subs.iter().any(|s| s.endpoint.ends_with("/sub/24")));
+    }
+
+    #[tokio::test]
+    async fn exists_for_user_and_delete_all_respect_user_ownership() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+        seed_user(&db, "u-bob").await;
+
+        let ep_a = "https://push.example/sub/alice-1";
+        let ep_b = "https://push.example/sub/bob-1";
+        upsert_in(&db, "u-alice", "web", ep_a, "p256-a", "auth-a", None, 100)
+            .await
+            .unwrap();
+        upsert_in(&db, "u-bob", "web", ep_b, "p256-b", "auth-b", None, 100)
+            .await
+            .unwrap();
+
+        assert!(exists_for_user_in(&db, "u-alice", ep_a).await.unwrap());
+        assert!(!exists_for_user_in(&db, "u-bob", ep_a).await.unwrap());
+        assert!(!exists_for_user_in(&db, "u-alice", "https://push.example/missing")
+            .await
+            .unwrap());
+
+        assert_eq!(delete_all_for_user_in(&db, "u-alice").await.unwrap(), 1);
+        assert!(!exists_for_user_in(&db, "u-alice", ep_a).await.unwrap());
+        assert!(exists_for_user_in(&db, "u-bob", ep_b).await.unwrap());
     }
 }

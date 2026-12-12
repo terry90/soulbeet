@@ -12,7 +12,10 @@ use axum::http::HeaderMap;
 use shared::events::StateDomain;
 
 #[cfg(feature = "server")]
-use super::{failure_error, forbidden_error, not_found_error, refusal_error, server_error};
+use super::{
+    bad_request_error, failure_error, forbidden_error, is_cross_site_fetch, not_found_error,
+    refusal_error, server_error,
+};
 #[cfg(feature = "server")]
 use crate::core::delete_guard::Guard;
 #[cfg(feature = "server")]
@@ -28,12 +31,22 @@ use crate::AuthSession;
 const MAX_BATCH_IDS: usize = 200;
 
 #[cfg(feature = "server")]
-fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+async fn list_notifications_in(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    unread_only: Option<bool>,
+) -> Result<NotificationListPage, ServerFnError> {
+    let limit = limit.unwrap_or(30).clamp(1, 100);
+    let offset = offset.unwrap_or(0);
+    if i64::try_from(offset).is_err() {
+        return Err(bad_request_error("Offset is out of range."));
+    }
+    let unread_only = unread_only.unwrap_or(false);
+    notification::list_for_user_in(db, user_id, limit, offset, unread_only)
+        .await
+        .map_err(server_error)
 }
 
 /// Lists active (non-dismissed) notifications for the authenticated user, newest first.
@@ -43,12 +56,7 @@ pub async fn list_notifications(
     offset: Option<usize>,
     unread_only: Option<bool>,
 ) -> Result<NotificationListPage, ServerFnError> {
-    let limit = limit.unwrap_or(30).clamp(1, 100);
-    let offset = offset.unwrap_or(0);
-    let unread_only = unread_only.unwrap_or(false);
-    notification::list_for_user_in(&crate::db::DB, &auth.0.user_id, limit, offset, unread_only)
-        .await
-        .map_err(server_error)
+    list_notifications_in(&crate::db::DB, &auth.0.user_id, limit, offset, unread_only).await
 }
 
 /// Returns the current active unread notification count for the authenticated user.
@@ -189,6 +197,19 @@ pub async fn unsubscribe_push(endpoint: String) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// Checks whether the signed-in user currently owns a stored push subscription for `endpoint`.
+/// Flat wire payload: `{"endpoint": "..."}`.
+#[post("/api/notifications/push/status", auth: AuthSession)]
+pub async fn check_push_subscription(endpoint: String) -> Result<bool, ServerFnError> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    push_subscription::exists_for_user_in(&crate::db::DB, &auth.0.user_id, trimmed)
+        .await
+        .map_err(server_error)
+}
+
 /// Loads role-safe preview details for a track/album share batch.
 /// Returns 404 for unknown batches, migration batches, or non-participants.
 #[get("/api/shares/batch/{batch_id}?recipient_user_id", auth: AuthSession)]
@@ -299,5 +320,34 @@ mod tests {
                 all: false,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn list_notifications_rejects_out_of_range_offset_and_accepts_i64_max() {
+        let db = crate::db::test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ('u-off', 'u-off', 'x')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let err = list_notifications_in(&db, "u-off", Some(10), Some(usize::MAX), Some(false))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ServerFnError::ServerError { code: 400, .. }),
+            "expected 400 for usize::MAX, got {err:?}"
+        );
+
+        let page = list_notifications_in(
+            &db,
+            "u-off",
+            Some(10),
+            Some(i64::MAX as usize),
+            Some(false),
+        )
+        .await
+        .unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_cursor, None);
     }
 }

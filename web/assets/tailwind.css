@@ -62,6 +62,7 @@
     --color-beet-surface: #1c0d2e;
     --color-beet-surface-high: #26133d;
     --color-beet-surface-highest: #321a4f;
+    --color-beet-scrim: rgba(9, 3, 15, 0.76);
     --color-beet-border-subtle: rgba(216, 194, 245, 0.08);
     --color-beet-border-default: rgba(216, 194, 245, 0.14);
     --color-beet-border-strong: #4a2b6b;
@@ -952,6 +953,9 @@
   }
   .min-h-0 {
     min-height: 0px;
+  }
+  .min-h-14 {
+    min-height: calc(var(--spacing) * 14);
   }
   .min-h-\[24px\] {
     min-height: 24px;
@@ -2390,6 +2394,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-beet-leaf-surface) 70%, transparent);
     }
+  }
+  .bg-beet-scrim {
+    background-color: var(--color-beet-scrim);
   }
   .bg-beet-sunken {
     background-color: var(--color-beet-sunken);
@@ -4256,6 +4263,13 @@
     --tw-shadow: inset 0 0 0 2px var(--tw-shadow-color, var(--beet-leaf-solid));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+  .focus-visible\:ring-2:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  .focus-visible\:ring-beet-leaf-solid:focus-visible {
+    --tw-ring-color: var(--color-beet-leaf-solid);
+  }
   .focus-visible\:outline-2:focus-visible {
     outline-style: var(--tw-outline-style);
     outline-width: 2px;
@@ -4269,6 +4283,9 @@
   .focus-visible\:outline-none:focus-visible {
     --tw-outline-style: none;
     outline-style: none;
+  }
+  .focus-visible\:ring-inset:focus-visible {
+    --tw-ring-inset: inset;
   }
   .active\:scale-95:active {
     --tw-scale-x: 95%;
@@ -4662,6 +4679,9 @@
     .sm\:justify-end {
       justify-content: flex-end;
     }
+    .sm\:gap-1\.5 {
+      gap: calc(var(--spacing) * 1.5);
+    }
     .sm\:gap-2 {
       gap: calc(var(--spacing) * 2);
     }
@@ -4789,6 +4809,9 @@
     }
     .sm\:px-1\.5 {
       padding-inline: calc(var(--spacing) * 1.5);
+    }
+    .sm\:px-2 {
+      padding-inline: calc(var(--spacing) * 2);
     }
     .sm\:px-2\.5 {
       padding-inline: calc(var(--spacing) * 2.5);
@@ -5648,10 +5671,12 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   outline: none;
   box-shadow: none;
 }
-:where(button, a, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
-  outline: 2px solid transparent;
-  outline-offset: 2px;
-  box-shadow: var(--beet-focus-ring);
+@layer base {
+  :where(button, a, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: var(--beet-focus-ring);
+  }
 }
 @keyframes beet-seam-sweep {
   0% {

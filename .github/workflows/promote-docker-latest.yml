@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_tag:
-        description: "Already-published release tag to promote to :latest* (e.g. v1.0.0-alpha-12)"
+        description: "Already-published release tag to promote to :latest* (e.g. v1.0.0-beta-0)"
         required: true
         type: string
 

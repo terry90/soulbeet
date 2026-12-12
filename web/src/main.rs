@@ -348,9 +348,19 @@ fn main() {
                 listener,
                 router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(async {
+                shutdown_signal().await;
+                api::globals::trigger_shutdown();
+            })
             .await
             .expect("axum server exited with error");
+
+            // Ensure background loops and workers observe shutdown even if axum exited early.
+            api::globals::trigger_shutdown();
+            api::core::sonic::SONIC
+                .wait_for_shutdown(std::time::Duration::from_secs(3))
+                .await;
+            api::globals::stop_active_backends().await;
 
             match tokio::time::timeout(
                 std::time::Duration::from_secs(5),

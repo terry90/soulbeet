@@ -168,32 +168,60 @@ mod imp {
             .unwrap_or(false)
     }
 
-    pub async fn subscribe(vapid_public_key: &str) -> PushSubscribeResult {
-        let Some(api) = push_api() else {
-            return PushSubscribeResult::Failed("unsupported".to_string());
-        };
-        let arg = JsValue::from_str(vapid_public_key);
-        let Some(val) = call_async(&api, "subscribe", Some(&arg)).await else {
-            return PushSubscribeResult::Failed("aborted".to_string());
-        };
-        if get_bool(&val, "ok") {
-            let endpoint = get_opt_string(&val, "endpoint").unwrap_or_default();
-            let p256dh = get_opt_string(&val, "p256dh").unwrap_or_default();
-            let auth = get_opt_string(&val, "auth").unwrap_or_default();
-            let user_agent = get_opt_string(&val, "userAgent");
-            if !endpoint.is_empty() && !p256dh.is_empty() && !auth.is_empty() {
-                return PushSubscribeResult::Subscribed {
-                    endpoint,
-                    p256dh,
-                    auth,
-                    user_agent,
-                };
+    /// Invokes `window.SoulbeetPush.subscribe(vapid_public_key)` synchronously so
+    /// `Notification.requestPermission()` runs inside the active user gesture before
+    /// yielding to the returned future.
+    pub fn subscribe(
+        vapid_public_key: &str,
+    ) -> impl std::future::Future<Output = PushSubscribeResult> + 'static {
+        let promise_res: Result<Promise, String> = (|| {
+            let api = push_api().ok_or_else(|| "unsupported".to_string())?;
+            let func = Reflect::get(&api, &JsValue::from_str("subscribe"))
+                .ok()
+                .and_then(|v| v.dyn_into::<Function>().ok())
+                .ok_or_else(|| "unsupported".to_string())?;
+            let arg = JsValue::from_str(vapid_public_key);
+            let ret = func
+                .call1(&api, &arg)
+                .map_err(|_| "aborted".to_string())?;
+            ret.dyn_into::<Promise>().map_err(|_| "aborted".to_string())
+        })();
+
+        async move {
+            let promise = match promise_res {
+                Ok(p) => p,
+                Err(code) => return PushSubscribeResult::Failed(code),
+            };
+            let Some(val) = JsFuture::from(promise).await.ok() else {
+                return PushSubscribeResult::Failed("aborted".to_string());
+            };
+            if get_bool(&val, "ok") {
+                let endpoint = get_opt_string(&val, "endpoint").unwrap_or_default();
+                let p256dh = get_opt_string(&val, "p256dh").unwrap_or_default();
+                let auth = get_opt_string(&val, "auth").unwrap_or_default();
+                let user_agent = get_opt_string(&val, "userAgent");
+                if !endpoint.is_empty() && !p256dh.is_empty() && !auth.is_empty() {
+                    return PushSubscribeResult::Subscribed {
+                        endpoint,
+                        p256dh,
+                        auth,
+                        user_agent,
+                    };
+                }
+                return PushSubscribeResult::Failed("aborted".to_string());
             }
-            return PushSubscribeResult::Failed("aborted".to_string());
+            PushSubscribeResult::Failed(
+                get_opt_string(&val, "error").unwrap_or_else(|| "aborted".to_string()),
+            )
         }
-        PushSubscribeResult::Failed(
-            get_opt_string(&val, "error").unwrap_or_else(|| "aborted".to_string()),
-        )
+    }
+
+    pub async fn get_current_endpoint() -> Option<String> {
+        let api = push_api()?;
+        let val = call_async(&api, "getCurrentEndpoint", None).await?;
+        val.as_string()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 
     pub async fn unsubscribe() -> PushUnsubscribeResult {
@@ -241,15 +269,15 @@ mod imp {
         })
     }
 
-    /// Best-effort pre-logout browser unsubscribe + server cleanup bounded by `timeout_ms`
-    /// so offline or flaky connections never delay sign-out.
-    pub async fn best_effort_unsubscribe_for_logout(timeout_ms: u32) {
+    /// Best-effort server-side push unregistration before `auth.logout()`, bounded by
+    /// `timeout_ms` so offline or flaky connections never delay sign-out. Leaves the local
+    /// browser subscription intact until `auth.logout()` actually succeeds.
+    pub async fn best_effort_unregister_push_on_server(timeout_ms: u32) {
         use futures::future::{select, Either};
         use futures::pin_mut;
 
         let work = async {
-            let res = unsubscribe().await;
-            if let Some(endpoint) = res.endpoint {
+            if let Some(endpoint) = get_current_endpoint().await {
                 let _ = api::unsubscribe_push(endpoint).await;
             }
         };
@@ -258,6 +286,15 @@ mod imp {
         pin_mut!(timer);
         let _ = matches!(select(work, timer).await, Either::Left(_));
     }
+
+    /// Best-effort local-only browser `PushManager` unsubscribe without calling the server.
+    /// Used after `auth.logout()` succeeds and on 401/signed-out transitions so push alerts
+    /// for a previous account never leak to another user on the same browser.
+    pub fn unsubscribe_local_best_effort() {
+        wasm_bindgen_futures::spawn_local(async {
+            let _ = unsubscribe().await;
+        });
+    }
 }
 
 #[cfg(feature = "web")]
@@ -265,4 +302,8 @@ pub use imp::*;
 
 #[cfg(not(feature = "web"))]
 #[allow(dead_code)]
-pub async fn best_effort_unsubscribe_for_logout(_timeout_ms: u32) {}
+pub async fn best_effort_unregister_push_on_server(_timeout_ms: u32) {}
+
+#[cfg(not(feature = "web"))]
+#[allow(dead_code)]
+pub fn unsubscribe_local_best_effort() {}

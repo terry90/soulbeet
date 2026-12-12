@@ -1270,7 +1270,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                                 match auth.call(api::auto_download(api::AutoDownloadRequest { query })).await {
                                                                     Ok(api::AutoDownloadResult::Accepted { .. }) => {
                                                                         studio.show_toast(format!("Queued download for \"{title_toast}\""));
-                                                                        studio.downloads_drawer_open.set(true);
+                                                                        studio.open_downloads_drawer();
                                                                     }
                                                                     Ok(api::AutoDownloadResult::Error(f)) => {
                                                                         studio.show_toast(format!("Download failed: {}", f.message));

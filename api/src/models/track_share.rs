@@ -152,8 +152,9 @@ impl TrackShareRow {
         limit: usize,
         offset: usize,
     ) -> Result<ShareHistoryPage, String> {
-        let limit = limit.clamp(1, 100) as i64;
-        let offset = offset as i64;
+        let limit = limit.clamp(1, 100);
+        let limit_i64 = limit as i64;
+        let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
         let where_clause = match direction {
             ShareDirection::Incoming => "ts.recipient_user_id = ? AND ts.origin != 'migration'",
             ShareDirection::Outgoing => "ts.sender_user_id = ? AND ts.origin != 'migration'",
@@ -162,12 +163,13 @@ impl TrackShareRow {
             }
         };
         let sql = format!(
-            "SELECT ts.id, ts.batch_id, ts.sender_user_id, su.username AS sender_username, \
+            "SELECT ts.id, ts.batch_id, COALESCE(ts.sender_user_id, '') AS sender_user_id, \
+                    COALESCE(NULLIF(TRIM(su.username), ''), 'Former user') AS sender_username, \
                     ts.recipient_user_id, ru.username AS recipient_username, \
                     ts.source_song_id, ts.target_song_id, ts.source_path, ts.target_path, \
                     ts.artist, ts.album, ts.title, ts.link_mode, ts.origin, ts.created_at \
              FROM track_shares ts \
-             JOIN users su ON su.id = ts.sender_user_id \
+             LEFT JOIN users su ON su.id = ts.sender_user_id \
              JOIN users ru ON ru.id = ts.recipient_user_id \
              WHERE {where_clause} \
              ORDER BY ts.created_at DESC, ts.rowid DESC \
@@ -178,14 +180,17 @@ impl TrackShareRow {
             q = q.bind(user_id);
         }
         let mut rows = q
-            .bind(limit + 1)
-            .bind(offset)
+            .bind(limit_i64 + 1)
+            .bind(offset_i64)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?;
-        let next_cursor = if rows.len() > limit as usize {
-            rows.truncate(limit as usize);
-            Some((offset + limit).to_string())
+        let next_cursor = if rows.len() > limit {
+            rows.truncate(limit);
+            offset
+                .checked_add(limit)
+                .filter(|&n| i64::try_from(n).is_ok())
+                .map(|n| n.to_string())
         } else {
             None
         };
@@ -298,5 +303,55 @@ mod tests {
             .unwrap();
         assert_eq!(bob_in.entries.len(), 1);
         assert_eq!(bob_in.entries[0].origin, ShareOrigin::Ui);
+    }
+
+    #[tokio::test]
+    async fn page_for_user_clamps_extreme_offsets_without_wrapping_or_overflow() {
+        let db = test_db::migrated().await;
+        for (id, name) in [("u-sender", "sender"), ("u-recip", "recip")] {
+            sqlx::query("INSERT INTO users (id, username, password_hash) VALUES (?, ?, 'x')")
+                .bind(id)
+                .bind(name)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        TrackShareRow::insert_in(
+            &db,
+            &NewTrackShare {
+                batch_id: "b-offset",
+                sender_user_id: "u-sender",
+                recipient_user_id: "u-recip",
+                source_song_id: "s-1",
+                target_song_id: Some("t-1"),
+                source_path: "/music/sender/01.flac",
+                target_path: "/music/recip/01.flac",
+                artist: "Artist",
+                album: "Album",
+                title: "Track",
+                link_mode: LinkMode::Hardlink,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        for extreme_offset in [usize::MAX, i64::MAX as usize] {
+            let page = TrackShareRow::page_for_user_in(
+                &db,
+                "u-recip",
+                ShareDirection::Incoming,
+                25,
+                extreme_offset,
+            )
+            .await
+            .unwrap();
+            assert!(
+                page.entries.is_empty(),
+                "expected empty page for offset {extreme_offset}"
+            );
+            assert_eq!(page.next_cursor, None);
+        }
     }
 }

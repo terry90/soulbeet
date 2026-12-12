@@ -2,9 +2,9 @@
 //! MusicBrainz) and synced/plain lyrics (`{stem}.lrc`) from LRCLIB, writing files atomically
 //! inside the caller's owned library folders and triggering a Navidrome scan.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -40,6 +40,38 @@ const MAX_LYRICS_BYTES: usize = 512 * 1024;
 const MAX_MUSICBRAINZ_BYTES: usize = 1024 * 1024;
 /// Minimum spacing between consecutive MusicBrainz API requests (1.1s obeys their 1 req/sec policy).
 pub(crate) const MUSICBRAINZ_MIN_SPACING: Duration = Duration::from_millis(1100);
+/// Maximum redirect hops followed when downloading cover art from Cover Art Archive.
+const MAX_CAA_REDIRECTS: usize = 5;
+
+/// Returns true when a Cover Art Archive redirect destination uses HTTP(S) and points to
+/// `coverartarchive.org`, `archive.org`, or a subdomain of `archive.org`.
+fn is_allowed_caa_redirect_url(url: &reqwest::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "coverartarchive.org" || host == "archive.org" || host.ends_with(".archive.org")
+}
+
+/// Redirect policy for Cover Art Archive downloads: allows only up to `MAX_CAA_REDIRECTS` hops
+/// within the Cover Art Archive / Internet Archive domains to prevent SSRF via open redirects.
+fn caa_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_CAA_REDIRECTS {
+            attempt.error("too many Cover Art Archive redirects")
+        } else if is_allowed_caa_redirect_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            let host = attempt.url().host_str().unwrap_or("<none>").to_string();
+            attempt.error(format!(
+                "blocked Cover Art Archive redirect to disallowed host: {host}"
+            ))
+        }
+    })
+}
 
 async fn read_capped_json<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
@@ -130,11 +162,12 @@ impl Default for LiveExtrasFetcher {
 
 impl LiveExtrasFetcher {
     pub(crate) fn new() -> Self {
-        let mut fetcher = Self::with_bases_and_pace(
+        let mut fetcher = Self::build_client(
             "https://coverartarchive.org".into(),
             "https://musicbrainz.org".into(),
             "https://lrclib.net".into(),
             MUSICBRAINZ_MIN_SPACING,
+            true,
         );
         fetcher.mb_last_request = None;
         fetcher
@@ -142,14 +175,25 @@ impl LiveExtrasFetcher {
 
     #[cfg(test)]
     pub(crate) fn with_bases(caa_base: String, mb_base: String, lrclib_base: String) -> Self {
-        Self::with_bases_and_pace(caa_base, mb_base, lrclib_base, Duration::ZERO)
+        Self::build_client(caa_base, mb_base, lrclib_base, Duration::ZERO, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_bases_and_pace(
         caa_base: String,
         mb_base: String,
         lrclib_base: String,
         mb_min_spacing: Duration,
+    ) -> Self {
+        Self::build_client(caa_base, mb_base, lrclib_base, mb_min_spacing, true)
+    }
+
+    fn build_client(
+        caa_base: String,
+        mb_base: String,
+        lrclib_base: String,
+        mb_min_spacing: Duration,
+        enforce_caa_ssrf: bool,
     ) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
@@ -158,10 +202,16 @@ impl LiveExtrasFetcher {
             .timeout(FETCH_TIMEOUT)
             .build()
             .expect("failed to build track extras HTTP client");
-        let caa_client = reqwest::Client::builder()
+        let mut caa_builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(5))
-            .timeout(FETCH_TIMEOUT)
+            .timeout(FETCH_TIMEOUT);
+        if enforce_caa_ssrf {
+            caa_builder = caa_builder
+                .dns_resolver(Arc::new(crate::ssrf::GlobalOnly))
+                .redirect(caa_redirect_policy());
+        }
+        let caa_client = caa_builder
             .build()
             .expect("failed to build cover art archive HTTP client");
         Self {
@@ -825,7 +875,7 @@ pub struct ExtrasRequest {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtworkOutcome {
-    /// `"already_present"`, `"would_write"`, `"written"`, `"not_found"`, or `"error"`.
+    /// `"already_present"`, `"would_write"`, `"written"`, `"not_found"`, `"skipped"`, or `"error"`.
     pub status: String,
     pub file: Option<String>,
     pub source: Option<String>,
@@ -835,7 +885,7 @@ pub struct ArtworkOutcome {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LyricsOutcome {
-    /// `"already_present"`, `"would_write"`, `"written"`, `"not_found"`, or `"error"`.
+    /// `"already_present"`, `"would_write"`, `"written"`, `"not_found"`, `"skipped"`, or `"error"`.
     pub status: String,
     pub file: Option<String>,
     pub synced: Option<bool>,
@@ -964,6 +1014,12 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
     let pending_discovery = DiscoveryTrackRow::pending_for_user_in(guard.db, &ctx.user_id)
         .await
         .map_err(|e| database_failure(Stage::Retag, e))?;
+    let mut pending_canonical_paths = HashSet::with_capacity(pending_discovery.len());
+    for pending in &pending_discovery {
+        if let Ok(staged) = tokio::fs::canonicalize(&pending.path).await {
+            pending_canonical_paths.insert(staged);
+        }
+    }
 
     let mut entries: Vec<Option<ExtrasEntry>> = (0..song_ids.len()).map(|_| None).collect();
     let mut checked: Vec<CheckedTrack> = Vec::new();
@@ -1027,9 +1083,7 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
             }
         };
 
-        if pending_discovery
-            .iter()
-            .any(|t| std::fs::canonicalize(&t.path).is_ok_and(|staged| staged == file))
+        if pending_canonical_paths.contains(&file)
             || is_inside_discovery(&file, &policy_folders)
         {
             entries[idx] = Some(ExtrasEntry {
@@ -1108,7 +1162,17 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
             .cloned();
 
         let artwork = if req.artwork {
-            if let Some(mut cached) = cached_art {
+            if track.dir == track.folder_root {
+                // Loose track sitting directly inside the library root: writing a directory-level
+                // `cover.{ext}` here would apply one track's artwork to the entire root folder.
+                Some(ArtworkOutcome {
+                    status: "skipped".into(),
+                    file: None,
+                    source: None,
+                    bytes: None,
+                    error: None,
+                })
+            } else if let Some(mut cached) = cached_art {
                 if matches!(cached.status.as_str(), "written" | "would_write") {
                     cached.status = "already_present".into();
                 }
@@ -1989,5 +2053,89 @@ mod tests {
             MUSICBRAINZ_MIN_SPACING,
             t2.duration_since(t1)
         );
+    }
+
+    #[tokio::test]
+    async fn skips_cover_art_for_loose_track_in_library_root_while_writing_lyrics() {
+        let lib = Library::new().await;
+        lib.song("s-loose", "alice/loose.flac", b"audio");
+        let (acq, _) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+        let fetcher = FakeFetcher::with_both();
+
+        let report = fetch_artwork_and_lyrics(
+            &lib.guard(),
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            &fetcher,
+            ExtrasRequest {
+                selection: TrackSelection::Songs(vec!["s-loose".into()]),
+                artwork: true,
+                lyrics: true,
+                dry_run: false,
+                overwrite: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(fetcher.art_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fetcher.lyrics_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(report.artwork_files_written, 0);
+        assert_eq!(report.lyrics_files_written, 1);
+
+        let root_dir = lib.root.join("music/alice");
+        assert!(!root_dir.join("cover.jpg").exists());
+        assert!(!root_dir.join("cover.png").exists());
+        assert_eq!(
+            std::fs::read_to_string(root_dir.join("loose.lrc")).unwrap(),
+            "[00:01.00] O Holy Night"
+        );
+
+        let ok = report.entries[0].outcome.as_ref().unwrap();
+        let art = ok.artwork.as_ref().unwrap();
+        assert_eq!(art.status, "skipped");
+        assert!(art.file.is_none());
+        assert!(art.error.is_none());
+        assert_eq!(ok.lyrics.as_ref().unwrap().status, "written");
+    }
+
+    #[test]
+    fn caa_redirect_allowlist_permits_only_caa_and_archive_org_over_http_https() {
+        let allowed = [
+            "https://coverartarchive.org/release/abc/front-500",
+            "http://coverartarchive.org/release/abc/front",
+            "https://archive.org/download/mbid-abc/front.jpg",
+            "https://ia801500.us.archive.org/27/items/mbid-abc/front-500.jpg",
+            "http://ia601500.us.archive.org/27/items/mbid-abc/front-500.jpg",
+            "https://COVERARTARCHIVE.ORG./release/abc/front",
+        ];
+        for raw in allowed {
+            let url = reqwest::Url::parse(raw).unwrap();
+            assert!(
+                is_allowed_caa_redirect_url(&url),
+                "expected allowed CAA redirect URL: {raw}"
+            );
+        }
+
+        let blocked = [
+            "http://127.0.0.1/secret.jpg",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://localhost/front.jpg",
+            "https://evil-archive.org/front.jpg",
+            "https://archive.org.evil.com/front.jpg",
+            "https://evil.example/front.jpg",
+            "https://archive.org@evil.example/front.jpg",
+            "ftp://archive.org/download/front.jpg",
+            "file:///etc/passwd",
+        ];
+        for raw in blocked {
+            let url = reqwest::Url::parse(raw).unwrap();
+            assert!(
+                !is_allowed_caa_redirect_url(&url),
+                "expected blocked CAA redirect URL: {raw}"
+            );
+        }
     }
 }

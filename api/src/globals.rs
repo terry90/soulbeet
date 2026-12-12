@@ -109,6 +109,86 @@ pub static DISCOVERY_PROGRESS: LazyLock<
     RwLock<HashMap<String, shared::navidrome::DiscoveryProgress>>,
 > = LazyLock::new(|| RwLock::new(HashMap::new()));
 
+/// Shared server-wide graceful shutdown channel (flips from `false` to `true` on SIGINT/SIGTERM).
+#[cfg(feature = "server")]
+static SHUTDOWN_TX: LazyLock<tokio::sync::watch::Sender<bool>> =
+    LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
+/// Returns a watch receiver that flips to `true` when graceful server shutdown begins.
+#[cfg(feature = "server")]
+pub fn shutdown_signal() -> tokio::sync::watch::Receiver<bool> {
+    SHUTDOWN_TX.subscribe()
+}
+
+/// Signals all background daemon loops and workers to begin graceful shutdown.
+#[cfg(feature = "server")]
+pub fn trigger_shutdown() {
+    let _ = SHUTDOWN_TX.send(true);
+}
+
+/// Awaits until `rx` observes `true` (or the sender is dropped).
+#[cfg(feature = "server")]
+pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&stopped| stopped).await;
+}
+
+/// Stops any in-process download backend engines started during this server's lifetime, bounded
+/// so shutdown never hangs indefinitely.
+#[cfg(feature = "server")]
+pub async fn stop_active_backends() {
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        soulbeet::archive::ENGINE.stop().await;
+        soulbeet::ytdlp::ENGINE.stop().await;
+        soulbeet::gdstudio::ENGINE.stop().await;
+    })
+    .await;
+}
+
+#[cfg(feature = "server")]
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
+
+/// Runs `fut` inside `catch_unwind` so a panic in one scheduled tick logs a warning instead of
+/// killing the daemon task.
+#[cfg(feature = "server")]
+async fn run_guarded<Fut>(task_name: &str, fut: Fut)
+where
+    Fut: std::future::Future<Output = ()>,
+{
+    if let Err(payload) =
+        futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut)).await
+    {
+        warn!(
+            "Background task '{}' panicked (continuing on next interval): {}",
+            task_name,
+            panic_payload_message(payload.as_ref())
+        );
+    }
+}
+
+/// Sleeps for `dur` unless `shutdown` fires first. Returns `true` if the sleep completed
+/// normally, or `false` if shutdown was triggered.
+#[cfg(feature = "server")]
+async fn sleep_or_shutdown(
+    dur: Duration,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    if *shutdown.borrow() {
+        return false;
+    }
+    tokio::select! {
+        _ = wait_for_shutdown(shutdown) => false,
+        _ = tokio::time::sleep(dur) => true,
+    }
+}
+
 /// Minimum wait before retrying ASAP seasonal pack generation for a user whose previous attempt
 /// yielded 0 tracks (guards against tight retry loops if upstream services or peers are dry).
 #[cfg(feature = "server")]
@@ -305,15 +385,25 @@ static CLEANUP_TASK_INIT: Once = Once::new();
 pub fn start_channel_cleanup_task() {
     CLEANUP_TASK_INIT.call_once(|| {
         tokio::spawn(async {
+            let mut shutdown = shutdown_signal();
             let mut interval =
                 tokio::time::interval(Duration::from_secs(CHANNEL_CLEANUP_INTERVAL_SECS));
             loop {
-                interval.tick().await;
-                cleanup_stale_channels().await;
-                cleanup_stale_progress().await;
-                crate::core::connect::CONNECT_HUB
-                    .prune_stale(CHANNEL_STALE_THRESHOLD_SECS as i64)
-                    .await;
+                tokio::select! {
+                    _ = wait_for_shutdown(&mut shutdown) => {
+                        info!("Channel cleanup task exiting for shutdown");
+                        break;
+                    }
+                    _ = interval.tick() => {}
+                }
+                run_guarded("channel_cleanup", async {
+                    cleanup_stale_channels().await;
+                    cleanup_stale_progress().await;
+                    crate::core::connect::CONNECT_HUB
+                        .prune_stale(CHANNEL_STALE_THRESHOLD_SECS as i64)
+                        .await;
+                })
+                .await;
             }
         });
         info!(
@@ -323,52 +413,85 @@ pub fn start_channel_cleanup_task() {
 
         // Start the automation task (startup ASAP seasonal check, then sync ratings & discovery)
         tokio::spawn(async {
+            let mut shutdown = shutdown_signal();
             // A promote or removal runs to its end once started, so a track can only be left
             // Promoting or Removing by a previous process.
-            match crate::models::discovery_playlist::DiscoveryTrackRow::reset_stale_claims_in(
-                &crate::db::DB,
-            )
-            .await
-            {
-                Ok(0) => {}
-                Ok(n) => info!("Reset {n} tracks left Promoting or Removing by a previous run"),
-                Err(e) => warn!("Could not reset tracks left Promoting or Removing: {e}"),
-            }
+            run_guarded("automation_startup_reset", async {
+                match crate::models::discovery_playlist::DiscoveryTrackRow::reset_stale_claims_in(
+                    &crate::db::DB,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => info!("Reset {n} tracks left Promoting or Removing by a previous run"),
+                    Err(e) => warn!("Could not reset tracks left Promoting or Removing: {e}"),
+                }
+            })
+            .await;
             // Wait 15s for DB and services to be ready, run the startup ASAP seasonal check
             // strictly sequenced before the 6h automation loop so GENERATION_LOCKS never collide
             // and rolling discovery is never starved.
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            run_seasonal_asap_check().await;
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            repeat_spaced(Duration::from_secs(6 * 3600), run_automation).await;
+            if !sleep_or_shutdown(Duration::from_secs(15), &mut shutdown).await {
+                return;
+            }
+            run_guarded("seasonal_asap_check", run_seasonal_asap_check()).await;
+            if !sleep_or_shutdown(Duration::from_secs(15), &mut shutdown).await {
+                return;
+            }
+            repeat_spaced_with_shutdown(
+                "automation",
+                Duration::from_secs(6 * 3600),
+                shutdown,
+                run_automation,
+            )
+            .await;
         });
         info!("Started automation task (startup ASAP seasonal check in 15s, then 6h after each run ends)");
 
         tokio::spawn(async {
+            let mut shutdown = shutdown_signal();
             let delay = first_recommendation_delay(&mut rand::rng());
             info!(
                 "Recommendations start in {}s, then 6h after each cycle ends",
                 delay.as_secs()
             );
-            tokio::time::sleep(delay).await;
-            repeat_spaced(RECOMMENDATION_INTERVAL, run_recommendations).await;
+            if !sleep_or_shutdown(delay, &mut shutdown).await {
+                return;
+            }
+            repeat_spaced_with_shutdown(
+                "recommendations",
+                RECOMMENDATION_INTERVAL,
+                shutdown,
+                run_recommendations,
+            )
+            .await;
         });
 
         tokio::spawn(async {
+            let mut shutdown = shutdown_signal();
             // Reset any archival upgrade jobs left in 'searching' by a previous process.
-            match crate::models::archival_upgrade::ArchivalUpgradeRow::reset_stale_searching_in(
-                &crate::db::DB,
-            )
-            .await
-            {
-                Ok(0) => {}
-                Ok(n) => info!("Reset {n} archival upgrade jobs left searching by a previous run"),
-                Err(e) => warn!("Could not reset archival upgrade jobs left searching: {e}"),
-            }
+            run_guarded("archival_startup_reset", async {
+                match crate::models::archival_upgrade::ArchivalUpgradeRow::reset_stale_searching_in(
+                    &crate::db::DB,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        info!("Reset {n} archival upgrade jobs left searching by a previous run")
+                    }
+                    Err(e) => warn!("Could not reset archival upgrade jobs left searching: {e}"),
+                }
+            })
+            .await;
             // Wait 45s after startup before running low-priority archival FLAC upgrades.
-            tokio::time::sleep(Duration::from_secs(45)).await;
-            repeat_spaced(
+            if !sleep_or_shutdown(Duration::from_secs(45), &mut shutdown).await {
+                return;
+            }
+            repeat_spaced_with_shutdown(
+                "archival_worker",
                 crate::core::archival::ARCHIVAL_WORKER_INTERVAL,
+                shutdown,
                 crate::core::archival::run_archival_worker_tick,
             )
             .await;
@@ -376,15 +499,27 @@ pub fn start_channel_cleanup_task() {
         info!("Started low-priority archival FLAC upgrade worker");
 
         tokio::spawn(async {
+            let mut shutdown = shutdown_signal();
             // Wait 30s after startup before starting the external Navidrome scan watcher.
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            if !sleep_or_shutdown(Duration::from_secs(30), &mut shutdown).await {
+                return;
+            }
             let mut last_seen: HashMap<UserId, (chrono::DateTime<chrono::Utc>, i64)> =
                 HashMap::new();
             let mut interval = tokio::time::interval(Duration::from_secs(SCAN_WATCHER_INTERVAL_SECS));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
-                poll_active_users_navidrome_scans(&mut last_seen).await;
+                tokio::select! {
+                    _ = wait_for_shutdown(&mut shutdown) => {
+                        info!("External Navidrome scan watcher exiting for shutdown");
+                        break;
+                    }
+                    _ = interval.tick() => {}
+                }
+                run_guarded("navidrome_scan_watcher", async {
+                    poll_active_users_navidrome_scans(&mut last_seen).await;
+                })
+                .await;
             }
         });
         info!(
@@ -463,19 +598,41 @@ async fn poll_active_users_navidrome_scans(
     }
 }
 
-/// Runs `cycle` forever and waits `period` after each one ends. A tokio interval, even
-/// with MissedTickBehavior::Delay, starts the next cycle at once after one that ran past
-/// the period, and these cycles call remote services that may be the reason it ran long.
+/// Runs `cycle` repeatedly until `shutdown` fires, waiting `period` after each cycle ends and
+/// catching any panic inside an iteration so the loop survives to the next interval.
 #[cfg(feature = "server")]
-async fn repeat_spaced<F, Fut>(period: Duration, mut cycle: F)
-where
+async fn repeat_spaced_with_shutdown<F, Fut>(
+    task_name: &str,
+    period: Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut cycle: F,
+) where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     loop {
-        cycle().await;
-        tokio::time::sleep(period).await;
+        if *shutdown.borrow() {
+            break;
+        }
+        run_guarded(task_name, cycle()).await;
+        tokio::select! {
+            _ = wait_for_shutdown(&mut shutdown) => break,
+            _ = tokio::time::sleep(period) => {}
+        }
     }
+}
+
+/// Runs `cycle` until server shutdown and waits `period` after each one ends. A tokio interval,
+/// even with MissedTickBehavior::Delay, starts the next cycle at once after one that ran past
+/// the period, and these cycles call remote services that may be the reason it ran long.
+#[cfg(feature = "server")]
+#[allow(dead_code)]
+async fn repeat_spaced<F, Fut>(period: Duration, cycle: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    repeat_spaced_with_shutdown("scheduled_cycle", period, shutdown_signal(), cycle).await;
 }
 
 #[cfg(feature = "server")]
@@ -1003,5 +1160,42 @@ mod tests {
             classify_scan_status(Some((t1, 100)), &settled2),
             Some(((t2, 105), true))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeat_spaced_recovers_from_panic_and_exits_on_shutdown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+
+        let task = tokio::spawn(repeat_spaced_with_shutdown(
+            "test_panic_loop",
+            Duration::from_secs(10),
+            rx,
+            move || {
+                let calls = Arc::clone(&calls_clone);
+                async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        panic!("simulated transient panic");
+                    }
+                }
+            },
+        ));
+
+        // Let the first (panicking) tick and the second (recovered) tick execute.
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Trigger shutdown while sleeping between ticks and verify clean exit.
+        let _ = tx.send(true);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("loop should exit promptly on shutdown")
+            .expect("loop task must not propagate inner panic");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

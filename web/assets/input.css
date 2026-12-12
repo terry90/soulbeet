@@ -138,6 +138,7 @@
     --color-beet-surface: #1c0d2e;
     --color-beet-surface-high: #26133d;
     --color-beet-surface-highest: #321a4f;
+    --color-beet-scrim: rgba(9, 3, 15, 0.76);
 
     /* Borders */
     --color-beet-border-subtle: rgba(216, 194, 245, 0.08);
@@ -420,12 +421,16 @@ input[type="search"]::-webkit-search-results-decoration {
 }
 
 /* Accessible WCAG 2.2 focus-visible ring across interactive elements.
-   Excludes programmatic focus containers (`tabindex="-1"`, e.g. modal bodies) and keeps
-   a transparent outline so Windows forced-colors mode still paints a visible ring. */
-:where(button, a, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
-    outline: 2px solid transparent;
-    outline-offset: 2px;
-    box-shadow: var(--beet-focus-ring);
+   Placed inside @layer base so Tailwind utility rings (e.g. focus-visible:ring-inset)
+   override it cleanly under CSS Cascade Level 5. Excludes programmatic focus containers
+   (`tabindex="-1"`, e.g. modal bodies) and keeps a transparent outline so Windows
+   forced-colors mode still paints a visible ring. */
+@layer base {
+    :where(button, a, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+        outline: 2px solid transparent;
+        outline-offset: 2px;
+        box-shadow: var(--beet-focus-ring);
+    }
 }
 
 @keyframes beet-seam-sweep {

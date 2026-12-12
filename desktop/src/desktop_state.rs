@@ -4800,9 +4800,13 @@ impl DesktopStudio {
                                         );
                                     }
                                     Some(_) => {
-                                        let missed = applied_revisions.advanced_domains(&revisions);
+                                        let missed: Vec<StateDomain> = applied_revisions
+                                            .advanced_domains(&revisions)
+                                            .into_iter()
+                                            .filter(|d| *d != StateDomain::Notifications)
+                                            .collect();
+                                        applied_revisions.merge_max(revisions);
                                         if !missed.is_empty() {
-                                            applied_revisions.merge_max(revisions);
                                             trigger_silent_domain_sync(
                                                 &domain_sync_gen,
                                                 &core,
@@ -7461,7 +7465,7 @@ impl DesktopStudio {
                 Err(err) => {
                     studio
                         .core_error
-                        .set(Some(format!("Failed to open local SQLite core: {err}")));
+                        .set(Some(format!("Could not open local music cache: {err}")));
                 }
             }
         });

@@ -31,6 +31,8 @@ const NOT_GLOBAL_V6: &[(Ipv6Addr, u32)] = &[
     (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
     // IPv4-mapped.
     (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+    // IPv4-translated (RFC 2765).
+    (Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
     // NAT64, well-known and local-use.
     (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
     (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
@@ -40,6 +42,8 @@ const NOT_GLOBAL_V6: &[(Ipv6Addr, u32)] = &[
     (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
     // Benchmarking.
     (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),
+    // ORCHIDv2 (RFC 7343).
+    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
     // Documentation, the 2001:db8::/32 and 3fff::/20 blocks.
     (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
     (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
@@ -94,5 +98,35 @@ impl Resolve for GlobalOnly {
             let kept = keep_global(addrs)?;
             Ok(Box::new(kept.into_iter()) as Addrs)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_ipv4_translated_and_orchidv2_v6_ranges() {
+        for blocked in [
+            "::ffff:0:0:0",
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:8.8.8.8",
+            "2001:20::",
+            "2001:20::1",
+            "2001:2f:ffff:ffff:ffff:ffff:ffff:ffff",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_global(ip), "expected {blocked} to be blocked");
+        }
+
+        for allowed in [
+            "2001:1f::1",
+            "2001:30::1",
+            "2606:4700:4700::1111",
+            "8.8.8.8",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_global(ip), "expected {allowed} to be allowed");
+        }
     }
 }

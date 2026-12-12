@@ -3,12 +3,14 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "server")]
+use axum::http::HeaderMap;
+#[cfg(feature = "server")]
 use std::path::Path;
 #[cfg(feature = "server")]
 use std::sync::Arc;
 
 #[cfg(feature = "server")]
-use super::{failure_error, server_error};
+use super::{bad_request_error, failure_error, forbidden_error, is_cross_site_fetch, server_error};
 #[cfg(feature = "server")]
 use crate::core::delete_guard::{Guard, LiveListeners};
 #[cfg(feature = "server")]
@@ -300,39 +302,53 @@ pub async fn check_share_target(
     })
 }
 
-#[post("/api/shares", auth: AuthSession)]
+#[post("/api/shares", auth: AuthSession, headers: HeaderMap)]
 pub async fn share_tracks_fn(input: ShareTracksInput) -> Result<ShareTracksResponseDto, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
     let selection = if let Some(album_id) = input.album_id.filter(|s| !s.trim().is_empty()) {
         TrackSelection::Album(album_id)
     } else {
         TrackSelection::Songs(input.song_ids)
     };
-    let guard = Guard::live();
-    let report = share_tracks(
-        &guard,
-        &ServerNavidrome,
-        &IMPORT_QUEUE,
-        &auth.0,
-        ShareTracksRequest {
-            selection,
-            recipient_user_ids: input.recipient_user_ids,
-            dry_run: input.dry_run,
-            origin: ShareOrigin::Ui,
-        },
-    )
-    .await
-    .map_err(failure_error)?;
-
-    for (recipient_user_id, dto) in &report.created_notifications {
-        crate::events::notify_notification(
-            &crate::auth::UserId::new(recipient_user_id),
-            dto.clone(),
-        );
-        tokio::spawn(crate::core::push::dispatch_notification_push(
-            recipient_user_id.clone(),
-            dto.clone(),
-        ));
-    }
+    let request = ShareTracksRequest {
+        selection,
+        recipient_user_ids: input.recipient_user_ids,
+        dry_run: input.dry_run,
+        origin: ShareOrigin::Ui,
+    };
+    let report = if request.dry_run {
+        let guard = Guard::live();
+        share_tracks(&guard, &ServerNavidrome, &IMPORT_QUEUE, &auth.0, request)
+            .await
+            .map_err(failure_error)?
+    } else {
+        // Detach non-dry-run execution so a mid-request HTTP disconnect cannot abort
+        // audit row insertion, notification persistence, or WebSocket/Web Push delivery.
+        let ctx = auth.0.clone();
+        let handle = tokio::spawn(async move {
+            let guard = Guard::live();
+            let res = share_tracks(&guard, &ServerNavidrome, &IMPORT_QUEUE, &ctx, request).await;
+            if let Ok(ref report) = res {
+                for (recipient_user_id, dto) in &report.created_notifications {
+                    crate::events::notify_notification(
+                        &crate::auth::UserId::new(recipient_user_id),
+                        dto.clone(),
+                    );
+                    tokio::spawn(crate::core::push::dispatch_notification_push(
+                        recipient_user_id.clone(),
+                        dto.clone(),
+                    ));
+                }
+            }
+            res
+        });
+        handle
+            .await
+            .map_err(|e| server_error(format!("Share task stopped unexpectedly: {e}")))?
+            .map_err(failure_error)?
+    };
 
     let is_admin = auth.0.role.is_admin();
     Ok(ShareTracksResponseDto {
@@ -379,12 +395,16 @@ async fn share_history_page_in(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<ShareHistoryPage, ServerFnError> {
+    let offset = offset.unwrap_or(0);
+    if i64::try_from(offset).is_err() {
+        return Err(bad_request_error("Offset is out of range."));
+    }
     let mut page = TrackShareRow::page_for_user_in(
         db,
         &user.user_id,
         direction.unwrap_or(ShareDirection::All),
         limit.unwrap_or(50),
-        offset.unwrap_or(0),
+        offset,
     )
     .await
     .map_err(server_error)?;
@@ -814,5 +834,33 @@ mod tests {
             .await
             .unwrap();
         assert!(admin_out.entries.iter().all(|e| e.origin != ShareOrigin::Migration));
+    }
+
+    #[tokio::test]
+    async fn share_history_page_in_rejects_out_of_range_offset_and_accepts_i64_max() {
+        let pool = test_pool().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ('u-alice', 'alice', 'x')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let alice = UserCtx {
+            user_id: "u-alice".to_string(),
+            username: "alice".to_string(),
+            role: Role::User,
+        };
+
+        let err = share_history_page_in(&pool, &alice, None, Some(10), Some(usize::MAX))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ServerFnError::ServerError { code: 400, .. }),
+            "expected 400 for usize::MAX, got {err:?}"
+        );
+
+        let page = share_history_page_in(&pool, &alice, None, Some(10), Some(i64::MAX as usize))
+            .await
+            .unwrap();
+        assert!(page.entries.is_empty());
+        assert_eq!(page.next_cursor, None);
     }
 }

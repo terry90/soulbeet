@@ -155,6 +155,9 @@ internal fun enqueueNextOnPlayer(
         }
         player.prepare()
     } else {
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.playWhenReady = false
+        }
         val curIdx = player.currentMediaItemIndex
         val insertAt = (curIdx + 1).coerceIn(0, player.mediaItemCount)
         val oldOrder = if (player.shuffleModeEnabled) {
@@ -198,6 +201,9 @@ internal fun enqueueLastOnPlayer(
         }
         player.prepare()
     } else {
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.playWhenReady = false
+        }
         val curIdx = player.currentMediaItemIndex
         val countBefore = player.mediaItemCount
         val searchStart = if (curIdx in 0 until countBefore) curIdx + 1 else 0

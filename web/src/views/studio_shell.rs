@@ -342,12 +342,14 @@ fn StudioShellContent() -> Element {
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop and unsubscribe Web Push
+            // Flush any staged pending-discovery drop and unregister Web Push on the server
             // (short timeout so offline sign-out never blocks) before ending the session.
+            // Only remove the local browser subscription once `auth.logout()` succeeds.
             studio.flush_pending_drops_now(auth).await;
-            crate::push_bridge::best_effort_unsubscribe_for_logout(1500).await;
+            crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
             let failed = auth.logout().await.err();
             if failed.is_none() {
+                crate::push_bridge::unsubscribe_local_best_effort();
                 clear_persisted_web_session();
             }
             logout_error.set(failed.map(|e| {
@@ -701,6 +703,8 @@ fn StudioShellContent() -> Element {
                         studio.drawer_tab.set(None);
                     } else {
                         studio.inspected_track.set(None);
+                        studio.notifications_drawer_open.set(false);
+                        studio.downloads_drawer_open.set(false);
                         studio.drawer_tab.set(Some(DrawerTab::Inspector));
                         if let Some(cur) = player.current_track() {
                             if !cur.id.is_empty() && !cur.is_discovery {
@@ -1628,7 +1632,7 @@ fn ManualSourceChoiceModal(
                     studio.acquire_states.write().remove(&acq_key);
                     studio.show_toast(format!("Queued \"{}\" for download", item.title));
                     studio.manual_choice_modal.set(None);
-                    studio.downloads_drawer_open.set(true);
+                    studio.open_downloads_drawer();
                 }
                 Err(e) => {
                     err_msg.set(Some(friendly_error(&e)));

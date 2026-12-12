@@ -293,6 +293,25 @@ fn next_share_offset(next_cursor: Option<&str>, loaded_len: usize) -> Option<usi
     next_cursor.map(|cursor| cursor.trim().parse::<usize>().unwrap_or(loaded_len))
 }
 
+fn is_outgoing_share(
+    current_user_id: Option<&str>,
+    current_username: Option<&str>,
+    sender_user_id: &str,
+    sender_username: &str,
+) -> bool {
+    if let Some(uid) = current_user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let sender_id = sender_user_id.trim();
+        if sender_id.is_empty() {
+            return false;
+        }
+        return uid == sender_id;
+    }
+    current_username
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|u| u.eq_ignore_ascii_case(sender_username.trim()))
+}
+
 fn append_share_entries(
     existing: &mut Vec<ShareHistoryEntry>,
     incoming: Vec<ShareHistoryEntry>,
@@ -2150,17 +2169,21 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }
                             } else {
                                 {
+                                    let current_user_id = auth.user_id();
                                     let current_username = auth.username();
                                     let entries = share_entries.read().clone();
                                     rsx! {
                                         div { class: "space-y-3",
-                                            div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle",
+                                            div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle overflow-hidden",
                                                 for entry in entries.iter() {
                                                     {
                                                         let is_migration = entry.origin == ShareOrigin::Migration;
-                                                        let is_outgoing = current_username
-                                                            .as_deref()
-                                                            .is_some_and(|u| u.eq_ignore_ascii_case(&entry.sender_username));
+                                                        let is_outgoing = is_outgoing_share(
+                                                            current_user_id.as_deref(),
+                                                            current_username.as_deref(),
+                                                            &entry.sender_user_id,
+                                                            &entry.sender_username,
+                                                        );
                                                         let (direction_label, dir_cls, detail_text) = if is_migration {
                                                             (
                                                                 "Migrated".to_string(),
@@ -2197,7 +2220,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                             None
                                                         };
                                                         let row_cls = if can_open_batch {
-                                                            "w-full text-left p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/60 transition-colors cursor-pointer"
+                                                            "w-full text-left p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/60 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid"
                                                         } else {
                                                             "p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/50 transition-colors"
                                                         };
@@ -2656,5 +2679,14 @@ mod tests {
             "2026-11-30 07:33 UTC"
         );
         assert_eq!(format_share_timestamp("raw"), "raw");
+    }
+
+    #[test]
+    fn outgoing_share_prefers_user_id_with_username_fallback() {
+        assert!(is_outgoing_share(Some("u1"), Some("alice-renamed"), "u1", "alice"));
+        assert!(!is_outgoing_share(Some("u2"), Some("alice"), "u1", "alice"));
+        assert!(is_outgoing_share(None, Some("Alice"), "u1", "alice"));
+        assert!(!is_outgoing_share(Some("u1"), Some("Former user"), "", "Former user"));
+        assert!(!is_outgoing_share(None, Some("bob"), "u1", "alice"));
     }
 }

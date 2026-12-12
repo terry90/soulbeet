@@ -310,7 +310,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
         active_req_gen.set(my_gen);
 
         let batch_id = req_batch_id.clone();
-        let notif_id = req_notif_id.clone();
         let recipient_id = req_recipient_id.clone();
         let is_refresh = matches!(*load_state.peek(), BatchLoadState::Loaded(_));
         if is_refresh {
@@ -326,35 +325,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         return;
                     }
                     refreshing.set(false);
-
-                    // Mark matching unread notification read once for recipients.
-                    if detail.is_recipient && !*marked_read.peek() {
-                        marked_read.set(true);
-                        let target_notif_id = notif_id.or_else(|| {
-                            studio
-                                .notifications
-                                .peek()
-                                .iter()
-                                .find(|n| {
-                                    n.is_unread()
-                                        && n.share_payload()
-                                            .is_some_and(|p| p.batch_id == detail.batch_id)
-                                })
-                                .map(|n| n.id.clone())
-                        });
-                        if let Some(nid) = target_notif_id {
-                            studio.mark_notification_read_local(&nid);
-                            let mut s = studio;
-                            spawn(async move {
-                                if let Ok(resp) = auth
-                                    .call(api::mark_notifications_read(vec![nid], false))
-                                    .await
-                                {
-                                    s.unread_notifications.set(resp.unread_count);
-                                }
-                            });
-                        }
-                    }
 
                     // Pre-warm hydration for ready tracks so actions feel instant.
                     let ready_dtos: Vec<ShareBatchTrackDto> = detail
@@ -411,6 +381,52 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                 }
             }
         });
+    });
+
+    // Mark the matching unread notification read once for recipients.
+    // On cold-start deep links without `?notif=`, wait until a matching notification ID is
+    // found or `notifications_loaded` confirms the initial notification list has finished.
+    let notif_id_for_read = req_notif_id.clone();
+    use_effect(move || {
+        if *marked_read.peek() {
+            return;
+        }
+        let loaded_batch_id = match &*load_state.read() {
+            BatchLoadState::Loaded(detail) if detail.is_recipient => Some(detail.batch_id.clone()),
+            _ => None,
+        };
+        let Some(loaded_batch_id) = loaded_batch_id else {
+            return;
+        };
+
+        let target_notif_id = notif_id_for_read.clone().or_else(|| {
+            studio
+                .notifications
+                .read()
+                .iter()
+                .find(|n| {
+                    n.is_unread()
+                        && n.share_payload()
+                            .is_some_and(|p| p.batch_id == loaded_batch_id)
+                })
+                .map(|n| n.id.clone())
+        });
+
+        if let Some(nid) = target_notif_id {
+            marked_read.set(true);
+            studio.mark_notification_read_local(&nid);
+            let mut s = studio;
+            spawn(async move {
+                if let Ok(resp) = auth
+                    .call(api::mark_notifications_read(vec![nid], false))
+                    .await
+                {
+                    s.unread_notifications.set(resp.unread_count);
+                }
+            });
+        } else if (studio.notifications_loaded)() {
+            marked_read.set(true);
+        }
     });
 
     let current_state = load_state.read().clone();
@@ -700,7 +716,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         div { class: "rounded-[10px] bg-beet-accent-surface/60 border border-beet-accent/35 px-3.5 py-2.5 flex items-center justify-between gap-3",
                             div { class: "flex items-center gap-2 min-w-0 text-[12.5px] text-beet-accent-text",
                                 IconLoader { size: 14, class: "animate-spin shrink-0".to_string() }
-                                span { class: "truncate", "Finishing up in your library..." }
+                                span { class: "leading-snug", "Finishing up in your library..." }
                             }
                             button {
                                 r#type: "button",
@@ -786,8 +802,10 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                     "· {d}"
                                                                 }
                                                             }
-                                                            if let Some(ref badge) = row_badge {
-                                                                span { class: "sm:hidden px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[10.5px] font-semibold shrink-0 inline-flex items-center gap-1 leading-none",
+                                                        }
+                                                        if let Some(ref badge) = row_badge {
+                                                            div { class: "sm:hidden pt-0.5",
+                                                                span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[10.5px] font-semibold inline-flex items-center gap-1 leading-none",
                                                                     IconCheck { size: 10 }
                                                                     "{badge}"
                                                                 }
@@ -921,11 +939,11 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
 
                                                 // Mobile expandable row actions strip
                                                 if is_ready && menu_is_open {
-                                                    div { class: "sm:hidden pl-7 grid grid-cols-2 gap-2 pt-0.5",
+                                                    div { class: "sm:hidden grid grid-cols-2 gap-2 pt-0.5",
                                                         button {
                                                             r#type: "button",
                                                             disabled: action_busy(),
-                                                            class: "h-11 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+                                                            class: "h-11 sm:h-9 px-2.5 whitespace-nowrap rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
                                                                 let t = t_for_next_mob.clone();
@@ -953,7 +971,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                         button {
                                                             r#type: "button",
                                                             disabled: action_busy(),
-                                                            class: "h-11 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+                                                            class: "h-11 sm:h-9 px-2.5 whitespace-nowrap rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
                                                                 let t = t_for_queue_mob.clone();
@@ -1061,7 +1079,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                             button {
                                 r#type: "button",
                                 disabled: ready_count == 0 || action_busy(),
-                                class: "h-11 sm:h-10 px-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                                class: "h-11 sm:h-10 px-3 whitespace-nowrap rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| {
                                     let list = ready_for_next.clone();
                                     let cov = cover_for_next.clone();
@@ -1100,7 +1118,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                             button {
                                 r#type: "button",
                                 disabled: ready_count == 0 || action_busy(),
-                                class: "h-11 sm:h-10 px-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                                class: "h-11 sm:h-10 px-3 whitespace-nowrap rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| {
                                     let list = ready_for_queue.clone();
                                     let cov = cover_for_queue.clone();

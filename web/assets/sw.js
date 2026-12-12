@@ -10,6 +10,19 @@ self.addEventListener("activate", function (event) {
   event.waitUntil(self.clients.claim());
 });
 
+function isNonSpaPath(pathname) {
+  return (
+    pathname === "/oauth" ||
+    pathname.startsWith("/oauth/") ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/")
+  );
+}
+
+function isLoginPath(pathname) {
+  return pathname === "/login" || pathname.startsWith("/login/");
+}
+
 function buildSafeTargetUrl(data) {
   var rawUrl = data && typeof data.url === "string" ? data.url.trim() : "";
   if (rawUrl.startsWith("/") && !rawUrl.startsWith("//")) {
@@ -104,81 +117,121 @@ self.addEventListener("notificationclick", function (event) {
     : null;
 
   event.waitUntil(
-    self.clients
-      .matchAll({ type: "window", includeUncontrolled: true })
-      .then(function (clientList) {
-        var nonLoginClients = [];
-        var loginClients = [];
+    Promise.all([
+      self.clients.matchAll({ type: "window", includeUncontrolled: false }),
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }),
+    ]).then(function (results) {
+      var controlledList = results[0] || [];
+      var clientList = results[1] || [];
+      var controlledIds = new Set();
+      var controlledRefs = new Set();
 
-        for (var i = 0; i < clientList.length; i++) {
-          var client = clientList[i];
-          try {
-            var parsed = new URL(client.url);
-            if (parsed.origin !== self.location.origin) {
-              continue;
-            }
-            if (parsed.pathname.startsWith("/login")) {
-              loginClients.push(client);
-            } else {
-              nonLoginClients.push(client);
-            }
-          } catch (_urlErr) {
-            // Ignore clients with unparseable URLs.
+      for (var c = 0; c < controlledList.length; c++) {
+        var ctrl = controlledList[c];
+        controlledRefs.add(ctrl);
+        if (ctrl && ctrl.id) {
+          controlledIds.add(ctrl.id);
+        }
+      }
+
+      function isControlled(client) {
+        if (!client) {
+          return false;
+        }
+        if (controlledRefs.has(client)) {
+          return true;
+        }
+        if (client.id && controlledIds.has(client.id)) {
+          return true;
+        }
+        return Boolean(client.controlled);
+      }
+
+      var nonLoginClients = [];
+      var loginClients = [];
+
+      for (var i = 0; i < clientList.length; i++) {
+        var client = clientList[i];
+        try {
+          var parsed = new URL(client.url);
+          if (parsed.origin !== self.location.origin) {
+            continue;
           }
+          if (isNonSpaPath(parsed.pathname)) {
+            continue;
+          }
+          if (isLoginPath(parsed.pathname)) {
+            loginClients.push(client);
+          } else {
+            nonLoginClients.push(client);
+          }
+        } catch (_urlErr) {
+          // Ignore clients with unparseable URLs.
         }
+      }
 
-        nonLoginClients.sort(function (a, b) {
-          var aScore =
-            (a.focused ? 2 : 0) + (a.visibilityState === "visible" ? 1 : 0);
-          var bScore =
-            (b.focused ? 2 : 0) + (b.visibilityState === "visible" ? 1 : 0);
-          return bScore - aScore;
-        });
+      nonLoginClients.sort(function (a, b) {
+        var aScore =
+          (isControlled(a) ? 4 : 0) +
+          (a.focused ? 2 : 0) +
+          (a.visibilityState === "visible" ? 1 : 0);
+        var bScore =
+          (isControlled(b) ? 4 : 0) +
+          (b.focused ? 2 : 0) +
+          (b.visibilityState === "visible" ? 1 : 0);
+        return bScore - aScore;
+      });
 
-        if (nonLoginClients.length > 0) {
-          var chosen = nonLoginClients[0];
-          var focusPromise =
-            typeof chosen.focus === "function"
-              ? chosen.focus().catch(function () {})
-              : Promise.resolve();
+      if (nonLoginClients.length > 0) {
+        var chosen = nonLoginClients[0];
+        var chosenControlled = isControlled(chosen);
+        var focusPromise =
+          typeof chosen.focus === "function"
+            ? chosen.focus().catch(function () {})
+            : Promise.resolve();
 
-          return focusPromise.then(function () {
-            if (batchId) {
-              // Post message without navigating so active audio playback is never interrupted.
-              chosen.postMessage({
-                type: "OPEN_SHARED_BATCH",
-                batch_id: batchId,
-                notification_id: notificationId,
-                recipient_user_id: recipientUserId,
+        return focusPromise.then(function () {
+          if (batchId && chosenControlled) {
+            // Post message without navigating so active audio playback is never interrupted.
+            chosen.postMessage({
+              type: "OPEN_SHARED_BATCH",
+              batch_id: batchId,
+              notification_id: notificationId,
+              recipient_user_id: recipientUserId,
+            });
+            return;
+          }
+          if (!chosenControlled || targetPath !== "/") {
+            if (typeof chosen.navigate === "function") {
+              return chosen.navigate(targetFullUrl).catch(function () {
+                return self.clients.openWindow(targetFullUrl);
               });
-              return;
-            }
-            if (targetPath !== "/" && typeof chosen.navigate === "function") {
-              return chosen.navigate(targetFullUrl).catch(function () {});
-            }
-          });
-        }
-
-        if (loginClients.length > 0) {
-          var loginClient = loginClients[0];
-          var loginFocus =
-            typeof loginClient.focus === "function"
-              ? loginClient.focus().catch(function () {})
-              : Promise.resolve();
-
-          return loginFocus.then(function () {
-            if (typeof loginClient.navigate === "function") {
-              return loginClient
-                .navigate(targetFullUrl)
-                .catch(function () {
-                  return self.clients.openWindow(targetFullUrl);
-                });
             }
             return self.clients.openWindow(targetFullUrl);
-          });
-        }
+          }
+        });
+      }
 
-        return self.clients.openWindow(targetFullUrl);
-      })
+      if (loginClients.length > 0) {
+        var loginClient = loginClients[0];
+        var loginFocus =
+          typeof loginClient.focus === "function"
+            ? loginClient.focus().catch(function () {})
+            : Promise.resolve();
+
+        return loginFocus.then(function () {
+          if (typeof loginClient.navigate === "function") {
+            return loginClient
+              .navigate(targetFullUrl)
+              .catch(function () {
+                return self.clients.openWindow(targetFullUrl);
+              });
+          }
+          return self.clients.openWindow(targetFullUrl);
+        });
+      }
+
+      return self.clients.openWindow(targetFullUrl);
+    })
   );
 });

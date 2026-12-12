@@ -283,6 +283,22 @@
     }
   }
 
+  async function getCurrentEndpoint() {
+    if (!("serviceWorker" in navigator)) {
+      return null;
+    }
+    try {
+      var reg = await findExistingRegistration();
+      if (!reg || !reg.pushManager) {
+        return null;
+      }
+      var sub = await reg.pushManager.getSubscription();
+      return sub && sub.endpoint ? String(sub.endpoint) : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   async function unsubscribe() {
     if (!("serviceWorker" in navigator)) {
       return { unsubscribed: false, endpoint: null };
@@ -349,6 +365,7 @@
 
   window.SoulbeetPush = {
     getStatus: getStatus,
+    getCurrentEndpoint: getCurrentEndpoint,
     registerServiceWorker: registerServiceWorker,
     subscribe: subscribe,
     unsubscribe: unsubscribe,

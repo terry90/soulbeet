@@ -522,6 +522,35 @@ fn AppearancePanel() -> Element {
     }
 }
 
+/// Queries browser push state and verifies server ownership for the currently signed-in
+/// user so stale or cross-account browser subscriptions never render as "Active".
+#[cfg(feature = "web")]
+async fn resolve_verified_push_status(
+    auth: ui::Auth,
+    expected_vapid_key: Option<&str>,
+) -> crate::push_bridge::PushBrowserStatus {
+    let mut st = crate::push_bridge::get_status(expected_vapid_key).await;
+    if st.subscribed {
+        if let Some(ep) = st.endpoint.clone() {
+            match auth.call(api::check_push_subscription(ep)).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Subscription belongs to another account or was pruned after 410 Gone.
+                    let _ = crate::push_bridge::unsubscribe().await;
+                    st.subscribed = false;
+                    st.endpoint = None;
+                }
+                Err(_) => {
+                    st.subscribed = false;
+                }
+            }
+        } else {
+            st.subscribed = false;
+        }
+    }
+    st
+}
+
 /// Web Push browser notifications opt-in card under Settings > General.
 #[component]
 fn BrowserNotificationsPanel() -> Element {
@@ -539,6 +568,7 @@ fn BrowserNotificationsPanel() -> Element {
 
     #[cfg(feature = "web")]
     use_effect(move || {
+        let _uid = auth.user_id();
         spawn(async move {
             let vapid_key = auth
                 .call(api::get_vapid_public_key())
@@ -547,7 +577,7 @@ fn BrowserNotificationsPanel() -> Element {
                 .map(|v| v.public_key)
                 .filter(|k| !k.trim().is_empty());
             expected_vapid_key.set(vapid_key.clone());
-            let st = crate::push_bridge::get_status(vapid_key.as_deref()).await;
+            let st = resolve_verified_push_status(auth, vapid_key.as_deref()).await;
             status.set(Some(st));
         });
     });
@@ -582,6 +612,12 @@ fn BrowserNotificationsPanel() -> Element {
             rsx! { SettingBadge { label: "Blocked", tone: BadgeTone::Crimson, dot: true } },
             "Blocked in browser settings. Allow notifications for this site to get alerts when tabs are closed.".to_string(),
             false,
+            false,
+        ),
+        Some(st) if st.key_mismatch => (
+            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
+            "Notification settings refreshed on the server. Turn on alerts again for this browser.".to_string(),
+            true,
             false,
         ),
         Some(st) if st.subscribed => (
@@ -663,64 +699,82 @@ fn BrowserNotificationsPanel() -> Element {
                                     busy.set(true);
                                     notice.set(None);
                                     let turn_on = !is_subscribed;
+                                    // Start `subscribe(&key)` synchronously inside the click handler
+                                    // using the already-cached public key so `Notification.requestPermission()`
+                                    // keeps the active user gesture on Safari/iOS and Firefox.
+                                    let cached_subscribe_fut = if turn_on {
+                                        expected_vapid_key
+                                            .peek()
+                                            .clone()
+                                            .filter(|k| !k.trim().is_empty())
+                                            .map(|key| crate::push_bridge::subscribe(&key))
+                                    } else {
+                                        None
+                                    };
                                     spawn(async move {
                                         if turn_on {
-                                            match auth.call(api::get_vapid_public_key()).await {
-                                                Ok(vapid) => {
-                                                    if !vapid.public_key.trim().is_empty() {
-                                                        expected_vapid_key
-                                                            .set(Some(vapid.public_key.clone()));
+                                            let subscribe_res = if let Some(fut) = cached_subscribe_fut {
+                                                Ok(fut.await)
+                                            } else {
+                                                match auth.call(api::get_vapid_public_key()).await {
+                                                    Ok(vapid) => {
+                                                        if !vapid.public_key.trim().is_empty() {
+                                                            expected_vapid_key
+                                                                .set(Some(vapid.public_key.clone()));
+                                                        }
+                                                        Ok(crate::push_bridge::subscribe(
+                                                            &vapid.public_key,
+                                                        )
+                                                        .await)
                                                     }
-                                                    match crate::push_bridge::subscribe(
-                                                        &vapid.public_key,
-                                                    )
-                                                    .await
-                                                    {
-                                                        crate::push_bridge::PushSubscribeResult::Subscribed {
+                                                    Err(err) => Err(err),
+                                                }
+                                            };
+
+                                            match subscribe_res {
+                                                Ok(crate::push_bridge::PushSubscribeResult::Subscribed {
+                                                    endpoint,
+                                                    p256dh,
+                                                    auth: auth_key,
+                                                    user_agent,
+                                                }) => {
+                                                    match auth
+                                                        .call(api::subscribe_push(
+                                                            "web".to_string(),
                                                             endpoint,
                                                             p256dh,
-                                                            auth: auth_key,
+                                                            auth_key,
                                                             user_agent,
-                                                        } => {
-                                                            match auth
-                                                                .call(api::subscribe_push(
-                                                                    "web".to_string(),
-                                                                    endpoint,
-                                                                    p256dh,
-                                                                    auth_key,
-                                                                    user_agent,
-                                                                ))
-                                                                .await
-                                                            {
-                                                                Ok(()) => {
-                                                                    notice.set(Some((
-                                                                        true,
-                                                                        "Browser notifications enabled for this device.".to_string(),
-                                                                    )));
-                                                                }
-                                                                Err(err) => {
-                                                                    let _ = crate::push_bridge::unsubscribe().await;
-                                                                    notice.set(Some((
-                                                                        false,
-                                                                        friendly_error(&err),
-                                                                    )));
-                                                                }
-                                                            }
+                                                        ))
+                                                        .await
+                                                    {
+                                                        Ok(()) => {
+                                                            notice.set(Some((
+                                                                true,
+                                                                "Browser notifications enabled for this device.".to_string(),
+                                                            )));
                                                         }
-                                                        crate::push_bridge::PushSubscribeResult::Failed(code) => {
-                                                            let msg = match code.as_str() {
-                                                                "insecure_context" => "Browser notifications require HTTPS (in-app notifications are active).",
-                                                                "ios_install_required" => "Add Soulbeet to your Home Screen to enable notifications.",
-                                                                "unsupported" => "Not supported in this browser.",
-                                                                "denied" => "Blocked in browser settings.",
-                                                                _ => "Notification permission was not granted.",
-                                                            };
+                                                        Err(err) => {
+                                                            let _ = crate::push_bridge::unsubscribe().await;
                                                             notice.set(Some((
                                                                 false,
-                                                                msg.to_string(),
+                                                                friendly_error(&err),
                                                             )));
                                                         }
                                                     }
+                                                }
+                                                Ok(crate::push_bridge::PushSubscribeResult::Failed(code)) => {
+                                                    let msg = match code.as_str() {
+                                                        "insecure_context" => "Browser notifications require HTTPS (in-app notifications are active).",
+                                                        "ios_install_required" => "Add Soulbeet to your Home Screen to enable notifications.",
+                                                        "unsupported" => "Not supported in this browser.",
+                                                        "denied" => "Blocked in browser settings.",
+                                                        _ => "Notification permission was not granted.",
+                                                    };
+                                                    notice.set(Some((
+                                                        false,
+                                                        msg.to_string(),
+                                                    )));
                                                 }
                                                 Err(err) => {
                                                     notice.set(Some((
@@ -744,8 +798,11 @@ fn BrowserNotificationsPanel() -> Element {
                                             }
                                         }
                                         let key = expected_vapid_key.peek().clone();
-                                        let fresh =
-                                            crate::push_bridge::get_status(key.as_deref()).await;
+                                        let fresh = resolve_verified_push_status(
+                                            auth,
+                                            key.as_deref(),
+                                        )
+                                        .await;
                                         status.set(Some(fresh));
                                         busy.set(false);
                                     });
@@ -792,7 +849,7 @@ fn SessionSignOutPanel() -> Element {
                     button {
                         r#type: "button",
                         disabled: busy(),
-                        class: "h-10 px-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/35 hover:border-beet-crimson-solid/60 text-beet-crimson-text text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0",
+                        class: "h-11 sm:h-10 px-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/35 hover:border-beet-crimson-solid/60 text-beet-crimson-text text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0",
                         onclick: move |_| {
                             if *busy.peek() {
                                 return;
@@ -801,9 +858,11 @@ fn SessionSignOutPanel() -> Element {
                             error.set(None);
                             spawn(async move {
                                 studio.flush_pending_drops_now(auth).await;
-                                crate::push_bridge::best_effort_unsubscribe_for_logout(1500).await;
+                                crate::push_bridge::best_effort_unregister_push_on_server(1500)
+                                    .await;
                                 match auth.logout().await {
                                     Ok(()) => {
+                                        crate::push_bridge::unsubscribe_local_best_effort();
                                         clear_persisted_web_session();
                                     }
                                     Err(err) => {

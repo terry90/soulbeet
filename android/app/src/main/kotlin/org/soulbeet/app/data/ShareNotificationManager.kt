@@ -106,6 +106,25 @@ object ShareNotificationManager {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
+    internal fun shouldReconcileUnreadPage(
+        unreadCount: ULong,
+        fetchedUnreadCount: Int,
+        unreadOnly: Boolean,
+        nextCursor: String?,
+    ): Boolean = unreadCount == 0uL ||
+        fetchedUnreadCount.toULong() >= unreadCount ||
+        (unreadOnly && nextCursor == null)
+
+    internal fun formatSummaryLine(title: String?, body: String?): String {
+        val cleanTitle = title?.trim().orEmpty()
+        val cleanBody = body?.trim().orEmpty()
+        return when {
+            cleanTitle.isNotEmpty() && cleanBody.isNotEmpty() -> "$cleanTitle: $cleanBody"
+            cleanTitle.isNotEmpty() -> cleanTitle
+            else -> cleanBody
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun postSingleShare(
         context: Context,
@@ -114,6 +133,7 @@ object ShareNotificationManager {
         title: String,
         body: String,
         silent: Boolean = false,
+        updateGroupSummary: Boolean = true,
     ): Boolean {
         val cleanNotifId = notificationId.trim()
         val cleanBatchId = batchId.trim()
@@ -141,13 +161,15 @@ object ShareNotificationManager {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setGroup(GROUP_KEY)
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
+            .setGroupAlertBehavior(
+                if (silent) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
+            )
             .setSilent(silent)
             .setContentIntent(pendingIntent)
             .addExtras(extras)
             .build()
 
-        return runCatching {
+        val posted = runCatching {
             NotificationManagerCompat.from(context).notify(
                 tagForBatch(cleanBatchId),
                 notificationIdFor(cleanNotifId),
@@ -155,6 +177,10 @@ object ShareNotificationManager {
             )
             true
         }.getOrDefault(false)
+        if (posted && updateGroupSummary) {
+            syncGroupSummaryFromActive(context, silent = true)
+        }
+        return posted
     }
 
     @SuppressLint("MissingPermission")
@@ -199,7 +225,9 @@ object ShareNotificationManager {
             .setAutoCancel(true)
             .setGroup(GROUP_KEY)
             .setGroupSummary(true)
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+            .setGroupAlertBehavior(
+                if (silent) NotificationCompat.GROUP_ALERT_CHILDREN else NotificationCompat.GROUP_ALERT_SUMMARY,
+            )
             .setSilent(silent)
             .setContentIntent(pendingIntent)
             .build()
@@ -215,10 +243,63 @@ object ShareNotificationManager {
     }
 
     /**
+     * Refreshes or clears the group summary notification so it reflects all currently active
+     * child share notifications in the shade.
+     */
+    fun refreshGroupSummary(
+        context: Context,
+        fallbackCount: Int = 0,
+        fallbackLines: List<String> = emptyList(),
+        silent: Boolean = true,
+    ): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val active = if (nm != null) readActiveNotificationInfos(nm) else emptyList()
+        val children = active.filter(::isShareChild)
+        return when {
+            children.size >= 2 -> {
+                val lines = children.map { formatSummaryLine(it.title, it.text) }
+                postSummaryNotification(
+                    context = context,
+                    count = children.size,
+                    lines = lines,
+                    silent = silent,
+                )
+            }
+            fallbackCount >= 2 -> postSummaryNotification(
+                context = context,
+                count = fallbackCount,
+                lines = fallbackLines,
+                silent = silent,
+            )
+            else -> {
+                nm?.let { manager ->
+                    active.filter(::isShareSummary).forEach { manager.cancel(it.tag, it.id) }
+                    manager.cancel(SUMMARY_TAG, SUMMARY_NOTIFICATION_ID)
+                }
+                false
+            }
+        }
+    }
+
+    private fun syncGroupSummaryFromActive(context: Context, silent: Boolean) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val children = readActiveNotificationInfos(nm).filter(::isShareChild)
+        if (children.size >= 2) {
+            val lines = children.map { formatSummaryLine(it.title, it.text) }
+            postSummaryNotification(
+                context = context,
+                count = children.size,
+                lines = lines,
+                silent = silent,
+            )
+        }
+    }
+
+    /**
      * Reconciles active OS notifications in the shade against [activeUnreadNotificationIds].
      * Any share notification whose `extras["notification_id"]` is no longer unread is cancelled,
-     * and the summary notification is cancelled when 0 unread shares remain (or when all active
-     * child share notifications have been cancelled).
+     * the group summary is updated silently when 2+ children remain, and the summary is cancelled
+     * when 0 unread shares remain (or when 1 or fewer child share notifications remain).
      */
     fun reconcileActiveNotifications(
         context: Context,
@@ -230,11 +311,26 @@ object ShareNotificationManager {
         for (target in targets) {
             nm.cancel(target.tag, target.id)
         }
+        if (targets.isNotEmpty()) {
+            val cancelledKeys = targets.mapTo(HashSet()) { it.tag to it.id }
+            val remainingChildren = active.filter { info ->
+                isShareChild(info) && (info.tag to info.id) !in cancelledKeys
+            }
+            if (remainingChildren.size >= 2) {
+                val lines = remainingChildren.map { formatSummaryLine(it.title, it.text) }
+                postSummaryNotification(
+                    context = context,
+                    count = remainingChildren.size,
+                    lines = lines,
+                    silent = true,
+                )
+            }
+        }
     }
 
     /**
-     * Cancels any active share notification for [notificationId] (and the group summary if no
-     * other child share notifications remain).
+     * Cancels any active share notification for [notificationId], updates the group summary if
+     * 2+ other child share notifications remain, or cancels the summary when 1 or fewer remain.
      */
     fun cancelForNotificationId(context: Context, notificationId: String) {
         val cleanNotifId = notificationId.trim()
@@ -245,11 +341,26 @@ object ShareNotificationManager {
         for (target in targets) {
             nm.cancel(target.tag, target.id)
         }
+        if (targets.isNotEmpty()) {
+            val cancelledKeys = targets.mapTo(HashSet()) { it.tag to it.id }
+            val remainingChildren = active.filter { info ->
+                isShareChild(info) && (info.tag to info.id) !in cancelledKeys
+            }
+            if (remainingChildren.size >= 2) {
+                val lines = remainingChildren.map { formatSummaryLine(it.title, it.text) }
+                postSummaryNotification(
+                    context = context,
+                    count = remainingChildren.size,
+                    lines = lines,
+                    silent = true,
+                )
+            }
+        }
     }
 
     /**
-     * Cancels any active share notification for [batchId] (and the group summary if no other
-     * child share notifications remain).
+     * Cancels any active share notification for [batchId], updates the group summary if 2+ other
+     * child share notifications remain, or cancels the summary when 1 or fewer remain.
      */
     fun cancelForBatch(context: Context, batchId: String) {
         val cleanBatchId = batchId.trim()
@@ -259,6 +370,21 @@ object ShareNotificationManager {
         val targets = computeBatchCancellations(active, cleanBatchId)
         for (target in targets) {
             nm.cancel(target.tag, target.id)
+        }
+        if (targets.isNotEmpty()) {
+            val cancelledKeys = targets.mapTo(HashSet()) { it.tag to it.id }
+            val remainingChildren = active.filter { info ->
+                isShareChild(info) && (info.tag to info.id) !in cancelledKeys
+            }
+            if (remainingChildren.size >= 2) {
+                val lines = remainingChildren.map { formatSummaryLine(it.title, it.text) }
+                postSummaryNotification(
+                    context = context,
+                    count = remainingChildren.size,
+                    lines = lines,
+                    silent = true,
+                )
+            }
         }
     }
 
@@ -283,6 +409,8 @@ object ShareNotificationManager {
         val groupKey: String?,
         val isGroupSummary: Boolean,
         val channelId: String?,
+        val title: String? = null,
+        val text: String? = null,
     )
 
     internal data class CancellationTarget(
@@ -301,6 +429,14 @@ object ShareNotificationManager {
                 } else {
                     null
                 }
+                val title = notif.extras?.getCharSequence(Notification.EXTRA_TITLE)
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val text = notif.extras?.getCharSequence(Notification.EXTRA_TEXT)
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
                 ActiveNotificationInfo(
                     tag = sbn.tag,
                     id = sbn.id,
@@ -310,6 +446,8 @@ object ShareNotificationManager {
                     groupKey = notif.group,
                     isGroupSummary = isSummary,
                     channelId = channelId,
+                    title = title,
+                    text = text,
                 )
             }
 
@@ -341,7 +479,7 @@ object ShareNotificationManager {
             }
         }
         val shouldCancelSummary = activeUnreadNotificationIds.isEmpty() ||
-            (children.isNotEmpty() && remainingChildren == 0)
+            (children.isNotEmpty() && remainingChildren <= 1)
         if (shouldCancelSummary) {
             for (summary in summaries) {
                 toCancel.add(CancellationTarget(summary.tag, summary.id))
@@ -365,7 +503,7 @@ object ShareNotificationManager {
                 remainingChildren++
             }
         }
-        if (toCancel.isNotEmpty() && remainingChildren == 0) {
+        if (toCancel.isNotEmpty() && remainingChildren <= 1) {
             for (summary in summaries) {
                 toCancel.add(CancellationTarget(summary.tag, summary.id))
             }
@@ -389,7 +527,7 @@ object ShareNotificationManager {
                 remainingChildren++
             }
         }
-        if (toCancel.isNotEmpty() && remainingChildren == 0) {
+        if (toCancel.isNotEmpty() && remainingChildren <= 1) {
             for (summary in summaries) {
                 toCancel.add(CancellationTarget(summary.tag, summary.id))
             }

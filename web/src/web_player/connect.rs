@@ -2326,24 +2326,31 @@ fn apply_remote_connect_command(
                     .filter_map(|sid| cache.get(sid).cloned())
                     .collect();
                 if !tracks.is_empty() {
+                    let before = *studio.transfer_gen.peek();
                     player.enqueue_next_batch(tracks);
+                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
+                    studio.record_remote_enqueue_delta(delta);
                 }
             } else {
                 let nav = studio.navidrome_info();
-                let my_gen = studio.transfer_gen.peek().wrapping_add(1);
-                studio.transfer_gen.set(my_gen);
+                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
+                // remote enqueues never cancel one another while destructive queue changes still do.
+                let my_gen = studio.destructive_transfer_gen();
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
                     let (tracks, _) =
                         resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
                     if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
+                        || studio.destructive_transfer_gen() != my_gen
                         || controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
                         return;
                     }
+                    let before = *studio.transfer_gen.peek();
                     player.enqueue_next_batch(tracks);
+                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
+                    studio.record_remote_enqueue_delta(delta);
                 });
             }
         }
@@ -2359,24 +2366,31 @@ fn apply_remote_connect_command(
                     .filter_map(|sid| cache.get(sid).cloned())
                     .collect();
                 if !tracks.is_empty() {
+                    let before = *studio.transfer_gen.peek();
                     player.enqueue_last_batch(tracks);
+                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
+                    studio.record_remote_enqueue_delta(delta);
                 }
             } else {
                 let nav = studio.navidrome_info();
-                let my_gen = studio.transfer_gen.peek().wrapping_add(1);
-                studio.transfer_gen.set(my_gen);
+                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
+                // remote enqueues never cancel one another while destructive queue changes still do.
+                let my_gen = studio.destructive_transfer_gen();
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
                     let (tracks, _) =
                         resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
                     if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
+                        || studio.destructive_transfer_gen() != my_gen
                         || controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
                         return;
                     }
+                    let before = *studio.transfer_gen.peek();
                     player.enqueue_last_batch(tracks);
+                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
+                    studio.record_remote_enqueue_delta(delta);
                 });
             }
         }

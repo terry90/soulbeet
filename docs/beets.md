@@ -33,7 +33,7 @@ How `BEETS_CONFIG_OVERLAY` merges with `/app/beets_config.yaml` (or `BEETS_CONFI
 -   Inside `paths:`, keys that override an existing rule (including `comp` / `comp:true` and `singleton` / `singleton:true`) are updated in place, so overriding `comp:` does not shadow `comp:true disctotal:2..`. New custom path rules are placed ahead of the default rules in the order you write them.
 -   Lists and scalar values (including `plugins:` and `pluginpath:`) replace the base value when present in the overlay.
 -   Use absolute paths for any filesystem paths inside the overlay (for example `pluginpath:` or `smartplaylist.playlist_dir:`), because the merged config is materialized under `/tmp`.
--   Changes to the overlay file are picked up automatically on the next health check or import without restarting the container. **Settings > Config > Connections** lists both `Config` and `Overlay` and reports any YAML syntax errors immediately.
+-   Changes to the overlay file are picked up automatically on the next health check or import without restarting the container. **Settings > System & Health** lists both `Config` and `Overlay` and reports any YAML syntax errors immediately.
 
 ### Replacing the entire config (`BEETS_CONFIG`)
 
@@ -79,14 +79,14 @@ When beets handled the import as one task (one track, or one album folder that b
 
 ## Existing library import
 
-If you already have music files on disk, you can import them into your personal library in one click from **Settings > Library** (or the import banner on the **Home** page) using **Import Existing Library**.
+If you already have music files on disk, you can import them into your personal library in one click from **Settings > Library & Quality** (or the import banner on the **Home** page) using **Import Existing Library**.
 
 Four import modes are available:
 
 -   **Tag & Organize** (recommended): matches albums and tracks against MusicBrainz, writes clean metadata tags, and organizes files into your personal library folder.
 -   **Tag In-Place**: matches against MusicBrainz and updates file tags where they sit, without moving or renaming files.
 -   **Register As-Is**: registers files directly into your folder's beets library database using their existing tags without looking up external metadata or modifying the audio files.
--   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
+-   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library & Quality** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
 
 How Soulbeet handles existing libraries safely:
 

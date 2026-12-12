@@ -1,6 +1,6 @@
 # Internet Archive
 
-The Internet Archive download source finds albums and tracks on archive.org and downloads them inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in Settings > Config > Connections.
+The Internet Archive download source finds albums and tracks on archive.org and downloads them inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in **Settings > Connections & Backends**.
 
 ## What it offers
 

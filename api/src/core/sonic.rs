@@ -104,6 +104,7 @@ pub struct SonicManager {
     eviction_gen: AtomicU64,
     evicted_at_gen: RwLock<HashMap<String, (u64, Instant)>>,
     started: AtomicBool,
+    loop_done: tokio::sync::watch::Sender<bool>,
 }
 
 impl SonicManager {
@@ -142,7 +143,18 @@ impl SonicManager {
             eviction_gen: AtomicU64::new(0),
             evicted_at_gen: RwLock::new(HashMap::new()),
             started: AtomicBool::new(false),
+            loop_done: tokio::sync::watch::channel(false).0,
         }
+    }
+
+    /// Waits up to `timeout` for the background Sonic indexer loop and its Python worker
+    /// subprocesses to exit after `crate::globals::trigger_shutdown()` has been called.
+    pub async fn wait_for_shutdown(&self, timeout: Duration) {
+        if !self.started.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut rx = self.loop_done.subscribe();
+        let _ = tokio::time::timeout(timeout, rx.wait_for(|&done| done)).await;
     }
 
     /// Whether the local Python/ONNX runtime and ffmpeg binary are installed and usable.
@@ -670,7 +682,14 @@ impl SonicManager {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
+        struct LoopDoneGuard(&'static SonicManager);
+        impl Drop for LoopDoneGuard {
+            fn drop(&mut self) {
+                let _ = self.0.loop_done.send(true);
+            }
+        }
         tokio::spawn(async move {
+            let _done_guard = LoopDoneGuard(self);
             self.hydrate_from_db(&DB).await;
 
             if !self.is_available() {
@@ -697,8 +716,13 @@ impl SonicManager {
     async fn run_loop(&'static self) {
         let mut workers: Vec<SonicWorkerProcess> = Vec::new();
         let mut yielding_since: Option<Instant> = None;
+        let mut shutdown = crate::globals::shutdown_signal();
 
         loop {
+            if *shutdown.borrow() {
+                break;
+            }
+
             if self.rescan_requested.swap(false, Ordering::SeqCst) {
                 shutdown_workers(&mut workers).await;
                 self.indexing.store(false, Ordering::SeqCst);
@@ -746,7 +770,10 @@ impl SonicManager {
                 self.indexing.store(false, Ordering::SeqCst);
                 self.set_yield_reason(None);
                 yielding_since = None;
-                self.notify.notified().await;
+                tokio::select! {
+                    _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
+                    _ = self.notify.notified() => {}
+                }
                 continue;
             }
 
@@ -758,6 +785,7 @@ impl SonicManager {
                     shutdown_workers(&mut workers).await;
                 }
                 tokio::select! {
+                    _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
                     _ = self.notify.notified() => {}
                     _ = tokio::time::sleep(YIELD_RECHECK_INTERVAL) => {}
                 }
@@ -767,13 +795,17 @@ impl SonicManager {
             yielding_since = None;
 
             let batch_started_gen = self.current_eviction_gen();
-            let catalog = collect_navidrome_catalog(&DB).await;
+            let catalog = tokio::select! {
+                _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
+                c = collect_navidrome_catalog(&DB) => c,
+            };
             if catalog.is_empty() {
                 shutdown_workers(&mut workers).await;
                 self.indexing.store(false, Ordering::SeqCst);
                 self.total_tracks.store(0, Ordering::SeqCst);
                 self.pending_tracks.store(0, Ordering::SeqCst);
                 tokio::select! {
+                    _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
                     _ = self.notify.notified() => {}
                     _ = tokio::time::sleep(NO_NAVIDROME_RETRY_INTERVAL) => {}
                 }
@@ -788,6 +820,7 @@ impl SonicManager {
                     shutdown_workers(&mut workers).await;
                     self.indexing.store(false, Ordering::SeqCst);
                     tokio::select! {
+                        _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
                         _ = self.notify.notified() => {}
                         _ = tokio::time::sleep(NO_NAVIDROME_RETRY_INTERVAL) => {}
                     }
@@ -799,6 +832,7 @@ impl SonicManager {
                 shutdown_workers(&mut workers).await;
                 self.indexing.store(false, Ordering::SeqCst);
                 tokio::select! {
+                    _ = crate::globals::wait_for_shutdown(&mut shutdown) => break,
                     _ = self.notify.notified() => {}
                     _ = tokio::time::sleep(IDLE_SWEEP_INTERVAL) => {}
                 }
@@ -810,7 +844,8 @@ impl SonicManager {
             let processed_since_priority = Arc::new(AtomicU64::new(0));
 
             loop {
-                if self.paused.load(Ordering::SeqCst)
+                if *shutdown.borrow()
+                    || self.paused.load(Ordering::SeqCst)
                     || self.rescan_requested.load(Ordering::SeqCst)
                     || current_yield_reason().is_some()
                     || (self.has_priority_ids()
@@ -846,6 +881,7 @@ impl SonicManager {
                 if workers.is_empty() {
                     self.indexing.store(false, Ordering::SeqCst);
                     tokio::select! {
+                        _ = crate::globals::wait_for_shutdown(&mut shutdown) => {}
                         _ = self.notify.notified() => {}
                         _ = tokio::time::sleep(SPAWN_FAILURE_BACKOFF) => {}
                     }
@@ -881,11 +917,15 @@ impl SonicManager {
                 }
                 self.flush_export_epoch();
                 self.flush_semantic_epoch();
-                if workers.is_empty() {
+                if workers.is_empty() || *shutdown.borrow() {
                     break;
                 }
             }
         }
+
+        shutdown_workers(&mut workers).await;
+        self.indexing.store(false, Ordering::SeqCst);
+        info!("Sonic audio indexer shut down cleanly");
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -899,8 +939,10 @@ impl SonicManager {
         queue: Arc<tokio::sync::Mutex<VecDeque<PendingSong>>>,
         processed_counter: Arc<AtomicU64>,
     ) -> Option<SonicWorkerProcess> {
+        let mut shutdown = crate::globals::shutdown_signal();
         loop {
-            if self.paused.load(Ordering::SeqCst)
+            if *shutdown.borrow()
+                || self.paused.load(Ordering::SeqCst)
                 || self.rescan_requested.load(Ordering::SeqCst)
                 || current_yield_reason().is_some()
             {
@@ -948,7 +990,17 @@ impl SonicManager {
             let file_size = item.song.size as i64;
             let file_mtime = item.song.updated_at.timestamp();
 
-            match worker.analyze(&input, &headers).await {
+            let analyze_outcome = tokio::select! {
+                biased;
+                _ = crate::globals::wait_for_shutdown(&mut shutdown) => {
+                    live_slots.fetch_sub(1, Ordering::SeqCst);
+                    worker.shutdown().await;
+                    return None;
+                }
+                res = worker.analyze(&input, &headers) => res,
+            };
+
+            match analyze_outcome {
                 Ok(result) => {
                     self.commit_analysis_result(
                         &DB,

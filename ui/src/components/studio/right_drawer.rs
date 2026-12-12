@@ -170,11 +170,11 @@ pub fn StudioRightDrawer(
             class: "fixed right-[var(--beet-window-edge,0px)] top-[var(--beet-window-top,0px)] bottom-[var(--beet-window-edge,0px)] lg:bottom-[calc(84px+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
             // Segmented Header
-            div { class: "h-14 px-3 border-b border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
+            div { class: "min-h-14 py-1.5 px-3 border-b border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
                 div {
                     role: "tablist",
                     aria_label: "Drawer views",
-                    class: "flex items-center gap-1 p-1 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle flex-1",
+                    class: "flex items-center gap-1 p-1 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle flex-1 min-w-0",
                     for t in [DrawerTab::Queue, DrawerTab::Lyrics, DrawerTab::Inspector] {
                         {
                             let selected = tab == t;
@@ -189,14 +189,16 @@ pub fn StudioRightDrawer(
                                     r#type: "button",
                                     role: "tab",
                                     aria_selected: if selected { "true" } else { "false" },
-                                    class: "flex-1 min-h-[36px] sm:min-h-[32px] py-1 px-2 rounded-[8px] border inline-flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer {cls}",
+                                    class: "flex-1 min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-1.5 sm:px-2 rounded-[8px] border inline-flex items-center justify-center gap-1 sm:gap-1.5 text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                     onclick: move |_| on_select_tab.call(t),
-                                    match t {
-                                        DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
-                                        DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
-                                        DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                    span { class: "hidden sm:inline-flex shrink-0",
+                                        match t {
+                                            DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
+                                            DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
+                                            DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                        }
                                     }
-                                    span { "{t.label()}" }
+                                    span { class: "truncate", "{t.label()}" }
                                 }
                             }
                         }
@@ -207,7 +209,7 @@ pub fn StudioRightDrawer(
                     r#type: "button",
                     aria_label: "Close drawer",
                     title: "Close drawer",
-                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
+                    class: "min-w-[44px] min-h-[44px] w-[44px] h-[44px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
                     onclick: move |_| on_close.call(()),
                     IconX { size: 16 }
                 }
@@ -894,7 +896,7 @@ fn InspectorTabBody(
                             if let Some(play_cb) = on_play_inspected {
                                 button {
                                     r#type: "button",
-                                    class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                    class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                     onclick: move |_| play_cb.call(track_play_now.clone()),
                                     IconPlay { size: 13, filled: true }
                                     span { "Play Now" }
@@ -905,7 +907,7 @@ fn InspectorTabBody(
                                     if let Some(play_next_cb) = on_play_next_inspected {
                                         button {
                                             r#type: "button",
-                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| play_next_cb.call(track_play_next.clone()),
                                             IconListMusic { size: 13 }
                                             span { class: "truncate", "Play Next" }
@@ -914,7 +916,7 @@ fn InspectorTabBody(
                                     if let Some(add_q_cb) = on_add_to_queue_inspected {
                                         button {
                                             r#type: "button",
-                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| add_q_cb.call(track_add_queue.clone()),
                                             IconListPlus { size: 13 }
                                             span { class: "truncate", "Add to Queue" }
@@ -927,7 +929,7 @@ fn InspectorTabBody(
                     div { class: "flex items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                             onclick: move |_| on_start_radio.call(track_radio.clone()),
                             IconRadio { size: 13 }
                             span { class: "truncate", "Track Radio" }
@@ -936,7 +938,7 @@ fn InspectorTabBody(
                             if let Some(share_cb) = on_share {
                                 button {
                                     r#type: "button",
-                                    class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                    class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                     onclick: move |_| share_cb.call(track_share.clone()),
                                     IconShare2 { size: 13 }
                                     span { class: "truncate", "Share" }
@@ -950,14 +952,14 @@ fn InspectorTabBody(
                                 r#type: "button",
                                 aria_label: "Drop discovery track",
                                 title: "Drop from discovery",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
+                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
                                 onclick: move |_| on_drop.call(track_drop.clone()),
                                 IconThumbsDown { size: 14 }
                                 span { "Drop" }
                             }
                             button {
                                 r#type: "button",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| on_keep.call(track_keep.clone()),
                                 IconCheck { size: 14 }
                                 span { "Keep" }
@@ -1116,7 +1118,7 @@ fn InspectorTabBody(
                         if let Some(retag_cb) = on_fix_metadata {
                             button {
                                 r#type: "button",
-                                class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-border-strong hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
+                                class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-border-strong hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
                                 onclick: move |_| retag_cb.call(track_retag.clone()),
                                 IconPencil { size: 13 }
                                 span { "Fix Metadata / Retag" }
@@ -1125,7 +1127,7 @@ fn InspectorTabBody(
 
                         button {
                             r#type: "button",
-                            class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
+                            class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
                             onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
                             IconTrash2 { size: 13 }
                             span { "Delete from Library" }

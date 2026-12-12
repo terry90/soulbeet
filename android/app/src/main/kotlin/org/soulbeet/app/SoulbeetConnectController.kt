@@ -231,6 +231,7 @@ class SoulbeetConnectController internal constructor(
     private val reconcileNotificationsAction: (Context, Set<String>) -> Unit = { ctx, unreadIds ->
         ShareNotificationManager.reconcileActiveNotifications(ctx, unreadIds)
     },
+    private val configProvider: (suspend () -> PersistedAppConfig?)? = null,
 ) {
     constructor(
         appContext: Context,
@@ -246,6 +247,9 @@ class SoulbeetConnectController internal constructor(
         playbackBridge = MediaControllerConnectBridge(mediaBridge),
         mediaRepository = mediaRepository,
         shareNotificationStateStore = shareNotificationStateStore,
+        configProvider = {
+            (appContext.applicationContext as? SoulbeetApplication)?.preferencesStore?.getSnapshot()
+        },
     )
 
     private data class QueuedConnectCommand(
@@ -453,6 +457,7 @@ class SoulbeetConnectController internal constructor(
 
                 if (pb.isPlaying) {
                     startPeriodicSnapshotPublisher()
+                    ensureWsConnectedForActivePlayback()
                 } else {
                     stopPeriodicSnapshotPublisher()
                 }
@@ -497,6 +502,23 @@ class SoulbeetConnectController internal constructor(
 
     private fun stopPeriodicSnapshotPublisher() {
         cancelJob(periodicSnapshotJob)
+    }
+
+    private fun ensureWsConnectedForActivePlayback() {
+        val cfgProvider = configProvider ?: return
+        if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return
+        val needConnect = _connectState.value?.connected != true && !isConnectDialActive()
+        val needTransfers = _transferSnapshot.value?.connected != true && !isTransfersDialActive()
+        if (!needConnect && !needTransfers) return
+        appScope.launch(ioDispatcher) {
+            if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return@launch
+            if (!mediaRepository.playbackState.value.isPlaying) return@launch
+            val core = coreGetProvider() ?: coreAwaitProvider() ?: return@launch
+            if (core.isOfflineOnly()) return@launch
+            val cfg = runCatching { cfgProvider() }.getOrNull() ?: return@launch
+            if (!cfg.isConfigured || cfg.offlineOnly) return@launch
+            connectWsIfOnline(core, cfg, force = false)
+        }
     }
 
     /**
@@ -754,7 +776,15 @@ class SoulbeetConnectController internal constructor(
                 .map { it.id.trim() }
                 .filter { it.isNotEmpty() }
                 .toSet()
-            runCatching { reconcileNotificationsAction(ctx, unreadIds) }
+            if (ShareNotificationManager.shouldReconcileUnreadPage(
+                    unreadCount = page.unreadCount,
+                    fetchedUnreadCount = unreadIds.size,
+                    unreadOnly = true,
+                    nextCursor = page.nextCursor,
+                )
+            ) {
+                runCatching { reconcileNotificationsAction(ctx, unreadIds) }
+            }
         }
     }
 

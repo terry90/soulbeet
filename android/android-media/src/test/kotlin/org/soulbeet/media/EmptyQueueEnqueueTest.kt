@@ -149,10 +149,74 @@ class EmptyQueueEnqueueTest {
         assertArrayEquals(intArrayOf(0, 1, 2, 3, 4, 5, 6), state.shuffleOrder)
     }
 
+    @Test
+    fun enqueueNextOnEndedNonEmptyQueueDisablesPlayWhenReadyBeforeAddMediaItems() {
+        val existing = mutableListOf(
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("ended-1"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("ended-2"), "org.soulbeet.art", isEndless = false),
+        )
+        val state = FakeQueuePlayerState(
+            queue = existing,
+            currentIndex = 1,
+            playWhenReady = true,
+            playbackState = Player.STATE_ENDED,
+            shuffleModeEnabled = false,
+        )
+        val player = state.asPlayer()
+        val added = albumTracks(2, prefix = "shared")
+
+        enqueueNextOnPlayer(player, added) { order -> state.shuffleOrder = order }
+
+        assertFalse("playWhenReady must be false when enqueueNext runs on STATE_ENDED queue", state.playWhenReady)
+        assertEquals(0, state.prepareCount)
+        assertEquals(
+            listOf("ended-1", "ended-2", "shared-1", "shared-2"),
+            state.queue.map { AutoBrowseTree.resolveTrackId(it) },
+        )
+        val disableIdx = state.callLog.indexOf("setPlayWhenReady(false)")
+        val addIdx = state.callLog.indexOfFirst { it.startsWith("addMediaItems(") }
+        assertTrue(
+            "setPlayWhenReady(false) must run before addMediaItems(); log=${state.callLog}",
+            disableIdx in 0 until addIdx,
+        )
+    }
+
+    @Test
+    fun enqueueLastOnEndedNonEmptyQueueDisablesPlayWhenReadyBeforeAddMediaItems() {
+        val existing = mutableListOf(
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("ended-1"), "org.soulbeet.art", isEndless = false),
+        )
+        val state = FakeQueuePlayerState(
+            queue = existing,
+            currentIndex = 0,
+            playWhenReady = true,
+            playbackState = Player.STATE_ENDED,
+            shuffleModeEnabled = false,
+        )
+        val player = state.asPlayer()
+        val added = albumTracks(2, prefix = "shared")
+
+        enqueueLastOnPlayer(player, added) { order -> state.shuffleOrder = order }
+
+        assertFalse("playWhenReady must be false when enqueueLast runs on STATE_ENDED queue", state.playWhenReady)
+        assertEquals(0, state.prepareCount)
+        assertEquals(
+            listOf("ended-1", "shared-1", "shared-2"),
+            state.queue.map { AutoBrowseTree.resolveTrackId(it) },
+        )
+        val disableIdx = state.callLog.indexOf("setPlayWhenReady(false)")
+        val addIdx = state.callLog.indexOfFirst { it.startsWith("addMediaItems(") }
+        assertTrue(
+            "setPlayWhenReady(false) must run before addMediaItems(); log=${state.callLog}",
+            disableIdx in 0 until addIdx,
+        )
+    }
+
     private class FakeQueuePlayerState(
         val queue: MutableList<MediaItem> = mutableListOf(),
         var currentIndex: Int = 0,
         var playWhenReady: Boolean = false,
+        var playbackState: Int = Player.STATE_READY,
         var shuffleModeEnabled: Boolean = false,
         var shuffleOrder: IntArray = IntArray(0),
     ) {
@@ -168,6 +232,7 @@ class EmptyQueueEnqueueTest {
                 "getCurrentMediaItemIndex" -> if (queue.isEmpty()) C.INDEX_UNSET else currentIndex
                 "getMediaItemAt" -> queue[args!![0] as Int]
                 "getPlayWhenReady" -> playWhenReady
+                "getPlaybackState" -> playbackState
                 "setPlayWhenReady" -> {
                     val value = args!![0] as Boolean
                     playWhenReady = value

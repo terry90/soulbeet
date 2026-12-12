@@ -7,7 +7,8 @@ pub fn friendly_error(error: &ServerFnError) -> String {
     warn!("Server error: {error:?}");
 
     match error {
-        ServerFnError::ServerError { code: 401, .. } => {
+        ServerFnError::ServerError { code: 401, .. }
+        | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401)) => {
             "Session expired. Please log in again.".to_string()
         }
         ServerFnError::ServerError {
@@ -169,6 +170,27 @@ mod tests {
         assert_eq!(
             proxy_login_failure_message(&server_error(500, "database locked")),
             "Single sign-on failed. Try again or sign in with your password."
+        );
+    }
+
+    #[test]
+    fn request_status_401_maps_to_session_expired() {
+        let err = ServerFnError::Request(dioxus::fullstack::RequestError::Status(
+            "Unauthorized".to_string(),
+            401,
+        ));
+        assert_eq!(
+            friendly_error(&err),
+            "Session expired. Please log in again."
+        );
+
+        let err_503 = ServerFnError::Request(dioxus::fullstack::RequestError::Status(
+            "Service Unavailable".to_string(),
+            503,
+        ));
+        assert_eq!(
+            friendly_error(&err_503),
+            "Could not reach the server. Check your connection."
         );
     }
 }

@@ -22,7 +22,8 @@ import java.time.ZoneOffset
  * - Seeds the first-run baseline silently so initial installs never buzz with old shares.
  * - Reconciles active OS notifications against current unread IDs so shares read on Web clear.
  * - When the app is in the foreground, bumps the in-app refresh trigger instead of buzzing.
- * - When backgrounded with multiple new unread shares, collapses them into 1 InboxStyle summary.
+ * - When backgrounded with multiple new unread shares, posts individual child notifications
+ *   (alerting at most once) and updates the InboxStyle group summary across active shares.
  */
 class ShareNotificationCheckWorker(
     appContext: Context,
@@ -60,11 +61,22 @@ class ShareNotificationCheckWorker(
                     silent = silent,
                 )
             },
-            postSummaryNotification = { count, lines, silent ->
-                ShareNotificationManager.postSummaryNotification(
+            postBurstChildShare = { notificationId, batchId, title, body, silent ->
+                ShareNotificationManager.postSingleShare(
                     context = applicationContext,
-                    count = count,
-                    lines = lines,
+                    notificationId = notificationId,
+                    batchId = batchId,
+                    title = title,
+                    body = body,
+                    silent = silent,
+                    updateGroupSummary = false,
+                )
+            },
+            postSummaryNotification = { count, lines, silent ->
+                ShareNotificationManager.refreshGroupSummary(
+                    context = applicationContext,
+                    fallbackCount = count,
+                    fallbackLines = lines,
                     silent = silent,
                 )
             },
@@ -126,6 +138,13 @@ internal suspend fun executeShareNotificationPoll(
         body: String,
         silent: Boolean,
     ) -> Boolean,
+    postBurstChildShare: (
+        notificationId: String,
+        batchId: String,
+        title: String,
+        body: String,
+        silent: Boolean,
+    ) -> Boolean = postSingleShare,
     postSummaryNotification: (
         count: Int,
         lines: List<String>,
@@ -202,7 +221,15 @@ internal suspend fun executeShareNotificationPoll(
         .map { it.id.trim() }
         .filter { it.isNotEmpty() }
         .toSet()
-    reconcileActiveNotifications(currentUnreadIds)
+    if (ShareNotificationManager.shouldReconcileUnreadPage(
+            unreadCount = page.unreadCount,
+            fetchedUnreadCount = currentUnreadIds.size,
+            unreadOnly = true,
+            nextCursor = page.nextCursor,
+        )
+    ) {
+        reconcileActiveNotifications(currentUnreadIds)
+    }
 
     val shareItems = page.items.filter { item ->
         item.id.isNotBlank() && !item.sharePayload?.batchId.isNullOrBlank()
@@ -280,12 +307,23 @@ internal suspend fun executeShareNotificationPoll(
             postSingleShare(item.id.trim(), batchId, item.title, item.body, silent)
         }
     } else if (newItems.size > 1) {
-        val silent = stateStore.shouldSilenceBurstAndRecordAlert()
-        val lines = newItems.map { item ->
-            val cleanBody = item.body.trim()
-            if (cleanBody.isNotEmpty()) "${item.title}: $cleanBody" else item.title
+        val burstSilent = stateStore.shouldSilenceBurstAndRecordAlert()
+        var postedAny = false
+        newItems.forEachIndexed { index, item ->
+            val batchId = item.sharePayload?.batchId?.trim().orEmpty()
+            if (batchId.isNotEmpty()) {
+                val childSilent = if (index == 0) burstSilent else true
+                if (postBurstChildShare(item.id.trim(), batchId, item.title, item.body, childSilent)) {
+                    postedAny = true
+                }
+            }
         }
-        postSummaryNotification(newItems.size, lines, silent)
+        if (postedAny) {
+            val lines = newItems.map { item ->
+                ShareNotificationManager.formatSummaryLine(item.title, item.body)
+            }
+            postSummaryNotification(newItems.size, lines, true)
+        }
     }
 
     return ListenableWorker.Result.success()

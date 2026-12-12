@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 pub const DISMISSED_RETENTION_SECS: i64 = 30 * 86_400;
 pub const READ_RETENTION_SECS: i64 = 90 * 86_400;
+pub const UNREAD_RETENTION_SECS: i64 = 365 * 86_400;
 
 pub struct NewNotification<'a> {
     pub user_id: &'a str,
@@ -115,7 +116,7 @@ pub(crate) async fn list_for_user_in(
 ) -> Result<NotificationListPage, String> {
     let limit = limit.clamp(1, 100);
     let limit_i64 = limit as i64;
-    let offset_i64 = offset as i64;
+    let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
 
     let sql = if unread_only {
         "SELECT id, kind, title, body, payload_json, created_at, read_at
@@ -141,7 +142,10 @@ pub(crate) async fn list_for_user_in(
 
     let next_cursor = if rows.len() > limit {
         rows.truncate(limit);
-        Some((offset + limit).to_string())
+        offset
+            .checked_add(limit)
+            .filter(|&n| i64::try_from(n).is_ok())
+            .map(|n| n.to_string())
     } else {
         None
     };
@@ -267,17 +271,21 @@ pub(crate) async fn dismiss_in(
     Ok(res.rows_affected())
 }
 
-/// Deletes notifications dismissed > 30 days ago or read > 90 days ago.
+/// Deletes notifications dismissed > 30 days ago, read > 90 days ago,
+/// or unread and non-dismissed rows older than 365 days.
 pub(crate) async fn prune_in(db: &SqlitePool, now: i64) -> Result<u64, String> {
     let dismissed_cutoff = now.saturating_sub(DISMISSED_RETENTION_SECS);
     let read_cutoff = now.saturating_sub(READ_RETENTION_SECS);
+    let unread_cutoff = now.saturating_sub(UNREAD_RETENTION_SECS);
     let res = sqlx::query(
         "DELETE FROM user_notifications
          WHERE (dismissed_at IS NOT NULL AND dismissed_at < ?)
-            OR (read_at IS NOT NULL AND read_at < ?)",
+            OR (read_at IS NOT NULL AND read_at < ?)
+            OR (dismissed_at IS NULL AND read_at IS NULL AND created_at < ?)",
     )
     .bind(dismissed_cutoff)
     .bind(read_cutoff)
+    .bind(unread_cutoff)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -420,5 +428,85 @@ mod tests {
         let pruned_read = prune_in(&db, 2_500 + 91 * 86_400).await.unwrap();
         assert_eq!(pruned_read, 1);
         assert_eq!(unread_count_in(&db, "u-bob").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn prune_removes_unread_notifications_older_than_365_days() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+
+        insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:old"),
+                title: "old share",
+                body: "Track · Artist",
+                payload_json: r#"{"batch_id":"old"}"#,
+            },
+            1_000,
+        )
+        .await
+        .unwrap()
+        .expect("old notification");
+
+        insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:recent"),
+                title: "recent share",
+                body: "Track 2 · Artist",
+                payload_json: r#"{"batch_id":"recent"}"#,
+            },
+            1_000 + 10 * 86_400,
+        )
+        .await
+        .unwrap()
+        .expect("recent notification");
+
+        // At 364 days after old notification, neither unread row is pruned.
+        assert_eq!(prune_in(&db, 1_000 + 364 * 86_400).await.unwrap(), 0);
+        assert_eq!(unread_count_in(&db, "u-alice").await.unwrap(), 2);
+
+        // At 366 days after old notification, only the >365-day unread row is pruned.
+        assert_eq!(prune_in(&db, 1_000 + 366 * 86_400).await.unwrap(), 1);
+        assert_eq!(unread_count_in(&db, "u-alice").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn list_for_user_clamps_extreme_offsets_without_wrapping_or_overflow() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+
+        insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:b1"),
+                title: "bob shared a track",
+                body: "Song · Artist",
+                payload_json: r#"{"batch_id":"b1"}"#,
+            },
+            1_000,
+        )
+        .await
+        .unwrap()
+        .expect("insert");
+
+        for extreme_offset in [usize::MAX, i64::MAX as usize] {
+            let page = list_for_user_in(&db, "u-alice", 20, extreme_offset, false)
+                .await
+                .unwrap();
+            assert!(
+                page.items.is_empty(),
+                "expected empty items for offset {extreme_offset}"
+            );
+            assert_eq!(page.next_cursor, None);
+            assert_eq!(page.unread_count, 1);
+        }
     }
 }

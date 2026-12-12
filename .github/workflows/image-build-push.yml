@@ -54,7 +54,7 @@ jobs:
           tags: |
             ${{ inputs.tags }}
             type=semver,pattern={{version}}
-            type=ref,event=branch
+            type=ref,event=branch,enable=${{ inputs.ref == '' }}
 
       # Export bare tag names (without IMAGE_NAME) so GitHub Actions does not
       # scrub the cross-job output when IMAGE_NAME starts with secrets.DOCKER_USERNAME.
@@ -79,11 +79,13 @@ jobs:
       - name: Decide whether this ref moves the rolling tags
         id: rolling
         shell: bash
+        env:
+          INPUT_REF: ${{ inputs.ref }}
         run: |
-          case "$GITHUB_REF" in
-            refs/heads/master) rolling=true ;;
-            refs/tags/v*-*) rolling=false ;;
-            refs/tags/v*) rolling=true ;;
+          TARGET_REF="${INPUT_REF:-$GITHUB_REF}"
+          case "$TARGET_REF" in
+            v*-* | refs/tags/v*-*) rolling=false ;;
+            v[0-9]* | refs/tags/v[0-9]* | refs/heads/master | master) rolling=true ;;
             *) rolling=false ;;
           esac
           echo "rolling=$rolling" >> "$GITHUB_OUTPUT"
@@ -360,7 +362,7 @@ jobs:
               docker buildx imagetools create -t ${{ env.IMAGE_NAME }}:${TIER} ${{ env.IMAGE_NAME }}:${TIER}-amd64 ${{ env.IMAGE_NAME }}:${TIER}-arm64
             done
           else
-            echo "::notice::Skipping rolling per-tier manifests (ref=$GITHUB_REF is not master or a release tag)"
+            echo "::notice::Skipping rolling per-tier manifests (ref=${{ inputs.ref || github.ref }} is not master or a stable release tag)"
           fi
 
   # NFR-16-01 size guard: warn (but do not block, per D-CI-03) if the new
