@@ -1919,6 +1919,7 @@ mod tests {
     use crate::services::NavidromeLookupError;
     use crate::test_navidrome::{subsonic_ok, NavidromeStub};
     use async_trait::async_trait;
+    use rand::{rngs::StdRng, SeedableRng};
     use shared::recommendation::{ArtistRef, Neighbour, RecordingFacts, TrackRef, WeightedTag};
     use soulbeet::engine::content_class::{
         score_catalog_domains_with_album_propagation, DomainTrackRef,
@@ -2106,7 +2107,7 @@ mod tests {
         let ok = make_song("s-ok", "Artist C", "Alb C", "Good Track");
         let catalog = vec![seed, hated, ok];
 
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0001);
         let seed_refs = vec![&catalog[0]];
         let domains = catalog_domains_for(&catalog);
         let (picked, _) = score_and_select(
@@ -2144,7 +2145,7 @@ mod tests {
 
         let pending_ids = HashSet::from(["s-disc".to_string()]);
         let seed_refs = vec![&catalog[0]];
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0002);
 
         let domains = catalog_domains_for(&catalog);
         let (excluded, _) = score_and_select(
@@ -2248,7 +2249,7 @@ mod tests {
 
         let seed_refs = vec![&catalog[0]];
         let domains = catalog_domains_for(&catalog);
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0003);
         let (picked, used_sonic) = score_and_select(
             &catalog,
             &domains,
@@ -2298,7 +2299,7 @@ mod tests {
 
         let seed_refs = vec![&catalog[0]];
         let domains = catalog_domains_for(&catalog);
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0004);
         let (picked, _) = score_and_select(
             &catalog,
             &domains,
@@ -2399,7 +2400,7 @@ mod tests {
         let seed_refs = vec![&catalog[0]];
         let domains = catalog_domains_for(&catalog);
         let exclude = HashSet::from(["s-seed"]);
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0005);
 
         let mut tight_seen = HashSet::new();
         let mut adv_seen = HashSet::new();
@@ -3774,7 +3775,7 @@ mod tests {
         .collect();
 
         // 1. Mainstream Electro/Indie seed -> specialty candidates heavily demoted (zero bleed).
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0006);
         let main_seeds = vec![&catalog[0]];
         for _ in 0..10 {
             let (picked, used_sonic) = score_and_select(
@@ -3802,6 +3803,12 @@ mod tests {
                 assert!(
                     !specialty_ids.contains(cand.song.id.as_str()),
                     "specialty track {} leaked ahead of mainstream tracks (score={})",
+                    cand.song.id,
+                    cand.score
+                );
+                assert!(
+                    cand.score > 0.70,
+                    "mainstream candidate {} score unexpectedly crushed: {}",
                     cand.song.id,
                     cand.score
                 );
@@ -3845,6 +3852,14 @@ mod tests {
                 picked_ids, expected_disney_siblings,
                 "Disney/Musical seed must rank Disney/Kids siblings ahead of mainstream and holiday"
             );
+            for cand in &picked {
+                assert!(
+                    cand.score > 0.85,
+                    "Disney/Kids sibling {} score should stay high (got {})",
+                    cand.song.id,
+                    cand.score
+                );
+            }
         }
 
         // 3. Direct OST and specialist escape checks.
@@ -4010,7 +4025,7 @@ mod tests {
         ];
         let exclude = HashSet::from(["s-rock-3", "s-rock-2", "s-rock-1", "s-kids-old"]);
 
-        let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(0xE1D1_0007);
         for _ in 0..10 {
             let (picked, used_sonic) = score_and_select(
                 &catalog,
