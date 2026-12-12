@@ -1,9 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 import { baseUrl } from './helpers/env.js';
 
-// Retakes the pictures in ../screenshots on the stub stack (scripts/dev-stack.sh
-// up), then `npm run screenshots`. The suite's app configuration runs first and
-// points the app at the slskd stub, so the downloader reads online for real.
+// Retakes the pictures in ../screenshots against the local seeded stack
+// (`./scripts/dev-seeded.sh reset --local-only --port 9765`) or the stub stack
+// (`e2e/scripts/dev-stack.sh up`), then `npm run screenshots`.
 export default defineConfig({
   testDir: '.',
   fullyParallel: false,
@@ -11,7 +11,7 @@ export default defineConfig({
   retries: 0,
   reporter: [['list']],
   timeout: 180_000,
-  expect: { timeout: 10_000 },
+  expect: { timeout: 15_000 },
   use: { baseURL: baseUrl },
   projects: [
     {
@@ -29,7 +29,12 @@ export default defineConfig({
       name: 'mobile',
       dependencies: ['setup'],
       testMatch: /screenshots\/mobile\.shots\.ts/,
-      use: { ...devices['Pixel 7'] },
+      use: {
+        ...devices['iPhone 14'],
+        browserName: 'chromium',
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+      },
     },
   ],
 });

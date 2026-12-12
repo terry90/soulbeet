@@ -1,12 +1,14 @@
-# Health check
+# Health Check, System Readiness & Library Care
 
-This page describes `/healthz`, the address Docker and Kubernetes can check to tell whether Soulbeet is up.
+This page covers container health probes (`/healthz`), Soulbeet's plain-English **System Readiness** checklist, **Library Care Studio**, and `:full` local audio analysis diagnostics.
 
-`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome (for authenticated backend, beets, and storage mount diagnostics, see **Settings > Config** or `GET /api/system/health`). Use the port you set in `PORT` if it is not `9765`.
+## Container probe (`/healthz`)
 
-## Docker Compose
+`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome (for authenticated diagnostics, see **System Readiness** below or `GET /api/system/health`). Use the port you set in `PORT` if it is not `9765`.
 
-The image has no shell, `curl` or `wget`, so a Docker health check makes the request with the image's Python, which exits with an error on a `503` or no answer. The shipped `compose.yaml` (and `docker-compose.dev.yml`) already includes this `healthcheck` block on the `soulbeet` service; copy it if you write a custom Compose file:
+### Docker Compose
+
+The image has no shell, `curl`, or `wget`, so a Docker health check makes the request with the image's Python, which exits with an error on a `503` or no answer. The shipped `compose.yaml` (and `docker-compose.dev.yml`) already includes this `healthcheck` block on the `soulbeet` service; copy it if you write a custom Compose file:
 
 ```yaml
     healthcheck:
@@ -17,7 +19,7 @@ The image has no shell, `curl` or `wget`, so a Docker health check makes the req
       start_period: 1m
 ```
 
-## Kubernetes
+### Kubernetes
 
 Probe it over HTTP:
 
@@ -43,11 +45,30 @@ readinessProbe:
   timeoutSeconds: 5
 ```
 
-## Sonic Audio Analysis Runtime Diagnostics (`:full` image)
+## Plain-English System Readiness
 
-At startup, Soulbeet probes `/opt/sonic` (or the directory set in `SOULBEET_SONIC_DIR`) for `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx`, Python `site-packages`, `python3`, and `ffmpeg`:
+Open **Settings > System & Health** (backed by `GET /api/system/readiness`) for a calm, plain-English checklist of everything Soulbeet needs to stream, acquire, import, and maintain your library:
+
+- **Clear severities (`Ready`, `Optional`, `Attention`, `ActionNeeded`):** Optional capabilities (such as optional download sources or `:full` audio analysis on lean tiers) never falsely degrade your overall health status.
+- **Actionable guidance:** Each item explains what works, what is affected, and how to fix it, with direct links to the relevant Settings tab. Admin-only technical details are surfaced strictly to admin accounts.
+- **No `ReportRealPath` needed:** Soulbeet resolves track files directly from Navidrome's native API and library folder roots (learned automatically from imports or configured via `NAVIDROME_MUSIC_PATH`), so you never need to toggle `ReportRealPath` in Navidrome.
+
+Admins also see **Connection Status**, **Storage Health**, **Security Checks**, and **Remote Access (MCP)** in **Settings > System & Health**.
+
+## Library Care Studio
+
+Open **Library > Library Care** (`/library?tab=care`) to audit and maintain your personal library directly from the Studio UI, strictly scoped to your own library folders:
+
+- **Health Audit & Cover Art / Lyrics Backfill:** Run a read-only scan (`POST /api/library-care/audit`) to surface missing cover art, missing synced/plain lyrics, untracked audio files on disk, missing Navidrome files, split albums, and missing MusicBrainz IDs. Preview changes safely before writing (`POST /api/library-care/backfill/preview`) and run a throttled, cancellable background backfill (`POST /api/library-care/backfill/start`, `GET /api/library-care/backfill/status`, `POST /api/library-care/backfill/cancel`) with live WebSocket progress updates.
+- **Duplicate Cleanup with Household Safety:** Review duplicate track groups (`GET /api/library-care/duplicates`) and preview deletions (`POST /api/library-care/duplicates/preview-delete`) before executing (`POST /api/library-care/duplicates/execute-delete`). Every deletion passes Soulbeet's live 6-rule Multi-Listener Delete Guard so any track rated above 1 star, starred, or kept in a playlist by another household listener is protected.
+- **Low-Bitrate Lossless Upgrades:** Filter lossy tracks by format and bitrate (`POST /api/library-care/low-bitrate`), see verified match eligibility and active upgrade status, and queue archival lossless FLAC replacements.
+- **Track Inspector & Safe In-Place Retag / Rematch:** Inspect track metadata, library folders, sidecars, and household visibility (`GET /api/library-care/inspect/{song_id}`), then apply direct tag edits or MusicBrainz rematching (`POST /api/library-care/retag`) with dry-run preview. Shared hardlinked files are automatically detached via copy-on-write before writing tags, and in-place retagging preserves Navidrome song IDs and playlist memberships.
+
+## Audio Analysis Runtime Diagnostics (`:full` image)
+
+At startup, Soulbeet probes `/opt/sonic` (or the directory set in `SOULBEET_SONIC_DIR`) for `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx` (and its 11 Essentia semantic/moodtheme heads), Python `site-packages`, `python3`, and `ffmpeg`:
 
 - **Client capability flag (`ServerCapabilities.sonic_analysis`):** Returned in `GET /api/client/bootstrap` (`capabilities.sonic_analysis: true` on `:full` builds when the runtime probe succeeds, `false` on `:light` / `:medium`).
 - **Live indexer status (`GET /api/system/sonic`):** Authenticated endpoint returning `SonicIndexStatus` (`available`, `state` in `unavailable` / `idle` / `indexing` / `yielding` / `paused`, `analyzed_tracks`, `total_tracks`, `pending_tracks`, `failed_tracks`, `workers`, `paused`, `yield_reason`, `model_name`, `last_error`).
 - **Admin control (`POST /api/system/sonic/control`):** Admin-only endpoint accepting Dioxus 0.7's parameter-wrapped JSON body (the outer `"action"` key is the server function parameter name): `{"action": {"action": "pause"}}`, `{"action": {"action": "resume"}}`, `{"action": {"action": "rescan"}}`, or `{"action": {"action": "set_workers", "workers": 2}}` (`workers` from `1` to `4`).
-- **Web UI panel:** Admins can view live progress, yield status, errors, and controls under **Settings > Config > Sonic Audio Analysis**. See [endless.md](endless.md) for architecture details.
+- **Web UI panel:** Users can monitor analysis progress and admins can pause, resume, rescan, or adjust worker concurrency under **Settings > System & Health > Audio Analysis**. See [endless.md](endless.md) for architecture details.
