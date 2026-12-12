@@ -316,7 +316,7 @@ jobs:
           librsvg2-common libglib2.0-bin glib-networking
           gobject-introspection libgirepository1.0-dev dpkg-dev
           pkg-config libssl-dev libpulse-dev libasound2-dev
-          libfreetype-dev libfribidi-dev libharfbuzz-dev zlib1g-dev
+          libfreetype-dev libfribidi-dev libharfbuzz-dev zlib1g-dev libvulkan-dev
           nasm ninja-build patchelf python3-pip
 
       - name: Install Meson >= 1.3
@@ -398,7 +398,7 @@ jobs:
       - name: Install Flatpak toolchain
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          flatpak flatpak-builder appstream elfutils binutils patch xz-utils
+          flatpak flatpak-builder appstream librsvg2-common shared-mime-info elfutils binutils patch xz-utils
 
       - name: Allow unprivileged user namespaces for flatpak-builder on Ubuntu 24.04
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
