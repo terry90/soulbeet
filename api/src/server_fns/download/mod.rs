@@ -142,6 +142,19 @@ fn is_reactive_sync_event(event: &DownloadEvent) -> bool {
             | DownloadEvent::DomainChanged { .. }
             | DownloadEvent::DiscoveryProgress(_)
             | DownloadEvent::LibraryCareProgress(_)
+            | DownloadEvent::Notification { .. }
+    )
+}
+
+#[cfg(feature = "server")]
+fn is_notification_event(event: &DownloadEvent) -> bool {
+    matches!(
+        event,
+        DownloadEvent::Notification { .. }
+            | DownloadEvent::DomainChanged {
+                domain: shared::events::StateDomain::Notifications,
+                ..
+            }
     )
 }
 
@@ -180,13 +193,17 @@ async fn frames_for(
     received: Result<DownloadEvent, broadcast::error::RecvError>,
     snapshot: Option<bool>,
     events: Option<bool>,
+    notifications: Option<bool>,
     db: &sqlx::SqlitePool,
     user: &UserId,
 ) -> Result<Vec<DownloadEvent>, String> {
     let wants_events = events == Some(true);
+    let wants_notifications = wants_events && notifications == Some(true);
     match received {
         Ok(event) => {
-            if !wants_events && is_reactive_sync_event(&event) {
+            if (!wants_events && is_reactive_sync_event(&event))
+                || (!wants_notifications && is_notification_event(&event))
+            {
                 Ok(Vec::new())
             } else {
                 Ok(vec![event])
@@ -222,11 +239,12 @@ async fn frames_for(
 /// passes `events=true` opts into reactive sync frames (`Hello`, `DomainChanged`,
 /// `DiscoveryProgress`).
 #[allow(clippy::too_many_arguments)]
-#[get("/api/downloads/updates?build_frame&snapshot&events", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+#[get("/api/downloads/updates?build_frame&snapshot&events&notifications", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn download_updates_ws(
     build_frame: Option<bool>,
     snapshot: Option<bool>,
     events: Option<bool>,
+    notifications: Option<bool>,
     options: WebSocketOptions,
 ) -> Result<Websocket<(), DownloadEvent>, ServerFnError> {
     let user = auth.0.id();
@@ -328,9 +346,16 @@ pub async fn download_updates_ws(
                     // Only the receive races the other arms: a snapshot read once a lag was taken
                     // must not be dropped for a tick.
                     result = rx.recv() => {
-                        let frames =
-                            match frames_for(result, snapshot, events, &crate::db::DB, &user).await
-                            {
+                        let frames = match frames_for(
+                            result,
+                            snapshot,
+                            events,
+                            notifications,
+                            &crate::db::DB,
+                            &user,
+                        )
+                        .await
+                        {
                                 Ok(frames) => frames,
                                 Err(why) => {
                                     info!("WebSocket closed for user {}: {}", user, why);
@@ -581,7 +606,7 @@ mod tests {
         tx.send(DownloadEvent::Progress(vec![running.clone()]))
             .unwrap();
 
-        match frames_for(rx.recv().await, Some(true), Some(true), &db, &alice).await {
+        match frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice).await {
             Ok(frames) => {
                 assert_eq!(frames.len(), 2);
                 assert!(matches!(frames[0], DownloadEvent::Hello { .. }));
@@ -597,7 +622,7 @@ mod tests {
             }
             other => panic!("not hello + snapshot: {other:?}"),
         }
-        match frames_for(rx.recv().await, Some(true), Some(true), &db, &alice).await {
+        match frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice).await {
             Ok(frames) => match frames.as_slice() {
                 [DownloadEvent::Progress(rows)] => assert_eq!(rows, &vec![running]),
                 other => panic!("not the kept event: {other:?}"),
@@ -611,39 +636,111 @@ mod tests {
             curation_patch: None,
             resource_id: None,
         };
-        assert!(frames_for(Ok(domain_ev.clone()), Some(true), None, &db, &alice)
+        assert!(frames_for(Ok(domain_ev.clone()), Some(true), None, None, &db, &alice)
             .await
             .unwrap()
             .is_empty());
-        assert!(frames_for(Ok(domain_ev.clone()), Some(true), Some(false), &db, &alice)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            frames_for(Ok(domain_ev.clone()), Some(true), Some(false), None, &db, &alice)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            frames_for(Ok(domain_ev), Some(true), Some(true), &db, &alice)
+            frames_for(Ok(domain_ev), Some(true), Some(true), None, &db, &alice)
                 .await
                 .unwrap()
                 .len(),
             1
         );
         let prog_ev = DownloadEvent::DiscoveryProgress(Box::default());
-        assert!(frames_for(Ok(prog_ev.clone()), Some(true), None, &db, &alice)
+        assert!(frames_for(Ok(prog_ev.clone()), Some(true), None, None, &db, &alice)
             .await
             .unwrap()
             .is_empty());
         assert_eq!(
-            frames_for(Ok(prog_ev), Some(true), Some(true), &db, &alice)
+            frames_for(Ok(prog_ev), Some(true), Some(true), None, &db, &alice)
                 .await
                 .unwrap()
                 .len(),
             1
         );
+        // Notification frames AND StateDomain::Notifications DomainChanged are strictly gated
+        // behind events=true AND notifications=true so older clients never fail deserialization.
+        let notif_ev = DownloadEvent::Notification {
+            notification: Box::new(shared::notifications::UserNotificationDto {
+                id: "n-1".into(),
+                kind: shared::notifications::NotificationKind::ShareReceived,
+                title: "bob shared a track".into(),
+                body: "Teardrop · Massive Attack".into(),
+                payload: serde_json::json!({}),
+                created_at: "2026-12-12T12:00:00Z".into(),
+                read_at: None,
+            }),
+            rev: 1,
+        };
+        let notif_domain_ev = DownloadEvent::DomainChanged {
+            domain: shared::events::StateDomain::Notifications,
+            rev: 2,
+            curation_patch: None,
+            resource_id: None,
+        };
+        for (ev_flag, notif_flag) in [
+            (None, None),
+            (Some(true), None),
+            (Some(true), Some(false)),
+            (None, Some(true)),
+            (Some(false), Some(true)),
+        ] {
+            assert!(
+                frames_for(Ok(notif_ev.clone()), Some(true), ev_flag, notif_flag, &db, &alice)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "expected Notification filtered for events={ev_flag:?}, notifications={notif_flag:?}"
+            );
+            assert!(
+                frames_for(
+                    Ok(notif_domain_ev.clone()),
+                    Some(true),
+                    ev_flag,
+                    notif_flag,
+                    &db,
+                    &alice
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+                "expected Notifications DomainChanged filtered for events={ev_flag:?}, notifications={notif_flag:?}"
+            );
+        }
+        assert_eq!(
+            frames_for(Ok(notif_ev), Some(true), Some(true), Some(true), &db, &alice)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            frames_for(
+                Ok(notif_domain_ev),
+                Some(true),
+                Some(true),
+                Some(true),
+                &db,
+                &alice
+            )
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
         // A bundle older than the snapshot cannot decode one: its socket closes instead.
-        assert!(frames_for(older_bundle.recv().await, None, None, &db, &alice)
+        assert!(frames_for(older_bundle.recv().await, None, None, None, &db, &alice)
             .await
             .is_err());
         drop(tx);
-        assert!(frames_for(rx.recv().await, Some(true), Some(true), &db, &alice)
+        assert!(frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice)
             .await
             .is_err());
     }

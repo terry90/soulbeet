@@ -6,6 +6,7 @@ pub mod endless;
 pub mod error;
 pub mod ffi;
 pub mod models;
+pub mod notifications;
 pub mod outbox;
 pub mod search;
 pub mod share;
@@ -14,6 +15,7 @@ pub mod sync;
 pub mod transfers;
 
 pub use crate::endless::{EndlessEngine, EndlessSettings};
+pub use crate::notifications::NotificationsClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -65,6 +67,7 @@ pub struct SoulbeetCore {
     outbox: MutationOutbox,
     search: SearchEngine,
     share: ShareClient,
+    notifications: NotificationsClient,
     endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
     connect: Arc<ConnectClient>,
@@ -131,6 +134,11 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let notifications = NotificationsClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
         let endless = EndlessEngine::new(
             pool.clone(),
             http.clone(),
@@ -163,6 +171,7 @@ impl SoulbeetCore {
             outbox,
             search,
             share,
+            notifications,
             endless,
             auto_browse,
             connect,
@@ -192,6 +201,10 @@ impl SoulbeetCore {
 
     pub fn share_client(&self) -> &ShareClient {
         &self.share
+    }
+
+    pub fn notifications_client(&self) -> &NotificationsClient {
+        &self.notifications
     }
 
     pub fn endless_engine(&self) -> &EndlessEngine {
@@ -910,6 +923,66 @@ impl SoulbeetCore {
             ));
         }
         self.share.set_accept_shares(accept_shares).await
+    }
+
+    // --- User Notifications & Shared Batch Previews ---
+
+    pub async fn list_notifications(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        unread_only: Option<bool>,
+    ) -> CoreResult<shared::notifications::NotificationListPage> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications
+            .list_notifications(limit, offset, unread_only)
+            .await
+    }
+
+    pub async fn get_unread_notification_count(&self) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.get_unread_notification_count().await
+    }
+
+    pub async fn mark_notifications_read(&self, ids: &[String], all: bool) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.mark_notifications_read(ids, all).await
+    }
+
+    pub async fn dismiss_notifications(&self, ids: &[String], all: bool) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.dismiss_notifications(ids, all).await
+    }
+
+    pub async fn get_share_batch(
+        &self,
+        batch_id: &str,
+        recipient_user_id: Option<&str>,
+    ) -> CoreResult<shared::notifications::ShareBatchDetailDto> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share batch preview disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications
+            .get_share_batch(batch_id, recipient_user_id)
+            .await
     }
 
     // --- Live Server Transfers, Match Picker & Account Password ---

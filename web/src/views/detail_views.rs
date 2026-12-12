@@ -15,7 +15,7 @@ use ui::{
     IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconMoreHorizontal, IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconShuffle,
     IconTrash2, IconUser, IconX, MenuTriggerRef, PlayerTrack, PlaylistArtwork, ShareModalTarget,
-    StudioMenu, TrackRow, TrackRowState,
+    StudioMenu, TrackIndex, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -1327,8 +1327,9 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                     key: "ed-trk-{trk.id}-{idx}",
                                                     class: "flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-[8px] bg-beet-surface/60 text-[13px]",
                                                     div { class: "flex items-center gap-2.5 min-w-0",
-                                                        span { class: "w-5 text-right tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                                            "{idx + 1}"
+                                                        TrackIndex {
+                                                            number: (idx + 1) as u32,
+                                                            class: "text-[11px]".to_string(),
                                                         }
                                                         span { class: "text-beet-text-primary truncate", "{trk.title}" }
                                                     }

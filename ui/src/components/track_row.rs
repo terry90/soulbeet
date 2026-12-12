@@ -201,6 +201,30 @@ fn measure_trigger_bottom_sync(_trigger_id: &str) -> Option<(f64, f64)> {
     None
 }
 
+/// Canonical track-number gutter cell for all numbered track lists.
+///
+/// Uses a centered, fixed-width (`w-6`, 24px) tabular-nums slot instead of
+/// `w-5`/`w-6 text-right`, which leaves an awkward hollow margin on the left of
+/// single-digit numbers (`1`..`9`) while crowding the track title on the right.
+/// Pair with matching row left padding and flex gap (e.g. `px-2.5 gap-2.5` or
+/// `pl-2.5 pr-3 gap-2.5`) so single-, double-, and triple-digit track numbers
+/// sit optically centered between the card edge and the title.
+#[component]
+pub fn TrackIndex(
+    /// 1-based track number to display.
+    number: u32,
+    /// Optional extra Tailwind classes (e.g. `text-[11px]` for compact lists).
+    #[props(default)]
+    class: String,
+) -> Element {
+    rsx! {
+        span {
+            class: "inline-flex items-center justify-center min-w-6 w-6 text-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
+            "{number}"
+        }
+    }
+}
+
 /// Unified Refined Midnight Studio track row supporting Owned, Pending Discovery,
 /// Unowned Catalog (with `seam-light` acquisition sweep & manual source choice),
 /// and Offline Unavailable states.
@@ -419,9 +443,7 @@ pub fn TrackRow(
 
             // Optional track number column
             if let Some(num) = track_number {
-                span { class: "w-5 sm:w-6 text-right tabular-nums-mono text-[12px] text-beet-text-tertiary shrink-0",
-                    "{num}"
-                }
+                TrackIndex { number: num }
             }
 
             // Primary Artwork Thumbnail Button (pointer convenience; title button is the single keyboard Tab stop)
@@ -1391,5 +1413,72 @@ mod tests {
             .expect("StarStrip radiogroup present");
         let menu_idx = html.find("role=\"menu\"").expect("menu present");
         assert!(group_idx < rg_idx && rg_idx < menu_idx, "{html}");
+    }
+
+    #[test]
+    fn track_index_renders_centered_tabular_nums_without_right_align() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackIndex { number: 1 }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("justify-center"), "{html}");
+        assert!(html.contains("text-center"), "{html}");
+        assert!(html.contains("tabular-nums-mono"), "{html}");
+        assert!(!html.contains("text-right"), "{html}");
+        assert!(html.contains(">1<"), "{html}");
+    }
+
+    #[test]
+    fn no_ad_hoc_right_aligned_track_index_columns() {
+        fn scan_dir(dir: &std::path::Path, violations: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    scan_dir(&path, violations);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                for (line_idx, line) in content.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("//") {
+                        continue;
+                    }
+                    let has_narrow_right_col = (trimmed.contains("w-5 ")
+                        || trimmed.contains("w-6 "))
+                        && trimmed.contains("text-right")
+                        && trimmed.contains("tabular-nums-mono");
+                    if has_narrow_right_col {
+                        violations.push(format!(
+                            "{}:{}: use `ui::TrackIndex` instead of right-aligned narrow track number span: {}",
+                            path.display(),
+                            line_idx + 1,
+                            trimmed
+                        ));
+                    }
+                }
+            }
+        }
+
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace_root = manifest_dir.parent().unwrap_or(manifest_dir);
+        let mut violations = Vec::new();
+        scan_dir(&manifest_dir.join("src"), &mut violations);
+        scan_dir(&workspace_root.join("web/src"), &mut violations);
+        assert!(
+            violations.is_empty(),
+            "Found ad-hoc right-aligned track index columns (use `ui::TrackIndex` instead):\n{}",
+            violations.join("\n")
+        );
     }
 }

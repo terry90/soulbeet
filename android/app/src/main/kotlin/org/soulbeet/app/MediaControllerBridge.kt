@@ -627,11 +627,21 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
-        val args = Bundle().apply {
-            putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
-        }
         withControllerOrQueue { active ->
-            active.sendCustomCommand(AutoCustomActions.COMMAND_ENQUEUE_NEXT, args)
+            val ops = planEnqueueChunks(
+                items = mediaItems,
+                enqueueNext = true,
+                isQueueEmpty = active.mediaItemCount == 0,
+            )
+            for (op in ops) {
+                val args = Bundle().apply {
+                    putParcelableArrayList(
+                        AutoCustomActions.EXTRA_MEDIA_ITEMS,
+                        mediaItemsToBundles(op.chunk),
+                    )
+                }
+                active.sendCustomCommand(op.command, args)
+            }
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
@@ -651,11 +661,21 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
-        val args = Bundle().apply {
-            putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
-        }
         withControllerOrQueue { active ->
-            active.sendCustomCommand(AutoCustomActions.COMMAND_ENQUEUE_LAST, args)
+            val ops = planEnqueueChunks(
+                items = mediaItems,
+                enqueueNext = false,
+                isQueueEmpty = active.mediaItemCount == 0,
+            )
+            for (op in ops) {
+                val args = Bundle().apply {
+                    putParcelableArrayList(
+                        AutoCustomActions.EXTRA_MEDIA_ITEMS,
+                        mediaItemsToBundles(op.chunk),
+                    )
+                }
+                active.sendCustomCommand(op.command, args)
+            }
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
@@ -1042,6 +1062,7 @@ class MediaControllerBridge(
         clearPendingSeek(updateRepo = false)
         stopPositionTicker()
         controller?.let { active ->
+            active.playWhenReady = false
             active.stop()
             active.clearMediaItems()
         }
@@ -1140,5 +1161,63 @@ class MediaControllerBridge(
         private const val PENDING_SEEK_TOLERANCE_MS: Long = 2_000L
         private const val PENDING_SEEK_TIMEOUT_MS: Long = 8_000L
         private const val PENDING_SEEK_MAX_BUFFERING_TIMEOUT_MS: Long = 45_000L
+        internal const val ENQUEUE_IPC_CHUNK_SIZE: Int = 50
+
+        internal data class EnqueueDispatchOp<T>(
+            val command: SessionCommand,
+            val chunk: List<T>,
+        )
+
+        /**
+         * Splits large track lists into Binder-safe custom-command chunks while preserving exact
+         * playback order:
+         * - `enqueueNext` on a non-empty queue dispatches chunks in reverse order with
+         *   [AutoCustomActions.COMMAND_ENQUEUE_NEXT] so chunks land `[0..49, 50..99, ...]`
+         *   immediately after the current track.
+         * - `enqueueNext` on an empty queue seeds `[0..49]` with
+         *   [AutoCustomActions.COMMAND_ENQUEUE_NEXT] (setting `playWhenReady = false`) and appends
+         *   remaining chunks in forward order with [AutoCustomActions.COMMAND_ENQUEUE_LAST] so
+         *   track 0 stays at index 0.
+         * - `enqueueLast` dispatches chunks in forward order with
+         *   [AutoCustomActions.COMMAND_ENQUEUE_LAST].
+         */
+        internal fun <T> planEnqueueChunks(
+            items: List<T>,
+            enqueueNext: Boolean,
+            isQueueEmpty: Boolean,
+            chunkSize: Int = ENQUEUE_IPC_CHUNK_SIZE,
+        ): List<EnqueueDispatchOp<T>> {
+            if (items.isEmpty()) return emptyList()
+            val safeChunkSize = chunkSize.coerceAtLeast(1)
+            val chunks = items.chunked(safeChunkSize)
+            if (chunks.size == 1) {
+                val cmd = if (enqueueNext) {
+                    AutoCustomActions.COMMAND_ENQUEUE_NEXT
+                } else {
+                    AutoCustomActions.COMMAND_ENQUEUE_LAST
+                }
+                return listOf(EnqueueDispatchOp(cmd, chunks[0]))
+            }
+            return if (enqueueNext) {
+                if (isQueueEmpty) {
+                    chunks.mapIndexed { index, chunk ->
+                        val cmd = if (index == 0) {
+                            AutoCustomActions.COMMAND_ENQUEUE_NEXT
+                        } else {
+                            AutoCustomActions.COMMAND_ENQUEUE_LAST
+                        }
+                        EnqueueDispatchOp(cmd, chunk)
+                    }
+                } else {
+                    chunks.asReversed().map { chunk ->
+                        EnqueueDispatchOp(AutoCustomActions.COMMAND_ENQUEUE_NEXT, chunk)
+                    }
+                }
+            } else {
+                chunks.map { chunk ->
+                    EnqueueDispatchOp(AutoCustomActions.COMMAND_ENQUEUE_LAST, chunk)
+                }
+            }
+        }
     }
 }

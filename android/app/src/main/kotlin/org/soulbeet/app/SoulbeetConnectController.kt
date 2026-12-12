@@ -27,6 +27,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ShareNotificationManager
+import org.soulbeet.app.data.ShareNotificationStateStore
+import org.soulbeet.app.data.parseNotificationEpochSec
+import org.soulbeet.app.data.toCachedSharePayload
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAutoDownloadEvent
@@ -43,6 +47,7 @@ import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -82,6 +87,10 @@ sealed class ConnectControllerEvent {
     ) : ConnectControllerEvent()
     data class AcquireAndPlay(val event: FfiAcquireAndPlayEvent) : ConnectControllerEvent()
     data class AutoDownload(val event: FfiAutoDownloadEvent) : ConnectControllerEvent()
+    data class NotificationReceived(
+        val notification: FfiUserNotification,
+        val rev: ULong,
+    ) : ConnectControllerEvent()
     data class TransferEventsLagged(val skipped: ULong) : ConnectControllerEvent()
     data class Notice(val message: String, val isError: Boolean = false) : ConnectControllerEvent()
     data class PlaybackHandedOffLocally(
@@ -207,17 +216,36 @@ class SoulbeetConnectController internal constructor(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val coreAwaitProvider: suspend () -> CoreClient? = { SoulbeetCoreProvider.awaitOrNull() },
     private val coreGetProvider: () -> CoreClient? = { SoulbeetCoreProvider.getOrNull() },
+    private val shareNotificationStateStore: ShareNotificationStateStore? = null,
+    private val isAppInForegroundProvider: () -> Boolean = { SoulbeetApplication.isAppInForeground.value },
+    private val postSingleShareAction: (
+        context: Context,
+        notificationId: String,
+        batchId: String,
+        title: String,
+        body: String,
+        silent: Boolean,
+    ) -> Boolean = { ctx, id, batchId, title, body, silent ->
+        ShareNotificationManager.postSingleShare(ctx, id, batchId, title, body, silent)
+    },
+    private val reconcileNotificationsAction: (Context, Set<String>) -> Unit = { ctx, unreadIds ->
+        ShareNotificationManager.reconcileActiveNotifications(ctx, unreadIds)
+    },
 ) {
     constructor(
         appContext: Context,
         appScope: CoroutineScope,
         mediaBridge: MediaControllerBridge,
         mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared,
+        shareNotificationStateStore: ShareNotificationStateStore? =
+            (appContext.applicationContext as? SoulbeetApplication)?.shareNotificationStateStore
+                ?: ShareNotificationStateStore(appContext),
     ) : this(
         appContext = appContext,
         appScope = appScope,
         playbackBridge = MediaControllerConnectBridge(mediaBridge),
         mediaRepository = mediaRepository,
+        shareNotificationStateStore = shareNotificationStateStore,
     )
 
     private data class QueuedConnectCommand(
@@ -248,6 +276,13 @@ class SoulbeetConnectController internal constructor(
 
     private val _pendingDomainRefreshEpoch = MutableStateFlow(0L)
     val pendingDomainRefreshEpoch: StateFlow<Long> = _pendingDomainRefreshEpoch.asStateFlow()
+
+    private val _pendingNotificationsRefreshEpoch = MutableStateFlow(0L)
+    val pendingNotificationsRefreshEpoch: StateFlow<Long> = _pendingNotificationsRefreshEpoch.asStateFlow()
+
+    fun notifyNotificationsChanged() {
+        _pendingNotificationsRefreshEpoch.update { it + 1L }
+    }
 
     private val _events = MutableSharedFlow<ConnectControllerEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<ConnectControllerEvent> = _events.asSharedFlow()
@@ -557,6 +592,10 @@ class SoulbeetConnectController internal constructor(
                 ) {
                     if (!attached.get()) return
                     _pendingDomainRefreshEpoch.update { it + 1L }
+                    if (domain == "notifications") {
+                        notifyNotificationsChanged()
+                        reconcileNotificationsFromDomainChange()
+                    }
                     _events.tryEmit(
                         ConnectControllerEvent.DomainChanged(
                             domain = domain,
@@ -577,9 +616,15 @@ class SoulbeetConnectController internal constructor(
                     _events.tryEmit(ConnectControllerEvent.AutoDownload(event))
                 }
 
+                override fun onNotificationReceived(notification: FfiUserNotification, rev: ULong) {
+                    if (!attached.get()) return
+                    handleIncomingNotification(notification, rev)
+                }
+
                 override fun onEventsLagged(skipped: ULong) {
                     if (!attached.get()) return
                     _pendingDomainRefreshEpoch.update { it + 1L }
+                    notifyNotificationsChanged()
                     _events.tryEmit(ConnectControllerEvent.TransferEventsLagged(skipped))
                 }
             },
@@ -609,6 +654,7 @@ class SoulbeetConnectController internal constructor(
         _isConnectingTransfersWs.value = false
         _lastRevisionsSync.value = null
         _pendingDomainRefreshEpoch.value = 0L
+        _pendingNotificationsRefreshEpoch.value = 0L
         val target = core ?: synchronized(attachedCoreLock) { attachedCoreRef?.get() }
         synchronized(attachedCoreLock) {
             if (core == null || attachedCoreRef?.get() === core) {
@@ -633,6 +679,82 @@ class SoulbeetConnectController internal constructor(
             _transferSnapshot.value = null
             _lastRevisionsSync.value = null
             _pendingDomainRefreshEpoch.value = 0L
+            _pendingNotificationsRefreshEpoch.value = 0L
+        }
+    }
+
+    private fun handleIncomingNotification(notification: FfiUserNotification, rev: ULong) {
+        notifyNotificationsChanged()
+        appScope.launch(ioDispatcher) {
+            if (!attached.get()) return@launch
+            val store = shareNotificationStateStore
+            val cached = notification.toCachedSharePayload()
+            if (store != null && cached != null) {
+                runCatching { store.cachePayload(cached) }
+            }
+            val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
+            val createdAtEpochSec = parseNotificationEpochSec(notification.createdAt) ?: 0L
+            val isNew = if (store != null && batchId.isNotEmpty()) {
+                runCatching {
+                    store.recordIfNew(
+                        notificationId = notification.id,
+                        batchId = batchId,
+                        createdAtEpochSec = createdAtEpochSec,
+                    )
+                }.getOrDefault(true)
+            } else {
+                true
+            }
+            if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return@launch
+            if (isAppInForegroundProvider()) {
+                _events.tryEmit(ConnectControllerEvent.NotificationReceived(notification, rev))
+                return@launch
+            }
+            val notificationsEnabled = if (store != null) {
+                runCatching { store.isNotificationsEnabled() }.getOrDefault(true)
+            } else {
+                true
+            }
+            val ctx = appContext ?: return@launch
+            if (notificationsEnabled && isNew && batchId.isNotEmpty()) {
+                val core = coreGetProvider()
+                if (core == null || core.isOfflineOnly() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) {
+                    return@launch
+                }
+                val silent = if (store != null) {
+                    runCatching { store.shouldSilenceBurstAndRecordAlert() }.getOrDefault(false)
+                } else {
+                    false
+                }
+                postSingleShareAction(
+                    ctx,
+                    notification.id,
+                    batchId,
+                    notification.title,
+                    notification.body,
+                    silent,
+                )
+            }
+        }
+    }
+
+    private fun reconcileNotificationsFromDomainChange() {
+        appScope.launch(ioDispatcher) {
+            if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return@launch
+            val core = coreGetProvider() ?: return@launch
+            if (core.isOfflineOnly()) return@launch
+            val page = runCatching {
+                core.listNotifications(limit = 20u, offset = 0u, unreadOnly = true)
+            }.getOrNull() ?: return@launch
+            if (!attached.get() || coreGetProvider() == null || SoulbeetCoreProvider.isExplicitlyUnconfigured()) {
+                return@launch
+            }
+            val ctx = appContext ?: return@launch
+            val unreadIds = page.items
+                .map { it.id.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            runCatching { reconcileNotificationsAction(ctx, unreadIds) }
         }
     }
 

@@ -136,6 +136,9 @@ pub fn StudioRightDrawer(
     #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
     #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
     #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
+    #[props(default)] on_play_inspected: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_play_next_inspected: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_add_to_queue_inspected: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
     // Hooks MUST run unconditionally before any early return (Dioxus 0.7 Rules of Hooks).
     let player = use_player();
@@ -148,6 +151,9 @@ pub fn StudioRightDrawer(
     // Only subscribe to `PlayerState` once the drawer is open.
     let state = player.snapshot();
     let target_track = inspected_track.or_else(|| state.current_track.clone());
+    let is_currently_playing = target_track.as_ref().is_some_and(|track| {
+        state.current_track.as_ref().map(|t| t.id.as_str()) == Some(track.id.as_str())
+    });
     let (drawer_role, drawer_aria_modal) = drawer_dialog_attrs(is_overlay_viewport());
 
     rsx! {
@@ -232,6 +238,7 @@ pub fn StudioRightDrawer(
                     DrawerTab::Inspector => rsx! {
                         InspectorTabBody {
                             track: target_track,
+                            is_currently_playing,
                             guard_preview,
                             guard_loading,
                             on_refresh_guard,
@@ -254,6 +261,9 @@ pub fn StudioRightDrawer(
                             on_play_next_similar,
                             on_drift_from_here,
                             on_jump_to_style,
+                            on_play_inspected,
+                            on_play_next_inspected,
+                            on_add_to_queue_inspected,
                         }
                     },
                 }
@@ -748,6 +758,7 @@ fn QueueRowItem(
 #[component]
 fn InspectorTabBody(
     track: Option<PlayerTrack>,
+    #[props(default)] is_currently_playing: bool,
     guard_preview: Option<DeleteGuardPreview>,
     guard_loading: bool,
     on_refresh_guard: EventHandler<String>,
@@ -770,6 +781,9 @@ fn InspectorTabBody(
     #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
     #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
     #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
+    #[props(default)] on_play_inspected: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_play_next_inspected: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_add_to_queue_inspected: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
     let Some(track) = track else {
         return rsx! {
@@ -792,7 +806,14 @@ fn InspectorTabBody(
     let track_share = track.clone();
     let track_modal = track.clone();
     let track_retag = track.clone();
+    let track_play_now = track.clone();
+    let track_play_next = track.clone();
+    let track_add_queue = track.clone();
     let guard_refresh_id = track.id.clone();
+    let show_playback_actions = !is_currently_playing
+        && (on_play_inspected.is_some()
+            || on_play_next_inspected.is_some()
+            || on_add_to_queue_inspected.is_some());
 
     let matching_guard = guard_preview
         .as_ref()
@@ -868,22 +889,57 @@ fn InspectorTabBody(
                 }
 
                 div { class: "space-y-2.5",
+                    if show_playback_actions {
+                        div { class: "space-y-2",
+                            if let Some(play_cb) = on_play_inspected {
+                                button {
+                                    r#type: "button",
+                                    class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                    onclick: move |_| play_cb.call(track_play_now.clone()),
+                                    IconPlay { size: 13, filled: true }
+                                    span { "Play Now" }
+                                }
+                            }
+                            if on_play_next_inspected.is_some() || on_add_to_queue_inspected.is_some() {
+                                div { class: "flex items-center gap-2",
+                                    if let Some(play_next_cb) = on_play_next_inspected {
+                                        button {
+                                            r#type: "button",
+                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            onclick: move |_| play_next_cb.call(track_play_next.clone()),
+                                            IconListMusic { size: 13 }
+                                            span { class: "truncate", "Play Next" }
+                                        }
+                                    }
+                                    if let Some(add_q_cb) = on_add_to_queue_inspected {
+                                        button {
+                                            r#type: "button",
+                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            onclick: move |_| add_q_cb.call(track_add_queue.clone()),
+                                            IconListPlus { size: 13 }
+                                            span { class: "truncate", "Add to Queue" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     div { class: "flex items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium cursor-pointer transition-colors",
+                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                             onclick: move |_| on_start_radio.call(track_radio.clone()),
                             IconRadio { size: 13 }
-                            span { "Track Radio" }
+                            span { class: "truncate", "Track Radio" }
                         }
                         if !track.is_discovery && !track.id.is_empty() {
                             if let Some(share_cb) = on_share {
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer transition-colors",
+                                    class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                     onclick: move |_| share_cb.call(track_share.clone()),
                                     IconShare2 { size: 13 }
-                                    span { "Share" }
+                                    span { class: "truncate", "Share" }
                                 }
                             }
                         }
@@ -1388,5 +1444,92 @@ mod tests {
             "first Up Next item must not move above Now Playing: {html}"
         );
         assert!(html.contains("Move Alpha up"), "{html}");
+    }
+
+    #[test]
+    fn inspector_shows_playback_actions_only_when_inspected_track_is_not_playing() {
+        let mut not_playing_dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut s = PlayerState::default();
+                s.current_track = Some(sample_track("now-1", "Currently Playing"));
+                s.queue = vec![sample_track("now-1", "Currently Playing")];
+                s.queue_index = Some(0);
+                s.status = PlaybackStatus::Playing;
+                s
+            });
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 180.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    StudioRightDrawer {
+                        active_tab: Some(DrawerTab::Inspector),
+                        inspected_track: Some(sample_track("other-2", "Inspected Track")),
+                        on_select_tab: move |_| {},
+                        on_close: move |_| {},
+                        on_fetch_lyrics: move |_| {},
+                        on_refresh_guard: move |_| {},
+                        on_open_guard_modal: move |_| {},
+                        on_keep: move |_| {},
+                        on_drop: move |_| {},
+                        on_rate: move |_| {},
+                        on_start_radio: move |_| {},
+                        on_play_inspected: move |_| {},
+                        on_play_next_inspected: move |_| {},
+                        on_add_to_queue_inspected: move |_| {},
+                    }
+                }
+            }
+        });
+        not_playing_dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&not_playing_dom);
+        assert!(html.contains("Play Now"), "{html}");
+        assert!(html.contains("Play Next"), "{html}");
+        assert!(html.contains("Add to Queue"), "{html}");
+
+        let mut playing_dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut s = PlayerState::default();
+                s.current_track = Some(sample_track("now-1", "Currently Playing"));
+                s.queue = vec![sample_track("now-1", "Currently Playing")];
+                s.queue_index = Some(0);
+                s.status = PlaybackStatus::Playing;
+                s
+            });
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 180.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    StudioRightDrawer {
+                        active_tab: Some(DrawerTab::Inspector),
+                        inspected_track: Some(sample_track("now-1", "Currently Playing")),
+                        on_select_tab: move |_| {},
+                        on_close: move |_| {},
+                        on_fetch_lyrics: move |_| {},
+                        on_refresh_guard: move |_| {},
+                        on_open_guard_modal: move |_| {},
+                        on_keep: move |_| {},
+                        on_drop: move |_| {},
+                        on_rate: move |_| {},
+                        on_start_radio: move |_| {},
+                        on_play_inspected: move |_| {},
+                        on_play_next_inspected: move |_| {},
+                        on_add_to_queue_inspected: move |_| {},
+                    }
+                }
+            }
+        });
+        playing_dom.rebuild_in_place();
+        let playing_html = dioxus_ssr::render(&playing_dom);
+        assert!(!playing_html.contains("Play Now"), "{playing_html}");
+        assert!(!playing_html.contains("Play Next"), "{playing_html}");
+        assert!(!playing_html.contains("Add to Queue"), "{playing_html}");
     }
 }

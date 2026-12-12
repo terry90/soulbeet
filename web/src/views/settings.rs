@@ -16,11 +16,12 @@ use ui::settings::{
     SettingsSection, Toggle, UserManager,
 };
 use ui::{
-    friendly_error, use_player, use_settings, use_system_health, IconLibrary, IconLoader,
-    IconRefreshCw, IconSlidersHorizontal, IconSparkles, SystemReadinessPanel,
+    friendly_error, use_player, use_settings, use_system_health, IconBell, IconLibrary, IconLoader,
+    IconLogOut, IconRefreshCw, IconSlidersHorizontal, IconSparkles, SystemReadinessPanel,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
+use crate::web_player::clear_persisted_web_session;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
@@ -304,8 +305,12 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                     match active {
                         SettingsTab::General => rsx! {
                             AppearancePanel {}
+                            BrowserNotificationsPanel {}
                             PlaybackAudioPanel {}
                             EndlessPlaybackPanel {}
+                            div { class: "sm:hidden",
+                                SessionSignOutPanel {}
+                            }
                         },
                         SettingsTab::Library => rsx! {
                             LibrarySettingsPanel {
@@ -345,6 +350,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                             AccountPanel { sso_notice }
                             LinkDevicePanel {}
                             ConnectedAppsPanel {}
+                            SessionSignOutPanel {}
                         },
                         SettingsTab::Users => rsx! {
                             if is_admin {
@@ -509,6 +515,313 @@ fn AppearancePanel() -> Element {
                         on_class: "bg-beet-leaf-solid",
                         aria_label: "True-Black OLED Mode",
                         onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Web Push browser notifications opt-in card under Settings > General.
+#[component]
+fn BrowserNotificationsPanel() -> Element {
+    #[cfg(feature = "web")]
+    let auth = crate::auth::use_auth();
+    #[cfg(feature = "web")]
+    let mut status = use_signal(|| None::<crate::push_bridge::PushBrowserStatus>);
+    #[cfg(feature = "web")]
+    let mut busy = use_signal(|| false);
+    #[cfg(feature = "web")]
+    let mut notice = use_signal(|| None::<(bool, String)>);
+
+    #[cfg(feature = "web")]
+    let mut expected_vapid_key = use_signal(|| None::<String>);
+
+    #[cfg(feature = "web")]
+    use_effect(move || {
+        spawn(async move {
+            let vapid_key = auth
+                .call(api::get_vapid_public_key())
+                .await
+                .ok()
+                .map(|v| v.public_key)
+                .filter(|k| !k.trim().is_empty());
+            expected_vapid_key.set(vapid_key.clone());
+            let st = crate::push_bridge::get_status(vapid_key.as_deref()).await;
+            status.set(Some(st));
+        });
+    });
+
+    #[cfg(feature = "web")]
+    let (badge, subtitle, can_toggle, is_subscribed) = match status.read().as_ref() {
+        None => (
+            rsx! { SettingBadge { label: "Checking", tone: BadgeTone::Muted } },
+            "Checking notification support for this browser...".to_string(),
+            false,
+            false,
+        ),
+        Some(st) if !st.secure_context => (
+            rsx! { SettingBadge { label: "HTTPS required", tone: BadgeTone::Muted } },
+            "Browser notifications require HTTPS (in-app notifications are active).".to_string(),
+            false,
+            false,
+        ),
+        Some(st) if st.ios_needs_home_screen => (
+            rsx! { SettingBadge { label: "Home Screen", tone: BadgeTone::Muted } },
+            "Add Soulbeet to your Home Screen to enable notifications.".to_string(),
+            false,
+            false,
+        ),
+        Some(st) if !st.supported || st.permission == "unsupported" => (
+            rsx! { SettingBadge { label: "Unavailable", tone: BadgeTone::Muted } },
+            "Not supported in this browser.".to_string(),
+            false,
+            false,
+        ),
+        Some(st) if st.permission == "denied" => (
+            rsx! { SettingBadge { label: "Blocked", tone: BadgeTone::Crimson, dot: true } },
+            "Blocked in browser settings. Allow notifications for this site to get alerts when tabs are closed.".to_string(),
+            false,
+            false,
+        ),
+        Some(st) if st.subscribed => (
+            rsx! { SettingBadge { label: "Active", tone: BadgeTone::Leaf, dot: true } },
+            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            true,
+            true,
+        ),
+        Some(_) => (
+            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
+            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            true,
+            false,
+        ),
+    };
+
+    #[cfg(not(feature = "web"))]
+    let (badge, subtitle, can_toggle, is_subscribed) = (
+        rsx! { SettingBadge { label: "This browser", tone: BadgeTone::Muted } },
+        "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+        false,
+        false,
+    );
+
+    #[cfg(feature = "web")]
+    let current_notice = notice();
+    #[cfg(not(feature = "web"))]
+    let current_notice: Option<(bool, String)> = None;
+
+    #[cfg(feature = "web")]
+    let is_busy = busy();
+    #[cfg(not(feature = "web"))]
+    let is_busy = false;
+
+    rsx! {
+        SettingsSection {
+            title: "Browser Notifications",
+            header_right: Some(badge),
+            if let Some((is_ok, msg)) = current_notice {
+                div {
+                    role: if is_ok { "status" } else { "alert" },
+                    class: if is_ok {
+                        "px-4 py-3 bg-beet-leaf-surface border border-beet-leaf-solid/35 rounded-[8px] text-beet-leaf-text text-[13px] leading-[1.4]"
+                    } else {
+                        "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/35 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]"
+                    },
+                    "{msg}"
+                }
+            }
+            SettingList {
+                SettingRow {
+                    div { class: "min-w-0 flex-1 space-y-1",
+                        div { class: "flex items-center gap-2",
+                            IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
+                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                "Shared Music Alerts"
+                            }
+                        }
+                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                            "{subtitle}"
+                        }
+                    }
+                    if is_busy {
+                        div { class: "w-11 h-6 flex items-center justify-center shrink-0 self-center sm:self-auto",
+                            IconLoader { size: 16, class: "text-beet-accent-text animate-spin".to_string() }
+                        }
+                    } else {
+                        Toggle {
+                            on: is_subscribed,
+                            on_class: "bg-beet-leaf-solid",
+                            aria_label: "Browser notifications for shared music",
+                            disabled: !can_toggle,
+                            onclick: move |_| {
+                                #[cfg(feature = "web")]
+                                {
+                                    if !can_toggle || *busy.peek() {
+                                        return;
+                                    }
+                                    busy.set(true);
+                                    notice.set(None);
+                                    let turn_on = !is_subscribed;
+                                    spawn(async move {
+                                        if turn_on {
+                                            match auth.call(api::get_vapid_public_key()).await {
+                                                Ok(vapid) => {
+                                                    if !vapid.public_key.trim().is_empty() {
+                                                        expected_vapid_key
+                                                            .set(Some(vapid.public_key.clone()));
+                                                    }
+                                                    match crate::push_bridge::subscribe(
+                                                        &vapid.public_key,
+                                                    )
+                                                    .await
+                                                    {
+                                                        crate::push_bridge::PushSubscribeResult::Subscribed {
+                                                            endpoint,
+                                                            p256dh,
+                                                            auth: auth_key,
+                                                            user_agent,
+                                                        } => {
+                                                            match auth
+                                                                .call(api::subscribe_push(
+                                                                    "web".to_string(),
+                                                                    endpoint,
+                                                                    p256dh,
+                                                                    auth_key,
+                                                                    user_agent,
+                                                                ))
+                                                                .await
+                                                            {
+                                                                Ok(()) => {
+                                                                    notice.set(Some((
+                                                                        true,
+                                                                        "Browser notifications enabled for this device.".to_string(),
+                                                                    )));
+                                                                }
+                                                                Err(err) => {
+                                                                    let _ = crate::push_bridge::unsubscribe().await;
+                                                                    notice.set(Some((
+                                                                        false,
+                                                                        friendly_error(&err),
+                                                                    )));
+                                                                }
+                                                            }
+                                                        }
+                                                        crate::push_bridge::PushSubscribeResult::Failed(code) => {
+                                                            let msg = match code.as_str() {
+                                                                "insecure_context" => "Browser notifications require HTTPS (in-app notifications are active).",
+                                                                "ios_install_required" => "Add Soulbeet to your Home Screen to enable notifications.",
+                                                                "unsupported" => "Not supported in this browser.",
+                                                                "denied" => "Blocked in browser settings.",
+                                                                _ => "Notification permission was not granted.",
+                                                            };
+                                                            notice.set(Some((
+                                                                false,
+                                                                msg.to_string(),
+                                                            )));
+                                                        }
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    notice.set(Some((
+                                                        false,
+                                                        friendly_error(&err),
+                                                    )));
+                                                }
+                                            }
+                                        } else {
+                                            let unsub = crate::push_bridge::unsubscribe().await;
+                                            if let Some(ep) = unsub.endpoint {
+                                                if let Err(err) = auth
+                                                    .call(api::unsubscribe_push(ep))
+                                                    .await
+                                                {
+                                                    notice.set(Some((
+                                                        false,
+                                                        friendly_error(&err),
+                                                    )));
+                                                }
+                                            }
+                                        }
+                                        let key = expected_vapid_key.peek().clone();
+                                        let fresh =
+                                            crate::push_bridge::get_status(key.as_deref()).await;
+                                        status.set(Some(fresh));
+                                        busy.set(false);
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Clean session sign-out panel accessible from Settings (including `< sm` mobile where
+/// the top bar keeps extra space for search and the notification bell).
+#[component]
+fn SessionSignOutPanel() -> Element {
+    let mut auth = crate::auth::use_auth();
+    let mut studio = crate::web_player::use_studio();
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let username = auth.username().unwrap_or_else(|| "your account".to_string());
+
+    rsx! {
+        SettingsSection {
+            title: "Session",
+            if let Some(err_msg) = error() {
+                div {
+                    role: "alert",
+                    class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/35 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
+                    "{err_msg}"
+                }
+            }
+            SettingList {
+                SettingRow {
+                    div { class: "min-w-0 flex-1 space-y-0.5",
+                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                            "Sign out"
+                        }
+                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary truncate",
+                            "Signed in as {username}"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: busy(),
+                        class: "h-10 px-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/35 hover:border-beet-crimson-solid/60 text-beet-crimson-text text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0",
+                        onclick: move |_| {
+                            if *busy.peek() {
+                                return;
+                            }
+                            busy.set(true);
+                            error.set(None);
+                            spawn(async move {
+                                studio.flush_pending_drops_now(auth).await;
+                                crate::push_bridge::best_effort_unsubscribe_for_logout(1500).await;
+                                match auth.logout().await {
+                                    Ok(()) => {
+                                        clear_persisted_web_session();
+                                    }
+                                    Err(err) => {
+                                        error.set(Some(format!(
+                                            "Sign-out failed: {}",
+                                            friendly_error(&err)
+                                        )));
+                                        busy.set(false);
+                                    }
+                                }
+                            });
+                        },
+                        if busy() {
+                            IconLoader { size: 15, class: "animate-spin".to_string() }
+                        } else {
+                            IconLogOut { size: 15 }
+                        }
+                        span { "Sign Out" }
                     }
                 }
             }

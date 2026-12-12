@@ -25,6 +25,7 @@ use shared::download::{ArchivalUpgradeJob, DownloadProgress};
 use shared::endless::EndlessFeel;
 use shared::events::{DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
+use shared::notifications::UserNotificationDto;
 use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
 use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
@@ -51,7 +52,8 @@ pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attentio
 pub(crate) use types::is_player_track_hidden_by_pending_drop;
 pub use types::{
     acquire_key, AcquireTrackState, AlbumGuardLoading, AlbumGuardModalState, ConnectUiAction,
-    GuardModalState, ManualChoiceModalState, PlaylistModalState, TrackCurationOverride,
+    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
+    SharedBatchModalRequest, TrackCurationOverride,
 };
 
 use connect::{load_or_create_device_id, load_or_detect_device_name};
@@ -152,6 +154,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let downloads = use_signal::<HashMap<String, DownloadProgress>>(HashMap::new);
     let downloads_drawer_open = use_signal(|| false);
     let downloads_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
+    let notifications = use_signal(Vec::<UserNotificationDto>::new);
+    let notifications_loaded = use_signal(|| false);
+    let unread_notifications = use_signal(|| 0u64);
+    let notifications_drawer_open = use_signal(|| false);
+    let notifications_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
+    let live_notification_toast = use_signal(|| None::<LiveNotificationToastState>);
+    let live_notification_toast_gen = use_signal(|| 0u64);
+    let shared_batch_modal = use_signal(|| None::<SharedBatchModalRequest>);
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
@@ -263,6 +273,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
         downloads,
         downloads_drawer_open,
         downloads_toggle_ref,
+        notifications,
+        notifications_loaded,
+        unread_notifications,
+        notifications_drawer_open,
+        notifications_toggle_ref,
+        live_notification_toast,
+        live_notification_toast_gen,
+        shared_batch_modal,
         outdated,
         acquire_states,
         manual_choice_modal,
@@ -523,6 +541,23 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 }
             });
 
+            let mut studio_notifs = studio;
+            let auth_notifs = auth;
+            spawn(async move {
+                if let Ok(page) = auth_notifs
+                    .call(api::list_notifications(Some(30), Some(0), Some(false)))
+                    .await
+                {
+                    if *boot_gen.peek() == my_boot_gen {
+                        studio_notifs.notifications.set(page.items);
+                        studio_notifs.unread_notifications.set(page.unread_count);
+                    }
+                }
+                if *boot_gen.peek() == my_boot_gen {
+                    studio_notifs.notifications_loaded.set(true);
+                }
+            });
+
             // Fallback guard so a blocked/stalled downloads WebSocket never leaves
             // `downloads_loaded` stuck `false` indefinitely.
             #[cfg(feature = "web")]
@@ -747,6 +782,39 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     #[cfg(feature = "web")]
     connect::use_connect_ws(auth, studio, playback, connect, player_ctx, &audio_handle);
+
+    // Register the Web Push Service Worker (`/sw.js`), drain any pre-WASM
+    // `OPEN_SHARED_BATCH` message, and listen for live notification-click messages
+    // while keeping the listener handle scoped to this provider's lifetime.
+    #[cfg(feature = "web")]
+    {
+        let handle_shared_batch_msg = move |msg: crate::push_bridge::SharedBatchMessage| {
+            let mut s = studio;
+            if let Some(expected_uid) = msg.recipient_user_id.as_deref() {
+                if auth.peek_user_id().as_deref() != Some(expected_uid) {
+                    s.show_toast("That shared link belongs to another account.");
+                    return;
+                }
+            }
+            s.open_shared_batch(msg.batch_id, msg.notification_id, None);
+        };
+
+        use_hook(move || {
+            spawn(async {
+                let _ = crate::push_bridge::register_service_worker().await;
+            });
+            if let Some(pending) = crate::push_bridge::take_pending_shared_batch() {
+                handle_shared_batch_msg(pending);
+            }
+            let runtime = dioxus::core::Runtime::current();
+            let scope_id = dioxus::core::current_scope_id();
+            Rc::new(crate::push_bridge::on_shared_batch_message(move |msg| {
+                runtime.in_scope(scope_id, || {
+                    handle_shared_batch_msg(msg);
+                });
+            }))
+        });
+    }
 
     rsx! {
         PlayerProvider {

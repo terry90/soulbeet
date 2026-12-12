@@ -1,5 +1,8 @@
 package org.soulbeet.app.ui.screens
 
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +36,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -114,6 +121,7 @@ fun SettingsSheet(
     onToggleAcceptShares: (Boolean) -> Unit,
     onRetryAcceptShares: () -> Unit,
     onOpenShareHistory: () -> Unit,
+    onToggleShareNotifications: (Boolean) -> Unit = {},
     onOpenChangePassword: () -> Unit,
     onDismissChangePassword: () -> Unit,
     onSubmitChangePassword: (currentPassword: String, newPassword: String) -> Unit,
@@ -126,6 +134,7 @@ fun SettingsSheet(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val outbox = state.outboxSummary
     var showDisconnectConfirm by remember { mutableStateOf(false) }
@@ -833,6 +842,114 @@ fun SettingsSheet(
                     }
                 }
 
+                // Share Notifications toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Notifications,
+                            contentDescription = null,
+                            tint = colors.leafText,
+                        )
+                        Column {
+                            Text("Share Notifications", style = type.body, color = colors.textPrimary)
+                            Text(
+                                text = "Show alerts when household members share music with you",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = state.shareNotificationsEnabled,
+                        onCheckedChange = onToggleShareNotifications,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.leafInk,
+                            checkedTrackColor = colors.leafSolid,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surface,
+                        ),
+                    )
+                }
+
+                // Notification Sound & Style system channel link
+                Surface(
+                    onClick = {
+                        ShareNotificationManager.ensureChannel(context)
+                        val channelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                putExtra(Settings.EXTRA_CHANNEL_ID, ShareNotificationManager.CHANNEL_ID)
+                            }
+                        } else {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                        }
+                        runCatching { context.startActivity(channelIntent) }
+                            .onFailure {
+                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                runCatching { context.startActivity(fallback) }
+                            }
+                    },
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                            )
+                            Column {
+                                Text(
+                                    text = "Notification Sound & Style",
+                                    style = type.body,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "Customize sound, vibration, and alert style in Android settings",
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Open notification channel settings",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
                 Surface(
                     onClick = onOpenShareHistory,
                     color = colors.surface,
@@ -847,7 +964,7 @@ fun SettingsSheet(
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

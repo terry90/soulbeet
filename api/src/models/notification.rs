@@ -1,0 +1,424 @@
+//! SQLite persistence for per-user inbox notifications (`user_notifications`).
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use shared::notifications::{NotificationKind, NotificationListPage, UserNotificationDto};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use uuid::Uuid;
+
+pub const DISMISSED_RETENTION_SECS: i64 = 30 * 86_400;
+pub const READ_RETENTION_SECS: i64 = 90 * 86_400;
+
+pub struct NewNotification<'a> {
+    pub user_id: &'a str,
+    pub kind: NotificationKind,
+    pub dedup_key: Option<&'a str>,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub payload_json: &'a str,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct NotificationRow {
+    id: String,
+    kind: String,
+    title: String,
+    body: String,
+    payload_json: String,
+    created_at: i64,
+    read_at: Option<i64>,
+}
+
+fn format_unix_rfc3339(ts: i64) -> String {
+    DateTime::<Utc>::from_timestamp(ts, 0)
+        .unwrap_or(DateTime::UNIX_EPOCH)
+        .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn parse_kind(raw: &str) -> NotificationKind {
+    match raw {
+        "share_received" => NotificationKind::ShareReceived,
+        _ => NotificationKind::Unknown,
+    }
+}
+
+impl From<NotificationRow> for UserNotificationDto {
+    fn from(row: NotificationRow) -> Self {
+        let payload = serde_json::from_str(&row.payload_json).unwrap_or(serde_json::Value::Null);
+        Self {
+            id: row.id,
+            kind: parse_kind(&row.kind),
+            title: row.title,
+            body: row.body,
+            payload,
+            created_at: format_unix_rfc3339(row.created_at),
+            read_at: row.read_at.map(format_unix_rfc3339),
+        }
+    }
+}
+
+/// Inserts a new notification row. Returns `Ok(None)` if a row with the same
+/// `(user_id, dedup_key)` already exists.
+pub(crate) async fn insert_in(
+    db: &SqlitePool,
+    new: &NewNotification<'_>,
+) -> Result<Option<UserNotificationDto>, String> {
+    insert_at_in(db, new, Utc::now().timestamp()).await
+}
+
+pub(crate) async fn insert_at_in(
+    db: &SqlitePool,
+    new: &NewNotification<'_>,
+    created_at: i64,
+) -> Result<Option<UserNotificationDto>, String> {
+    let id = Uuid::new_v4().to_string();
+    let res = sqlx::query(
+        "INSERT INTO user_notifications (
+            id, user_id, kind, dedup_key, title, body, payload_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING",
+    )
+    .bind(&id)
+    .bind(new.user_id)
+    .bind(new.kind.as_str())
+    .bind(new.dedup_key)
+    .bind(new.title)
+    .bind(new.body)
+    .bind(new.payload_json)
+    .bind(created_at)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+
+    let payload = serde_json::from_str(new.payload_json).unwrap_or(serde_json::Value::Null);
+    Ok(Some(UserNotificationDto {
+        id,
+        kind: new.kind,
+        title: new.title.to_string(),
+        body: new.body.to_string(),
+        payload,
+        created_at: format_unix_rfc3339(created_at),
+        read_at: None,
+    }))
+}
+
+/// Lists non-dismissed notifications for `user_id`, newest first, with numeric offset cursor.
+pub(crate) async fn list_for_user_in(
+    db: &SqlitePool,
+    user_id: &str,
+    limit: usize,
+    offset: usize,
+    unread_only: bool,
+) -> Result<NotificationListPage, String> {
+    let limit = limit.clamp(1, 100);
+    let limit_i64 = limit as i64;
+    let offset_i64 = offset as i64;
+
+    let sql = if unread_only {
+        "SELECT id, kind, title, body, payload_json, created_at, read_at
+         FROM user_notifications
+         WHERE user_id = ? AND dismissed_at IS NULL AND read_at IS NULL
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ? OFFSET ?"
+    } else {
+        "SELECT id, kind, title, body, payload_json, created_at, read_at
+         FROM user_notifications
+         WHERE user_id = ? AND dismissed_at IS NULL
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ? OFFSET ?"
+    };
+
+    let mut rows = sqlx::query_as::<_, NotificationRow>(sql)
+        .bind(user_id)
+        .bind(limit_i64 + 1)
+        .bind(offset_i64)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let next_cursor = if rows.len() > limit {
+        rows.truncate(limit);
+        Some((offset + limit).to_string())
+    } else {
+        None
+    };
+
+    let unread_count = unread_count_in(db, user_id).await?;
+    let items = rows.into_iter().map(UserNotificationDto::from).collect();
+
+    Ok(NotificationListPage {
+        items,
+        unread_count,
+        next_cursor,
+    })
+}
+
+/// Counts active unread notifications for `user_id`.
+pub(crate) async fn unread_count_in(db: &SqlitePool, user_id: &str) -> Result<u64, String> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications
+         WHERE user_id = ? AND dismissed_at IS NULL AND read_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count.max(0) as u64)
+}
+
+/// Marks notifications as read for `user_id`. Returns rows affected.
+pub(crate) async fn mark_read_in(
+    db: &SqlitePool,
+    user_id: &str,
+    ids: &[String],
+    all: bool,
+    now: i64,
+) -> Result<u64, String> {
+    if !all && ids.is_empty() {
+        return Ok(0);
+    }
+
+    if all {
+        let res = sqlx::query(
+            "UPDATE user_notifications
+             SET read_at = COALESCE(read_at, ?)
+             WHERE user_id = ? AND dismissed_at IS NULL AND read_at IS NULL",
+        )
+        .bind(now)
+        .bind(user_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(res.rows_affected());
+    }
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "UPDATE user_notifications SET read_at = COALESCE(read_at, ",
+    );
+    qb.push_bind(now);
+    qb.push(") WHERE user_id = ");
+    qb.push_bind(user_id);
+    qb.push(" AND dismissed_at IS NULL AND read_at IS NULL AND id IN (");
+    let mut separated = qb.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+
+    let res = qb
+        .build()
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
+/// Dismisses notifications for `user_id` (and marks them read). Returns rows affected.
+pub(crate) async fn dismiss_in(
+    db: &SqlitePool,
+    user_id: &str,
+    ids: &[String],
+    all: bool,
+    now: i64,
+) -> Result<u64, String> {
+    if !all && ids.is_empty() {
+        return Ok(0);
+    }
+
+    if all {
+        let res = sqlx::query(
+            "UPDATE user_notifications
+             SET dismissed_at = COALESCE(dismissed_at, ?),
+                 read_at = COALESCE(read_at, ?)
+             WHERE user_id = ? AND dismissed_at IS NULL",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(user_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(res.rows_affected());
+    }
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "UPDATE user_notifications SET dismissed_at = COALESCE(dismissed_at, ",
+    );
+    qb.push_bind(now);
+    qb.push("), read_at = COALESCE(read_at, ");
+    qb.push_bind(now);
+    qb.push(") WHERE user_id = ");
+    qb.push_bind(user_id);
+    qb.push(" AND dismissed_at IS NULL AND id IN (");
+    let mut separated = qb.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+
+    let res = qb
+        .build()
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
+/// Deletes notifications dismissed > 30 days ago or read > 90 days ago.
+pub(crate) async fn prune_in(db: &SqlitePool, now: i64) -> Result<u64, String> {
+    let dismissed_cutoff = now.saturating_sub(DISMISSED_RETENTION_SECS);
+    let read_cutoff = now.saturating_sub(READ_RETENTION_SECS);
+    let res = sqlx::query(
+        "DELETE FROM user_notifications
+         WHERE (dismissed_at IS NOT NULL AND dismissed_at < ?)
+            OR (read_at IS NOT NULL AND read_at < ?)",
+    )
+    .bind(dismissed_cutoff)
+    .bind(read_cutoff)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_db;
+
+    async fn seed_user(db: &SqlitePool, id: &str) {
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES (?, ?, 'x')")
+            .bind(id)
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dedup_read_dismiss_pagination_and_pruning() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+        seed_user(&db, "u-bob").await;
+
+        let n1 = insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:batch-1"),
+                title: "bob shared a track",
+                body: "Teardrop · Massive Attack",
+                payload_json: r#"{"batch_id":"batch-1"}"#,
+            },
+            1_000,
+        )
+        .await
+        .unwrap()
+        .expect("first insert");
+
+        // Duplicate (user_id, dedup_key) is silently ignored.
+        let dup = insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:batch-1"),
+                title: "bob shared a track",
+                body: "Teardrop · Massive Attack",
+                payload_json: r#"{"batch_id":"batch-1"}"#,
+            },
+            1_001,
+        )
+        .await
+        .unwrap();
+        assert!(dup.is_none());
+
+        // Same dedup_key for a different user succeeds.
+        assert!(insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-bob",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:batch-1"),
+                title: "alice shared a track",
+                body: "Song · Artist",
+                payload_json: r#"{"batch_id":"batch-1"}"#,
+            },
+            1_002,
+        )
+        .await
+        .unwrap()
+        .is_some());
+
+        let n2 = insert_at_in(
+            &db,
+            &NewNotification {
+                user_id: "u-alice",
+                kind: NotificationKind::ShareReceived,
+                dedup_key: Some("share:batch-2"),
+                title: "bob shared an album",
+                body: "Mezzanine · Massive Attack (3 tracks)",
+                payload_json: r#"{"batch_id":"batch-2"}"#,
+            },
+            2_000,
+        )
+        .await
+        .unwrap()
+        .expect("second insert");
+
+        // Pagination newest-first.
+        let page1 = list_for_user_in(&db, "u-alice", 1, 0, false).await.unwrap();
+        assert_eq!(page1.unread_count, 2);
+        assert_eq!(page1.items.len(), 1);
+        assert_eq!(page1.items[0].id, n2.id);
+        assert_eq!(page1.next_cursor.as_deref(), Some("1"));
+
+        let page2 = list_for_user_in(&db, "u-alice", 1, 1, false).await.unwrap();
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.items[0].id, n1.id);
+        assert_eq!(page2.next_cursor, None);
+
+        // Cross-user mark_read does not affect u-alice.
+        assert_eq!(
+            mark_read_in(&db, "u-bob", std::slice::from_ref(&n1.id), false, 2_500)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(unread_count_in(&db, "u-alice").await.unwrap(), 2);
+
+        // Mark n1 read; unread_only returns only n2.
+        assert_eq!(
+            mark_read_in(&db, "u-alice", std::slice::from_ref(&n1.id), false, 2_500)
+                .await
+                .unwrap(),
+            1
+        );
+        let unread_page = list_for_user_in(&db, "u-alice", 10, 0, true).await.unwrap();
+        assert_eq!(unread_page.unread_count, 1);
+        assert_eq!(unread_page.items.len(), 1);
+        assert_eq!(unread_page.items[0].id, n2.id);
+
+        // Dismiss n2.
+        assert_eq!(
+            dismiss_in(&db, "u-alice", std::slice::from_ref(&n2.id), false, 3_000)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(unread_count_in(&db, "u-alice").await.unwrap(), 0);
+
+        // Prune at 3_000 + 31 days removes dismissed n2, keeps read n1 (< 90d).
+        let pruned_dismissed = prune_in(&db, 3_000 + 31 * 86_400).await.unwrap();
+        assert_eq!(pruned_dismissed, 1);
+
+        // Prune at 2_500 + 91 days removes read n1, keeps unread u-bob notification.
+        let pruned_read = prune_in(&db, 2_500 + 91 * 86_400).await.unwrap();
+        assert_eq!(pruned_read, 1);
+        assert_eq!(unread_count_in(&db, "u-bob").await.unwrap(), 1);
+    }
+}

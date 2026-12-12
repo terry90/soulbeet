@@ -19,9 +19,9 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use ui::{
     dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, use_player,
-    Chevron, ChoicesLoader, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic,
-    IconPause, IconPlay, IconRefreshCw, IconTrash2, IconX, InlineTransfers, JobDiagnosticsPanel,
-    LibraryImportModal, MatchPicker, MatchPickerFailure,
+    Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary,
+    IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconTrash2, IconX, InlineTransfers,
+    JobDiagnosticsPanel, LibraryImportModal, MatchPicker, MatchPickerFailure,
 };
 
 use crate::auth::use_auth;
@@ -2188,19 +2188,71 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                             ("", album) => Some(album.to_string()),
                                                             (artist, album) => Some(format!("{artist} · {album}")),
                                                         };
+                                                        let can_open_batch = !is_migration
+                                                            && !entry.batch_id.trim().is_empty();
+                                                        let open_batch_id = entry.batch_id.clone();
+                                                        let open_recipient_id = if is_outgoing {
+                                                            Some(entry.recipient_user_id.clone())
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let row_cls = if can_open_batch {
+                                                            "w-full text-left p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/60 transition-colors cursor-pointer"
+                                                        } else {
+                                                            "p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/50 transition-colors"
+                                                        };
+                                                        let open_batch_id_key = open_batch_id.clone();
+                                                        let open_recipient_id_key = open_recipient_id.clone();
                                                         rsx! {
                                                             div {
                                                                 key: "share-{entry.id}",
-                                                                class: "p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/50 transition-colors",
+                                                                role: can_open_batch.then_some("button"),
+                                                                tabindex: can_open_batch.then_some("0"),
+                                                                class: "{row_cls}",
+                                                                onclick: move |_| {
+                                                                    if can_open_batch {
+                                                                        studio.open_shared_batch(
+                                                                            open_batch_id.clone(),
+                                                                            None,
+                                                                            open_recipient_id.clone(),
+                                                                        );
+                                                                    }
+                                                                },
+                                                                onkeydown: move |evt: KeyboardEvent| {
+                                                                    if can_open_batch
+                                                                        && matches!(
+                                                                            evt.key(),
+                                                                            Key::Enter | Key::Character(_)
+                                                                        )
+                                                                    {
+                                                                        let is_space = matches!(
+                                                                            evt.key(),
+                                                                            Key::Character(ref s) if s == " "
+                                                                        );
+                                                                        if evt.key() == Key::Enter || is_space {
+                                                                            evt.prevent_default();
+                                                                            studio.open_shared_batch(
+                                                                                open_batch_id_key.clone(),
+                                                                                None,
+                                                                                open_recipient_id_key.clone(),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                },
                                                                 div { class: "min-w-0 flex-1 space-y-1",
                                                                     div { class: "flex items-start justify-between gap-3",
                                                                         p { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary truncate min-w-0",
                                                                             "{entry.title}"
                                                                         }
-                                                                        span {
-                                                                            class: "sm:hidden max-w-[55%] truncate px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {dir_cls}",
-                                                                            title: "{direction_label}",
-                                                                            "{direction_label}"
+                                                                        div { class: "sm:hidden flex items-center gap-1.5 max-w-[55%] shrink-0",
+                                                                            span {
+                                                                                class: "truncate px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] {dir_cls}",
+                                                                                title: "{direction_label}",
+                                                                                "{direction_label}"
+                                                                            }
+                                                                            if can_open_batch {
+                                                                                IconChevronRight { size: 15, class: "text-beet-text-tertiary shrink-0".to_string() }
+                                                                            }
                                                                         }
                                                                     }
                                                                     if let Some(sub) = subtitle {
@@ -2239,6 +2291,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                         span { class: "px-2 py-0.5 rounded-full border bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold",
                                                                             "{entry.origin.as_str()}"
                                                                         }
+                                                                    }
+                                                                    if can_open_batch {
+                                                                        IconChevronRight { size: 15, class: "text-beet-text-tertiary shrink-0".to_string() }
                                                                     }
                                                                 }
                                                             }

@@ -101,7 +101,7 @@ pub fn handle_acquire_event(
     let (key, existing_job_id, existing_mbid, existing_catalog_id, existing_auto_play) = {
         let states = studio.acquire_states.read();
         let (k, job, mbid, cid) = resolve_acquire_event_key(&states, &ev);
-        let auto_play = states.get(&k).map_or(true, |s| s.auto_play);
+        let auto_play = states.get(&k).is_none_or(|s| s.auto_play);
         (k, job, mbid, cid, auto_play)
     };
     let recording_mbid = ev
@@ -232,6 +232,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let mix_debounce_gen = use_signal(|| 0u64);
     let disc_debounce_gen = use_signal(|| 0u64);
     let set_debounce_gen = use_signal(|| 0u64);
+    let notif_debounce_gen = use_signal(|| 0u64);
 
     let schedule_domain_refresh = move |domain: StateDomain| {
         let Some(expected_user) = auth.peek_user_id() else {
@@ -442,6 +443,40 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     }
                 });
             }
+            StateDomain::Notifications => {
+                let mut gen_sig = notif_debounce_gen;
+                let my_gen = gen_sig.peek().wrapping_add(1);
+                gen_sig.set(my_gen);
+                spawn(async move {
+                    gloo_timers::future::TimeoutFuture::new(300).await;
+                    if *gen_sig.peek() != my_gen
+                        || *s.session_gen.peek() != expected_session
+                        || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                    {
+                        return;
+                    }
+                    s.dirty_domains.write().remove(&StateDomain::Notifications);
+                    if let Ok(page) = auth
+                        .call(api::list_notifications(Some(30), Some(0), Some(false)))
+                        .await
+                    {
+                        if *gen_sig.peek() == my_gen
+                            && *s.session_gen.peek() == expected_session
+                            && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
+                        {
+                            if *s.notifications.peek() != page.items {
+                                s.notifications.set(page.items);
+                            }
+                            if *s.unread_notifications.peek() != page.unread_count {
+                                s.unread_notifications.set(page.unread_count);
+                            }
+                            if !*s.notifications_loaded.peek() {
+                                s.notifications_loaded.set(true);
+                            }
+                        }
+                    }
+                });
+            }
         }
     };
 
@@ -450,6 +485,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
             let mut dl_loaded_err = dl_loaded_sig;
             async move {
                 let res = api::download_updates_ws(
+                    Some(true),
                     Some(true),
                     Some(true),
                     Some(true),
@@ -635,6 +671,39 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     let next = Some(*status);
                     if *s.library_care_backfill.peek() != next {
                         s.library_care_backfill.set(next);
+                    }
+                }
+                DownloadEvent::Notification { notification, rev } => {
+                    let mut s = studio;
+                    let current_rev = s.applied_revisions.peek().get(StateDomain::Notifications);
+                    if rev > current_rev {
+                        s.applied_revisions
+                            .write()
+                            .set(StateDomain::Notifications, rev);
+                    }
+                    let notif = *notification;
+                    let already_present = s
+                        .notifications
+                        .peek()
+                        .iter()
+                        .any(|existing| existing.id == notif.id);
+                    if !already_present {
+                        let was_unread = notif.is_unread();
+                        {
+                            let mut list = s.notifications.write();
+                            list.insert(0, notif.clone());
+                            if list.len() > 100 {
+                                list.truncate(100);
+                            }
+                        }
+                        if !*s.notifications_loaded.peek() {
+                            s.notifications_loaded.set(true);
+                        }
+                        if was_unread {
+                            let next_unread = s.unread_notifications.peek().saturating_add(1);
+                            s.unread_notifications.set(next_unread);
+                        }
+                        s.push_live_notification_toast(&notif);
                     }
                 }
             }

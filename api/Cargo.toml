@@ -36,6 +36,8 @@ tokio = { version = "1.48.0", features = [
 tracing = "0.1.41"
 axum = { version = "0.8.7", optional = true }
 aes-gcm = { version = "0.10", optional = true }
+hkdf = { version = "0.12", optional = true }
+p256 = { version = "0.13", optional = true, features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
 sha2 = { version = "0.10", optional = true }
 hmac = { version = "0.12.1", optional = true }
 base64 = { version = "0.22", optional = true }
@@ -77,6 +79,8 @@ server = [
   "dep:tower-cookies",
   "dep:axum",
   "dep:aes-gcm",
+  "dep:hkdf",
+  "dep:p256",
   "dep:sha2",
   "dep:hmac",
   "dep:base64",

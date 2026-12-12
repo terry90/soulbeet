@@ -54,4 +54,97 @@ class IncomingIntentRouterTest {
         val foreignIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/pair"))
         assertNull(IncomingIntentRouter.parseIntent(foreignIntent))
     }
+
+    @Test
+    fun parsesShareBatchDeepLinksWithAndWithoutNotifAndTrailingSlash() {
+        val withNotif = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://share/550e8400-e29b-41d4-a716-446655440000?notif=notif_42-abc"),
+        )
+        assertEquals(
+            IncomingRoute.OpenSharedBatch(
+                batchId = "550e8400-e29b-41d4-a716-446655440000",
+                notificationId = "notif_42-abc",
+            ),
+            IncomingIntentRouter.parseIntent(withNotif),
+        )
+
+        val withoutNotif = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://share/batch_123"),
+        )
+        assertEquals(
+            IncomingRoute.OpenSharedBatch(batchId = "batch_123", notificationId = null),
+            IncomingIntentRouter.parseIntent(withoutNotif),
+        )
+
+        val trailingSlash = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://share/batch_456/?notif=n-789"),
+        )
+        assertEquals(
+            IncomingRoute.OpenSharedBatch(batchId = "batch_456", notificationId = "n-789"),
+            IncomingIntentRouter.parseIntent(trailingSlash),
+        )
+
+        val malformedNotif = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://share/batch_789?notif=..%2Fbad"),
+        )
+        assertEquals(
+            IncomingRoute.OpenSharedBatch(batchId = "batch_789", notificationId = null),
+            IncomingIntentRouter.parseIntent(malformedNotif),
+        )
+    }
+
+    @Test
+    fun parsesNotificationsInboxDeepLink() {
+        val inbox = Intent(Intent.ACTION_VIEW, Uri.parse("soulbeet://notifications"))
+        assertEquals(IncomingRoute.OpenNotificationsInbox, IncomingIntentRouter.parseIntent(inbox))
+
+        val inboxSlash = Intent(Intent.ACTION_VIEW, Uri.parse("soulbeet://notifications/"))
+        assertEquals(IncomingRoute.OpenNotificationsInbox, IncomingIntentRouter.parseIntent(inboxSlash))
+
+        val unexpectedSubpath = Intent(Intent.ACTION_VIEW, Uri.parse("soulbeet://notifications/extra"))
+        assertNull(IncomingIntentRouter.parseIntent(unexpectedSubpath))
+    }
+
+    @Test
+    fun rejectsOpaqueUrisPathTraversalAndInvalidBatchIds() {
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet:share/batch-123")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet:notifications")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/..%2Fsecret")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/..")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/batch/extra")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/bad.id")))
+        assertNull(IncomingIntentRouter.parseUri(Uri.parse("soulbeet://share/${"a".repeat(129)}")))
+    }
+
+    @Test
+    fun ignoresIntentsLaunchedFromHistory() {
+        val shareFromHistory = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://share/batch_123?notif=n1"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        }
+        assertNull(IncomingIntentRouter.parseIntent(shareFromHistory))
+
+        val inboxFromHistory = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("soulbeet://notifications"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        }
+        assertNull(IncomingIntentRouter.parseIntent(inboxFromHistory))
+
+        val sendFromHistory = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "https://open.spotify.com/track/abc")
+            addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        }
+        assertNull(IncomingIntentRouter.parseIntent(sendFromHistory))
+    }
 }

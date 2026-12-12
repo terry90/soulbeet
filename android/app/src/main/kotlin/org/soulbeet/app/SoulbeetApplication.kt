@@ -1,17 +1,26 @@
 package org.soulbeet.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.ShareNotificationManager
+import org.soulbeet.app.data.ShareNotificationStateStore
+import org.soulbeet.app.data.ShareNotificationWorkScheduler
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Application entry point wiring the single shared [SoulbeetCoreProvider] instance, Media3
@@ -26,7 +35,13 @@ class SoulbeetApplication : Application() {
      */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    val isAppInForeground: StateFlow<Boolean>
+        get() = Companion.isAppInForeground
+
     lateinit var preferencesStore: AppPreferencesStore
+        private set
+
+    lateinit var shareNotificationStateStore: ShareNotificationStateStore
         private set
 
     lateinit var mediaBridge: MediaControllerBridge
@@ -35,15 +50,46 @@ class SoulbeetApplication : Application() {
     lateinit var connectController: SoulbeetConnectController
         private set
 
+    private val startedActivities = AtomicInteger(0)
+
+    private val foregroundCallbacks = object : ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+        override fun onActivityStarted(activity: Activity) {
+            val count = startedActivities.incrementAndGet()
+            _isAppInForeground.value = count > 0
+        }
+
+        override fun onActivityResumed(activity: Activity) = Unit
+
+        override fun onActivityPaused(activity: Activity) = Unit
+
+        override fun onActivityStopped(activity: Activity) {
+            val count = startedActivities.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+            _isAppInForeground.value = count > 0
+        }
+
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     override fun onCreate() {
         super.onCreate()
+        startedActivities.set(0)
+        _isAppInForeground.value = false
+        registerActivityLifecycleCallbacks(foregroundCallbacks)
+        ShareNotificationManager.ensureChannel(this)
+
         preferencesStore = AppPreferencesStore(this)
+        shareNotificationStateStore = ShareNotificationStateStore(this)
         mediaBridge = MediaControllerBridge(applicationContext)
         connectController = SoulbeetConnectController(
             appContext = applicationContext,
             appScope = appScope,
             mediaBridge = mediaBridge,
             mediaRepository = SoulbeetMediaRepository.shared,
+            shareNotificationStateStore = shareNotificationStateStore,
         )
 
         SoulbeetCoreProvider.registerInitializer {
@@ -91,6 +137,9 @@ class SoulbeetApplication : Application() {
         connectController.attachCore(client)
         if (!snapshot.offlineOnly) {
             connectController.connectWsIfOnline(client, snapshot)
+            runCatching {
+                ShareNotificationWorkScheduler.schedulePeriodic(this)
+            }
         }
 
         runCatching {
@@ -102,4 +151,13 @@ class SoulbeetApplication : Application() {
         }
         client
     }.getOrNull()
+
+    companion object {
+        private val _isAppInForeground = MutableStateFlow(false)
+        val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+        internal fun setForegroundForTesting(inForeground: Boolean) {
+            _isAppInForeground.value = inForeground
+        }
+    }
 }

@@ -807,6 +807,46 @@ pub(super) fn dispatch_remote_player_command(
                 studio.show_toast(format!("Added to queue on {target_name}"));
             }
         }
+        PlayerCommand::EnqueueNextBatch(tracks) => {
+            let song_ids: Vec<String> = tracks
+                .into_iter()
+                .map(|t| t.id)
+                .filter(|id| !id.trim().is_empty())
+                .collect();
+            if !song_ids.is_empty() {
+                let n = song_ids.len();
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id,
+                    command: ConnectCommand::EnqueueNext { song_ids },
+                });
+                let msg = if n == 1 {
+                    format!("Queued next on {target_name}")
+                } else {
+                    format!("Queued {n} tracks next on {target_name}")
+                };
+                studio.show_toast(msg);
+            }
+        }
+        PlayerCommand::EnqueueLastBatch(tracks) => {
+            let song_ids: Vec<String> = tracks
+                .into_iter()
+                .map(|t| t.id)
+                .filter(|id| !id.trim().is_empty())
+                .collect();
+            if !song_ids.is_empty() {
+                let n = song_ids.len();
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id,
+                    command: ConnectCommand::EnqueueLast { song_ids },
+                });
+                let msg = if n == 1 {
+                    format!("Added to queue on {target_name}")
+                } else {
+                    format!("Added {n} tracks to queue on {target_name}")
+                };
+                studio.show_toast(msg);
+            }
+        }
         PlayerCommand::PlayTrack(track) => {
             if !track.id.is_empty() {
                 studio.send_connect(ConnectClientMessage::SendCommand {
@@ -2281,10 +2321,12 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                for sid in song_ids.iter().rev() {
-                    if let Some(track) = cache.get(sid).cloned() {
-                        player.enqueue_next(track);
-                    }
+                let tracks: Vec<PlayerTrack> = song_ids
+                    .iter()
+                    .filter_map(|sid| cache.get(sid).cloned())
+                    .collect();
+                if !tracks.is_empty() {
+                    player.enqueue_next_batch(tracks);
                 }
             } else {
                 let nav = studio.navidrome_info();
@@ -2301,9 +2343,7 @@ fn apply_remote_connect_command(
                     {
                         return;
                     }
-                    for track in tracks.into_iter().rev() {
-                        player.enqueue_next(track);
-                    }
+                    player.enqueue_next_batch(tracks);
                 });
             }
         }
@@ -2314,10 +2354,12 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                for sid in &song_ids {
-                    if let Some(track) = cache.get(sid).cloned() {
-                        player.enqueue_last(track);
-                    }
+                let tracks: Vec<PlayerTrack> = song_ids
+                    .iter()
+                    .filter_map(|sid| cache.get(sid).cloned())
+                    .collect();
+                if !tracks.is_empty() {
+                    player.enqueue_last_batch(tracks);
                 }
             } else {
                 let nav = studio.navidrome_info();
@@ -2334,9 +2376,7 @@ fn apply_remote_connect_command(
                     {
                         return;
                     }
-                    for track in tracks {
-                        player.enqueue_last(track);
-                    }
+                    player.enqueue_last_batch(tracks);
                 });
             }
         }

@@ -13,6 +13,7 @@ use shared::download::{
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
+use shared::notifications::UserNotificationDto;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 use tokio::task::JoinHandle;
@@ -133,6 +134,10 @@ pub enum TransferEvent {
         resource_id: Option<String>,
     },
     DiscoveryProgress(Box<DiscoveryProgress>),
+    Notification {
+        notification: Box<UserNotificationDto>,
+        rev: u64,
+    },
 }
 
 #[derive(Default)]
@@ -205,7 +210,8 @@ impl TransfersClient {
         ws_url
             .query_pairs_mut()
             .append_pair("snapshot", "true")
-            .append_pair("events", "true");
+            .append_pair("events", "true")
+            .append_pair("notifications", "true");
 
         let gen = {
             let _op_guard = self.connect_op_lock.lock().await;
@@ -961,6 +967,9 @@ async fn handle_download_event(
         }
         DownloadEvent::DiscoveryProgress(progress) => {
             let _ = events_tx.send(TransferEvent::DiscoveryProgress(progress));
+        }
+        DownloadEvent::Notification { notification, rev } => {
+            let _ = events_tx.send(TransferEvent::Notification { notification, rev });
         }
         DownloadEvent::LibraryImport(_)
         | DownloadEvent::Build(_)

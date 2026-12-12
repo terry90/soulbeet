@@ -16,6 +16,7 @@ pub mod handoff;
 pub mod library_care;
 pub mod library_import;
 pub mod navidrome;
+pub mod notifications;
 pub mod playlist_import;
 pub mod playlists;
 pub mod search;
@@ -43,6 +44,7 @@ pub use handoff::*;
 pub use library_care::*;
 pub use library_import::*;
 pub use navidrome::*;
+pub use notifications::*;
 pub use playlist_import::*;
 pub use playlists::*;
 pub use search::*;
@@ -114,6 +116,14 @@ pub fn unauthorized_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     ServerFnError::ServerError {
         message: e.to_string(),
         code: 401,
+        details: None,
+    }
+}
+
+pub fn not_found_error<E: std::fmt::Display>(e: E) -> ServerFnError {
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: 404,
         details: None,
     }
 }

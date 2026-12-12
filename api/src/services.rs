@@ -989,6 +989,24 @@ pub(crate) async fn passwords_under_current_key_in(
             }
         }
     }
+    if let Some(vapid_cipher) = AppConfig::get_in(db, keys::WEB_PUSH_VAPID_PRIVATE_KEY).await? {
+        if crate::crypto::decrypt(key, &vapid_cipher).is_err() {
+            if let Some(pem) = earlier
+                .iter()
+                .find_map(|old| crate::crypto::decrypt(old, &vapid_cipher).ok())
+            {
+                let again = crate::crypto::encrypt(key, &pem)?;
+                sqlx::query("UPDATE app_config SET value = ? WHERE key = ? AND value = ?")
+                    .bind(&again)
+                    .bind(keys::WEB_PUSH_VAPID_PRIVATE_KEY)
+                    .bind(&vapid_cipher)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                stored += 1;
+            }
+        }
+    }
     Ok(stored)
 }
 

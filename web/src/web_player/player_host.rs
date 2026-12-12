@@ -1070,7 +1070,9 @@ pub(super) fn dispatch_local_player_command(
         PlayerCommand::PlayQueue { tracks, .. }
         | PlayerCommand::LoadQueue { tracks, .. }
         | PlayerCommand::PlayQueueShuffled { tracks }
-        | PlayerCommand::ReplaceUpcoming { tracks } => {
+        | PlayerCommand::ReplaceUpcoming { tracks }
+        | PlayerCommand::EnqueueNextBatch(tracks)
+        | PlayerCommand::EnqueueLastBatch(tracks) => {
             for t in tracks.iter_mut() {
                 studio.normalize_pending_discovery_track(t);
             }
@@ -1184,6 +1186,8 @@ pub(super) fn dispatch_local_player_command(
             | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
             | PlayerCommand::EnqueueNext(_)
             | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_)
             | PlayerCommand::SetEndless(_)
             | PlayerCommand::AppendEndless { .. }
             | PlayerCommand::RefreshEndless
@@ -1548,6 +1552,8 @@ pub(super) fn dispatch_local_player_command(
                 | PlayerCommand::Seek(_)
                 | PlayerCommand::EnqueueNext(_)
                 | PlayerCommand::EnqueueLast(_)
+                | PlayerCommand::EnqueueNextBatch(_)
+                | PlayerCommand::EnqueueLastBatch(_)
                 | PlayerCommand::RemoveFromQueue(_)
                 | PlayerCommand::MoveQueueItem { .. }
                 | PlayerCommand::RemoveTrackFromQueue(_)

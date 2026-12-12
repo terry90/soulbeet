@@ -10,7 +10,8 @@ use views::{
     leave_login, ActivityPage, AlbumDetailPage, ArtistDetailPage, DashboardPage, DiscoverPage,
     HomePage, LibraryPage, LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage,
     MixDetailPage, NotFoundPage, PlaylistDetailPage, ReturnTo, SearchPage, SearchRouteQuery,
-    SettingsPage, ShareCapturePage, ShareCaptureQuery, SsoLinkResultPage, StudioShell,
+    SettingsPage, ShareCapturePage, ShareCaptureQuery, SharedBatchPage, SharedBatchQuery,
+    SsoLinkResultPage, StudioShell,
 };
 
 #[cfg(any(feature = "web", test))]
@@ -20,6 +21,7 @@ mod auth;
 mod compression;
 mod fonts;
 mod navidrome_web;
+mod push_bridge;
 mod shortcuts;
 mod views;
 mod web_player;
@@ -66,6 +68,8 @@ pub enum Route {
             SsoLinkResultPage { code: String },
             #[route("/share-capture?:..query")]
             ShareCapturePage { query: ShareCaptureQuery },
+            #[route("/shared/:batch_id?:..query")]
+            SharedBatchPage { batch_id: String, query: SharedBatchQuery },
             #[route("/:..segments")]
             NotFoundPage { segments: Vec<String> },
 }
@@ -82,11 +86,41 @@ fn pwa_assets_router() -> axum::Router {
 
     const MANIFEST_JSON: &[u8] = include_bytes!("../assets/manifest.webmanifest");
     const AUDIO_ENGINE_JS: &[u8] = include_bytes!("../assets/audio_engine.js");
+    const SW_JS: &[u8] = include_bytes!("../assets/sw.js");
+    const PUSH_CLIENT_JS: &[u8] = include_bytes!("../assets/push_client.js");
     const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../assets/apple-touch-icon.png");
     const ICON_192_PNG: &[u8] = include_bytes!("../assets/icon-192.png");
     const ICON_512_PNG: &[u8] = include_bytes!("../assets/icon-512.png");
 
     axum::Router::new()
+        .route(
+            "/sw.js",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                        (CACHE_CONTROL, "no-cache"),
+                        (
+                            axum::http::HeaderName::from_static("service-worker-allowed"),
+                            "/",
+                        ),
+                    ],
+                    SW_JS,
+                )
+            }),
+        )
+        .route(
+            "/push_client.js",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                        (CACHE_CONTROL, "no-cache"),
+                    ],
+                    PUSH_CLIENT_JS,
+                )
+            }),
+        )
         .route(
             "/audio_engine.js",
             get(|| async {
@@ -378,6 +412,12 @@ fn auth_guard_redirect_pending(is_logged_in: bool, route: &Route) -> bool {
     is_logged_in == is_login_route(route)
 }
 
+fn auth_guard_return_to(route: &Route) -> Option<ReturnTo> {
+    let raw = route.to_string();
+    let target = raw.trim_end_matches('?');
+    ReturnTo::from_accepted_path(target)
+}
+
 #[component]
 fn AuthGuard() -> Element {
     let auth = use_auth();
@@ -388,9 +428,8 @@ fn AuthGuard() -> Element {
     use_effect(use_reactive(&current, move |route| {
         match (auth.is_logged_in(), &route) {
             (false, r) if is_login_route(r) => {}
-            (false, Route::ShareCapturePage { .. }) => {
-                let target = route.to_string();
-                if let Some(return_to) = ReturnTo::from_accepted_path(&target) {
+            (false, Route::ShareCapturePage { .. } | Route::SharedBatchPage { .. }) => {
+                if let Some(return_to) = auth_guard_return_to(&route) {
                     nav.replace(Route::LoginReturnPage { return_to });
                 } else {
                     nav.replace(Route::LoginPage {});
@@ -962,5 +1001,90 @@ mod tests {
                 "icon {icon_path} must be a valid PNG"
             );
         }
+
+        let sw_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sw.js")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sw_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sw_resp.headers()[CONTENT_TYPE],
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            sw_resp.headers()[axum::http::header::CACHE_CONTROL],
+            "no-cache"
+        );
+        assert_eq!(sw_resp.headers()["service-worker-allowed"], "/");
+        let sw_bytes = to_bytes(sw_resp.into_body(), 64 * 1024).await.unwrap();
+        assert!(std::str::from_utf8(&sw_bytes)
+            .unwrap()
+            .contains("OPEN_SHARED_BATCH"));
+
+        let push_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/push_client.js")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(push_resp.status(), StatusCode::OK);
+        assert_eq!(
+            push_resp.headers()[CONTENT_TYPE],
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            push_resp.headers()[axum::http::header::CACHE_CONTROL],
+            "no-cache"
+        );
+        let push_bytes = to_bytes(push_resp.into_body(), 64 * 1024).await.unwrap();
+        assert!(std::str::from_utf8(&push_bytes)
+            .unwrap()
+            .contains("SoulbeetPush"));
+    }
+
+    #[test]
+    fn shared_batch_route_parses_round_trips_and_preserves_return_to() {
+        let with_notif: Route = "/shared/batch_123?notif=notif_456".parse().unwrap();
+        assert_eq!(
+            with_notif,
+            Route::SharedBatchPage {
+                batch_id: "batch_123".into(),
+                query: SharedBatchQuery {
+                    notif: Some("notif_456".into()),
+                },
+            }
+        );
+        let serialized = with_notif.to_string();
+        assert_eq!(serialized, "/shared/batch_123?notif=notif_456");
+        let return_to = ReturnTo::from_accepted_path(&serialized).expect("return_to accepted");
+        assert_eq!(return_to.accepted(), Some("/shared/batch_123?notif=notif_456"));
+
+        let bare: Route = "/shared/batch_abc".parse().unwrap();
+        assert_eq!(
+            bare,
+            Route::SharedBatchPage {
+                batch_id: "batch_abc".into(),
+                query: SharedBatchQuery { notif: None },
+            }
+        );
+        // Dioxus formats empty `?:..query` as `/shared/batch_abc?` or `/shared/batch_abc`;
+        // `auth_guard_return_to` must preserve bare `/shared/:batch_id` routes across login.
+        let bare_return = auth_guard_return_to(&bare).expect("bare shared batch preserved");
+        assert_eq!(bare_return.accepted(), Some("/shared/batch_abc"));
+        let with_notif_return =
+            auth_guard_return_to(&with_notif).expect("notif shared batch preserved");
+        assert_eq!(
+            with_notif_return.accepted(),
+            Some("/shared/batch_123?notif=notif_456")
+        );
     }
 }

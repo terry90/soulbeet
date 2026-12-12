@@ -46,6 +46,8 @@ pub mod secret_key;
 pub mod security;
 pub mod services;
 #[cfg(feature = "server")]
+pub(crate) mod ssrf;
+#[cfg(feature = "server")]
 pub mod transfer_registry;
 #[cfg(feature = "server")]
 pub mod ws_diagnostics;

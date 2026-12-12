@@ -5,8 +5,9 @@ use dioxus::prelude::*;
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 
 use crate::{
-    IconActivity, IconCommand, IconCompass, IconHome, IconLibrary, IconListMusic, IconLogOut,
-    IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo, OfflineTogglePill,
+    IconActivity, IconBell, IconCommand, IconCompass, IconHome, IconLibrary, IconListMusic,
+    IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
+    OfflineTogglePill,
 };
 
 use super::format_mix_title;
@@ -611,6 +612,10 @@ pub fn StudioTopBar(
     #[props(default)] on_logout: Option<EventHandler<()>>,
     #[props(default)] active_transfers_count: usize,
     #[props(default)] needs_attention_count: usize,
+    #[props(default)] unread_notifications: u64,
+    #[props(default)] notifications_open: bool,
+    #[props(default)] on_toggle_notifications: Option<EventHandler<()>>,
+    #[props(default)] on_notifications_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
     #[props(default)] culture_badge: Option<String>,
     #[props(default)] culture_tooltip: Option<String>,
     #[props(default)] on_open_culture: Option<EventHandler<()>>,
@@ -652,8 +657,8 @@ pub fn StudioTopBar(
                 div { class: "flex-1" }
             }
 
-            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Mobile Settings & Sign Out
-            div { class: "flex items-center gap-2 shrink-0",
+            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
+            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
                 if hide_search_bar {
                     button {
                         r#type: "button",
@@ -732,6 +737,51 @@ pub fn StudioTopBar(
                     }
                 }
 
+                if let Some(notif_cb) = on_toggle_notifications {
+                    {
+                        let badge_label = if unread_notifications > 9 {
+                            "9+".to_string()
+                        } else {
+                            unread_notifications.to_string()
+                        };
+                        let notif_aria = if unread_notifications > 0 {
+                            format!("Notifications ({unread_notifications} unread)")
+                        } else {
+                            "Notifications".to_string()
+                        };
+                        let bell_cls = if notifications_open {
+                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text transition-colors cursor-pointer shrink-0"
+                        } else if unread_notifications > 0 {
+                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                        } else {
+                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                        };
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                aria_label: "{notif_aria}",
+                                aria_expanded: if notifications_open { "true" } else { "false" },
+                                title: "{notif_aria}",
+                                onmounted: move |evt| {
+                                    if let Some(cb) = &on_notifications_toggle_mounted {
+                                        cb.call(evt.data());
+                                    }
+                                },
+                                class: "{bell_cls}",
+                                onclick: move |_| notif_cb.call(()),
+                                IconBell { size: 17 }
+                                if unread_notifications > 0 {
+                                    span {
+                                        "data-testid": "notifications-unread-badge",
+                                        class: "absolute top-0 right-0 lg:-top-0.5 lg:-right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-beet-accent-solid text-beet-text-primary tabular-nums-mono text-[10px] font-bold flex items-center justify-center leading-none shadow-sm ring-2 ring-beet-canvas",
+                                        "{badge_label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if let Some(settings_cb) = on_open_settings {
                     a {
                         href: "{StudioNavSection::Settings.href()}",
@@ -756,7 +806,7 @@ pub fn StudioTopBar(
                         r#type: "button",
                         aria_label: "Sign out",
                         title: "Sign out",
-                        class: "lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
+                        class: "hidden sm:inline-flex lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                         onclick: move |_| logout_cb.call(()),
                         IconLogOut { size: 17 }
                     }

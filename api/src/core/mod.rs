@@ -30,6 +30,7 @@ pub(crate) mod listenbrainz_feedback;
 pub mod metadata;
 pub mod navidrome_libraries;
 pub mod playlists;
+pub mod push;
 pub mod ratings;
 pub(crate) mod recommend;
 pub mod reconcile;

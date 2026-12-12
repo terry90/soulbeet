@@ -10,16 +10,18 @@ pub enum StateDomain {
     Mixes,
     Discovery,
     Settings,
+    Notifications,
 }
 
 impl StateDomain {
-    pub const ALL: [StateDomain; 6] = [
+    pub const ALL: [StateDomain; 7] = [
         StateDomain::Library,
         StateDomain::Playlists,
         StateDomain::Curation,
         StateDomain::Mixes,
         StateDomain::Discovery,
         StateDomain::Settings,
+        StateDomain::Notifications,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -30,6 +32,7 @@ impl StateDomain {
             StateDomain::Mixes => "mixes",
             StateDomain::Discovery => "discovery",
             StateDomain::Settings => "settings",
+            StateDomain::Notifications => "notifications",
         }
     }
 
@@ -41,6 +44,7 @@ impl StateDomain {
             "mixes" => Some(StateDomain::Mixes),
             "discovery" => Some(StateDomain::Discovery),
             "settings" => Some(StateDomain::Settings),
+            "notifications" => Some(StateDomain::Notifications),
             _ => None,
         }
     }
@@ -61,6 +65,8 @@ pub struct DomainRevisions {
     pub discovery: u64,
     #[serde(default)]
     pub settings: u64,
+    #[serde(default)]
+    pub notifications: u64,
 }
 
 impl DomainRevisions {
@@ -72,6 +78,7 @@ impl DomainRevisions {
             StateDomain::Mixes => self.mixes,
             StateDomain::Discovery => self.discovery,
             StateDomain::Settings => self.settings,
+            StateDomain::Notifications => self.notifications,
         }
     }
 
@@ -83,6 +90,7 @@ impl DomainRevisions {
             StateDomain::Mixes => self.mixes = rev,
             StateDomain::Discovery => self.discovery = rev,
             StateDomain::Settings => self.settings = rev,
+            StateDomain::Notifications => self.notifications = rev,
         }
     }
 
@@ -147,16 +155,30 @@ mod tests {
         let mut b = a;
         b.set(StateDomain::Playlists, 3);
         b.set(StateDomain::Settings, 1);
+        b.set(StateDomain::Notifications, 4);
 
         assert_eq!(
             a.diff_domains(&b),
-            vec![StateDomain::Playlists, StateDomain::Settings]
+            vec![
+                StateDomain::Playlists,
+                StateDomain::Settings,
+                StateDomain::Notifications
+            ]
         );
         assert_eq!(
             a.advanced_domains(&b),
-            vec![StateDomain::Playlists, StateDomain::Settings]
+            vec![
+                StateDomain::Playlists,
+                StateDomain::Settings,
+                StateDomain::Notifications
+            ]
         );
         assert!(b.advanced_domains(&a).is_empty());
+        assert_eq!(
+            StateDomain::from_str_name("notifications"),
+            Some(StateDomain::Notifications)
+        );
+        assert_eq!(StateDomain::Notifications.as_str(), "notifications");
 
         a.merge_max(b);
         assert_eq!(a, b);

@@ -1,0 +1,332 @@
+package org.soulbeet.app
+
+import android.app.Application
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.soulbeet.app.data.IncomingRoute
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ShareNotificationStateStore
+import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiShareBatchDetail
+import org.soulbeet.core.FfiShareBatchTrack
+import org.soulbeet.core.FfiShareBatchTrackStatus
+import org.soulbeet.core.FfiShareNotificationPayload
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.corebindings.CoreClient
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ShareNotificationsViewModelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun TestScope.newViewModel(
+        core: ShareBatchFakeCoreClient = ShareBatchFakeCoreClient(),
+        storeFileName: String = "vm_share_notif.preferences_pb",
+    ): Pair<MainViewModel, ShareNotificationStateStore> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app)
+        val ds = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.root, storeFileName) },
+        )
+        val store = ShareNotificationStateStore(ds)
+        vm.shareNotificationStateStore = store
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        return vm to store
+    }
+
+    private fun configuredCfg(): PersistedAppConfig = PersistedAppConfig(
+        serverUrl = "https://music.example.com",
+        authKind = StoredAuthKind.BEARER,
+        authToken = "tok-abc",
+        username = "alice",
+        deviceId = "android-1",
+    )
+
+    private fun sampleTrack(id: String, albumId: String? = "al-1"): FfiTrack = FfiTrack(
+        id = id,
+        title = "Track $id",
+        artistId = "ar-1",
+        artistName = "Artist",
+        albumId = albumId,
+        albumName = "Album",
+        trackNumber = 1L,
+        discNumber = 1L,
+        durationSecs = 200L,
+        year = 2024L,
+        genre = "Electronic",
+        bitRate = 320L,
+        suffix = "flac",
+        contentType = "audio/flac",
+        sizeBytes = 10_000_000L,
+        coverArtId = id,
+        path = "/music/$id.flac",
+        starred = false,
+        userRating = 0L,
+        playCount = 0L,
+        lastPlayedAt = null,
+        musicbrainzId = null,
+        isDiscovery = false,
+        rgTrackGain = null,
+        rgAlbumGain = null,
+        rgTrackPeak = null,
+        rgAlbumPeak = null,
+        updatedAt = 0L,
+    )
+
+    private class ShareBatchFakeCoreClient(
+        private val initialTracks: Map<String, FfiTrack> = emptyMap(),
+        private val batches: Map<String, FfiShareBatchDetail> = emptyMap(),
+        private val delegate: CoreClient = ConnectRemoteControlTest.StubCoreClient(tracks = initialTracks),
+    ) : CoreClient by delegate {
+        val localTracks = LinkedHashMap<String, FfiTrack>(initialTracks)
+        val syncedSongIds = mutableListOf<String>()
+        val markedReadIds = mutableListOf<String>()
+        val syncedAlbumTracks = HashMap<String, List<FfiTrack>>()
+
+        override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> =
+            ids.mapNotNull { localTracks[it] }
+
+        override suspend fun syncSongById(songId: String): FfiTrack? {
+            syncedSongIds.add(songId)
+            val added = syncedAlbumTracks[songId].orEmpty()
+            added.forEach { localTracks[it.id] = it }
+            return localTracks[songId]
+        }
+
+        override suspend fun getShareBatch(
+            batchId: String,
+            recipientUserId: String?,
+        ): FfiShareBatchDetail = batches[batchId] ?: throw IllegalStateException("missing batch")
+
+        override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong {
+            markedReadIds.addAll(ids)
+            return ids.size.toULong()
+        }
+    }
+
+    @Test
+    fun deepLinkWhileSignedOutDefersAndPersistsThenConsumesAfterSignIn() = runTest(testDispatcher) {
+        val batchDetail = FfiShareBatchDetail(
+            batchId = "batch-deferred",
+            senderUsername = "bob",
+            recipientUsernames = listOf("alice"),
+            isRecipient = true,
+            createdAt = "2026-12-12T12:00:00Z",
+            isAlbum = false,
+            albumName = "Mezzanine",
+            albumId = "al-1",
+            coverArtId = "song-1",
+            alreadyOwnedCount = 0u,
+            indexingCount = 0u,
+            tracks = listOf(
+                FfiShareBatchTrack(
+                    shareId = "sh-1",
+                    title = "Teardrop",
+                    artist = "Massive Attack",
+                    album = "Mezzanine",
+                    durationS = 330u,
+                    songId = "song-1",
+                    albumId = "al-1",
+                    coverArtId = "song-1",
+                    status = FfiShareBatchTrackStatus.READY,
+                ),
+            ),
+        )
+        val core = ShareBatchFakeCoreClient(batches = mapOf("batch-deferred" to batchDetail))
+        val (vm, store) = newViewModel(core = core, storeFileName = "defer.preferences_pb")
+
+        // Signed out / booting state
+        vm.updateUiStateForTest { it.copy(isBooting = true, config = PersistedAppConfig()) }
+
+        vm.handleIncomingRoute(
+            IncomingRoute.OpenSharedBatch(batchId = "batch-deferred", notificationId = "notif-9"),
+        )
+        advanceUntilIdle()
+
+        assertFalse("Sheet must stay closed while booting/signed out", vm.uiState.value.sharedBatch.isOpen)
+        assertNotNull("Deep link must be persisted for OIDC process-death recovery", store.peekPendingDeepLink())
+        assertEquals("batch-deferred", store.peekPendingDeepLink()?.batchId)
+
+        // Simulate sign-in completing
+        val cfg = configuredCfg()
+        vm.updateUiStateForTest { it.copy(isBooting = false, config = cfg) }
+        vm.consumePendingShareRouteIfReady(cfg)
+        advanceUntilIdle()
+
+        assertTrue("Deferred batch must open after sign-in", vm.uiState.value.sharedBatch.isOpen)
+        assertEquals("batch-deferred", vm.uiState.value.sharedBatch.detail?.batchId)
+        assertTrue("Matching notification must be marked read", "notif-9" in core.markedReadIds)
+        // Verify persisted copy is also cleared (DataStore flushes asynchronously on IO).
+        assertNull("Persisted deep link must be cleared after consumption", store.peekPendingDeepLink())
+    }
+
+    @Test
+    fun enqueueTracksNextAndLastRouteToLocalOrRemoteConnect() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel(storeFileName = "enqueue.preferences_pb")
+        val t1 = sampleTrack("s-1")
+        val t2 = sampleTrack("s-2")
+
+        val localNext = mutableListOf<List<String>>()
+        val localLast = mutableListOf<List<String>>()
+        val remoteCommands = mutableListOf<FfiConnectCommand>()
+
+        vm.enqueueTracksNextLocalAction = { tracks, _, _ -> localNext.add(tracks.map { it.id }) }
+        vm.enqueueTracksLastLocalAction = { tracks, _, _ -> localLast.add(tracks.map { it.id }) }
+        vm.remoteCommandSender = { cmd -> remoteCommands.add(cmd) }
+
+        // Local playback mode
+        vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg(), controlledDeviceId = null) }
+        vm.enqueueTracksNext(listOf(t1, t2))
+        vm.enqueueTracksLast(listOf(t1, t2))
+
+        assertEquals(listOf(listOf("s-1", "s-2")), localNext)
+        assertEquals(listOf(listOf("s-1", "s-2")), localLast)
+        assertTrue(remoteCommands.isEmpty())
+
+        // Remote Connect control mode
+        val remoteDev = FfiConnectDevice(
+            deviceId = "web-1",
+            name = "Desktop Browser",
+            platform = FfiDevicePlatform.WEB,
+            isActive = true,
+            lastSeenUnix = 1L,
+            snapshot = null,
+        )
+        vm.updateUiStateForTest {
+            it.copy(
+                controlledDeviceId = "web-1",
+                connectState = FfiConnectState(
+                    connected = true,
+                    activeDeviceId = "web-1",
+                    devices = listOf(remoteDev),
+                    snapshots = emptyMap(),
+                ),
+            )
+        }
+        vm.enqueueTracksNext(listOf(t1, t2))
+        vm.enqueueTracksLast(listOf(t1, t2))
+
+        assertEquals(2, remoteCommands.size)
+        assertEquals(FfiConnectCommand.EnqueueNext(listOf("s-1", "s-2")), remoteCommands[0])
+        assertEquals(FfiConnectCommand.EnqueueLast(listOf("s-1", "s-2")), remoteCommands[1])
+    }
+
+    @Test
+    fun resolveShareTracksDeduplicatesMissingAlbumSyncCalls() = runTest(testDispatcher) {
+        val t1 = sampleTrack("s-1", albumId = "al-shared")
+        val t2 = sampleTrack("s-2", albumId = "al-shared")
+        val t3 = sampleTrack("s-3", albumId = "al-shared")
+        val core = ShareBatchFakeCoreClient(initialTracks = emptyMap())
+        core.syncedAlbumTracks["s-1"] = listOf(t1, t2, t3)
+
+        val (vm, _) = newViewModel(core = core, storeFileName = "hydrate.preferences_pb")
+        val batchTracks = listOf(
+            FfiShareBatchTrack("sh-1", "One", "Artist", "Album", 180u, "s-1", "al-shared", "s-1", FfiShareBatchTrackStatus.READY),
+            FfiShareBatchTrack("sh-2", "Two", "Artist", "Album", 200u, "s-2", "al-shared", "s-2", FfiShareBatchTrackStatus.READY),
+            FfiShareBatchTrack("sh-3", "Three", "Artist", "Album", 220u, "s-3", "al-shared", "s-3", FfiShareBatchTrackStatus.READY),
+        )
+
+        val resolved = vm.resolveShareTracksForLocalPlayback(batchTracks)
+
+        assertEquals(listOf("s-1", "s-2", "s-3"), resolved.map { it.id })
+        assertEquals(
+            "Missing tracks sharing albumId should trigger only 1 syncSongById call",
+            listOf("s-1"),
+            core.syncedSongIds,
+        )
+    }
+
+    @Test
+    fun foregroundNotificationCoalescesBurstsAndUpdatesUnreadCount() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel(storeFileName = "banner.preferences_pb")
+        vm.updateUiStateForTest {
+            it.copy(
+                isBooting = false,
+                config = configuredCfg(),
+                shareNotificationsEnabled = true,
+            )
+        }
+
+        val n1 = FfiUserNotification(
+            id = "n-1",
+            kind = "share_received",
+            title = "Bob shared a track",
+            body = "Teardrop · Massive Attack",
+            sharePayload = FfiShareNotificationPayload(
+                batchId = "b-1",
+                senderUserId = "u-bob",
+                senderUsername = "bob",
+                isAlbum = false,
+                trackCount = 1u,
+                alreadyOwnedCount = 0u,
+                leadTitle = "Teardrop",
+                leadArtist = "Massive Attack",
+                leadAlbum = "Mezzanine",
+                leadSongId = "s-1",
+                coverArtId = "s-1",
+            ),
+            createdAt = "2026-12-12T12:00:00Z",
+            readAt = null,
+        )
+        val n2 = n1.copy(
+            id = "n-2",
+            title = "Carol shared an album",
+            body = "Discovery · Daft Punk (14 tracks)",
+            sharePayload = n1.sharePayload!!.copy(batchId = "b-2", senderUsername = "carol"),
+        )
+
+        vm.onForegroundNotificationReceived(n1, 1uL)
+        assertEquals(1, vm.uiState.value.unreadNotificationCount)
+        assertEquals("Bob shared a track", vm.uiState.value.foregroundShareBanner?.title)
+        assertEquals(1, vm.uiState.value.foregroundShareBanner?.coalescedCount)
+
+        vm.onForegroundNotificationReceived(n2, 2uL)
+        assertEquals(2, vm.uiState.value.unreadNotificationCount)
+        assertEquals("2 new shared items", vm.uiState.value.foregroundShareBanner?.title)
+        assertEquals(2, vm.uiState.value.foregroundShareBanner?.coalescedCount)
+    }
+}
