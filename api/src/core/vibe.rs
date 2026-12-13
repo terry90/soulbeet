@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use shared::bpm::resolve_effective_bpm;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::recommendation::{
     CandidateSet, ContextualMixDefinition, ContextualMixKind, ContextualMixTrack,
@@ -522,10 +523,7 @@ pub(crate) async fn track_sound_profile_in(
         (tier, seed_meta, neighbors, n_metas)
     };
 
-    let seed_bpm = seed_meta
-        .as_ref()
-        .and_then(|m| m.bpm)
-        .or(seed_song.bpm);
+    let seed_bpm = resolve_effective_bpm(seed_meta.as_ref().and_then(|m| m.bpm), seed_song.bpm);
     let seed_styles = collect_lower_styles(seed_song, seed_meta.as_ref());
 
     let mut similar_tracks: Vec<SimilarLibraryTrack> = Vec::with_capacity(limit);
@@ -558,7 +556,7 @@ pub(crate) async fn track_sound_profile_in(
             *artist_counts.entry(cand.artist_key.as_str()).or_insert(0) += 1;
 
             let cand_meta = neighbor_metas.get(&nid);
-            let cand_bpm = cand_meta.and_then(|m| m.bpm).or(cand.bpm);
+            let cand_bpm = resolve_effective_bpm(cand_meta.and_then(|m| m.bpm), cand.bpm);
             let cand_styles = collect_lower_styles(cand, cand_meta);
             let shared_style = seed_styles.iter().any(|st| cand_styles.contains(st));
             let close_era = seed_song.effective_year > 0

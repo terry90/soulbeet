@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rand::Rng;
+use shared::bpm::{resolve_effective_bpm, sanitize_bpm};
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::recommendation::{
@@ -60,15 +61,30 @@ const MAX_PREFETCH_CANDIDATES: usize = 5;
 
 /// Returns the set of Navidrome song IDs eligible for `ctx`'s Endless and offline sonic
 /// neighbor graph, using the 45-second per-user catalog cache and live SQLite discovery state.
-pub(crate) async fn allowed_song_ids_for_user(ctx: &UserCtx) -> Result<HashSet<String>, Failure> {
-    allowed_song_ids_for_user_in(&ServerNavidrome, &DB, ctx).await
-}
-
+#[cfg(test)]
 pub(crate) async fn allowed_song_ids_for_user_in(
     navidrome: &dyn NavidromeOf,
     db: &SqlitePool,
     ctx: &UserCtx,
 ) -> Result<HashSet<String>, Failure> {
+    allowed_songs_and_bpms_for_user_in(navidrome, db, ctx)
+        .await
+        .map(|(ids, _)| ids)
+}
+
+/// Returns both the eligible Navidrome song IDs and their sanitized ID3 BPM tags for `ctx`,
+/// used to keep offline sonic neighbor exports 1:1 with server-side octave BPM reconciliation.
+pub(crate) async fn allowed_songs_and_bpms_for_user(
+    ctx: &UserCtx,
+) -> Result<(HashSet<String>, HashMap<String, f32>), Failure> {
+    allowed_songs_and_bpms_for_user_in(&ServerNavidrome, &DB, ctx).await
+}
+
+pub(crate) async fn allowed_songs_and_bpms_for_user_in(
+    navidrome: &dyn NavidromeOf,
+    db: &SqlitePool,
+    ctx: &UserCtx,
+) -> Result<(HashSet<String>, HashMap<String, f32>), Failure> {
     let settings = UserSettings::get_in(db, &ctx.user_id)
         .await
         .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
@@ -79,29 +95,31 @@ pub(crate) async fn allowed_song_ids_for_user_in(
     let filters = load_discovery_filter_sets(Some(db), &ctx.user_id).await;
     let include_discovery = settings.endless_include_discovery;
 
-    Ok(catalog
-        .songs
-        .iter()
-        .filter(|song| {
-            if song.rating == 1 {
-                return false;
-            }
-            if filters
-                .excluded
-                .matches_song(&song.id, &song.track_key, &song.path)
-            {
-                return false;
-            }
-            let is_pending_discovery = filters.pending_ids.contains(&song.id)
-                || filters.pending_keys.contains(&song.track_key)
-                || is_discovery_path(&song.path);
-            if is_pending_discovery && !include_discovery {
-                return false;
-            }
-            true
-        })
-        .map(|s| s.id.clone())
-        .collect())
+    let mut allowed_ids = HashSet::new();
+    let mut id3_bpms = HashMap::new();
+    for song in catalog.songs.iter() {
+        if song.rating == 1 {
+            continue;
+        }
+        if filters
+            .excluded
+            .matches_song(&song.id, &song.track_key, &song.path)
+        {
+            continue;
+        }
+        let is_pending_discovery = filters.pending_ids.contains(&song.id)
+            || filters.pending_keys.contains(&song.track_key)
+            || is_discovery_path(&song.path);
+        if is_pending_discovery && !include_discovery {
+            continue;
+        }
+        allowed_ids.insert(song.id.clone());
+        if let Some(bpm) = song.bpm.and_then(sanitize_bpm) {
+            id3_bpms.insert(song.id.clone(), bpm);
+        }
+    }
+
+    Ok((allowed_ids, id3_bpms))
 }
 
 /// Live server entry point for `POST /api/endless/next`.
@@ -612,13 +630,9 @@ fn build_seed_profile(
         }
     }
 
-    let seed_bpm = seed_songs.iter().find_map(|s| {
-        sonic
-            .get_meta(&s.id)
-            .and_then(|m| m.bpm)
-            .or(s.bpm)
-            .filter(|v| *v > 0.0)
-    });
+    let seed_bpm = seed_songs
+        .iter()
+        .find_map(|s| resolve_effective_bpm(sonic.get_meta(&s.id).and_then(|m| m.bpm), s.bpm));
     let seed_key = seed_songs.iter().find_map(|s| {
         sonic
             .get_meta(&s.id)
@@ -1262,10 +1276,7 @@ fn score_flow(
     let mut bpm_score = 0.0f32;
 
     let cand_meta = sonic.get_meta(&song.id);
-    let cand_bpm = cand_meta
-        .and_then(|m| m.bpm)
-        .or(song.bpm)
-        .filter(|v| *v > 0.0);
+    let cand_bpm = resolve_effective_bpm(cand_meta.and_then(|m| m.bpm), song.bpm);
     if let (Some(sb), Some(cb)) = (profile.seed_bpm, cand_bpm) {
         bpm_score = bpm_compatibility(sb, cb);
         sum += bpm_score;
@@ -3231,8 +3242,9 @@ mod tests {
             HashSet::from(["s-ok-1".to_string(), "s-ok-2".to_string()])
         );
 
+        let empty_bpms = HashMap::new();
         let exp_default = mgr
-            .export_neighbors_for_user(&ctx.user_id, &allowed_default, None)
+            .export_neighbors_for_user(&ctx.user_id, &allowed_default, &empty_bpms, None)
             .await;
         assert!(exp_default.available);
         assert_eq!(exp_default.entries.len(), 2);
@@ -3269,7 +3281,12 @@ mod tests {
             ])
         );
         let exp_with_disc = mgr
-            .export_neighbors_for_user(&ctx.user_id, &allowed_with_disc, Some(exp_default.version))
+            .export_neighbors_for_user(
+                &ctx.user_id,
+                &allowed_with_disc,
+                &empty_bpms,
+                Some(exp_default.version),
+            )
             .await;
         assert_ne!(exp_with_disc.version, exp_default.version);
         assert_eq!(exp_with_disc.entries.len(), 3);
@@ -3291,6 +3308,7 @@ mod tests {
             .export_neighbors_for_user(
                 &ctx.user_id,
                 &allowed_after_drop,
+                &empty_bpms,
                 Some(exp_with_disc.version),
             )
             .await;

@@ -2529,7 +2529,9 @@ fn daily_mix_sort_key(pl: &LocalPlaylist, sleeve: Option<&str>) -> (u8, u8) {
 
 fn score_drive_candidate(row: &ScoredTrackRow, day_seed: u64, prefer_offline: bool) -> f64 {
     let valid_energy = row.sonic_energy.filter(|e| e.is_finite());
-    let valid_bpm = row.sonic_bpm.filter(|b| b.is_finite() && *b > 0.0);
+    let valid_bpm = row
+        .sonic_bpm
+        .and_then(|b| shared::bpm::sanitize_bpm(b as f32).map(f64::from));
     let valid_rg = row
         .track
         .rg_track_gain
@@ -2603,7 +2605,9 @@ fn score_drive_candidate(row: &ScoredTrackRow, day_seed: u64, prefer_offline: bo
 fn score_mood_candidate(row: &ScoredTrackRow, mood: &str, mood_seed: u64) -> (f64, f64) {
     let genre_matches = mood_genre_matches(row.track.genre.as_deref(), mood);
     let valid_energy = row.sonic_energy.filter(|e| e.is_finite());
-    let valid_bpm = row.sonic_bpm.filter(|b| b.is_finite() && *b > 0.0);
+    let valid_bpm = row
+        .sonic_bpm
+        .and_then(|b| shared::bpm::sanitize_bpm(b as f32).map(f64::from));
     let valid_rg = row
         .track
         .rg_track_gain

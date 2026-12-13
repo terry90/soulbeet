@@ -1,6 +1,7 @@
 pub mod airdcpp;
 pub mod archive;
 pub mod backends;
+pub mod bpm;
 pub mod changelog;
 pub mod client;
 pub mod download;

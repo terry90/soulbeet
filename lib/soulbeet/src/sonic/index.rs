@@ -530,7 +530,7 @@ impl SonicIndex {
         }
 
         let meta = SonicTrackMeta {
-            bpm: entry.bpm.filter(|v| v.is_finite() && *v > 0.0),
+            bpm: entry.bpm.and_then(shared::bpm::sanitize_bpm),
             camelot_key: entry.camelot_key.filter(|k| !k.trim().is_empty()),
             energy: entry.energy.filter(|v| v.is_finite()),
             semantic: entry.semantic,

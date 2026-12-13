@@ -373,7 +373,7 @@ fn parse_worker_response(line: &str) -> Result<SonicAnalysisResult, SonicWorkerE
     let semantic = SonicSemanticMeta::from_raw(&discogs_tags, &moodtheme_tags, heads).map(Box::new);
 
     Ok(SonicAnalysisResult {
-        bpm: resp.bpm.filter(|v| v.is_finite() && *v > 0.0),
+        bpm: resp.bpm.and_then(shared::bpm::sanitize_bpm),
         camelot_key: resp
             .camelot_key
             .map(|k| k.trim().to_string())

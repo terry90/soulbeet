@@ -37,10 +37,10 @@ use crate::transfer_registry::TransferRegistry;
 
 /// Schema/model version written to `track_audio_features.analyzer_version`.
 /// Bump this whenever the embedding model or feature extraction pipeline changes.
-pub const ANALYZER_VERSION: i64 = 2;
+pub const ANALYZER_VERSION: i64 = 3;
 
 /// Lowest `analyzer_version` whose embedding vector space is compatible with `ANALYZER_VERSION`,
-/// enabling zero-downtime rolling backfills (v1 embeddings stay live while v2 semantics backfill).
+/// enabling zero-downtime rolling backfills (v1 and v2 embeddings stay live while v3 backfills).
 pub const MIN_COMPATIBLE_EMBEDDING_VERSION: i64 = 1;
 
 const MIN_WORKERS: u8 = 1;
@@ -341,15 +341,19 @@ impl SonicManager {
     /// for `user_id`, computing the O(N^2) matrix off-thread inside `spawn_blocking` and caching
     /// the result by `(catalog_hash, export_epoch)`.
     ///
+    /// Reconciles exported entry BPMs with `id3_bpm_by_song` via [`shared::bpm::resolve_effective_bpm`]
+    /// and folds allowed ID3 BPM values into `catalog_hash` so ID3 tag edits invalidate the cache.
+    ///
     /// When `since_version` matches the cached non-zero version, returns an empty `entries`
     /// slice immediately so clients skip redundant graph downloads.
     pub async fn export_neighbors_for_user(
         &self,
         user_id: &str,
         allowed_song_ids: &HashSet<String>,
+        id3_bpm_by_song: &HashMap<String, f32>,
         since_version: Option<u64>,
     ) -> SonicNeighborsResponse {
-        let catalog_hash = hash_song_id_set(allowed_song_ids);
+        let catalog_hash = hash_catalog_and_bpms(allowed_song_ids, id3_bpm_by_song);
         let epoch = self.export_epoch();
 
         {
@@ -402,8 +406,26 @@ impl SonicManager {
             }
         }
 
+        let id3_bpms_owned: HashMap<String, f32> = allowed_song_ids
+            .iter()
+            .filter_map(|id| {
+                id3_bpm_by_song
+                    .get(id)
+                    .copied()
+                    .and_then(shared::bpm::sanitize_bpm)
+                    .map(|b| (id.clone(), b))
+            })
+            .collect();
+
         let entries = tokio::task::spawn_blocking(move || {
-            snapshot.compute_top_neighbors(DEFAULT_TOP_NEIGHBORS_K)
+            let mut entries = snapshot.compute_top_neighbors(DEFAULT_TOP_NEIGHBORS_K);
+            for entry in &mut entries {
+                entry.bpm = shared::bpm::resolve_effective_bpm(
+                    entry.bpm,
+                    id3_bpms_owned.get(&entry.song_id).copied(),
+                );
+            }
+            entries
         })
         .await
         .unwrap_or_default();
@@ -627,7 +649,7 @@ impl SonicManager {
     }
 
     /// Hydrates `SonicIndex` and counters from SQLite for all compatible versions
-    /// (`MIN_COMPATIBLE_EMBEDDING_VERSION..=ANALYZER_VERSION`) so rolling v1->v2 backfills
+    /// (`MIN_COMPATIBLE_EMBEDDING_VERSION..=ANALYZER_VERSION`) so rolling v1/v2->v3 backfills
     /// preserve zero-downtime live embeddings on boot.
     pub(crate) async fn hydrate_from_db(&self, db: &SqlitePool) {
         match TrackAudioFeatureRow::list_valid_for_version_range(
@@ -1589,6 +1611,40 @@ fn decrement_saturating(counter: &AtomicU64) {
     });
 }
 
+fn hash_catalog_and_bpms(
+    song_ids: &HashSet<String>,
+    id3_bpm_by_song: &HashMap<String, f32>,
+) -> u64 {
+    let ids_hash = hash_song_id_set(song_ids);
+    let mut bpm_pairs: Vec<(&str, u32)> = song_ids
+        .iter()
+        .filter_map(|id| {
+            id3_bpm_by_song
+                .get(id)
+                .copied()
+                .and_then(shared::bpm::sanitize_bpm)
+                .map(|b| (id.as_str(), b.to_bits()))
+        })
+        .collect();
+    if bpm_pairs.is_empty() {
+        return ids_hash;
+    }
+    bpm_pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (id, bits) in &bpm_pairs {
+        for &b in id.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        h ^= u64::from(*bits);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let bpm_hash = splitmix64(h ^ (bpm_pairs.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    splitmix64(ids_hash ^ bpm_hash.rotate_left(23))
+}
+
 fn hash_song_id_set(song_ids: &HashSet<String>) -> u64 {
     let mut sum: u64 = 0;
     let mut xor: u64 = 0;
@@ -1669,7 +1725,7 @@ fn row_to_entry(row: &TrackAudioFeatureRow) -> Option<SonicTrackEntry> {
 
     Some(SonicTrackEntry {
         song_id: row.song_id.clone(),
-        bpm: row.bpm.map(|v| v as f32),
+        bpm: row.bpm.map(|v| v as f32).and_then(shared::bpm::sanitize_bpm),
         camelot_key: row.camelot_key.clone(),
         energy: row.energy.map(|v| v as f32),
         embedding,
@@ -1854,8 +1910,9 @@ mod tests {
 
         assert_eq!(mgr.status().analyzed_tracks, 2);
         let allowed_all: HashSet<String> = ["s-a".into(), "s-b".into()].into_iter().collect();
+        let empty_bpms = HashMap::new();
         let exported = mgr
-            .export_neighbors_for_user("alice", &allowed_all, None)
+            .export_neighbors_for_user("alice", &allowed_all, &empty_bpms, None)
             .await;
         assert!(exported.available);
         assert_eq!(exported.entries.len(), 2);
@@ -1865,7 +1922,7 @@ mod tests {
 
         // Matching version returns empty entries delta while staying available.
         let unchanged = mgr
-            .export_neighbors_for_user("alice", &allowed_all, Some(exported.version))
+            .export_neighbors_for_user("alice", &allowed_all, &empty_bpms, Some(exported.version))
             .await;
         assert!(unchanged.available);
         assert_eq!(unchanged.version, exported.version);
@@ -1913,8 +1970,11 @@ mod tests {
 
         let allowed_a: HashSet<String> = ["a1".into(), "a2".into()].into_iter().collect();
         let allowed_b: HashSet<String> = (0..20).map(|i| format!("b-{i:02}")).collect();
+        let empty_bpms = HashMap::new();
 
-        let resp_a = mgr.export_neighbors_for_user("alice", &allowed_a, None).await;
+        let resp_a = mgr
+            .export_neighbors_for_user("alice", &allowed_a, &empty_bpms, None)
+            .await;
         assert!(resp_a.available);
         assert_eq!(resp_a.entries.len(), 2);
         let a1 = resp_a
@@ -1935,7 +1995,9 @@ mod tests {
             }
         }
 
-        let resp_b = mgr.export_neighbors_for_user("bob", &allowed_b, None).await;
+        let resp_b = mgr
+            .export_neighbors_for_user("bob", &allowed_b, &empty_bpms, None)
+            .await;
         assert!(resp_b.available);
         assert_eq!(resp_b.entries.len(), 20);
         for entry in &resp_b.entries {
@@ -1953,7 +2015,7 @@ mod tests {
         // Single newly analyzed track does NOT bump export_epoch, so cached version stays stable.
         mgr.note_track_analyzed();
         let cached_a = mgr
-            .export_neighbors_for_user("alice", &allowed_a, Some(resp_a.version))
+            .export_neighbors_for_user("alice", &allowed_a, &empty_bpms, Some(resp_a.version))
             .await;
         assert!(cached_a.available);
         assert_eq!(cached_a.version, resp_a.version);
@@ -1962,7 +2024,7 @@ mod tests {
         // Flushing the batch bumps export_epoch, producing a fresh version.
         mgr.flush_export_epoch();
         let refreshed_a = mgr
-            .export_neighbors_for_user("alice", &allowed_a, Some(resp_a.version))
+            .export_neighbors_for_user("alice", &allowed_a, &empty_bpms, Some(resp_a.version))
             .await;
         assert!(refreshed_a.available);
         assert_ne!(refreshed_a.version, resp_a.version);
@@ -2116,7 +2178,10 @@ mod tests {
         mgr.hydrate_from_db(&db).await;
 
         let allowed: HashSet<String> = ["s-a".into(), "s-b".into()].into_iter().collect();
-        let before = mgr.export_neighbors_for_user("alice", &allowed, None).await;
+        let empty_bpms = HashMap::new();
+        let before = mgr
+            .export_neighbors_for_user("alice", &allowed, &empty_bpms, None)
+            .await;
         assert!(before.available);
         assert_eq!(before.entries.len(), 2);
 
@@ -2140,7 +2205,7 @@ mod tests {
         // Even with the SAME allowed_song_ids set (before Navidrome rescans), cached export is
         // invalidated and s-b is absent from both entries and neighbor lists.
         let after = mgr
-            .export_neighbors_for_user("alice", &allowed, Some(before.version))
+            .export_neighbors_for_user("alice", &allowed, &empty_bpms, Some(before.version))
             .await;
         assert!(after.available);
         assert_ne!(after.version, before.version);
@@ -2505,16 +2570,17 @@ mod tests {
         TrackAudioFeatureRow::upsert(&db, &v1_a).await.unwrap();
         TrackAudioFeatureRow::upsert(&db, &v1_b).await.unwrap();
 
-        assert_eq!(ANALYZER_VERSION, 2);
+        assert_eq!(ANALYZER_VERSION, 3);
         let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
         mgr.hydrate_from_db(&db).await;
 
-        assert!(mgr.has_embeddings(), "v1 rows must hydrate live at v2 boot");
+        assert!(mgr.has_embeddings(), "v1 rows must hydrate live at v3 boot");
         assert_eq!(mgr.status().analyzed_tracks, 2);
 
         let allowed: HashSet<String> = ["s-v1-a".into(), "s-v1-b".into()].into_iter().collect();
+        let empty_bpms = HashMap::new();
         let exported = mgr
-            .export_neighbors_for_user("alice", &allowed, None)
+            .export_neighbors_for_user("alice", &allowed, &empty_bpms, None)
             .await;
         assert!(exported.available);
         assert_eq!(exported.entries.len(), 2);
@@ -2770,8 +2836,9 @@ mod tests {
         mgr.hydrate_from_db(&db).await;
 
         let allowed: HashSet<String> = ["s-a".into(), "s-b".into()].into_iter().collect();
+        let empty_bpms = HashMap::new();
         let before_neighbors = mgr
-            .export_neighbors_for_user("alice", &allowed, None)
+            .export_neighbors_for_user("alice", &allowed, &empty_bpms, None)
             .await;
         let export_epoch_before = mgr.export_epoch();
         let mix_epoch_before = mgr.mix_plan_epoch();
@@ -2824,7 +2891,12 @@ mod tests {
         assert_eq!(mgr.index.read().unwrap().revision(), rev_before);
         assert_eq!(mgr.status().analyzed_tracks, analyzed_before);
         let after_neighbors = mgr
-            .export_neighbors_for_user("alice", &allowed, Some(before_neighbors.version))
+            .export_neighbors_for_user(
+                "alice",
+                &allowed,
+                &empty_bpms,
+                Some(before_neighbors.version),
+            )
             .await;
         assert_eq!(after_neighbors.version, before_neighbors.version);
         assert!(after_neighbors.entries.is_empty());
@@ -3001,5 +3073,95 @@ mod tests {
             .expect("v2 SonicSemanticMeta must not be overwritten by duplicate v1 row");
         assert!((sem.p_instrumental().unwrap() - 0.92).abs() < 1e-3);
         assert!(sem.acoustic_domains().ost >= 0.85);
+    }
+
+    #[tokio::test]
+    async fn zero_downtime_v2_to_v3_rolling_upgrade_hydrates_reconciles_id3_bpm_and_invalidates_on_tag_edit() {
+        let db = test_db::migrated().await;
+
+        let make_v2 = |path: &str, song_id: &str, bpm: f64, emb: &[f32]| TrackAudioFeatureRow {
+            file_key: file_key(1, path),
+            song_id: song_id.into(),
+            file_size: 2048,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 2,
+            bpm: Some(bpm),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.55),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(emb),
+            ..Default::default()
+        };
+
+        TrackAudioFeatureRow::upsert(
+            &db,
+            &make_v2("Band/LP/doubled.flac", "s-doubled", 146.0, &[1.0, 0.0, 0.0]),
+        )
+        .await
+        .unwrap();
+        TrackAudioFeatureRow::upsert(
+            &db,
+            &make_v2("Band/LP/ratio.flac", "s-ratio", 140.0, &[0.8, 0.6, 0.0]),
+        )
+        .await
+        .unwrap();
+        TrackAudioFeatureRow::upsert(
+            &db,
+            &make_v2("Band/LP/unrelated.flac", "s-unrelated", 120.0, &[0.0, 1.0, 0.0]),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(ANALYZER_VERSION, 3);
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.hydrate_from_db(&db).await;
+
+        assert!(mgr.has_embeddings(), "v2 rows must hydrate live at v3 boot");
+        assert_eq!(mgr.status().analyzed_tracks, 3);
+
+        let allowed: HashSet<String> = [
+            "s-doubled".into(),
+            "s-ratio".into(),
+            "s-unrelated".into(),
+        ]
+        .into_iter()
+        .collect();
+        let mut id3_bpms = HashMap::from([
+            ("s-doubled".to_string(), 73.0f32),
+            ("s-ratio".to_string(), 73.0f32),
+            ("s-unrelated".to_string(), 85.0f32),
+        ]);
+
+        let exported = mgr
+            .export_neighbors_for_user("alice", &allowed, &id3_bpms, None)
+            .await;
+        assert!(exported.available);
+        assert_eq!(exported.entries.len(), 3);
+        let bpm_of = |resp: &SonicNeighborsResponse, id: &str| {
+            resp.entries
+                .iter()
+                .find(|e| e.song_id == id)
+                .and_then(|e| e.bpm)
+        };
+        assert_eq!(bpm_of(&exported, "s-doubled"), Some(73.0));
+        assert_eq!(bpm_of(&exported, "s-ratio"), Some(73.0));
+        assert_eq!(bpm_of(&exported, "s-unrelated"), Some(120.0));
+
+        // Repeated call with matching version and unchanged ID3 BPMs hits cache delta shortcut.
+        let cached = mgr
+            .export_neighbors_for_user("alice", &allowed, &id3_bpms, Some(exported.version))
+            .await;
+        assert_eq!(cached.version, exported.version);
+        assert!(cached.entries.is_empty());
+
+        // Editing an ID3 BPM tag invalidates the cached export and bumps version for client sync.
+        id3_bpms.insert("s-doubled".to_string(), 74.0);
+        let refreshed = mgr
+            .export_neighbors_for_user("alice", &allowed, &id3_bpms, Some(exported.version))
+            .await;
+        assert!(refreshed.available);
+        assert_ne!(refreshed.version, exported.version);
+        assert_eq!(refreshed.entries.len(), 3);
+        assert_eq!(bpm_of(&refreshed, "s-doubled"), Some(74.0));
     }
 }

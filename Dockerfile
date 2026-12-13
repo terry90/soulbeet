@@ -22,7 +22,8 @@ FROM rust:1.91-bookworm AS builder
 ARG TARGETARCH
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+  && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
   pkg-config \
   libssl-dev \
   && rm -rf /var/lib/apt/lists/*
@@ -78,7 +79,8 @@ FROM python:3.11-slim-bookworm AS beets-builder
 # Re-declare so the ARG is in scope within this stage (Dockerfile ARG scoping).
 ARG TIER=light
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+  && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
   build-essential \
   && rm -rf /var/lib/apt/lists/*
 
@@ -97,9 +99,9 @@ COPY build/tiers/${TIER}.env /tmp/tier.env
 # file pins beets/numpy/lap so the numpy <-> lap C-ABI is reproducible and can
 # never drift into a mismatched pair that aborts every `beet` call (issue #66).
 COPY build/requirements-beets.txt /tmp/requirements-beets.txt
-RUN pip install --no-cache-dir wheel
+RUN pip install --no-cache-dir --retries 5 --timeout 60 wheel
 RUN . /tmp/tier.env \
-  && pip install --no-cache-dir -c /tmp/requirements-beets.txt \
+  && pip install --no-cache-dir --retries 5 --timeout 60 -c /tmp/requirements-beets.txt \
        "beets${BEETS_EXTRAS}" requests musicbrainzngs
 
 # Prune the venv. beets 2.11 declares numba/scipy as deps but never imports
@@ -147,7 +149,7 @@ RUN . /tmp/tier.env \
   && mkdir -p /out \
   && if [ "${YTDLP}" = "true" ]; then \
        site=/out/opt/ytdlp/lib/python3.11/site-packages \
-       && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+       && pip install --no-cache-dir --retries 5 --timeout 60 --no-deps --require-hashes --only-binary=:all: \
             --target "$site" -r /tmp/requirements-ytdlp.txt \
        && mkdir -p /out/opt/ytdlp/bin \
        && mv "$site/bin/deno" /out/opt/ytdlp/bin/deno \
@@ -163,25 +165,39 @@ RUN . /tmp/tier.env \
 # beets-builder for the runtime's CPython 3.11. /out is empty for light/medium (0 bytes added).
 FROM python:3.11-slim-bookworm AS sonic-builder
 ARG TIER=light
+
+# Layer 1: Python dependencies (cached independently of model and worker changes).
 COPY build/tiers/${TIER}.env /tmp/tier.env
 COPY build/requirements-sonic.txt /tmp/requirements-sonic.txt
-COPY build/sonic/model.sha256 /tmp/model.sha256
-COPY build/sonic/worker.py /tmp/sonic-worker.py
 RUN . /tmp/tier.env \
   && mkdir -p /out \
   && if [ "${SONIC}" = "true" ]; then \
        site=/out/opt/sonic/lib/python3.11/site-packages \
-       && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+       && pip install --no-cache-dir --retries 5 --timeout 60 --no-deps --require-hashes --only-binary=:all: \
             --target "$site" -r /tmp/requirements-sonic.txt \
-       && mkdir -p /out/opt/sonic/models \
-       && python3 -c 'import os, urllib.request; base = "https://essentia.upf.edu/models"; urls = [base + "/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx"] + [base + "/classification-heads/" + p for p in ("voice_instrumental/voice_instrumental-discogs-effnet-1.onnx", "danceability/danceability-discogs-effnet-1.onnx", "mood_acoustic/mood_acoustic-discogs-effnet-1.onnx", "mood_aggressive/mood_aggressive-discogs-effnet-1.onnx", "mood_relaxed/mood_relaxed-discogs-effnet-1.onnx", "mood_happy/mood_happy-discogs-effnet-1.onnx", "mood_sad/mood_sad-discogs-effnet-1.onnx", "mood_party/mood_party-discogs-effnet-1.onnx", "engagement/engagement_regression-discogs-effnet-1.onnx", "approachability/approachability_regression-discogs-effnet-1.onnx", "mtg_jamendo_moodtheme/mtg_jamendo_moodtheme-discogs-effnet-1.onnx")]; [urllib.request.urlretrieve(u, "/out/opt/sonic/models/" + os.path.basename(u)) for u in urls]' \
-       && (cd /out/opt/sonic/models && grep -v '^[[:space:]]*#' /tmp/model.sha256 | grep -v '^[[:space:]]*$' | sha256sum -c -) \
-       && cp /tmp/sonic-worker.py /out/opt/sonic/worker.py \
-       && chmod 0755 /out/opt/sonic/worker.py \
        && rm -rf "${site:?}/bin" \
        && find "$site" -type d \( -name tests -o -name test -o -name docs -o -name doc -o -name include \) \
             -prune -exec rm -rf {} + \
-       && python3 -m compileall -q -s /out /out/opt/sonic ; \
+       && python3 -m compileall -q -s /out "$site" ; \
+     fi
+
+# Layer 2: Essentia ONNX models (cached across worker.py edits).
+COPY build/sonic/model.sha256 /tmp/model.sha256
+COPY build/sonic/fetch_models.py /tmp/fetch_models.py
+RUN . /tmp/tier.env \
+  && if [ "${SONIC}" = "true" ]; then \
+       python3 /tmp/fetch_models.py --sha256-file /tmp/model.sha256 --output-dir /out/opt/sonic/models \
+       && (cd /out/opt/sonic/models && grep -v '^[[:space:]]*#' /tmp/model.sha256 | grep -v '^[[:space:]]*$' | sha256sum -c -) ; \
+     fi
+
+# Layer 3: Sonic worker script and bytecode compilation.
+COPY build/sonic/worker.py /tmp/sonic-worker.py
+RUN . /tmp/tier.env \
+  && if [ "${SONIC}" = "true" ]; then \
+       mkdir -p /out/opt/sonic \
+       && cp /tmp/sonic-worker.py /out/opt/sonic/worker.py \
+       && chmod 0755 /out/opt/sonic/worker.py \
+       && python3 -m compileall -q -s /out /out/opt/sonic/worker.py ; \
      fi
 
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
@@ -204,8 +220,8 @@ RUN --mount=type=bind,from=ffmpeg-stage,target=/ffmpeg-src \
      esac \
   && mkdir -p /out/usr/bin /out/usr/lib/${TRIPLET} /out/usr/local/bin \
   && if [ -n "${APT_EXTRAS}" ]; then \
-       apt-get update \
-       && apt-get install -y --no-install-recommends ${APT_EXTRAS} \
+       apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+       && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ${APT_EXTRAS} \
        && rm -rf /var/lib/apt/lists/* \
        && cp /usr/bin/fpcalc /out/usr/bin/ \
        && ldd /usr/bin/fpcalc | awk '/=>/ {print $3}' | grep -v '^$' | sort -u | while read lib; do \
@@ -227,8 +243,8 @@ RUN --mount=type=bind,from=ffmpeg-stage,target=/ffmpeg-src \
 
 # --- tini: PID 1 reaps beet and plugin subprocesses and forwards signals ---
 FROM --platform=$TARGETPLATFORM debian:bookworm-slim AS tini
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/*
 
 # --- RUNTIME STAGE ---

@@ -441,30 +441,9 @@ impl FromStr for CamelotKey {
 
 /// Computes symmetric tempo compatibility in `[0.0, 1.0]` between two BPM values.
 ///
-/// Supports direct tempo matching within +-12% and half/double-time matching (`0.5x` / `2.0x`)
-/// within +-8%. Non-positive or non-finite values return `0.0`.
+/// Delegates to [`shared::bpm::bpm_compatibility`].
 pub fn bpm_compatibility(a: f32, b: f32) -> f32 {
-    if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 {
-        return 0.0;
-    }
-    let ratio = (a as f64).max(b as f64) / (a as f64).min(b as f64);
-
-    const EPS: f64 = 1e-6;
-    let direct_diff = ratio - 1.0;
-    let direct = if direct_diff <= 0.12 + EPS {
-        1.0 - 0.8 * (direct_diff / 0.12).min(1.0)
-    } else {
-        0.0
-    };
-
-    let half_double_diff = (ratio - 2.0).abs() / 2.0;
-    let half_double = if half_double_diff <= 0.08 + EPS {
-        0.85 * (1.0 - 0.8 * (half_double_diff / 0.08).min(1.0))
-    } else {
-        0.0
-    };
-
-    (direct.max(half_double).clamp(0.0, 1.0)) as f32
+    shared::bpm::bpm_compatibility(a, b)
 }
 
 /// Stable content key for a library track file, computed as lowercase SHA-256 hex of

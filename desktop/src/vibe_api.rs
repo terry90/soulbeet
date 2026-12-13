@@ -376,20 +376,6 @@ fn energy_level_and_label(energy: f32) -> (u8, String) {
     }
 }
 
-fn pace_label_for_bpm(bpm: u16) -> String {
-    if bpm < 85 {
-        "Slow".to_string()
-    } else if bpm < 105 {
-        "Steady".to_string()
-    } else if bpm < 124 {
-        "Mid-tempo".to_string()
-    } else if bpm < 142 {
-        "Driving".to_string()
-    } else {
-        "Fast".to_string()
-    }
-}
-
 fn similarity_match_label(sim: f32) -> String {
     if sim >= 0.88 {
         "Very close match".to_string()
@@ -435,9 +421,8 @@ pub async fn build_offline_track_sound_profile(
     let pace_bpm = seed_meta
         .as_ref()
         .and_then(|(b, _, _)| *b)
-        .filter(|b| b.is_finite() && *b >= 30.0 && *b <= 260.0)
-        .map(|b| b.round() as u16);
-    let pace_label = pace_bpm.map(pace_label_for_bpm);
+        .and_then(shared::bpm::bpm_to_pace_u16);
+    let pace_label = pace_bpm.map(|b| shared::bpm::tempo_label(b).to_string());
 
     let musical_key = seed_meta
         .as_ref()
