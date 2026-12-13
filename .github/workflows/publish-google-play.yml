@@ -1,0 +1,151 @@
+name: Publish Google Play
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: 'Release workflow run ID containing the signed play-store-aab artifact'
+        required: true
+        type: string
+      release_tag:
+        description: 'Release tag matching the AAB (e.g. v1.0.0-beta-0)'
+        required: true
+        type: string
+      play_track:
+        description: 'Google Play track'
+        required: true
+        default: 'alpha'
+        type: choice
+        options:
+          - alpha
+          - internal
+          - alpha,beta
+          - beta
+          - production
+      play_status:
+        description: 'Google Play release status'
+        required: true
+        default: 'completed'
+        type: choice
+        options:
+          - completed
+          - draft
+
+jobs:
+  publish-google-play:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Validate inputs and service account secret
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ ! "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::release_run_id must be numeric."
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::release_tag must look like v1.0.0 or v1.0.0-beta-0."
+            exit 1
+          fi
+          trimmed="$(printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" | tr -d '[:space:]')"
+          if [[ -z "$trimmed" ]]; then
+            echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret is not configured."
+            exit 1
+          fi
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Download signed Android App Bundle (AAB)
+        uses: actions/download-artifact@v8
+        with:
+          name: play-store-aab
+          run-id: ${{ inputs.release_run_id }}
+          github-token: ${{ github.token }}
+          path: play-assets
+
+      - name: Verify AAB matches release tag and extract release notes
+        id: play
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PLAY_TRACK: ${{ inputs.play_track }}
+          PLAY_STATUS: ${{ inputs.play_status }}
+        run: |
+          EXPECTED_AAB="play-assets/soulbeet-${RELEASE_TAG}-android.aab"
+          if [[ ! -f "$EXPECTED_AAB" ]]; then
+            echo "::error::Expected $EXPECTED_AAB in play-store-aab artifact; found:"
+            ls -la play-assets
+            exit 1
+          fi
+          echo "aab_path=$EXPECTED_AAB" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p play-whatsnew
+          python3 - <<'PY' > play-whatsnew/whatsnew-en-US
+          import os, re
+
+          tag = os.environ.get("RELEASE_TAG", "")
+          core = tag.lstrip("v").split("+")[0].split("-")[0]
+
+          def extract_lines(section_body):
+              out = []
+              for raw in section_body:
+                  s = raw.strip()
+                  if not s or s.startswith("["):
+                      continue
+                  s = re.sub(r"^###\s+", "", s)
+                  s = s.replace("**", "").replace("`", "")
+                  out.append(s)
+              return out
+
+          chosen = []
+          try:
+              with open("CHANGELOG.md", encoding="utf-8") as f:
+                  text = f.read()
+              sections = re.split(r"(?m)^## ", text)[1:]
+              parsed = []
+              for sec in sections:
+                  sec_lines = sec.splitlines()
+                  heading = sec_lines[0].strip() if sec_lines else ""
+                  items = extract_lines(sec_lines[1:])
+                  parsed.append((heading, items))
+              for heading, items in parsed:
+                  if core and heading.startswith(f"{core} ") and items:
+                      chosen = items
+                      break
+              if not chosen:
+                  for _heading, items in parsed:
+                      if items:
+                          chosen = items
+                          break
+          except OSError:
+              pass
+
+          notes = "\n".join(chosen).strip() or f"Soulbeet {tag}"
+          if len(notes) > 495:
+              cut = notes[:492]
+              if " " in cut:
+                  cut = cut.rsplit(" ", 1)[0]
+              notes = cut.rstrip(" ,;:-") + "..."
+          print(notes)
+          PY
+          echo "Uploading $EXPECTED_AAB to Google Play track=$PLAY_TRACK status=$PLAY_STATUS"
+          cat play-whatsnew/whatsnew-en-US
+
+      - name: Upload AAB to Google Play
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: soulbeet.insynia.fr
+          releaseFiles: ${{ steps.play.outputs.aab_path }}
+          releaseName: ${{ steps.play.outputs.release_name }}
+          tracks: ${{ inputs.play_track }}
+          status: ${{ inputs.play_status }}
+          whatsNewDirectory: play-whatsnew
