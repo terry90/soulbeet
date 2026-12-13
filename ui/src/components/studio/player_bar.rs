@@ -423,7 +423,7 @@ fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) ->
                 r#type: "range",
                 min: "0",
                 max: "1",
-                step: "0.02",
+                step: "0.01",
                 value: "{effective_vol:.2}",
                 aria_label: "Volume",
                 class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer touch-none",

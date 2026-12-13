@@ -50,6 +50,9 @@ fn default_pref_replay_gain_preamp_db() -> f32 {
 }
 
 /// Computes `(replay_gain_linear, effective_gain)` for the Web player from `PlayerState`.
+///
+/// Maps `PlayerState.volume` (`0.0..=1.0`, perceptual slider position) through a cubic
+/// curve (`vol^3`) to match `audio_engine.js` and `libmpv` on Desktop.
 #[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
 pub fn compute_web_effective_gain(state: &PlayerState) -> (f32, f32) {
     let rg_linear = compute_replay_gain_linear(
@@ -63,10 +66,11 @@ pub fn compute_web_effective_gain(state: &PlayerState) -> (f32, f32) {
         true,
     );
     let user_vol = sanitize_volume(state.volume);
+    let perceptual_gain = user_vol * user_vol * user_vol;
     let effective = if state.muted {
         0.0
     } else {
-        (user_vol * rg_linear).clamp(0.0, shared::replaygain::MAX_LINEAR_GAIN)
+        (perceptual_gain * rg_linear).clamp(0.0, shared::replaygain::MAX_LINEAR_GAIN)
     };
     (rg_linear, effective)
 }

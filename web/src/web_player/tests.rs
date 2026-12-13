@@ -306,13 +306,25 @@ fn web_effective_gain_uses_album_context_in_auto_mode() {
     let (rg_album, eff_album) = compute_web_effective_gain(&st);
     let expected_album = 10f32.powf(-6.0 / 20.0);
     assert!((rg_album - expected_album).abs() < 1e-4);
-    assert!((eff_album - 0.8 * expected_album).abs() < 1e-4);
+    assert!((eff_album - 0.8f32.powi(3) * expected_album).abs() < 1e-4);
 
     // Enabling shuffle switches Auto from album gain to track gain
     st.shuffle = true;
     let (rg_shuf, _) = compute_web_effective_gain(&st);
     let expected_track = 10f32.powf(-12.0 / 20.0);
     assert!((rg_shuf - expected_track).abs() < 1e-4);
+
+    // Cubic perceptual curve checks with ReplayGain off
+    st.replay_gain_mode = ReplayGainMode::Off;
+    for (slider, expected) in [(0.0f32, 0.0f32), (0.5, 0.125), (1.0, 1.0)] {
+        st.volume = slider;
+        let (rg, eff) = compute_web_effective_gain(&st);
+        assert!((rg - 1.0).abs() < 1e-6);
+        assert!((eff - expected).abs() < 1e-6);
+    }
+    st.muted = true;
+    let (_, eff_muted) = compute_web_effective_gain(&st);
+    assert_eq!(eff_muted, 0.0);
 }
 
 #[test]

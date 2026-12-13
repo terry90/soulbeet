@@ -266,9 +266,20 @@
     const deckGainNodes = new WeakMap();
     const deckAttachFailed = new WeakSet();
 
+    // Maps normalized perceptual slider position (0..1) to linear amplitude gain
+    // using a cubic curve (vol^3) for parity with libmpv on Desktop.
+    function perceptualVolumeToGain(vol) {
+      const v = clamp(vol, 0.0, 1.0);
+      return v * v * v;
+    }
+
     function computeEffectiveGain() {
       if (userMuted) return 0.0;
-      return clamp(userVolume * currentRgLinear, 0.0, MAX_LINEAR_GAIN);
+      return clamp(
+        perceptualVolumeToGain(userVolume) * currentRgLinear,
+        0.0,
+        MAX_LINEAR_GAIN
+      );
     }
 
     // Wall-clock monotonic scrobble tracker (immune to throttled background timeupdate).
@@ -792,7 +803,11 @@
       }
 
       // Fallback volume whenever GainNode is uninitialized or unavailable for this deck.
-      activeDeck.volume = clamp(userVolume * currentRgLinear, 0.0, 1.0);
+      activeDeck.volume = clamp(
+        perceptualVolumeToGain(userVolume) * currentRgLinear,
+        0.0,
+        1.0
+      );
 
       // If an earlier non-gesture attempt left a pending suspended AudioContext,
       // re-trigger resume() on this genuine user gesture so it cannot wedge.

@@ -685,11 +685,14 @@ test("8. Per-deck ReplayGain GainNode: lazy per-deck attach, no double-bind, imm
   assert.equal(ctx.boundElements.has(deckB), false, "standby deckB must NOT be eagerly bound");
   assert.equal(deckA.volume, 1.0);
 
-  // Smooth ramp on setGain.
+  // Smooth ramp on setGain (cubic curve: 0.5^3 * 0.8 = 0.1).
   const gainA = ctx.gainByElement.get(deckA);
   gainA.gain.calls.length = 0;
   engine.setGain({ volume: 0.5, rgLinear: 0.8, replayGainActive: true });
-  assert.ok(gainA.gain.calls.some((c) => c.method === "setTargetAtTime"));
+  assert.ok(
+    gainA.gain.calls.some((c) => c.method === "setTargetAtTime" && Math.abs(c.value - 0.1) < 1e-6),
+    "setGain uses cubic curve with smooth setTargetAtTime (0.5^3 * 0.8 = 0.1)"
+  );
   assert.equal(gainA.gain.calls.some((c) => c.method === "setValueAtTime"), false);
 
   // Arm standby for t2 (still must NOT bind deckB while standby!).
@@ -708,8 +711,8 @@ test("8. Per-deck ReplayGain GainNode: lazy per-deck attach, no double-bind, imm
   assert.equal(ctx.createdSources.length, 2);
   const gainB = ctx.gainByElement.get(deckB);
   assert.ok(
-    gainB.gain.calls.some((c) => c.method === "setValueAtTime" && Math.abs(c.value - 0.75) < 1e-6),
-    "track swap uses immediate setValueAtTime (0.5 volume * 1.5 rgLinear = 0.75)"
+    gainB.gain.calls.some((c) => c.method === "setValueAtTime" && Math.abs(c.value - 0.1875) < 1e-6),
+    "track swap uses immediate setValueAtTime (0.5^3 volume * 1.5 rgLinear = 0.1875)"
   );
 
   // Swap back to deckA for t3 -> must reuse existing source/gain node, NEVER double-bind!
@@ -723,7 +726,8 @@ test("8. Per-deck ReplayGain GainNode: lazy per-deck attach, no double-bind, imm
   assert.equal(engine._audioElement(), deckA);
   assert.equal(ctx.createdSources.length, 2, "must NEVER call createMediaElementSource twice on same deck");
   assert.ok(
-    gainA.gain.calls.some((c) => c.method === "setValueAtTime" && Math.abs(c.value - 0.25) < 1e-6)
+    gainA.gain.calls.some((c) => c.method === "setValueAtTime" && Math.abs(c.value - 0.0625) < 1e-6),
+    "track swap back to deckA applies cubic curve (0.5^3 * 0.5 = 0.0625)"
   );
 
   // Cross-origin track falls back to native volume without creating AudioContext.
@@ -744,7 +748,84 @@ test("8. Per-deck ReplayGain GainNode: lazy per-deck attach, no double-bind, imm
     })
   );
   assert.equal(hCross.createdAudioContexts.length, 0);
-  assert.ok(Math.abs(hCross.engine._audioElement().volume - 0.4) < 1e-6);
+  assert.ok(
+    Math.abs(hCross.engine._audioElement().volume - 0.256) < 1e-6,
+    "cross-origin native fallback applies cubic curve (0.8^3 * 0.5 = 0.256)"
+  );
+
+  // Non-ReplayGain native <audio> path applies cubic curve across slider range without creating AudioContext.
+  const hNative = createAudioEngineHarness({ isIos: false });
+  hNative.engine.loadTrack(
+    makeTrack("native-cubic", {
+      replayGainActive: false,
+      allowGainGraph: true,
+      volume: 1.0,
+      rgLinear: 1.0,
+    })
+  );
+  assert.equal(hNative.createdAudioContexts.length, 0);
+  for (const [slider, expected] of [
+    [0.0, 0.0],
+    [0.2, 0.008],
+    [0.5, 0.125],
+    [0.8, 0.512],
+    [1.0, 1.0],
+  ]) {
+    hNative.engine.setGain({ volume: slider, rgLinear: 1.0, replayGainActive: false });
+    assert.ok(
+      Math.abs(hNative.engine._audioElement().volume - expected) < 1e-6,
+      `native cubic volume for ${slider} should be ${expected}`
+    );
+  }
+  // Muting native path sets element.muted while keeping cubic element.volume intact.
+  hNative.engine.setGain({ volume: 0.5, muted: true, rgLinear: 1.0, replayGainActive: false });
+  assert.equal(hNative.engine._audioElement().muted, true);
+  assert.ok(Math.abs(hNative.engine._audioElement().volume - 0.125) < 1e-6);
+  // Non-finite volumes preserve prior userVolume; out-of-range volumes clamp to [0, 1].
+  hNative.engine.setGain({ volume: Number.NaN, muted: false, rgLinear: 1.0, replayGainActive: false });
+  assert.ok(Math.abs(hNative.engine._audioElement().volume - 0.125) < 1e-6);
+  hNative.engine.setGain({ volume: Number.POSITIVE_INFINITY, rgLinear: 1.0, replayGainActive: false });
+  assert.ok(Math.abs(hNative.engine._audioElement().volume - 0.125) < 1e-6);
+  hNative.engine.setGain({ volume: -0.5, rgLinear: 1.0, replayGainActive: false });
+  assert.equal(hNative.engine._audioElement().volume, 0.0);
+  hNative.engine.setGain({ volume: 1.5, rgLinear: 2.0, replayGainActive: false });
+  assert.equal(hNative.engine._audioElement().volume, 1.0, "native fallback clamps to 1.0");
+  assert.equal(hNative.createdAudioContexts.length, 0, "ReplayGain off must keep AudioContext uninitialized");
+
+  // GainNode mute and positive ReplayGain headroom clamping (MAX_LINEAR_GAIN = 4.0).
+  gainA.gain.calls.length = 0;
+  engine.setGain({ volume: 1.0, muted: true, rgLinear: 2.0, replayGainActive: true });
+  assert.equal(deckA.muted, true);
+  assert.ok(
+    gainA.gain.calls.some((c) => c.method === "setTargetAtTime" && c.value === 0.0),
+    "muted GainNode ramps to 0.0"
+  );
+  gainA.gain.calls.length = 0;
+  engine.setGain({ volume: 1.0, muted: false, rgLinear: 2.0, replayGainActive: true });
+  assert.equal(deckA.muted, false);
+  assert.ok(
+    gainA.gain.calls.some((c) => c.method === "setTargetAtTime" && Math.abs(c.value - 2.0) < 1e-6),
+    "GainNode preserves ReplayGain headroom > 1.0"
+  );
+  gainA.gain.calls.length = 0;
+  engine.setGain({ volume: 1.0, muted: false, rgLinear: 5.0, replayGainActive: true });
+  assert.ok(
+    gainA.gain.calls.some((c) => c.method === "setTargetAtTime" && Math.abs(c.value - 4.0) < 1e-6),
+    "GainNode clamps to MAX_LINEAR_GAIN (4.0)"
+  );
+
+  // iOS WebKit bypasses AudioContext and keeps native element.volume = 1.0.
+  const hIosVol = createAudioEngineHarness({ isIos: true });
+  hIosVol.engine.loadTrack(
+    makeTrack("ios-vol", {
+      replayGainActive: true,
+      allowGainGraph: true,
+      volume: 0.5,
+      rgLinear: 0.8,
+    })
+  );
+  assert.equal(hIosVol.createdAudioContexts.length, 0);
+  assert.equal(hIosVol.engine._audioElement().volume, 1.0);
 
   // createMediaElementSource failure on deckB falls back to native volume without poisoning global gainStage.
   let failDeckB = null;
