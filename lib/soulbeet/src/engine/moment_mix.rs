@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use shared::bpm::{resolve_effective_bpm, sanitize_bpm};
 use shared::recommendation::canonical_album_name;
 
 use super::content_class::{
@@ -992,7 +993,7 @@ fn band_fit(x: f64, lo: f64, hi: f64, sigma: f64) -> f64 {
 }
 
 fn octave_bpm_fit(bpm: Option<f32>, profile: &MomentAudioProfile) -> f64 {
-    let Some(b) = bpm.filter(|v| v.is_finite() && *v > 0.0) else {
+    let Some(b) = bpm.and_then(sanitize_bpm) else {
         return 0.5;
     };
     let b = f64::from(b);
@@ -1590,16 +1591,13 @@ pub fn build_moment_mix(
             if let Some(e) = meta.energy.filter(|v| v.is_finite()) {
                 raw_energies.push(f64::from(e));
             }
-            let bpm = t
-                .bpm
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .or_else(|| meta.bpm.filter(|v| v.is_finite() && *v > 0.0));
+            let bpm = resolve_effective_bpm(meta.bpm, t.bpm);
             let camelot = t
                 .camelot_key
                 .or_else(|| meta.camelot_key.as_deref().and_then(CamelotKey::parse));
             (bpm, camelot)
         } else {
-            (t.bpm.filter(|v| v.is_finite() && *v > 0.0), t.camelot_key)
+            (t.bpm.and_then(sanitize_bpm), t.camelot_key)
         };
 
         items.push(EligibleOwned {
@@ -2190,10 +2188,7 @@ pub fn build_moment_mix(
                 let ep_fit = ep_cal.map_or(0.5, |ep| {
                     band_fit(ep, profile.ep_lo, profile.ep_hi, profile.ep_sigma)
                 });
-                let bpm = f
-                    .bpm
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                    .or_else(|| meta.bpm.filter(|v| v.is_finite() && *v > 0.0));
+                let bpm = resolve_effective_bpm(meta.bpm, f.bpm);
                 let bpm_fit = octave_bpm_fit(bpm, &profile);
                 let proto = proto_model.as_ref().map(|m| m.score(s.vector_at(sidx)));
                 let sem_prior = meta
@@ -2241,7 +2236,7 @@ pub fn build_moment_mix(
                 (
                     (context_base * dm).clamp(0.0, 1.0),
                     ep,
-                    f.bpm.filter(|v| v.is_finite() && *v > 0.0),
+                    f.bpm.and_then(sanitize_bpm),
                     f.camelot_key,
                 )
             };

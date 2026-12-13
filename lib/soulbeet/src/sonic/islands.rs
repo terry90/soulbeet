@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
+use shared::bpm::{resolve_effective_bpm, BPM_MAX_VALID, BPM_MIN_VALID};
 use shared::recommendation::{
     canonical_album_name, discovery_name, TasteIslandMeta, TasteIslandSpecialty,
 };
@@ -1078,10 +1079,7 @@ fn compute_island_audio_stats(
         let item = &eligible[e_idx];
         let t = &tracks[item.track_idx];
         let meta = sonic.meta_at(item.sonic_idx);
-        let bpm = t
-            .bpm
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .or_else(|| meta.bpm.filter(|v| v.is_finite() && *v > 0.0));
+        let bpm = resolve_effective_bpm(meta.bpm, t.bpm);
         if let Some(b) = bpm {
             bpm_sum += f64::from(b);
             bpm_cnt += 1;
@@ -1091,7 +1089,11 @@ fn compute_island_audio_stats(
         }
     }
 
-    let avg_bpm = (bpm_cnt > 0).then(|| (bpm_sum / bpm_cnt as f64).round().clamp(1.0, 400.0) as u16);
+    let avg_bpm = (bpm_cnt > 0).then(|| {
+        (bpm_sum / bpm_cnt as f64)
+            .round()
+            .clamp(f64::from(BPM_MIN_VALID), f64::from(BPM_MAX_VALID)) as u16
+    });
     let (avg_energy_pct, med_energy) = if energies.is_empty() {
         (None, 0.5)
     } else {
@@ -1358,10 +1360,7 @@ fn generate_daily_mix(
                 .energy
                 .filter(|v| v.is_finite())
                 .map_or(med_energy, |e| f64::from(e).clamp(0.0, 1.0));
-            let bpm = t
-                .bpm
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .or_else(|| meta.bpm.filter(|v| v.is_finite() && *v > 0.0));
+            let bpm = resolve_effective_bpm(meta.bpm, t.bpm);
             let camelot = t
                 .camelot_key
                 .or_else(|| meta.camelot_key.as_deref().and_then(CamelotKey::parse));

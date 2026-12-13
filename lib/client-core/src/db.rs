@@ -1665,7 +1665,7 @@ pub async fn replace_sonic_neighbors_tx(
             "INSERT OR REPLACE INTO track_sonic_meta (song_id, bpm, camelot_key, energy) ",
         );
         qb.push_values(chunk, |mut b, entry| {
-            let bpm = entry.bpm.filter(|v| v.is_finite() && *v > 0.0);
+            let bpm = entry.bpm.and_then(shared::bpm::sanitize_bpm);
             let energy = entry.energy.filter(|v| v.is_finite());
             let key = entry
                 .camelot_key

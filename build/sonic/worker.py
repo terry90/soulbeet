@@ -328,18 +328,18 @@ def frame_mel_patches(
     return np.ascontiguousarray(patches, dtype=np.float32)
 
 
-def estimate_bpm(log_mel: np.ndarray) -> float | None:
-    """Estimate tempo in BPM (60-190 range) from log-mel onset flux."""
-    if log_mel.ndim != 2 or log_mel.shape[0] < 64:
-        return None
+_BPM_OVERSAMPLE = 4
+_BPM_PRIOR_CENTER = 108.0
+_BPM_PRIOR_SIGMA = 1.2
 
-    # Half-wave rectified spectral flux over mel bands.
-    diff = np.diff(log_mel.astype(np.float64, copy=False), axis=0)
-    flux = np.maximum(0.0, diff).mean(axis=1)
-    if float(np.max(flux)) < 1e-6:
-        return None
 
-    # Subtract short local moving mean (~0.25s) to isolate rhythmic transients.
+def _tempo_prior(bpm: float | np.ndarray) -> Any:
+    """Broad log-normal tempo prior centered at 108 BPM (sigma = 1.2 octaves)."""
+    return np.exp(-0.5 * (np.log2(bpm / _BPM_PRIOR_CENTER) / _BPM_PRIOR_SIGMA) ** 2)
+
+
+def _prepare_onset_envelope(flux: np.ndarray) -> np.ndarray:
+    """Subtract local moving mean (~0.256s), half-wave rectify, and 3-tap smooth."""
     win = 16
     if flux.size > win:
         kernel = np.ones(win, dtype=np.float64) / float(win)
@@ -347,67 +347,334 @@ def estimate_bpm(log_mel: np.ndarray) -> float | None:
         env = np.maximum(0.0, flux - local_mean)
     else:
         env = flux.copy()
+    smooth = np.array([0.25, 0.5, 0.25], dtype=np.float64)
+    return np.convolve(env, smooth, mode="same")
 
-    env -= np.mean(env)
-    energy = float(np.dot(env, env))
-    if energy <= 1e-12:
-        return None
 
-    # Autocorrelation via FFT.
+def _oversampled_unbiased_ac(
+    env: np.ndarray,
+    max_valid_frames: int,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Compute 4x sinc-oversampled unbiased FFT autocorrelation of an onset envelope."""
     n = env.size
+    centered = env - float(np.mean(env))
+    energy = float(np.dot(centered, centered))
+    if not math.isfinite(energy) or energy <= 1e-12:
+        return None
+
     fft_len = 1 << (2 * n - 1).bit_length()
-    spec = np.fft.rfft(env, n=fft_len)
-    ac = np.fft.irfft(spec.real * spec.real + spec.imag * spec.imag, n=fft_len)[:n]
-    if ac[0] <= 0.0:
-        return None
-    ac /= ac[0]
+    spec = np.fft.rfft(centered, n=fft_len)
+    power = spec.real * spec.real + spec.imag * spec.imag
+    # Halve the Nyquist bin before zero-padding to preserve exact Hermitian symmetry.
+    power[-1] *= 0.5
 
-    fps = SAMPLE_RATE / float(HOP_LENGTH)  # 62.5 frames/s
-    min_lag = max(2, int(math.floor(60.0 * fps / MAX_BPM)))
-    max_lag = min(n - 2, int(math.ceil(60.0 * fps / MIN_BPM)))
-    if min_lag >= max_lag:
-        return None
+    os_fft_len = _BPM_OVERSAMPLE * fft_len
+    os_power = np.zeros(os_fft_len // 2 + 1, dtype=np.float64)
+    os_power[: power.size] = power
 
-    # Score candidate lags with harmonic reinforcement (1x, 2x, 3x period) and
-    # a gentle log-normal tempo prior centered at 120 BPM to resolve octave ambiguity.
-    best_lag = -1
-    best_score = -1e9
-    for lag in range(min_lag, max_lag + 1):
-        bpm = 60.0 * fps / float(lag)
-        if bpm < MIN_BPM or bpm > MAX_BPM:
-            continue
-
-        harm = float(ac[lag])
-        if 2 * lag < n:
-            harm += 0.5 * float(ac[2 * lag])
-        if 3 * lag < n:
-            harm += 0.25 * float(ac[3 * lag])
-
-        prior = math.exp(-0.5 * (math.log2(bpm / 120.0) / 0.85) ** 2)
-        score = harm * prior
-        if score > best_score:
-            best_score = score
-            best_lag = lag
-
-    if best_lag < 0 or float(ac[best_lag]) < 0.05:
+    max_lag_idx = min(_BPM_OVERSAMPLE * (n - 1), _BPM_OVERSAMPLE * (max_valid_frames + 3))
+    raw = np.fft.irfft(os_power, n=os_fft_len)[: max_lag_idx + 1]
+    if not math.isfinite(float(raw[0])) or raw[0] <= 0.0:
         return None
 
-    # Parabolic interpolation around best_lag for sub-frame precision.
-    refined_lag = float(best_lag)
-    if 1 <= best_lag < n - 1:
-        y0 = float(ac[best_lag - 1])
-        y1 = float(ac[best_lag])
-        y2 = float(ac[best_lag + 1])
+    lags_frames = np.arange(raw.size, dtype=np.float64) / float(_BPM_OVERSAMPLE)
+    denom = float(n) - lags_frames
+    ac = (raw / denom) / (raw[0] / float(n))
+    if not np.all(np.isfinite(ac)):
+        return None
+    return ac, lags_frames
+
+
+def _interp_ac(ac: np.ndarray, lag_frames: float, max_valid_frames: int) -> float:
+    """Evaluate 4x oversampled autocorrelation at a fractional frame lag."""
+    if lag_frames <= 0.0 or lag_frames > float(max_valid_frames):
+        return 0.0
+    pos = lag_frames * float(_BPM_OVERSAMPLE)
+    idx = int(math.floor(pos))
+    if idx < 0 or idx >= ac.size - 1:
+        if idx == ac.size - 1:
+            return float(ac[-1])
+        return 0.0
+    frac = pos - float(idx)
+    return float(ac[idx] * (1.0 - frac) + ac[idx + 1] * frac)
+
+
+def _refine_ac_lag(
+    ac: np.ndarray,
+    approx_lag: float,
+    min_lag: float,
+    max_lag: float,
+    radius_frames: float = 1.5,
+) -> float:
+    """Refine a candidate lag via local peak search and strictly concave parabolic fit."""
+    os_f = float(_BPM_OVERSAMPLE)
+    lo_frame = max(min_lag, approx_lag - radius_frames)
+    hi_frame = min(max_lag, approx_lag + radius_frames)
+    lo = max(1, int(math.floor(lo_frame * os_f)))
+    hi = min(ac.size - 2, int(math.ceil(hi_frame * os_f)))
+    if lo > hi:
+        return approx_lag
+
+    peak_idx = lo + int(np.argmax(ac[lo : hi + 1]))
+    refined_idx = float(peak_idx)
+    if 1 <= peak_idx < ac.size - 1:
+        y0 = float(ac[peak_idx - 1])
+        y1 = float(ac[peak_idx])
+        y2 = float(ac[peak_idx + 1])
         denom = y0 - 2.0 * y1 + y2
-        if abs(denom) > 1e-12:
+        if denom < -1e-12:
             delta = 0.5 * (y0 - y2) / denom
             if abs(delta) <= 1.0:
-                refined_lag += delta
+                refined_idx += delta
 
-    bpm = 60.0 * fps / refined_lag
-    if bpm < MIN_BPM or bpm > MAX_BPM or not math.isfinite(bpm):
+    refined_lag = refined_idx / os_f
+    if min_lag <= refined_lag <= max_lag:
+        return refined_lag
+    return approx_lag
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    """Compute the weighted median of 1-D values with positive weights."""
+    order = np.argsort(values)
+    v_sorted = values[order]
+    w_sorted = weights[order]
+    cum_w = np.cumsum(w_sorted)
+    half_w = 0.5 * float(cum_w[-1])
+    idx = int(np.searchsorted(cum_w, half_w))
+    return float(v_sorted[min(idx, v_sorted.size - 1)])
+
+
+def _compute_alternation_ratio(
+    env: np.ndarray,
+    period_frames: float,
+    fps: float,
+) -> float:
+    """Compute drift-resistant windowed even-vs-odd beat energy ratio r_alt in [0, 1].
+
+    Splits the envelope into overlapping ~8s windows so slow tempo drift does not
+    smear beat phase, finds the optimal phase offset per window, compares even vs
+    odd beat slot energy, and returns the energy-weighted median across windows.
+    """
+    n = env.size
+    if period_frames <= 1.0 or float(n) < 2.0 * period_frames + 1.0:
+        return 1.0
+
+    # Mild capture smoothing absorbs ~12-15ms humanized jitter without overlapping
+    # adjacent subdivisions even at high tempos.
+    cap_kernel = np.array([0.5, 1.0, 0.5], dtype=np.float64)
+    env_cap = np.convolve(env, cap_kernel, mode="same")
+
+    win_len = max(int(round(8.0 * fps)), int(math.ceil(4.0 * period_frames)) + 2)
+    if n <= win_len:
+        windows = [(0, n)]
+    else:
+        win_hop = max(1, win_len // 2)
+        starts = list(range(0, n - win_len + 1, win_hop))
+        if starts[-1] + win_len < n:
+            starts.append(n - win_len)
+        windows = [(s, s + win_len) for s in starts]
+
+    n_phases = max(16, int(math.ceil(2.0 * period_frames)))
+    phis = np.linspace(0.0, period_frames, n_phases, endpoint=False, dtype=np.float64)
+
+    ratios: list[float] = []
+    weights: list[float] = []
+
+    for start, end in windows:
+        w = env_cap[start:end]
+        w_len = w.size
+        n_pairs = int(math.floor((float(w_len) - 1.0) / (2.0 * period_frames)))
+        if n_pairs < 1:
+            continue
+
+        k_even = np.arange(0, 2 * n_pairs, 2, dtype=np.float64)
+        k_odd = np.arange(1, 2 * n_pairs, 2, dtype=np.float64)
+
+        pos_even = phis[:, None] + k_even[None, :] * period_frames
+        pos_odd = phis[:, None] + k_odd[None, :] * period_frames
+
+        idx_e = np.minimum(np.floor(pos_even).astype(np.int64), w_len - 2)
+        frac_e = pos_even - idx_e
+        e_even = (w[idx_e] * (1.0 - frac_e) + w[idx_e + 1] * frac_e).sum(axis=1)
+
+        idx_o = np.minimum(np.floor(pos_odd).astype(np.int64), w_len - 2)
+        frac_o = pos_odd - idx_o
+        e_odd = (w[idx_o] * (1.0 - frac_o) + w[idx_o + 1] * frac_o).sum(axis=1)
+
+        totals = e_even + e_odd
+        best_p = int(np.argmax(totals))
+        ev = float(e_even[best_p])
+        od = float(e_odd[best_p])
+        peak = max(ev, od)
+        if peak <= 1e-12:
+            continue
+
+        ratios.append(min(ev, od) / peak)
+        weights.append(ev + od)
+
+    if not ratios:
+        return 1.0
+
+    return _weighted_median(
+        np.asarray(ratios, dtype=np.float64),
+        np.asarray(weights, dtype=np.float64),
+    )
+
+
+def estimate_bpm(log_mel: np.ndarray) -> float | None:
+    """Estimate octave-resistant tempo in BPM (60-190 range) from log-mel onset flux."""
+    if log_mel.ndim != 2 or log_mel.shape[0] < 64 or log_mel.shape[1] == 0:
         return None
-    return round(bpm, 2)
+    if not np.all(np.isfinite(log_mel)):
+        return None
+
+    # Stage 1: Band-balanced rhythmic onset flux.
+    pos_diff = np.maximum(0.0, np.diff(log_mel.astype(np.float64, copy=False), axis=0))
+    if log_mel.shape[1] == N_MELS:
+        flux_sub: np.ndarray | None = pos_diff[:, :5].mean(axis=1)
+        flux_low = pos_diff[:, :9].mean(axis=1)
+        flux_mid = pos_diff[:, 9:58].mean(axis=1)
+        flux_high = pos_diff[:, 58:].mean(axis=1)
+        flux_core = 0.45 * flux_low + 0.45 * flux_mid + 0.10 * flux_high
+    else:
+        flux_sub = None
+        flux_core = pos_diff.mean(axis=1)
+
+    if float(np.max(flux_core)) < 1e-6:
+        return None
+
+    env_core = _prepare_onset_envelope(flux_core)
+    n = env_core.size
+    max_valid_frames = max(1, int(0.75 * n))
+
+    # Stage 2: 4x sinc-oversampled unbiased FFT autocorrelation.
+    core_ac_result = _oversampled_unbiased_ac(env_core, max_valid_frames)
+    if core_ac_result is None:
+        return None
+    ac_core, lags_frames = core_ac_result
+
+    env_sub: np.ndarray | None = None
+    ac_sub: np.ndarray | None = None
+    if flux_sub is not None and float(np.mean(flux_sub)) > 0.15 * float(np.mean(flux_core)):
+        cand_env_sub = _prepare_onset_envelope(flux_sub)
+        sub_ac_result = _oversampled_unbiased_ac(cand_env_sub, max_valid_frames)
+        if sub_ac_result is not None:
+            env_sub = cand_env_sub
+            ac_sub = sub_ac_result[0]
+
+    # Stage 3: Continuous 0.25 BPM vectorized grid + 4/4 & 3/4 harmonic comb + broad prior.
+    fps = SAMPLE_RATE / float(HOP_LENGTH)  # 62.5 frames/s
+    min_lag_frames = 60.0 * fps / MAX_BPM
+    max_lag_frames = 60.0 * fps / MIN_BPM
+
+    bpms = np.arange(MIN_BPM, MAX_BPM + 0.001, 0.25, dtype=np.float64)
+    lags = 60.0 * fps / bpms
+
+    v1 = lags <= float(max_valid_frames)
+    if not np.any(v1):
+        return None
+    v2 = (2.0 * lags) <= float(max_valid_frames)
+    v3 = (3.0 * lags) <= float(max_valid_frames)
+    v4 = (4.0 * lags) <= float(max_valid_frames)
+
+    a1 = np.where(v1, np.interp(lags, lags_frames, ac_core, left=0.0, right=0.0), 0.0)
+    a2 = np.where(v2, np.interp(2.0 * lags, lags_frames, ac_core, left=0.0, right=0.0), 0.0)
+    a3 = np.where(v3, np.interp(3.0 * lags, lags_frames, ac_core, left=0.0, right=0.0), 0.0)
+    a4 = np.where(v4, np.interp(4.0 * lags, lags_frames, ac_core, left=0.0, right=0.0), 0.0)
+
+    a_bar = np.where(v4, np.maximum(a4, 0.85 * a3), np.where(v3, 0.85 * a3, 0.0))
+    v_bar = v4 | v3
+    active_weights = (
+        v1.astype(np.float64)
+        + 0.5 * v2.astype(np.float64)
+        + 0.25 * v_bar.astype(np.float64)
+    )
+    harm = np.where(v1, (a1 + 0.5 * a2 + 0.25 * a_bar) / np.maximum(active_weights, 1e-12), -np.inf)
+    prior = _tempo_prior(bpms)
+    scores = np.where(v1, harm * prior, -np.inf)
+
+    best_idx = int(np.argmax(scores))
+    if not v1[best_idx] or not math.isfinite(float(a1[best_idx])) or float(a1[best_idx]) < 0.05:
+        return None
+
+    best_lag = _refine_ac_lag(
+        ac_core,
+        float(lags[best_idx]),
+        min_lag=min_lag_frames,
+        max_lag=min(max_lag_frames, float(max_valid_frames)),
+    )
+
+    # Stage 4: Drift-resistant windowed alternation ratio + octave disambiguation.
+    halved = False
+    half_lag = 2.0 * best_lag
+    half_bpm = 60.0 * fps / half_lag
+
+    # 4a) Half-tempo check (2 * best_lag).
+    sub_4otf_current = False
+    if ac_sub is not None and half_lag <= float(max_valid_frames):
+        sub_l = _interp_ac(ac_sub, best_lag, max_valid_frames)
+        sub_2l = _interp_ac(ac_sub, half_lag, max_valid_frames)
+        if sub_l >= 0.65 and (sub_l / max(sub_2l, 1e-6)) >= 0.75:
+            sub_4otf_current = True
+
+    if not sub_4otf_current and half_bpm >= MIN_BPM and half_lag <= float(max_valid_frames):
+        ac_l = _interp_ac(ac_core, best_lag, max_valid_frames)
+        ac_2l = _interp_ac(ac_core, half_lag, max_valid_frames)
+        if ac_2l >= 0.15 and ac_2l > ac_l:
+            ac_ratio = ac_l / ac_2l
+            r_alt_core = _compute_alternation_ratio(env_core, best_lag, fps)
+            if (r_alt_core < 0.52 and ac_ratio < 0.82) or ac_ratio < 0.52:
+                best_lag = _refine_ac_lag(
+                    ac_core,
+                    half_lag,
+                    min_lag=min_lag_frames,
+                    max_lag=min(max_lag_frames, float(max_valid_frames)),
+                )
+                halved = True
+
+    # 4b) Double-tempo check (0.5 * best_lag, only if not halved).
+    if not halved:
+        dbl_lag = 0.5 * best_lag
+        current_bpm = 60.0 * fps / best_lag
+        double_bpm = 2.0 * current_bpm
+        if double_bpm <= MAX_BPM:
+            ac_l = _interp_ac(ac_core, best_lag, max_valid_frames)
+            ac_half = _interp_ac(ac_core, dbl_lag, max_valid_frames)
+            ratio = ac_half / max(ac_l, 1e-6)
+            r_alt_dbl = _compute_alternation_ratio(env_core, dbl_lag, fps)
+
+            sub_4otf_dbl = False
+            if ac_sub is not None and env_sub is not None:
+                sub_half = _interp_ac(ac_sub, dbl_lag, max_valid_frames)
+                sub_l = _interp_ac(ac_sub, best_lag, max_valid_frames)
+                if sub_half >= 0.70 and (sub_half / max(sub_l, 1e-6)) >= 0.80:
+                    if _compute_alternation_ratio(env_sub, dbl_lag, fps) >= 0.75:
+                        sub_4otf_dbl = True
+
+            should_double = (
+                (sub_4otf_dbl and ratio >= 0.72 and r_alt_dbl >= 0.45)
+                or (ratio >= 1.00 and r_alt_dbl >= 0.55)
+                or (ratio >= 0.90 and r_alt_dbl >= 0.75)
+                or (
+                    ratio >= 0.80
+                    and r_alt_dbl >= 0.72
+                    and float(_tempo_prior(double_bpm)) > float(_tempo_prior(current_bpm))
+                )
+            )
+            if should_double:
+                best_lag = _refine_ac_lag(
+                    ac_core,
+                    dbl_lag,
+                    min_lag=min_lag_frames,
+                    max_lag=min(max_lag_frames, float(max_valid_frames)),
+                )
+
+    if not math.isfinite(best_lag) or best_lag <= 0.0:
+        return None
+    bpm = 60.0 * fps / best_lag
+    if not math.isfinite(bpm) or bpm < MIN_BPM or bpm > MAX_BPM:
+        return None
+    return round(float(bpm), 2)
 
 
 def estimate_camelot_key(audio: np.ndarray) -> str | None:

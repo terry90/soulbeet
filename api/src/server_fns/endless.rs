@@ -29,11 +29,17 @@ pub async fn get_sonic_neighbors(
             entries: Vec::new(),
         });
     }
-    let allowed_song_ids = crate::core::endless::allowed_song_ids_for_user(&auth.0)
-        .await
-        .map_err(failure_error)?;
+    let (allowed_song_ids, id3_bpms) =
+        crate::core::endless::allowed_songs_and_bpms_for_user(&auth.0)
+            .await
+            .map_err(failure_error)?;
     Ok(crate::core::sonic::SONIC
-        .export_neighbors_for_user(&auth.0.user_id, &allowed_song_ids, since_version)
+        .export_neighbors_for_user(
+            &auth.0.user_id,
+            &allowed_song_ids,
+            &id3_bpms,
+            since_version,
+        )
         .await)
 }
 

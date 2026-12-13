@@ -175,7 +175,9 @@ impl CatalogSong {
         let effective_year = song.effective_year();
         let replay_gain = song.replay_gain();
         let camelot_key = song.musical_key().and_then(CamelotKey::parse);
-        let bpm = (song.bpm > 0).then_some(song.bpm as f32);
+        let bpm = (song.bpm > 0)
+            .then_some(song.bpm as f32)
+            .and_then(shared::bpm::sanitize_bpm);
 
         let mut genres = Vec::new();
         let mut raw_genres = Vec::new();

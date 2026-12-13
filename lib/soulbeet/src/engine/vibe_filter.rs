@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use shared::bpm::{bpm_to_pace_u16, resolve_effective_bpm, sanitize_bpm, tempo_label};
 use shared::recommendation::{ArtistRef, PlayedArtist, PlayedTrack, TrackRef};
 use shared::vibe::{
     AudioAnalysisTier, DecadeFacet, FavoriteEraPortrait, ListeningStylePortrait, RhythmStat,
@@ -184,9 +185,7 @@ where
         }
 
         let meta = meta_lookup(track.song_id);
-        let eff_bpm = meta
-            .and_then(|m| m.bpm.filter(|b| b.is_finite() && *b > 0.0))
-            .or_else(|| track.id3_bpm.filter(|b| b.is_finite() && *b > 0.0));
+        let eff_bpm = resolve_effective_bpm(meta.and_then(|m| m.bpm), track.id3_bpm);
         let eff_energy = meta.and_then(|m| m.energy.filter(|e| e.is_finite()));
         let eff_camelot = meta
             .and_then(|m| m.camelot_key.as_deref())
@@ -198,15 +197,15 @@ where
         let mut fit_parts = 0u32;
 
         if filter.bpm_min.is_some() || filter.bpm_max.is_some() {
-            match eff_bpm {
-                Some(bpm) => {
+            match eff_bpm.and_then(|b| bpm_to_pace_u16(b).map(|pace| (b, pace))) {
+                Some((bpm, pace)) => {
                     if let Some(lo) = filter.bpm_min {
-                        if bpm + 0.5 < f32::from(lo) {
+                        if pace < lo {
                             continue;
                         }
                     }
                     if let Some(hi) = filter.bpm_max {
-                        if bpm - 0.5 > f32::from(hi) {
+                        if pace > hi {
                             continue;
                         }
                     }
@@ -504,10 +503,8 @@ pub fn translate_track_sound_profile(
     let energy_level = energy_pair.map(|(lvl, _)| lvl);
     let energy_label = energy_pair.map(|(_, lbl)| lbl.to_string());
 
-    let eff_bpm = meta
-        .and_then(|m| m.bpm.filter(|b| b.is_finite() && *b > 0.0))
-        .or_else(|| track.id3_bpm.filter(|b| b.is_finite() && *b > 0.0));
-    let pace_bpm = eff_bpm.map(|b| b.round().clamp(30.0, 260.0) as u16);
+    let eff_bpm = resolve_effective_bpm(meta.and_then(|m| m.bpm), track.id3_bpm);
+    let pace_bpm = eff_bpm.and_then(bpm_to_pace_u16);
     let pace_label = pace_bpm.map(|b| tempo_label(b).to_string());
 
     let musical_key = meta
@@ -601,7 +598,10 @@ pub fn fallback_library_neighbors(
         let close_era = seed.year > 0
             && cand.year > 0
             && seed.year.abs_diff(cand.year) <= 8;
-        let pace_sim = match (seed_bpm.or(seed.id3_bpm), cand.id3_bpm) {
+        let pace_sim = match (
+            resolve_effective_bpm(seed_bpm, seed.id3_bpm),
+            cand.id3_bpm.and_then(sanitize_bpm),
+        ) {
             (Some(a), Some(b)) => bpm_compatibility(a, b),
             _ => 0.0,
         };
@@ -770,9 +770,7 @@ where
         }
 
         let meta = meta_lookup(track.song_id);
-        let eff_bpm = meta
-            .and_then(|m| m.bpm.filter(|b| b.is_finite() && *b > 0.0))
-            .or_else(|| track.id3_bpm.filter(|b| b.is_finite() && *b > 0.0));
+        let eff_bpm = resolve_effective_bpm(meta.and_then(|m| m.bpm), track.id3_bpm);
         if let Some(b) = eff_bpm {
             bpm_sum += f64::from(b);
             bpm_count += 1;
@@ -1573,20 +1571,6 @@ fn energy_level_and_label(energy: f32) -> (u8, &'static str) {
         (4, "Lively")
     } else {
         (5, "Electric")
-    }
-}
-
-fn tempo_label(bpm: u16) -> &'static str {
-    if bpm < 85 {
-        "Slow"
-    } else if bpm < 105 {
-        "Steady"
-    } else if bpm < 124 {
-        "Mid-tempo"
-    } else if bpm < 142 {
-        "Driving"
-    } else {
-        "Fast"
     }
 }
 
@@ -2407,5 +2391,112 @@ mod tests {
             });
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].matched_style.as_deref(), Some("Cool Jazz"));
+    }
+
+    #[test]
+    fn bpm_filter_and_sound_profile_agree_on_rounding_and_octave_reconciliation() {
+        let now = Utc::now();
+        let empty: Vec<String> = Vec::new();
+        let make_track = |id: &'static str, id3_bpm: Option<f32>| VibeTrackInput {
+            song_id: id,
+            title: id,
+            artist: "Artist",
+            artist_key: "artist",
+            album: "Album",
+            album_key: "album",
+            cover_art_id: None,
+            duration_s: Some(210),
+            year: 2020,
+            rating: 0,
+            starred: false,
+            play_count: 1,
+            play_date: None,
+            created_at: None,
+            id3_bpm,
+            id3_camelot: None,
+            genres: &empty,
+            raw_genres: &empty,
+            moods: &empty,
+            groupings: &empty,
+        };
+
+        let tracks = vec![
+            // Displays as 105 BPM -> must pass bpm_max = 105.
+            make_track("t-105-4", None),
+            // Displays as 106 BPM -> must be rejected by bpm_max = 105.
+            make_track("t-105-5", None),
+            // Sonic doubled 146 vs ID3 73 -> reconciles to 73 BPM -> must pass bpm_max = 105.
+            make_track("t-octave", Some(73.0)),
+            // Corrupt out-of-range BPM -> sanitized to None -> excluded by pure BPM filter.
+            make_track("t-corrupt", Some(12_000.0)),
+        ];
+
+        let meta_105_4 = SonicTrackMeta {
+            bpm: Some(105.4),
+            camelot_key: None,
+            energy: Some(0.4),
+            semantic: None,
+        };
+        let meta_105_5 = SonicTrackMeta {
+            bpm: Some(105.5),
+            camelot_key: None,
+            energy: Some(0.4),
+            semantic: None,
+        };
+        let meta_octave = SonicTrackMeta {
+            bpm: Some(146.0),
+            camelot_key: None,
+            energy: Some(0.4),
+            semantic: None,
+        };
+
+        let lookup = |id: &str| -> Option<&SonicTrackMeta> {
+            match id {
+                "t-105-4" => Some(&meta_105_4),
+                "t-105-5" => Some(&meta_105_5),
+                "t-octave" => Some(&meta_octave),
+                _ => None,
+            }
+        };
+
+        let filter = VibeFilter {
+            bpm_max: Some(105),
+            ..Default::default()
+        };
+        let matches =
+            evaluate_vibe_candidates(&tracks, &filter, AudioAnalysisTier::BasicAudio, now, lookup);
+        let matched_ids: Vec<&str> = matches.iter().map(|m| tracks[m.index].song_id).collect();
+        assert_eq!(matched_ids, vec!["t-105-4", "t-octave"]);
+
+        // Profile display values match filter decisions 1:1.
+        let p_105_4 = translate_track_sound_profile(
+            &tracks[0],
+            lookup("t-105-4"),
+            AudioAnalysisTier::BasicAudio,
+            Vec::new(),
+        );
+        let p_105_5 = translate_track_sound_profile(
+            &tracks[1],
+            lookup("t-105-5"),
+            AudioAnalysisTier::BasicAudio,
+            Vec::new(),
+        );
+        let p_octave = translate_track_sound_profile(
+            &tracks[2],
+            lookup("t-octave"),
+            AudioAnalysisTier::BasicAudio,
+            Vec::new(),
+        );
+        let p_corrupt = translate_track_sound_profile(
+            &tracks[3],
+            lookup("t-corrupt"),
+            AudioAnalysisTier::BasicAudio,
+            Vec::new(),
+        );
+        assert_eq!(p_105_4.pace_bpm, Some(105));
+        assert_eq!(p_105_5.pace_bpm, Some(106));
+        assert_eq!(p_octave.pace_bpm, Some(73));
+        assert_eq!(p_octave.pace_label.as_deref(), Some("Slow"));
+        assert_eq!(p_corrupt.pace_bpm, None);
     }
 }

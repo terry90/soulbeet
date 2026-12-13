@@ -163,23 +163,604 @@ def test_crop_offset_short_exact_and_long() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("target_bpm", [92.0, 120.0, 140.0])
-def test_bpm_estimation_on_synthetic_click_tracks(target_bpm: float) -> None:
-    audio = _make_click_track(target_bpm, duration_sec=12.0)
+def _synth_filtered_noise(
+    rng: np.random.Generator,
+    n_samples: int,
+    lo_hz: float,
+    hi_hz: float | None = None,
+    sr: int = 16000,
+) -> np.ndarray:
+    noise = rng.standard_normal(n_samples)
+    spec = np.fft.rfft(noise)
+    freqs = np.fft.rfftfreq(n_samples, 1.0 / float(sr))
+    mask = freqs < lo_hz
+    if hi_hz is not None:
+        mask = mask | (freqs > hi_hz)
+    spec[mask] = 0.0
+    out = np.fft.irfft(spec, n=n_samples)
+    peak = float(np.max(np.abs(out)))
+    return out / peak if peak > 0.0 else out
+
+
+def _synth_kick(sr: int = 16000) -> np.ndarray:
+    n = int(0.18 * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    phase = 2.0 * np.pi * (52.0 * t + 110.0 * (1.0 - np.exp(-t * 48.0)) / 48.0)
+    body = np.sin(phase) * np.exp(-t * 18.0)
+    click = 0.25 * np.sin(2.0 * np.pi * 1200.0 * t) * np.exp(-t * 140.0)
+    return body + click
+
+
+def _synth_snare(rng: np.random.Generator, sr: int = 16000) -> np.ndarray:
+    n = int(0.14 * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    body = 0.55 * np.sin(2.0 * np.pi * 190.0 * t) * np.exp(-t * 32.0)
+    noise = 0.70 * _synth_filtered_noise(rng, n, 500.0, 4800.0, sr=sr) * np.exp(-t * 24.0)
+    return body + noise
+
+
+def _synth_clap(rng: np.random.Generator, sr: int = 16000) -> np.ndarray:
+    n = int(0.14 * sr)
+    out = np.zeros(n, dtype=np.float64)
+    for delay_ms in (0.0, 9.0, 18.0):
+        start = int(delay_ms * 1e-3 * sr)
+        m = n - start
+        if m > 0:
+            tm = np.arange(m, dtype=np.float64) / float(sr)
+            out[start:] += (
+                0.55 * _synth_filtered_noise(rng, m, 900.0, 4500.0, sr=sr) * np.exp(-tm * 26.0)
+            )
+    return out / max(1.0, float(np.max(np.abs(out))))
+
+
+def _synth_closed_hat(rng: np.random.Generator, sr: int = 16000) -> np.ndarray:
+    n = int(0.055 * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    return _synth_filtered_noise(rng, n, 3800.0, None, sr=sr) * np.exp(-t * 80.0)
+
+
+def _synth_open_hat(rng: np.random.Generator, sr: int = 16000) -> np.ndarray:
+    n = int(0.18 * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    return _synth_filtered_noise(rng, n, 3200.0, None, sr=sr) * np.exp(-t * 16.0)
+
+
+def _synth_bass_note(
+    freq: float = 65.4,
+    dur: float = 0.45,
+    decay: float = 3.2,
+    sr: int = 16000,
+) -> np.ndarray:
+    n = int(dur * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    sig = (
+        0.65 * np.sin(2.0 * np.pi * freq * t)
+        + 0.30 * np.sin(2.0 * np.pi * 2.0 * freq * t)
+        + 0.14 * np.sin(2.0 * np.pi * 3.0 * freq * t)
+    )
+    env = np.minimum(1.0, t / 0.010) * np.exp(-t * decay)
+    return sig * env
+
+
+def _synth_guitar_strum(
+    rng: np.random.Generator,
+    freqs: tuple[float, ...],
+    dur: float,
+    decay: float,
+    sr: int = 16000,
+) -> np.ndarray:
+    n = int(dur * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    sig = np.zeros(n, dtype=np.float64)
+    for idx, freq in enumerate(freqs):
+        delay = int(idx * 0.004 * sr)
+        m = n - delay
+        if m <= 0:
+            continue
+        tm = np.arange(m, dtype=np.float64) / float(sr)
+        attack = np.minimum(1.0, tm / 0.004)
+        string_sig = (
+            0.55 * np.sin(2.0 * np.pi * freq * tm)
+            + 0.28 * np.sin(2.0 * np.pi * 2.0 * freq * tm)
+            + 0.14 * np.sin(2.0 * np.pi * 3.0 * freq * tm)
+            + 0.07 * np.sin(2.0 * np.pi * 4.0 * freq * tm)
+        ) * attack * np.exp(-tm * decay)
+        sig[delay:] += string_sig
+    pick_n = min(n, int(0.02 * sr))
+    pick = (
+        0.20
+        * _synth_filtered_noise(rng, pick_n, 1200.0, 5000.0, sr=sr)
+        * np.exp(-t[:pick_n] * 120.0)
+    )
+    sig[:pick_n] += pick
+    return sig / max(1.0, float(np.max(np.abs(sig))))
+
+
+def _synth_piano_chord(freqs: list[float], dur: float = 0.55, sr: int = 16000) -> np.ndarray:
+    n = int(dur * sr)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    sig = np.zeros(n, dtype=np.float64)
+    for freq in freqs:
+        sig += (
+            0.60 * np.sin(2.0 * np.pi * freq * t)
+            + 0.25 * np.sin(2.0 * np.pi * 2.0 * freq * t)
+            + 0.10 * np.sin(2.0 * np.pi * 3.0 * freq * t)
+        )
+    env = np.minimum(1.0, t / 0.005) * np.exp(-t * 6.5)
+    sig *= env
+    return sig / max(1.0, float(np.max(np.abs(sig))))
+
+
+def _render_groove(
+    bpm: float,
+    duration_sec: float,
+    events_per_bar: list[tuple[float, str, float]],
+    *,
+    beats_per_bar: int = 4,
+    jitter_ms: float = 0.0,
+    drift_bpm: float = 0.0,
+    seed: int = 42,
+    sr: int = 16000,
+) -> np.ndarray:
+    """Render a deterministic multi-instrument rhythmic pattern at 16 kHz mono float32."""
+    rng = np.random.default_rng(seed)
+    n_total = int(duration_sec * sr)
+    audio = np.zeros(n_total, dtype=np.float64)
+
+    # Pre-synthesize deterministic voices once per clip for speed.
+    voices: dict[str, np.ndarray] = {
+        "kick": _synth_kick(sr=sr),
+        "snare": _synth_snare(rng, sr=sr),
+        "clap": _synth_clap(rng, sr=sr),
+        "hat": _synth_closed_hat(rng, sr=sr),
+        "ohat": _synth_open_hat(rng, sr=sr),
+        "bass": _synth_bass_note(65.4, dur=0.45, decay=3.2, sr=sr),
+        "bass_short": _synth_bass_note(73.4, dur=0.14, decay=11.0, sr=sr),
+        "bass_hi": _synth_bass_note(98.0, dur=0.16, decay=11.0, sr=sr),
+        "strum_down": _synth_guitar_strum(
+            rng, (110.0, 164.81, 220.0, 261.63, 329.63, 440.0), dur=0.90, decay=3.2, sr=sr
+        ),
+        "strum_up": _synth_guitar_strum(
+            rng, (261.63, 329.63, 440.0, 523.25), dur=0.35, decay=6.0, sr=sr
+        ),
+        "piano_lo": _synth_piano_chord([110.0, 220.0, 261.63, 329.63], dur=0.55, sr=sr),
+        "piano_hi": _synth_piano_chord([220.0, 261.63, 329.63], dur=0.35, sr=sr),
+    }
+
+    beat_time = 0.0
+    while beat_time < duration_sec:
+        cur_bpm = bpm + drift_bpm * (beat_time / duration_sec)
+        sec_per_beat = 60.0 / cur_bpm
+        for beat_offset, voice_name, gain in events_per_bar:
+            if gain <= 0.0:
+                continue
+            t_ev = beat_time + beat_offset * sec_per_beat
+            if jitter_ms > 0.0:
+                t_ev += float(rng.normal(0.0, jitter_ms * 1e-3))
+            start = int(round(t_ev * sr))
+            if 0 <= start < n_total:
+                sound = voices[voice_name]
+                end = min(n_total, start + sound.size)
+                audio[start:end] += gain * sound[: end - start]
+        beat_time += beats_per_bar * sec_per_beat
+
+    peak = float(np.max(np.abs(audio)))
+    if peak > 0.0:
+        audio = 0.85 * audio / peak
+    return audio.astype(np.float32)
+
+
+def _assert_bpm_close(
+    audio: np.ndarray,
+    expected_bpm: float,
+    *,
+    rel_tol: float = 0.03,
+    label: str = "",
+) -> float:
     log_mel = worker.compute_log_mel_spectrogram(audio)
     bpm = worker.estimate_bpm(log_mel)
-    assert bpm is not None
+    assert bpm is not None, f"{label}: expected ~{expected_bpm}, got None"
     assert worker.MIN_BPM <= bpm <= worker.MAX_BPM
-    assert abs(bpm - target_bpm) / target_bpm <= 0.05, f"expected ~{target_bpm}, got {bpm}"
+    assert abs(bpm - expected_bpm) / expected_bpm <= rel_tol, (
+        f"{label}: expected ~{expected_bpm} (+-{rel_tol * 100:.1f}%), got {bpm}"
+    )
+    return bpm
 
 
-def test_bpm_returns_none_for_silence_and_steady_sine() -> None:
+@pytest.mark.parametrize("target_bpm", [62.0, 73.0, 92.0, 120.0, 140.0, 175.0, 185.0])
+def test_bpm_estimation_on_synthetic_click_tracks(target_bpm: float) -> None:
+    audio = _make_click_track(target_bpm, duration_sec=12.0)
+    _assert_bpm_close(audio, target_bpm, rel_tol=0.03, label=f"click_{target_bpm}")
+
+
+@pytest.mark.parametrize(
+    ("name", "target_bpm", "events"),
+    [
+        (
+            "60.5_ballad_8th_hats",
+            60.5,
+            [
+                (0.0, "kick", 0.85), (2.0, "kick", 0.80),
+                (1.0, "snare", 0.70), (3.0, "snare", 0.70),
+                (0.0, "piano_lo", 0.55), (2.0, "piano_lo", 0.45),
+                *[(i * 0.5, "hat", 0.35 if i % 2 == 0 else 0.25) for i in range(8)],
+            ],
+        ),
+        (
+            "64_trip_hop",
+            64.0,
+            [
+                (0.0, "kick", 0.95), (1.75, "kick", 0.80),
+                (1.0, "snare", 0.85), (3.0, "snare", 0.85),
+                (0.0, "bass", 0.65), (1.75, "bass", 0.55),
+                *[(i * 0.5, "hat", 0.35) for i in range(8)],
+            ],
+        ),
+        (
+            "70_ballad_8th_strums_hats",
+            70.0,
+            [
+                (0.0, "kick", 0.80), (2.0, "kick", 0.75),
+                (1.0, "snare", 0.70), (3.0, "snare", 0.70),
+                *[
+                    (i * 0.5, "strum_down" if i % 2 == 0 else "strum_up", 0.75 if i % 2 == 0 else 0.30)
+                    for i in range(8)
+                ],
+                *[(i * 0.5, "hat", 0.30) for i in range(8)],
+            ],
+        ),
+        (
+            "72_drumless_acoustic_8th_strums",
+            72.0,
+            [
+                (0.0, "strum_down", 1.00), (0.5, "strum_up", 0.32),
+                (1.0, "strum_down", 0.78), (1.5, "strum_up", 0.28),
+                (2.0, "strum_down", 0.88), (2.5, "strum_up", 0.32),
+                (3.0, "strum_down", 0.75), (3.5, "strum_up", 0.28),
+            ],
+        ),
+        (
+            "73_rnb_loud_8th_hats",
+            73.0,
+            [
+                (0.0, "kick", 0.85), (1.5, "kick", 0.65), (2.0, "kick", 0.80),
+                (1.0, "snare", 0.80), (3.0, "snare", 0.80),
+                *[(i * 0.5, "hat", 0.85) for i in range(8)],
+            ],
+        ),
+        (
+            "73_trap_16th_hats",
+            73.0,
+            [
+                (0.0, "kick", 0.95), (1.5, "kick", 0.80), (2.75, "kick", 0.75),
+                (1.0, "snare", 0.85), (3.0, "snare", 0.85),
+                *[(i * 0.25, "hat", 0.55 if i % 2 == 0 else 0.40) for i in range(16)],
+            ],
+        ),
+        (
+            "73_halftime_trap_k1_s3_16th_hats",
+            73.0,
+            [
+                (0.0, "kick", 1.00), (2.0, "snare", 0.90),
+                *[(i * 0.25, "hat", 0.55 if i % 4 == 0 else 0.35) for i in range(16)],
+            ],
+        ),
+        (
+            "73_slow_4otf_8th_hats",
+            73.0,
+            [
+                (0.0, "kick", 0.90), (1.0, "kick", 0.90),
+                (2.0, "kick", 0.90), (3.0, "kick", 0.90),
+                (1.0, "snare", 0.65), (3.0, "snare", 0.65),
+                *[(i * 0.5, "hat", 0.55) for i in range(8)],
+            ],
+        ),
+        (
+            "73_pumping_8th_bass",
+            73.0,
+            [
+                (0.0, "kick", 0.95), (1.0, "kick", 0.90),
+                (2.0, "kick", 0.95), (3.0, "kick", 0.90),
+                (1.0, "snare", 0.70), (3.0, "snare", 0.70),
+                *[(i * 0.5, "bass", 0.65 if i % 2 == 0 else 0.48) for i in range(8)],
+                *[(i * 0.5, "hat", 0.35) for i in range(8)],
+            ],
+        ),
+        (
+            "78_hip_hop",
+            78.0,
+            [
+                (0.0, "kick", 0.95), (0.75, "kick", 0.65),
+                (2.0, "kick", 0.85), (2.5, "kick", 0.70),
+                (1.0, "snare", 0.90), (3.0, "snare", 0.90),
+                (0.0, "bass", 0.60), (2.0, "bass", 0.55),
+                *[(i * 0.5, "hat", 0.45) for i in range(8)],
+            ],
+        ),
+    ],
+)
+def test_bpm_slow_halftime_and_hihat_stress_does_not_double(
+    name: str,
+    target_bpm: float,
+    events: list[tuple[float, str, float]],
+) -> None:
+    audio = _render_groove(target_bpm, duration_sec=24.0, events_per_bar=events)
+    _assert_bpm_close(audio, target_bpm, rel_tol=0.03, label=name)
+
+
+@pytest.mark.parametrize(
+    ("name", "target_bpm", "beats_per_bar", "events"),
+    [
+        (
+            "92_boom_bap",
+            92.0,
+            4,
+            [
+                (0.0, "kick", 0.95), (1.75, "kick", 0.75), (2.0, "kick", 0.85),
+                (1.0, "snare", 0.90), (3.0, "snare", 0.90),
+                (0.0, "bass", 0.55), (2.0, "bass", 0.50),
+                *[(i * 0.5, "hat", 0.45) for i in range(8)],
+            ],
+        ),
+        (
+            "105_pop_16th_hats",
+            105.0,
+            4,
+            [
+                (0.0, "kick", 0.90), (2.0, "kick", 0.85), (2.5, "kick", 0.70),
+                (1.0, "snare", 0.85), (3.0, "snare", 0.85),
+                (0.0, "piano_lo", 0.55), (1.0, "piano_hi", 0.40),
+                (2.0, "piano_lo", 0.50), (3.0, "piano_hi", 0.40),
+                *[(i * 0.25, "hat", 0.40) for i in range(16)],
+            ],
+        ),
+        (
+            "120_3_4_waltz",
+            120.0,
+            3,
+            [
+                (0.0, "piano_lo", 1.00), (1.0, "piano_hi", 0.55), (2.0, "piano_hi", 0.55),
+                (0.0, "bass", 0.70),
+            ],
+        ),
+        (
+            "120_solo_hihats_high_band_fallback",
+            120.0,
+            4,
+            [
+                (0.0, "hat", 1.00), (1.0, "hat", 0.85),
+                (2.0, "hat", 0.95), (3.0, "hat", 0.85),
+            ],
+        ),
+    ],
+)
+def test_bpm_mid_tempo_stability(
+    name: str,
+    target_bpm: float,
+    beats_per_bar: int,
+    events: list[tuple[float, str, float]],
+) -> None:
+    audio = _render_groove(
+        target_bpm,
+        duration_sec=20.0,
+        events_per_bar=events,
+        beats_per_bar=beats_per_bar,
+    )
+    _assert_bpm_close(audio, target_bpm, rel_tol=0.03, label=name)
+
+
+@pytest.mark.parametrize(
+    ("name", "target_bpm", "events"),
+    [
+        (
+            "124_house",
+            124.0,
+            [
+                (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+                (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+                (1.0, "clap", 0.75), (3.0, "clap", 0.75),
+                (0.5, "ohat", 0.50), (1.5, "ohat", 0.50),
+                (2.5, "ohat", 0.50), (3.5, "ohat", 0.50),
+            ],
+        ),
+        (
+            "128_house",
+            128.0,
+            [
+                (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+                (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+                (1.0, "clap", 0.75), (3.0, "clap", 0.75),
+                (0.5, "ohat", 0.50), (1.5, "ohat", 0.50),
+                (2.5, "ohat", 0.50), (3.5, "ohat", 0.50),
+            ],
+        ),
+        (
+            "140_techno_psytrance",
+            140.0,
+            [
+                (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+                (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+                (1.0, "clap", 0.65), (3.0, "clap", 0.65),
+                *[(i * 0.25, "bass_hi", 0.45 if i % 4 != 0 else 0.0) for i in range(16)],
+                (0.5, "hat", 0.45), (1.5, "hat", 0.45),
+                (2.5, "hat", 0.45), (3.5, "hat", 0.45),
+            ],
+        ),
+        (
+            "148_techno_psytrance",
+            148.0,
+            [
+                (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+                (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+                (1.0, "clap", 0.65), (3.0, "clap", 0.65),
+                *[(i * 0.25, "bass_hi", 0.45 if i % 4 != 0 else 0.0) for i in range(16)],
+                (0.5, "hat", 0.45), (1.5, "hat", 0.45),
+                (2.5, "hat", 0.45), (3.5, "hat", 0.45),
+            ],
+        ),
+        (
+            "160_techno_psytrance",
+            160.0,
+            [
+                (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+                (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+                (1.0, "clap", 0.65), (3.0, "clap", 0.65),
+                (0.5, "hat", 0.45), (1.5, "hat", 0.45),
+                (2.5, "hat", 0.45), (3.5, "hat", 0.45),
+            ],
+        ),
+        (
+            "142_rock",
+            142.0,
+            [
+                (0.0, "kick", 0.90), (2.0, "kick", 0.90), (2.5, "kick", 0.70),
+                (1.0, "snare", 0.90), (3.0, "snare", 0.90),
+                *[(i * 0.5, "hat", 0.45) for i in range(8)],
+                *[
+                    (i * 0.5, "strum_down" if i % 2 == 0 else "strum_up", 0.50 if i % 2 == 0 else 0.30)
+                    for i in range(8)
+                ],
+            ],
+        ),
+        (
+            "156_punk",
+            156.0,
+            [
+                (0.0, "kick", 0.90), (2.0, "kick", 0.90), (2.5, "kick", 0.75),
+                (1.0, "snare", 0.95), (3.0, "snare", 0.95),
+                *[(i * 0.5, "hat", 0.45) for i in range(8)],
+                *[
+                    (i * 0.5, "strum_down" if i % 2 == 0 else "strum_up", 0.50 if i % 2 == 0 else 0.30)
+                    for i in range(8)
+                ],
+            ],
+        ),
+        (
+            "165_dnb_two_step",
+            165.0,
+            [
+                (0.0, "kick", 0.95), (2.5, "kick", 0.90),
+                (1.0, "snare", 0.95), (3.0, "snare", 0.95),
+                (0.0, "bass_short", 0.65), (2.0, "bass_short", 0.65),
+                *[(i * 0.5, "hat", 0.55) for i in range(8)],
+            ],
+        ),
+        (
+            "172_dnb_two_step",
+            172.0,
+            [
+                (0.0, "kick", 0.95), (2.5, "kick", 0.90),
+                (1.0, "snare", 0.95), (3.0, "snare", 0.95),
+                (0.0, "bass_short", 0.65), (2.0, "bass_short", 0.65),
+                *[(i * 0.5, "hat", 0.55) for i in range(8)],
+            ],
+        ),
+        (
+            "180_dnb_two_step",
+            180.0,
+            [
+                (0.0, "kick", 0.95), (2.5, "kick", 0.90),
+                (1.0, "snare", 0.95), (3.0, "snare", 0.95),
+                (0.0, "bass_short", 0.65), (2.0, "bass_short", 0.65),
+                *[(i * 0.5, "hat", 0.55) for i in range(8)],
+            ],
+        ),
+    ],
+)
+def test_bpm_fast_true_tempo_does_not_halve(
+    name: str,
+    target_bpm: float,
+    events: list[tuple[float, str, float]],
+) -> None:
+    audio = _render_groove(target_bpm, duration_sec=20.0, events_per_bar=events)
+    _assert_bpm_close(audio, target_bpm, rel_tol=0.03, label=name)
+
+
+def test_bpm_robustness_jitter_drift_and_self_test_clip() -> None:
+    # Humanized jitter: 15ms at 73 BPM (must stay near 73, not double).
+    rnb_jitter = _render_groove(
+        73.0,
+        duration_sec=24.0,
+        events_per_bar=[
+            (0.0, "kick", 0.85), (1.5, "kick", 0.65), (2.0, "kick", 0.80),
+            (1.0, "snare", 0.80), (3.0, "snare", 0.80),
+            *[(i * 0.5, "hat", 0.70) for i in range(8)],
+        ],
+        jitter_ms=15.0,
+    )
+    _assert_bpm_close(rnb_jitter, 73.0, rel_tol=0.03, label="73_jitter_15ms")
+
+    # Humanized jitter: 12ms at 128 BPM house (must stay near 128, not halve).
+    house_jitter = _render_groove(
+        128.0,
+        duration_sec=20.0,
+        events_per_bar=[
+            (0.0, "kick", 1.00), (1.0, "kick", 1.00),
+            (2.0, "kick", 1.00), (3.0, "kick", 1.00),
+            (1.0, "clap", 0.75), (3.0, "clap", 0.75),
+            (0.5, "ohat", 0.50), (1.5, "ohat", 0.50),
+            (2.5, "ohat", 0.50), (3.5, "ohat", 0.50),
+        ],
+        jitter_ms=12.0,
+    )
+    _assert_bpm_close(house_jitter, 128.0, rel_tol=0.03, label="128_jitter_12ms")
+
+    # Slow tempo drift: +2 BPM across clip centered at 73 BPM (72 -> 74 BPM).
+    drifting = _render_groove(
+        72.0,
+        duration_sec=24.0,
+        events_per_bar=[
+            (0.0, "kick", 0.85), (2.0, "kick", 0.80),
+            (1.0, "snare", 0.80), (3.0, "snare", 0.80),
+            *[(i * 0.5, "hat", 0.65) for i in range(8)],
+        ],
+        drift_bpm=2.0,
+    )
+    _assert_bpm_close(drifting, 73.0, rel_tol=0.03, label="73_drift_plus_2bpm")
+
+    # Built-in 5s --self-test clip (120 BPM pulsed A-minor chord).
+    self_test_audio = worker._synthesize_self_test_audio(5.0)
+    _assert_bpm_close(self_test_audio, 120.0, rel_tol=0.03, label="5s_self_test_120bpm")
+
+
+def test_bpm_returns_none_for_silence_steady_sine_short_and_invalid() -> None:
     silence = np.zeros(worker.SAMPLE_RATE * 6, dtype=np.float32)
     assert worker.estimate_bpm(worker.compute_log_mel_spectrogram(silence)) is None
 
     t = np.arange(worker.SAMPLE_RATE * 6, dtype=np.float32) / float(worker.SAMPLE_RATE)
     steady = (0.4 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
     assert worker.estimate_bpm(worker.compute_log_mel_spectrogram(steady)) is None
+
+    # Short spectrograms (< 64 frames) must return None.
+    short_mel = np.ones((63, worker.N_MELS), dtype=np.float32)
+    assert worker.estimate_bpm(short_mel) is None
+
+    # Empty band axis and non-finite inputs must return None safely.
+    assert worker.estimate_bpm(np.zeros((128, 0), dtype=np.float32)) is None
+    bad_mel = np.zeros((128, worker.N_MELS), dtype=np.float32)
+    bad_mel[10, 0] = np.nan
+    assert worker.estimate_bpm(bad_mel) is None
+
+
+def test_bpm_non_96_band_fallback() -> None:
+    # Synthetic 120 BPM pulsed spectrogram with a non-default mel band count (40 bands).
+    n_frames = 600
+    mel = np.zeros((n_frames, 40), dtype=np.float32)
+    fps = worker.SAMPLE_RATE / float(worker.HOP_LENGTH)
+    period = 60.0 * fps / 120.0
+    beat = 0.0
+    while beat < n_frames - 1:
+        mel[int(round(beat)), :] = 2.5
+        beat += period
+    bpm = worker.estimate_bpm(mel)
+    assert bpm is not None
+    assert abs(bpm - 120.0) / 120.0 <= 0.03
+
+
+def test_bpm_returns_none_on_extreme_overflow_values() -> None:
+    huge = np.zeros((256, worker.N_MELS), dtype=np.float64)
+    huge[::16, :] = 1e200
+    assert worker.estimate_bpm(huge) is None
 
 
 # ---------------------------------------------------------------------------
