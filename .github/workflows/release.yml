@@ -25,7 +25,7 @@ on:
         default: false
         type: boolean
       play_track:
-        description: 'Google Play track (auto = alpha for alpha prereleases, alpha,beta for beta/rc prereleases, beta for stable)'
+        description: 'Google Play track (auto = alpha for prereleases while Open Testing is gated on 12 closed testers, beta for stable)'
         required: false
         default: 'auto'
         type: choice
@@ -702,10 +702,11 @@ jobs:
           REQUESTED_STATUS: ${{ inputs.play_status || vars.GOOGLE_PLAY_DEFAULT_STATUS || 'completed' }}
         run: |
           if [[ "$REQUESTED_TRACK" == "auto" ]]; then
-            if [[ "$RELEASE_TAG" == *-alpha* ]]; then
+            # Google Play personal accounts gate Open Testing (beta) behind
+            # 12 closed testers for 14 days, so route all prereleases (alpha,
+            # beta, rc) to closed testing (alpha) until Open Testing unlocks.
+            if [[ "$RELEASE_TAG" == *-* ]]; then
               TRACK="alpha"
-            elif [[ "$RELEASE_TAG" == *-* ]]; then
-              TRACK="alpha,beta"
             else
               TRACK="beta"
             fi
