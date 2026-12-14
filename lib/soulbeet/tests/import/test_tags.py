@@ -197,7 +197,7 @@ def test_a_plugin_media_field_is_left_out_only_when_empty(beets_env):
         f = mutagen.File(source)
         f["title"] = [f"Song Number {i}"]
         f["artist"] = ["Zzqx Artist"]
-        f["mood"] = [mood]
+        f["soulbeet_mood"] = [mood]
         f.save()
 
     run = beets_env.driver("auto", singleton=True, env=STRONG)
@@ -205,5 +205,5 @@ def test_a_plugin_media_field_is_left_out_only_when_empty(beets_env):
     moods = {}
     for name in beets_env.music_files():
         tags = read_raw(beets_env.music / name)
-        moods[tags["title"][0]] = tags.get("mood")
+        moods[tags["title"][0]] = tags.get("soulbeet_mood")
     assert moods == {"Song Number 1": ["calm"], "Song Number 2": None}
