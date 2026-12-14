@@ -179,8 +179,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      # Reuse build/requirements-beets.txt constraints (mediafile, numpy, lap) while pinning beets to 2.8.0.
       - name: Install beets 2.8.0 and pytest
-        run: python -m pip install beets==2.8.0 pytest==8.3.5
+        run: |
+          grep -v '^beets==' build/requirements-beets.txt > /tmp/requirements-beets-floor.txt
+          python -m pip install -c /tmp/requirements-beets-floor.txt beets==2.8.0 pytest==8.3.5
 
       - name: Test the import driver on beets 2.8.0
         run: python -m pytest -q lib/soulbeet/tests/import
