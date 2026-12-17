@@ -2567,7 +2567,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
             // Re-selecting a folder restores access even when the preference itself didn't change.
-            if (tree != null) refreshLibrarySnapshot()
+            refreshLibrarySnapshot()
+            val core = coreClientProvider() ?: return@launch
+            try {
+                if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) {
+                    SoulbeetWorkScheduler.enqueueManualPins(appContext)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showNotice("Couldn’t resume downloads. Try saving the music again.", isError = true)
+            }
         }
     }
 

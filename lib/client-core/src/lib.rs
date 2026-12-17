@@ -1097,8 +1097,18 @@ impl SoulbeetCore {
     // --- Endless Continuation, Radio & Sonic Availability ---
 
     pub async fn endless_next(&self, req: EndlessRequest) -> CoreResult<EndlessResponse> {
+        self.endless_next_with_offline(req, false).await
+    }
+
+    /// A downloads-only car queue may share the same core as an online phone.
+    /// A request can narrow the playback scope, but never override app-wide offline mode.
+    pub async fn endless_next_with_offline(
+        &self,
+        req: EndlessRequest,
+        offline_only: bool,
+    ) -> CoreResult<EndlessResponse> {
         self.endless
-            .endless_next(req, self.is_offline_only())
+            .endless_next(req, offline_only || self.is_offline_only())
             .await
     }
 

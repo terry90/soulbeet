@@ -25,6 +25,21 @@ use crate::subsonic::{
     is_subsonic_error_content_type, parse_subsonic_error_bytes, SubsonicClient,
 };
 
+/// Files that still need a transfer, including unavailable documents. Only an
+/// explicit save can request a new copy of an inaccessible file.
+struct DownloadPlan {
+    pending: Vec<String>,
+    inaccessible: HashMap<String, String>,
+}
+
+impl DownloadPlan {
+    fn automatic(mut self) -> Vec<String> {
+        self.pending
+            .retain(|id| !self.inaccessible.contains_key(id));
+        self.pending
+    }
+}
+
 #[derive(Default, sqlx::FromRow)]
 struct AudioSource {
     revision: Option<String>,
@@ -393,12 +408,20 @@ impl CacheManager {
     async fn pin_with_origin(&self, target: &PinTarget, manual: bool) -> CoreResult<Vec<String>> {
         let _guard = self.cache_lock.lock().await;
         let (kind, id) = target.as_db_pair();
+        let tracks = self.resolve_pin_target_tracks(target).await?;
+        let plan = self.download_plan(&tracks).await?;
+        let recovery_paths = if manual {
+            serde_json::to_string(&plan.inaccessible)?
+        } else {
+            "{}".to_owned()
+        };
         sqlx::query(
             r#"
-            INSERT INTO offline_pins (target_kind, target_id, pinned_at, is_manual)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO offline_pins (target_kind, target_id, pinned_at, is_manual, recovery_paths_json)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(target_kind, target_id) DO UPDATE SET
-                pinned_at = excluded.pinned_at, is_manual = excluded.is_manual
+                pinned_at = excluded.pinned_at, is_manual = excluded.is_manual,
+                recovery_paths_json = excluded.recovery_paths_json
             WHERE excluded.is_manual OR NOT offline_pins.is_manual
             "#,
         )
@@ -406,38 +429,69 @@ impl CacheManager {
         .bind(&id)
         .bind(now_unix())
         .bind(manual)
+        .bind(recovery_paths)
         .execute(&self.pool)
         .await?;
 
         self.recompute_pin_flags_locked().await?;
-        self.missing_pin_tracks(target).await
+        Ok(if manual {
+            plan.pending
+        } else {
+            plan.automatic()
+        })
     }
 
-    /// Read-only reconciliation. A delayed worker must never recreate a removed pin,
-    /// or download a rule-managed collection over a metered connection.
+    /// A delayed worker must never recreate a removed pin or treat a lost
+    /// folder grant as a request to download the whole collection again.
     pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
         let _guard = self.cache_lock.lock().await;
         let (kind, id) = target.as_db_pair();
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM offline_pins
-             WHERE target_kind = ? AND target_id = ? AND is_manual)",
+        let Some(paths) = sqlx::query_scalar::<_, String>(
+            "SELECT recovery_paths_json FROM offline_pins
+             WHERE target_kind = ? AND target_id = ? AND is_manual",
         )
         .bind(kind)
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
-        if !active {
+        .bind(&id)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
             return Ok(Vec::new());
+        };
+        let tracks = self.resolve_pin_target_tracks(target).await?;
+        let mut plan = self.download_plan(&tracks).await?;
+        let mut allowed: HashMap<String, String> = serde_json::from_str(&paths)?;
+        // Once the original becomes readable, the request has been satisfied.
+        // Never reuse it for another disconnected volume or a new file.
+        let prior = allowed.len();
+        allowed.retain(|track, path| plan.inaccessible.get(track) == Some(path));
+        if allowed.len() != prior {
+            sqlx::query(
+                "UPDATE offline_pins SET recovery_paths_json = ?
+                 WHERE target_kind = ? AND target_id = ? AND is_manual",
+            )
+            .bind(serde_json::to_string(&allowed)?)
+            .bind(kind)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         }
-        self.missing_pin_tracks(target).await
+        let unavailable = plan.inaccessible.len() > allowed.len();
+        if unavailable {
+            plan.pending.retain(|track| {
+                !plan.inaccessible.contains_key(track) || allowed.contains_key(track)
+            });
+            // Finish reachable items first. Never signal completion while a
+            // previously saved document remains inaccessible.
+            if plan.pending.is_empty() {
+                return Err(CoreError::Offline(
+                    "Choose your download folder again in Settings to restore access".into(),
+                ));
+            }
+        }
+        Ok(plan.pending)
     }
 
-    async fn missing_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
-        let target_tracks = self.resolve_pin_target_tracks(target).await?;
-        self.missing_tracks(&target_tracks).await
-    }
-
-    async fn missing_tracks(&self, tracks: &[String]) -> CoreResult<Vec<String>> {
+    async fn download_plan(&self, tracks: &[String]) -> CoreResult<DownloadPlan> {
         let cached = sqlx::query_as::<_, (String, String, i64, bool)>(
             "SELECT track_id, local_path, size_bytes, is_current FROM offline_download_status
              WHERE track_id IN (SELECT value FROM json_each(?))",
@@ -445,28 +499,30 @@ impl CacheManager {
         .bind(serde_json::to_string(tracks)?)
         .fetch_all(&self.pool)
         .await?;
-        let (entries, files): (Vec<_>, Vec<_>) = cached
-            .into_iter()
-            .map(|(id, path, size, current)| ((id, current), (path, size)))
-            .unzip();
-        let states = self.audio_storage.inspect(files).await?;
-        // A temporary loss of access must not cause another copy of an entire
-        // saved collection to be downloaded, even if its metadata changed.
-        let skip: HashSet<_> = entries
-            .into_iter()
-            .zip(states)
-            .filter_map(|((id, current), state)| {
-                (state == Availability::Inaccessible
-                    || (current && state == Availability::Complete))
-                    .then_some(id)
-            })
-            .collect();
-        let mut seen = HashSet::new();
-        Ok(tracks
+        let files = cached
             .iter()
-            .filter(|id| !skip.contains(*id) && seen.insert(*id))
+            .map(|(_, path, size, _)| (path.clone(), *size))
+            .collect();
+        let states = self.audio_storage.inspect(files).await?;
+        let mut inaccessible = HashMap::new();
+        let mut skip = HashSet::new();
+        for ((id, path, _, current), state) in cached.into_iter().zip(states) {
+            if state == Availability::Inaccessible {
+                inaccessible.insert(id, path);
+            } else if current && state == Availability::Complete {
+                skip.insert(id);
+            }
+        }
+        let mut seen = HashSet::new();
+        let pending = tracks
+            .iter()
+            .filter(|id| !skip.contains(*id) && seen.insert(id.as_str()))
             .cloned()
-            .collect())
+            .collect();
+        Ok(DownloadPlan {
+            pending,
+            inaccessible,
+        })
     }
 
     /// Unpins a target and recomputes `pinned` flags across all remaining active pins.
@@ -752,11 +808,12 @@ impl CacheManager {
         source_revision: Option<&str>,
     ) -> CoreResult<OfflineTrackEntry> {
         let effective_pinned = pinned || self.is_track_pinned_by_rules(track_id).await?;
-        let prev_path: Option<String> =
-            sqlx::query_scalar("SELECT local_path FROM offline_downloads WHERE track_id = ?")
-                .bind(track_id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let previous: Option<(String, i64)> = sqlx::query_as(
+            "SELECT local_path, size_bytes FROM offline_downloads WHERE track_id = ?",
+        )
+        .bind(track_id)
+        .fetch_optional(&self.pool)
+        .await?;
         let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
 
         let mut tx = self.pool.begin().await?;
@@ -820,9 +877,18 @@ impl CacheManager {
         .ok_or_else(|| CoreError::Io(std::io::Error::other("audio changed during download")))?;
         tx.commit().await?;
 
-        if let Some(old_path) = prev_path {
+        if let Some((old_path, size)) = previous {
+            // Refuse to delete a document we could not inspect during recovery.
             if old_path != new_path {
-                self.audio_storage.remove(&old_path).await;
+                let accessible = !is_document(&old_path)
+                    || self
+                        .audio_storage
+                        .inspect(vec![(old_path.clone(), size)])
+                        .await
+                        .is_ok_and(|states| states[0] != Availability::Inaccessible);
+                if accessible {
+                    self.audio_storage.remove(&old_path).await;
+                }
             }
         }
 
@@ -948,7 +1014,10 @@ impl CacheManager {
         }
 
         let mut downloaded = Vec::new();
-        let missing = self.missing_tracks(&queue_track_ids[start..end]).await?;
+        let missing = self
+            .download_plan(&queue_track_ids[start..end])
+            .await?
+            .automatic();
         for track_id in &missing {
             if cancelled.load(Ordering::Relaxed) {
                 break;

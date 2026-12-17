@@ -26,6 +26,10 @@ fun FfiDownloadOutcome.isPlayableOffline(): Boolean {
 
 @OptIn(UnstableApi::class)
 internal object AutoLibraryState {
+    // A legacy host keeps its original root capabilities for the whole connection.
+    // Allow searches while opening. Only a known signed-out state disables them.
+    fun supportsSearch(): Boolean = !SoulbeetCoreProvider.isExplicitlyUnconfigured()
+
     fun unavailable(): SessionError =
         if (SoulbeetCoreProvider.isExplicitlyUnconfigured()) {
             SessionError(SessionError.ERROR_SESSION_SETUP_REQUIRED, "When parked, sign in to Soulbeet on your phone.")

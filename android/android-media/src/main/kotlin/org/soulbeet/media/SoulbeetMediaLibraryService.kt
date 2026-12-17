@@ -515,6 +515,71 @@ internal object EndlessQueueHelper {
     }.toList()
 
     /**
+     * Capture the queue's scope on the player thread. A car can request downloads only
+     * while the phone stays online. Discard results if the scope changes during IO
+     * or becomes unavailable (the player or account changed).
+     */
+    suspend fun loadRefillItems(
+        core: CoreClient,
+        request: FfiEndlessRequest,
+        artAuthority: String,
+        offlinePlayback: () -> Boolean?,
+    ): List<MediaItem>? {
+        fun localOnly() = offlinePlayback()?.let { it || core.isOfflineOnly() }
+        val offline = localOnly() ?: return null
+        val items = withContext(Dispatchers.IO) {
+            val tracks = try {
+                core.endlessNextWithOffline(request, offline).tracks
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            mapTracks(
+                core = core,
+                tracks = filterFreshEndlessTracks(tracks, request.excludeSongIds.toHashSet(), emptySet()),
+                isEndless = true,
+                sourceLabelOverride = "Endless",
+                artAuthority = artAuthority,
+                offlineOnly = offline,
+            )
+        }
+        return items.takeIf { localOnly() == offline }
+    }
+
+    suspend fun mapTracks(
+        core: CoreClient,
+        tracks: List<FfiEndlessTrack>,
+        isEndless: Boolean,
+        sourceLabelOverride: String?,
+        artAuthority: String,
+        offlineOnly: Boolean,
+    ): List<MediaItem> {
+        if (tracks.isEmpty()) return emptyList()
+        val ids = tracks.map { it.songId }
+        val offlineIds = PlaybackSessionStore.playableOfflineIds(core, ids)
+        val localById = runCatching { core.getTracksByIds(ids) }
+            .getOrDefault(emptyList())
+            .associateBy { it.id }
+
+        return tracks.mapNotNull { et ->
+            if (offlineOnly && et.songId !in offlineIds) return@mapNotNull null
+            val track = localById[et.songId] ?: AutoBrowseTree.endlessTrackToFfiTrack(et)
+            AutoBrowseTree.mapTrack(
+                track = track,
+                artAuthority = artAuthority,
+                isOfflineCached = offlineIds.contains(track.id),
+                offlineOnly = offlineOnly,
+                mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
+                sourceLabel = sourceLabelOverride,
+                isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isEndless = isEndless,
+                reasonLabel = et.reasonLabel.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    /**
      * Filters candidate Endless tracks returned by the server/core, dropping blank IDs, tracks
      * already present in the live queue, and tracks currently staged inside the 5-second Undo
      * drop window.
@@ -1728,7 +1793,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
             val rootExtras = Bundle().apply {
                 putBoolean(AutoBrowseTree.EXTRAS_KEY_CONTENT_STYLE_SUPPORTED, true)
-                putBoolean(AutoBrowseTree.EXTRAS_KEY_SEARCH_SUPPORTED, coreOrNull() != null)
+                putBoolean(AutoBrowseTree.EXTRAS_KEY_SEARCH_SUPPORTED, AutoLibraryState.supportsSearch())
                 putInt(
                     MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
                     MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
@@ -2980,7 +3045,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private fun controllerCommands(controller: MediaSession.ControllerInfo): SessionCommands =
         MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().apply {
             // Legacy browsers derive SEARCH_SUPPORTED from commands, ignoring the root extras.
-            if (coreOrNull() == null) remove(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)
+            if (!AutoLibraryState.supportsSearch()) remove(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)
             for (button in trackButtons.layout) button.sessionCommand?.let { add(it) }
             if (controller.packageName == packageName) {
                 for (command in AutoCustomActions.PHONE_COMMANDS) add(command)
@@ -3604,7 +3669,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         autoResumeIfEnded: Boolean,
         forceBypassCooldown: Boolean = false,
     ) {
-        if (!endlessEnabled || offlinePlayback(currentPlayer)) return
+        if (!endlessEnabled) return
         if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
         if (repository.playbackState.value.isRemoteControlling) return
         if (currentPlayer.mediaItemCount <= 0) return
@@ -3642,8 +3707,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     lastEndlessFailureMs = System.currentTimeMillis()
                     return@launch
                 }
-                if (core.isOfflineOnly() || offlinePlayback(currentPlayer)) return@launch
-                if (!endlessSettingsLoaded) {
+                if (!endlessSettingsLoaded && !offlinePlayback(currentPlayer)) {
                     loadEndlessSettingsFromCore(core)
                     if (!endlessEnabled || queueGeneration.get() != expectedGen) return@launch
                 }
@@ -3662,42 +3726,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     count = requestedCount,
                     includeDiscovery = requestedIncludeDiscovery,
                 )
-                val response = withContext(Dispatchers.IO) {
-                    runCatching { core.endlessNext(refill) }.getOrNull()
-                }
-                if (queueGeneration.get() != expectedGen || !endlessEnabled) return@launch
-                val activePlayer = player ?: return@launch
-                if (activePlayer !== currentPlayer || activePlayer.repeatMode != Player.REPEAT_MODE_OFF) return@launch
-                if (repository.playbackState.value.isRemoteControlling) return@launch
-
-                val existingIds = extractQueueTrackIds(activePlayer).toHashSet()
-                val pendingDropsNow = repository.pendingDropTrackIds.value
-                val freshTracks = EndlessQueueHelper.filterFreshEndlessTracks(
-                    tracks = response?.tracks.orEmpty(),
-                    existingQueueIds = existingIds,
-                    pendingDropTrackIds = pendingDropsNow,
-                )
-                if (freshTracks.isEmpty()) {
-                    consecutiveEndlessFailures++
-                    lastEndlessFailureMs = System.currentTimeMillis()
-                    return@launch
-                }
-
-                val newItems = withContext(Dispatchers.IO) {
-                    mapEndlessTracksToMediaItems(
-                        core = core,
-                        tracks = freshTracks,
-                        isEndless = true,
-                        sourceLabelOverride = "Endless",
-                    )
-                }.filterNot { item ->
-                    AutoBrowseTree.resolveTrackId(item) in repository.pendingDropTrackIds.value
-                }
-                if (queueGeneration.get() != expectedGen || !endlessEnabled) return@launch
+                val items = EndlessQueueHelper.loadRefillItems(core, refill, artAuthority) {
+                    if (coreOrNull() !== core || player !== currentPlayer) null else offlinePlayback(currentPlayer)
+                } ?: return@launch
+                if (queueGeneration.get() != expectedGen || !endlessEnabled || coreOrNull() !== core) return@launch
                 val playerNow = player ?: return@launch
                 if (playerNow !== currentPlayer || playerNow.repeatMode != Player.REPEAT_MODE_OFF) return@launch
-                if (core.isOfflineOnly() || offlinePlayback(playerNow)) return@launch
                 if (repository.playbackState.value.isRemoteControlling) return@launch
+
+                // Queue edits and pending drops can arrive while the songs are being resolved.
+                val existingIds = extractQueueTrackIds(playerNow).toHashSet()
+                val pendingDropsNow = repository.pendingDropTrackIds.value
+                val newItems = items.filterNot { item ->
+                    val id = AutoBrowseTree.resolveTrackId(item)
+                    id in existingIds || id in pendingDropsNow
+                }
                 if (newItems.isEmpty()) {
                     consecutiveEndlessFailures++
                     lastEndlessFailureMs = System.currentTimeMillis()
@@ -3742,36 +3785,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private suspend fun mapEndlessTracksToMediaItems(
-        core: CoreClient,
-        tracks: List<FfiEndlessTrack>,
-        isEndless: Boolean,
-        sourceLabelOverride: String? = null,
-    ): List<MediaItem> {
-        if (tracks.isEmpty()) return emptyList()
-        val ids = tracks.map { it.songId }
-        val offlineIds = runCatching {
-            core.listOfflineTracks().mapTo(HashSet()) { it.trackId }
-        }.getOrDefault(emptySet())
-        val localById = runCatching { core.getTracksByIds(ids) }
-            .getOrDefault(emptyList())
-            .associateBy { it.id }
-
-        return tracks.map { et ->
-            val track = localById[et.songId] ?: AutoBrowseTree.endlessTrackToFfiTrack(et)
-            AutoBrowseTree.mapTrack(
-                track = track,
-                artAuthority = artAuthority,
-                isOfflineCached = offlineIds.contains(track.id),
-                mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
-                sourceLabel = sourceLabelOverride,
-                isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
-                isEndless = isEndless,
-                reasonLabel = et.reasonLabel.takeIf { it.isNotBlank() },
-            )
-        }
-    }
-
     private suspend fun startArtistRadioForTrack(
         core: CoreClient,
         seedTrackId: String,
@@ -3794,8 +3807,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     limit = UNIFIED_RADIO_LIMIT,
                 )
             }.getOrDefault(emptyList()).filterNot { it.songId == seedTrackId }
-            mapEndlessTracksToMediaItems(
+            EndlessQueueHelper.mapTracks(
                 core = core,
+                artAuthority = artAuthority,
+                offlineOnly = false,
                 tracks = radioTracks,
                 isEndless = false,
                 sourceLabelOverride = radioLabel,

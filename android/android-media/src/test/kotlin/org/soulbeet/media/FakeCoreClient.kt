@@ -522,6 +522,13 @@ open class FakeCoreClient : CoreClient {
 
     // --- Endless Continuation, Radio & Sonic ---
 
+    val endlessNextScopes = mutableListOf<Boolean>()
+
+    override suspend fun endlessNextWithOffline(req: FfiEndlessRequest, offlineOnly: Boolean): FfiEndlessResponse {
+        endlessNextScopes += offlineOnly
+        return endlessNext(req)
+    }
+
     override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
         endlessNextHandler?.invoke(req) ?: FfiEndlessResponse(
             tracks = emptyList(),

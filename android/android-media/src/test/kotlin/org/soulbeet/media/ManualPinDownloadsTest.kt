@@ -56,6 +56,28 @@ class ManualPinDownloadsTest {
     }
 
     @Test
+    fun lostFolderNeverCompletesAPinUntilReadableAgain() = runTest {
+        val core = object : SavedPlaylist(1) {
+            var revoked = false
+            override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> {
+                if (revoked) throw FfiException.Offline("Save folder unavailable")
+                return super.pendingManualPinTracks(target)
+            }
+        }
+        core.beforeDownload = { core.revoked = true }
+        assertFalse(core.reconcile())
+        assertEquals(PinDownloadPhase.INCOMPLETE, ManualPinDownloads.progress.value[core.target]?.phase)
+        ManualPinDownloads.clear()
+        assertFalse(ManualPinDownloads.restore(core))
+        assertEquals(PinDownloadPhase.INCOMPLETE, ManualPinDownloads.progress.value[core.target]?.phase)
+        assertFalse(core.reconcile())
+        assertEquals(listOf("song-1"), core.downloaded)
+        core.revoked = false
+        assertFalse(ManualPinDownloads.restore(core))
+        assertNull(ManualPinDownloads.progress.value[core.target])
+    }
+
+    @Test
     fun allManualSongsDownloadWithAutomaticCollectionsDisabled() = runTest {
         for (size in listOf(26, 51)) {
             val core = SavedPlaylist(size)

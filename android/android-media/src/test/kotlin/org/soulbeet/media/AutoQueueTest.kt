@@ -26,6 +26,9 @@ import org.robolectric.annotation.Config
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDownloadOutcome
+import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessRequest
+import org.soulbeet.core.FfiEndlessResponse
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiPlaybackSource
@@ -180,6 +183,59 @@ class AutoQueueTest {
     }
 
     @Test
+    fun endlessKeepsTheCarScopeWhenThePhoneIsOnlineAndRejectsLateOnlinePicks() = runTest {
+        seed(listOf("last", "next", "missing"))
+        download("last")
+        val next = download("next")
+        val request = FfiEndlessRequest(listOf("last"), emptyList(), listOf("last"), null, 2u, false)
+        val response = FfiEndlessResponse(
+            listOf("last", "next", "missing").map { id ->
+                FfiEndlessTrack(
+                    songId = id, title = id, artist = "Artist", album = null, albumId = null,
+                    coverArtId = null, duration = 180L, rating = 0u, starred = false, isDiscovery = false,
+                    reasonLabel = "Similar vibe", rgTrackGain = null, rgAlbumGain = null,
+                    rgTrackPeak = null, rgAlbumPeak = null, score = 0f,
+                )
+            },
+            FfiEndlessFeel.BALANCED,
+            false,
+        )
+        core.endlessNextHandler = { response }
+        for (global in listOf(false, true)) {
+            core.offlineOnlyFlag = global
+            for (host in listOf(false, true)) {
+                val items = requireNotNull(EndlessQueueHelper.loadRefillItems(core, request, authority) { host })
+                val offline = host || global
+                assertEquals(offline, core.endlessNextScopes.last())
+                assertEquals(global, core.isOfflineOnly())
+                assertEquals(if (offline) listOf("next") else listOf("next", "missing"), items.map { it.mediaId })
+                val added = items.first()
+                assertTrue(AutoBrowseTree.isEndlessFromExtras(added.mediaMetadata.extras))
+                assertEquals(offline, added.mediaMetadata.extras!!.getBoolean(AutoBrowseTree.EXTRA_OFFLINE_ONLY))
+                assertEquals(
+                    if (offline) "1" else null,
+                    added.localConfiguration!!.uri.getQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE),
+                )
+            }
+        }
+
+        core.offlineOnlyFlag = false
+        core.endlessNextHandler = {
+            core.offlineOnlyFlag = true
+            response
+        }
+        assertNull(EndlessQueueHelper.loadRefillItems(core, request, authority) { false })
+        var active: Boolean? = true
+        core.endlessNextHandler = {
+            active = null
+            response
+        }
+        assertNull(EndlessQueueHelper.loadRefillItems(core, request, authority) { active })
+        assertTrue(next.delete())
+        assertTrue(requireNotNull(EndlessQueueHelper.loadRefillItems(core, request, authority) { true }).isEmpty())
+    }
+
+    @Test
     fun structuredSongAndSpokenRadioUseTheirOwnPlaybackPaths() = runTest {
         val extras = Bundle().apply {
             putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
@@ -249,7 +305,9 @@ class AutoQueueTest {
         assertEquals(SessionError.ERROR_INVALID_STATE, search { SoulbeetCoreProvider.awaitOrNull(1)?.let { 1 } }?.code)
         val opening = AutoLibraryState.unavailablePage(AutoBrowseTree.ROOT_ID, 0, 20).single()
         assertEquals("Opening Soulbeet", opening.mediaMetadata.title)
+        assertTrue(AutoLibraryState.supportsSearch())
         SoulbeetCoreProvider.markUnconfigured()
+        assertFalse(AutoLibraryState.supportsSearch())
         val signedOut = AutoLibraryState.unavailablePage(AutoBrowseTree.ROOT_ID, 0, 20).single()
         assertEquals("Set up Soulbeet", signedOut.mediaMetadata.title)
         assertEquals(signedOut.mediaMetadata.title, signedOut.mediaMetadata.displayTitle)
@@ -260,6 +318,7 @@ class AutoQueueTest {
         assertEquals(SessionError.ERROR_IO, search { error("Unavailable") }?.code)
         SoulbeetCoreProvider.install(core)
         assertSame(core, SoulbeetCoreProvider.clients.value)
+        assertTrue(AutoLibraryState.supportsSearch())
         assertNull(search { 2 })
         assertEquals(listOf(0, 0, 0, 2), notifications)
         val empty = AutoBrowseTree.loadChildren(core, AutoBrowseTree.TAB_FOR_YOU, 0, 25, authority).single()

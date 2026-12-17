@@ -981,6 +981,8 @@ class ShareViewModelTest {
         override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
         override suspend fun voiceSearchWithOffline(query: String, offlineOnly: Boolean): FfiVoiceMatchResult? = null
         override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
+        override suspend fun endlessNextWithOffline(req: FfiEndlessRequest, offlineOnly: Boolean): FfiEndlessResponse =
+            endlessNext(req)
         override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
             FfiEndlessResponse(tracks = emptyList(), feel = req.feel ?: FfiEndlessFeel.BALANCED, usedSonic = false)
         override suspend fun startRadio(seedSongId: String?, seedArtist: String?, limit: UInt): List<FfiEndlessTrack> = emptyList()

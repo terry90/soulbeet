@@ -4787,10 +4787,18 @@ impl SoulbeetCoreHandle {
         &self,
         req: FfiEndlessRequest,
     ) -> Result<FfiEndlessResponse, FfiError> {
+        self.endless_next_with_offline(req, false).await
+    }
+
+    pub async fn endless_next_with_offline(
+        &self,
+        req: FfiEndlessRequest,
+        offline_only: bool,
+    ) -> Result<FfiEndlessResponse, FfiError> {
         let core = self.core.clone();
         let native_req: EndlessRequest = req.into();
         self.run_async(async move {
-            core.endless_next(native_req)
+            core.endless_next_with_offline(native_req, offline_only)
                 .await
                 .map(Into::into)
                 .map_err(FfiError::from)

@@ -57,12 +57,26 @@ object ManualPinDownloads {
         pending.value = emptyMap()
     }
 
+    // A lost folder is neither an empty work list nor permission to download a
+    // second copy. Leave that pin incomplete and continue with other collections.
+    private suspend fun pendingTracks(core: CoreClient, target: FfiPinTarget): List<String>? = try {
+        core.pendingManualPinTracks(target)
+    } catch (_: FfiException.Offline) {
+        pending.update { current ->
+            val item = current[target] ?: PinDownloadProgress()
+            current + (target to item.copy(phase = PinDownloadPhase.INCOMPLETE))
+        }
+        null
+    }
+
     /** Restore queued indicators even when offline and network-constrained work cannot start. */
     suspend fun restore(core: CoreClient): Boolean {
         var hasPending = false
         for (pin in core.listPinnedTargets()) {
-            val missing = core.pendingManualPinTracks(pin.target)
-            if (missing.isNotEmpty()) {
+            val missing = pendingTracks(core, pin.target) ?: continue
+            if (missing.isEmpty()) {
+                if (pending.value[pin.target]?.phase == PinDownloadPhase.INCOMPLETE) forget(pin.target)
+            } else {
                 hasPending = true
                 pending.update {
                     if (pin.target in it) it
@@ -83,7 +97,7 @@ object ManualPinDownloads {
         for (pin in core.listPinnedTargets()) {
             currentCoroutineContext().ensureActive()
             val target = pin.target
-            val missing = core.pendingManualPinTracks(target)
+            val missing = pendingTracks(core, target) ?: continue
             if (missing.isEmpty()) {
                 forget(target)
                 continue
@@ -126,7 +140,7 @@ object ManualPinDownloads {
                     publish(PinDownloadPhase.DOWNLOADING)
                 }
                 // Files may have been removed, membership changed or the pin cancelled mid-transfer.
-                val remaining = core.pendingManualPinTracks(target)
+                val remaining = pendingTracks(core, target) ?: continue
                 when {
                     remaining.isEmpty() -> forget(target)
                     core.isOfflineOnly() -> queue(target, remaining.size)

@@ -15,6 +15,7 @@ struct Folder {
     published: Vec<(String, String, String, String)>,
     batches: Vec<usize>,
     denied: bool,
+    denied_uri: Option<String>,
     refused_removals_left: usize,
     reject_save: bool,
     truncate_save: bool,
@@ -58,7 +59,7 @@ impl SharedAudioStorage for Storage {
         folder.batches.push(uris.len());
         uris.iter()
             .map(|uri| {
-                if folder.denied {
+                if folder.denied || folder.denied_uri.as_ref() == Some(uri) {
                     -2
                 } else {
                     folder.files.get(uri).map_or(-1, |bytes| bytes.len() as i64)
@@ -69,6 +70,7 @@ impl SharedAudioStorage for Storage {
 
     fn remove(&self, uri: String) -> bool {
         let mut folder = self.0.lock().unwrap();
+        assert_ne!(folder.denied_uri.as_ref(), Some(&uri));
         if folder.denied {
             return false;
         }
@@ -223,6 +225,123 @@ async fn lost_grant_hides_automatic_downloads_without_replacing_or_evicting_them
     assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
     assert_eq!(handle.enforce_cache_budget().await.unwrap(), 2);
     assert!(storage.0.lock().unwrap().files.is_empty());
+}
+
+#[tokio::test]
+async fn only_an_explicit_save_can_replace_an_inaccessible_document_in_a_new_folder() {
+    let (tmp, handle, storage) = setup().await;
+    let pin = FfiPinTarget::Playlist { id: "pl-1".into() };
+    for id in handle.pin(pin.clone()).await.unwrap() {
+        handle.download_track(id, FLAC, false, None).await.unwrap();
+    }
+    let old = handle
+        .list_offline_tracks()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.track_id == "trk-1")
+        .unwrap();
+    let new_tree = "content://storage/tree/Downloads";
+    {
+        let mut folder = storage.0.lock().unwrap();
+        folder.denied_uri = Some(old.local_path.clone());
+        folder.destination = Some(new_tree.into());
+    }
+    // A worker noticing the lost grant cannot silently declare the playlist
+    // complete or create another copy in the newly selected folder.
+    assert!(matches!(
+        handle.pending_manual_pin_tracks(pin.clone()).await,
+        Err(FfiError::Offline { .. })
+    ));
+    assert!(handle
+        .prefetch_queue(vec!["now".into(), "trk-1".into()], 0, FLAC, true)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(storage.0.lock().unwrap().published.len(), 2);
+
+    handle.unpin(pin.clone()).await.unwrap();
+    assert_eq!(handle.pin(pin.clone()).await.unwrap(), ["trk-1"]);
+    // The work request survives an app restart.
+    let reopened = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    reopened.set_shared_audio_storage(Box::new(storage.clone()));
+    assert_eq!(
+        reopened
+            .pending_manual_pin_tracks(pin.clone())
+            .await
+            .unwrap(),
+        ["trk-1"]
+    );
+    storage.0.lock().unwrap().reject_save = true;
+    assert!(handle
+        .download_track("trk-1".into(), FLAC, false, None)
+        .await
+        .is_err());
+    assert_eq!(handle.core().list_offline_tracks().await.unwrap().len(), 2);
+    storage.0.lock().unwrap().reject_save = false;
+    let row = handle
+        .download_track("trk-1".into(), FLAC, false, None)
+        .await
+        .unwrap();
+    assert!(row.local_path.starts_with(new_tree));
+    assert!(row.pinned);
+    assert!(handle
+        .pending_manual_pin_tracks(pin)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
+    let folder = storage.0.lock().unwrap();
+    assert!(folder.files.contains_key(&old.local_path));
+    assert_eq!(folder.published.len(), 3);
+}
+
+#[tokio::test]
+async fn restoring_access_before_a_manual_retry_uses_the_original_without_copying() {
+    let (_tmp, handle, storage) = setup().await;
+    let pin = FfiPinTarget::Track { id: "trk-1".into() };
+    let old = handle
+        .download_track("trk-1".into(), FLAC, false, None)
+        .await
+        .unwrap();
+    {
+        let mut folder = storage.0.lock().unwrap();
+        folder.denied_uri = Some(old.local_path.clone());
+        folder.destination = None;
+    }
+    assert_eq!(handle.pin(pin.clone()).await.unwrap(), ["trk-1"]);
+    storage.0.lock().unwrap().denied_uri = None;
+    assert!(handle
+        .pending_manual_pin_tracks(pin.clone())
+        .await
+        .unwrap()
+        .is_empty());
+    // An unrelated subsequent outage must not replay the earlier request.
+    storage.0.lock().unwrap().denied_uri = Some(old.local_path.clone());
+    assert!(matches!(
+        handle.pending_manual_pin_tracks(pin.clone()).await,
+        Err(FfiError::Offline { .. })
+    ));
+    handle.unpin(pin.clone()).await.unwrap();
+    assert_eq!(handle.pin(pin.clone()).await.unwrap(), ["trk-1"]);
+    let private = handle
+        .download_track("trk-1".into(), FLAC, false, None)
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&private.local_path).is_file());
+    assert!(handle
+        .pending_manual_pin_tracks(pin)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(storage
+        .0
+        .lock()
+        .unwrap()
+        .files
+        .contains_key(&old.local_path));
 }
 
 #[tokio::test]
@@ -396,4 +515,66 @@ async fn failed_and_cancelled_replacements_leave_the_original_document_intact() 
         std::fs::read_dir(tmp.path().join("audio")).unwrap().count(),
         0
     );
+}
+
+#[tokio::test]
+async fn car_endless_can_require_downloads_without_changing_the_phone_or_contacting_the_server() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = Router::new()
+        .route("/rest/download", get(mock_download))
+        .route(
+            "/api/endless/next",
+            post(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"tracks": [], "feel": "balanced", "used_sonic": false}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(url), false))
+        .await
+        .unwrap();
+    let storage = Storage::default();
+    storage.0.lock().unwrap().destination = Some(TREE.into());
+    handle.set_shared_audio_storage(Box::new(storage.clone()));
+    seed_sample_library(&handle).await;
+    for id in ["trk-1", "trk-2"] {
+        handle
+            .download_track(id.into(), FLAC, false, None)
+            .await
+            .unwrap();
+    }
+
+    let req = client_core::ffi::FfiEndlessRequest {
+        recent_played_ids: vec!["trk-2".into()],
+        recent_skipped_ids: vec![],
+        exclude_song_ids: vec!["trk-2".into()],
+        feel: None,
+        count: Some(1),
+        include_discovery: None,
+    };
+    for (app, car) in [(false, true), (true, false), (true, true)] {
+        handle.set_offline_only(app);
+        let next = handle
+            .endless_next_with_offline(req.clone(), car)
+            .await
+            .unwrap();
+        assert_eq!(next.tracks.len(), 1);
+        assert_eq!(next.tracks[0].song_id, "trk-1");
+        assert_eq!(handle.is_offline_only(), app);
+    }
+    handle.set_offline_only(false);
+    storage.0.lock().unwrap().denied = true;
+    assert!(handle
+        .endless_next_with_offline(req.clone(), true)
+        .await
+        .unwrap()
+        .tracks
+        .is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(handle.endless_next(req).await.unwrap().tracks.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
