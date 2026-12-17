@@ -1,6 +1,7 @@
 //! Accessible two-column `?` Keyboard Shortcuts reference modal shared across Web and Desktop.
 
 use dioxus::prelude::*;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{IconCommand, Modal};
 
@@ -11,110 +12,115 @@ struct ShortcutRow {
 
 struct ShortcutGroup {
     title: &'static str,
-    rows: &'static [ShortcutRow],
+    rows: Vec<ShortcutRow>,
 }
 
-const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
-    ShortcutGroup {
-        title: "Playback",
-        rows: &[
-            ShortcutRow {
-                keys: &["Space"],
-                description: "Play or pause",
-            },
-            ShortcutRow {
-                keys: &["Left", "Right"],
-                description: "Seek back or forward 5 seconds",
-            },
-            ShortcutRow {
-                keys: &["Shift", "Left"],
-                description: "Previous track",
-            },
-            ShortcutRow {
-                keys: &["Shift", "Right"],
-                description: "Next track",
-            },
-            ShortcutRow {
-                keys: &["Up", "Down"],
-                description: "Adjust volume",
-            },
-            ShortcutRow {
-                keys: &["M"],
-                description: "Mute or unmute",
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "Navigation",
-        rows: &[
-            ShortcutRow {
-                keys: &["Ctrl", "K"],
-                description: "Open Command Palette",
-            },
-            ShortcutRow {
-                keys: &["/"],
-                description: "Focus search or filter input",
-            },
-            ShortcutRow {
-                keys: &["?"],
-                description: "Show keyboard shortcuts",
-            },
-            ShortcutRow {
-                keys: &["Esc"],
-                description: "Close modal or panel",
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "Curation",
-        rows: &[
-            ShortcutRow {
-                keys: &["S"],
-                description: "Favorite or unfavorite current track",
-            },
-            ShortcutRow {
-                keys: &["1", "5"],
-                description: "Rate current track 1 to 5 stars",
-            },
-            ShortcutRow {
-                keys: &["P"],
-                description: "Keep current discovery pick",
-            },
-            ShortcutRow {
-                keys: &["X"],
-                description: "Drop or remove current track",
-            },
-            ShortcutRow {
-                keys: &["R"],
-                description: "Start Track Radio from current track",
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "Panels",
-        rows: &[
-            ShortcutRow {
-                keys: &["Q"],
-                description: "Toggle Up Next queue",
-            },
-            ShortcutRow {
-                keys: &["L"],
-                description: "Toggle synced lyrics",
-            },
-            ShortcutRow {
-                keys: &["I"],
-                description: "Toggle Track Inspector",
-            },
-        ],
-    },
-];
+fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
+    [
+        ShortcutGroup {
+            title: t.shortcuts_group_playback(),
+            rows: vec![
+                ShortcutRow {
+                    keys: &["Space"],
+                    description: t.shortcuts_play_pause(),
+                },
+                ShortcutRow {
+                    keys: &["Left", "Right"],
+                    description: t.shortcuts_seek_5s(),
+                },
+                ShortcutRow {
+                    keys: &["Shift", "Left"],
+                    description: t.shortcuts_prev_track(),
+                },
+                ShortcutRow {
+                    keys: &["Shift", "Right"],
+                    description: t.shortcuts_next_track(),
+                },
+                ShortcutRow {
+                    keys: &["Up", "Down"],
+                    description: t.shortcuts_adjust_volume(),
+                },
+                ShortcutRow {
+                    keys: &["M"],
+                    description: t.shortcuts_mute_unmute(),
+                },
+            ],
+        },
+        ShortcutGroup {
+            title: t.shortcuts_group_navigation(),
+            rows: vec![
+                ShortcutRow {
+                    keys: &["Ctrl", "K"],
+                    description: t.shortcuts_open_palette(),
+                },
+                ShortcutRow {
+                    keys: &["/"],
+                    description: t.shortcuts_focus_search(),
+                },
+                ShortcutRow {
+                    keys: &["?"],
+                    description: t.shortcuts_show_shortcuts(),
+                },
+                ShortcutRow {
+                    keys: &["Esc"],
+                    description: t.shortcuts_close_modal(),
+                },
+            ],
+        },
+        ShortcutGroup {
+            title: t.shortcuts_group_curation(),
+            rows: vec![
+                ShortcutRow {
+                    keys: &["S"],
+                    description: t.shortcuts_favorite(),
+                },
+                ShortcutRow {
+                    keys: &["1", "5"],
+                    description: t.shortcuts_rate(),
+                },
+                ShortcutRow {
+                    keys: &["P"],
+                    description: t.shortcuts_keep(),
+                },
+                ShortcutRow {
+                    keys: &["X"],
+                    description: t.shortcuts_drop_remove(),
+                },
+                ShortcutRow {
+                    keys: &["R"],
+                    description: t.shortcuts_track_radio(),
+                },
+            ],
+        },
+        ShortcutGroup {
+            title: t.shortcuts_group_panels(),
+            rows: vec![
+                ShortcutRow {
+                    keys: &["Q"],
+                    description: t.shortcuts_toggle_queue(),
+                },
+                ShortcutRow {
+                    keys: &["L"],
+                    description: t.shortcuts_toggle_lyrics(),
+                },
+                ShortcutRow {
+                    keys: &["I"],
+                    description: t.shortcuts_toggle_inspector(),
+                },
+            ],
+        },
+    ]
+}
 
 /// Modal displaying all global keyboard shortcuts grouped by category.
 #[component]
 pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     if !is_open {
         return rsx! {};
     }
+
+    let groups = shortcut_groups(t);
 
     rsx! {
         Modal {
@@ -127,10 +133,10 @@ pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
                     }
                     div { class: "min-w-0",
                         h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
-                            "Keyboard Shortcuts"
+                            "{t.shortcuts_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Quick controls available anywhere outside text fields."
+                            "{t.shortcuts_subtitle()}"
                         }
                     }
                 }
@@ -138,18 +144,18 @@ pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
             footer: rsx! {
                 div { class: "flex items-center justify-between gap-3 w-full",
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Press Esc to close"
+                        "{t.shortcuts_esc_hint()}"
                     }
                     button {
                         r#type: "button",
                         class: "min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
                         onclick: move |_| on_close.call(()),
-                        "Done"
+                        "{t.modal_done()}"
                     }
                 }
             },
             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-4",
-                for group in SHORTCUT_GROUPS {
+                for group in groups {
                     div {
                         key: "{group.title}",
                         class: "rounded-[10px] bg-beet-surface-low border border-beet-border-subtle p-3.5 space-y-2.5",
@@ -169,7 +175,7 @@ pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
                                             if idx > 0 {
                                                 span { class: "text-[10px] text-beet-text-tertiary",
                                                     if row.keys == ["1", "5"] {
-                                                        "to"
+                                                        "{t.shortcuts_range_to()}"
                                                     } else if row.keys == ["Left", "Right"] || row.keys == ["Up", "Down"] {
                                                         "/"
                                                     } else {

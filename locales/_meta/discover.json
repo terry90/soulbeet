@@ -24,6 +24,16 @@
     "max_chars": 14,
     "context": "Action to dismiss or skip a discovered track"
   },
+  "discover.drop": {
+    "slot": "triage_action",
+    "max_chars": 14,
+    "context": "Action to drop a discovered track"
+  },
+  "discover.triage_skip": {
+    "slot": "triage_action",
+    "max_chars": 16,
+    "context": "Action to skip to the next triage track without keeping or dropping"
+  },
   "discover.continue_listening": {
     "slot": "section_title",
     "max_chars": 24,
@@ -33,5 +43,240 @@
     "slot": "metadata_count",
     "max_chars": 32,
     "context": "Pluralized count of discovery tracks awaiting triage"
+  },
+  "discover.preview_badge": {
+    "slot": "badge",
+    "max_chars": 16,
+    "context": "Player bar pill label for discovery preview tracks"
+  },
+  "mix.badge.specialty": {
+    "slot": "badge",
+    "max_chars": 16,
+    "context": "Compact uppercase pill badge for specialty daily mixes"
+  },
+  "mix.badge.daily_mix": {
+    "slot": "badge",
+    "max_chars": 16,
+    "context": "Compact uppercase pill badge for daily mixes"
+  },
+  "mix.badge.offline_priority": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Compact uppercase pill badge for offline-prioritized mixes"
+  },
+  "mix.badge.seasonal_pack": {
+    "slot": "badge",
+    "max_chars": 20,
+    "context": "Compact uppercase pill badge for seasonal discovery packs"
+  },
+  "mix.badge.moment_mix": {
+    "slot": "badge",
+    "max_chars": 18,
+    "context": "Compact uppercase pill badge for contextual moment mixes"
+  },
+  "mix.badge.rolling_mix": {
+    "slot": "badge",
+    "max_chars": 20,
+    "context": "Compact uppercase pill badge for rolling discovery mixes"
+  },
+  "mix.tag.time_capsules": {
+    "slot": "badge",
+    "max_chars": 18,
+    "context": "Sleeve tag for Time Capsules hub"
+  },
+  "mix.tag.vault": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for Forgotten Gems vault mix"
+  },
+  "mix.tag.new": {
+    "slot": "badge",
+    "max_chars": 12,
+    "context": "Sleeve tag for Fresh Arrivals mix"
+  },
+  "mix.tag.weekend": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for Weekend Warmup mix"
+  },
+  "mix.tag.sunday": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for Sunday Morning Coffee mix"
+  },
+  "mix.tag.seasonal": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for seasonal mixes"
+  },
+  "mix.tag.rolling": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for rolling mixes"
+  },
+  "mix.tag.moment": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Sleeve tag for moment mixes"
+  },
+  "vibe.panel.for_you": {
+    "slot": "tab",
+    "max_chars": 18,
+    "context": "Discover sub-panel tab for personalized feed"
+  },
+  "vibe.panel.play_a_mood": {
+    "slot": "tab",
+    "max_chars": 20,
+    "context": "Discover sub-panel tab for mood mixer"
+  },
+  "vibe.panel.living_mixes": {
+    "slot": "tab",
+    "max_chars": 22,
+    "context": "Discover sub-panel tab for Living Mixes Studio"
+  },
+  "vibe.panel.your_sound": {
+    "slot": "tab",
+    "max_chars": 18,
+    "context": "Discover sub-panel tab for Your Sound listening portrait"
+  },
+  "vibe.profile.bpm_value": {
+    "slot": "badge",
+    "max_chars": 16,
+    "context": "Track tempo readout in BPM",
+    "protected_terms": [
+      "BPM"
+    ]
+  },
+  "discover.nav_unlinked_username": {
+    "slot": "banner",
+    "context": "Banner explaining Navidrome linking requirement",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "discover.no_listening_data": {
+    "slot": "status",
+    "context": "Empty listening data state in Discovery",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "discover.connect_nav_banner": {
+    "slot": "banner",
+    "context": "Prompt to connect Navidrome in Discover header",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "discover.desktop_refresh_hint": {
+    "slot": "body",
+    "context": "Empty triage hint on Desktop Discover",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "discover.connect_server_mood": {
+    "slot": "status",
+    "context": "Prompt to connect Soulbeet server for Play a Mood",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "discover.connect_server_mixes": {
+    "slot": "status",
+    "context": "Prompt to connect Soulbeet server for Living Mixes",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "discover.connect_server_sound": {
+    "slot": "status",
+    "context": "Prompt to connect Soulbeet server for Your Sound",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding_title": {
+    "slot": "heading",
+    "context": "First-run onboarding heading on Home",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding_body": {
+    "slot": "body",
+    "context": "First-run onboarding description on Home",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.checklist.import_hint": {
+    "slot": "body",
+    "context": "Hint about importing existing MP3/FLAC files",
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "home.checklist.navidrome_label": {
+    "slot": "label",
+    "context": "Admin checklist item title for Navidrome",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.checklist.downloader_fallback": {
+    "slot": "body",
+    "context": "Admin checklist downloader setup hint",
+    "protected_terms": [
+      "slskd"
+    ]
+  },
+  "home.desktop.empty_body": {
+    "slot": "body",
+    "context": "Empty local library hint on Desktop Home",
+    "protected_terms": [
+      "Navidrome",
+      "Soulbeet"
+    ]
+  },
+  "endless.reason.sonic_match": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for strong sonic match"
+  },
+  "endless.reason.similar_vibe": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for similar vibe"
+  },
+  "endless.reason.smooth_tempo": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for smooth tempo transition"
+  },
+  "endless.reason.same_genre": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for matching genre"
+  },
+  "endless.reason.from_favorites": {
+    "slot": "badge",
+    "max_chars": 26,
+    "context": "Offline Endless track provenance label for starred or top-rated track"
+  },
+  "endless.reason.same_era": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for matching era"
+  },
+  "endless.reason.radio_seed": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for seed track in radio"
+  },
+  "endless.reason.artist_radio": {
+    "slot": "badge",
+    "max_chars": 24,
+    "context": "Offline Endless track provenance label for artist radio seed track"
   }
 }

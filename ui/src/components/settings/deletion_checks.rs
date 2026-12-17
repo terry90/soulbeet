@@ -1,6 +1,7 @@
 use api::{get_deletion_blocks, get_navidrome_music_path_problem, get_unreadable_listeners};
 use dioxus::prelude::*;
 use shared::navidrome::{BlockedDeletion, UnreadableListener};
+use soulbeet_i18n::use_i18n;
 
 use super::panel::{
     BadgeTone, LoadError, Loading, SectionTitle, SettingBadge, SettingList, SettingRow,
@@ -15,6 +16,7 @@ use crate::friendly_error;
 /// unless auto-delete is currently enabled.
 #[component]
 pub fn DeletionChecksPanel() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let settings = try_use_context::<crate::Settings>();
     let auto_delete_on = settings
@@ -55,14 +57,14 @@ pub fn DeletionChecksPanel() -> Element {
     }
 
     let badge = if has_warning {
-        rsx! { SettingBadge { label: "Attention", tone: BadgeTone::Gold, dot: true } }
+        rsx! { SettingBadge { label: t.settings_status_attention(), tone: BadgeTone::Gold, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Clear", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_deletion_badge_clear(), tone: BadgeTone::Leaf, dot: true } }
     };
 
     rsx! {
         SettingsSection {
-            title: "Deletion Checks",
+            title: t.settings_deletion_title(),
             header_right: Some(badge),
             SettingList {
                 if let Some(problem) = mp {
@@ -112,11 +114,12 @@ fn MusicPathProblem(problem: Option<String>) -> Element {
 
 #[component]
 fn KeptList(kept: Vec<BlockedDeletion>) -> Element {
+    let t = use_i18n();
     rsx! {
-        SectionTitle { title: "Kept by auto-delete" }
+        SectionTitle { title: t.settings_deletion_kept_heading() }
         if kept.is_empty() {
             p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                "Auto-delete is not keeping any track."
+                "{t.settings_deletion_kept_empty()}"
             }
         } else {
             ul { class: "list-disc pl-6 space-y-2 text-[13px] leading-[1.4] text-beet-gold",
@@ -130,19 +133,20 @@ fn KeptList(kept: Vec<BlockedDeletion>) -> Element {
 
 #[component]
 fn UnreadableList(listeners: Vec<UnreadableListener>) -> Element {
+    let t = use_i18n();
     rsx! {
-        SectionTitle { title: "Accounts Soulbeet cannot read" }
+        SectionTitle { title: t.settings_deletion_unreadable_heading() }
         if listeners.is_empty() {
             p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                "Soulbeet can read every linked account."
+                "{t.settings_deletion_unreadable_empty()}"
             }
         } else {
             p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-3",
-                "While an account cannot be read, no file it might have rated is deleted."
+                "{t.settings_deletion_unreadable_note()}"
             }
             ul { class: "list-disc pl-6 space-y-2 text-[13px] leading-[1.4] text-beet-gold",
                 for l in listeners {
-                    li { "{l.username}: {l.error} (since {l.since})" }
+                    li { "{t.settings_deletion_unreadable_row(&l.username, &l.error, &l.since)}" }
                 }
             }
         }

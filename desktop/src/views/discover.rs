@@ -11,13 +11,22 @@ use shared::recommendation::{
     SetMixEnabledRequest, UpsertContextualMixRequest, UserCultureProfile,
 };
 use shared::vibe::{SaveVibeMixRequest, VibeFilter, VibePreviewRequest, VibePreviewResponse};
-use ui::{
-    format_mix_subtitle, format_mix_title, format_mix_window_badge, normalize_mix_slug, use_player,
-    CoverArtMode, DiscoverSubPanel, IconListMusic, IconLoader, IconPlay, IconRefreshCw,
-    IconSettings, IconSparkles, LivingMixesStudio, MixSleeveCard, MixSleeveLayout, PlayAMoodPanel,
-    PlayerTrack, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow, TrackRowState,
-    YourSoundPortraitPanel,
+use ui::i18n::{
+    format_mix_prep_status_localized, format_mix_subtitle_localized,
+    format_mix_title_by_key_localized, format_mix_title_localized,
+    format_mix_window_badge_localized,
 };
+use ui::soulbeet_i18n::use_locale_signal;
+use ui::{
+    normalize_mix_slug, use_i18n, use_player, CoverArtMode, DiscoverSubPanel, IconListMusic,
+    IconLoader, IconPlay, IconRefreshCw, IconSettings, IconSparkles, LivingMixesStudio, Locale,
+    MixSleeveCard, MixSleeveLayout, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
+    StudioNavSection, TasteDnaBar, TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
+};
+
+fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
+    Translator(locale.map(|s| *s.peek()).unwrap_or(Locale::En))
+}
 
 use crate::desktop_state::{
     load_local_top_genres, load_pending_discovery_tracks, load_tracks_for_playlist,
@@ -26,6 +35,7 @@ use crate::desktop_state::{
 
 #[component]
 pub fn DiscoverView() -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -163,10 +173,10 @@ pub fn DiscoverView() -> Element {
                 div { class: "flex flex-wrap items-center justify-between gap-3",
                     div {
                         h1 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                            "Discover"
+                            "{t.discover_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "Review staged recommendations, shape a mood, and manage Living Mixes."
+                            "{t.discover_desktop_subtitle()}"
                         }
                     }
                     div { class: "flex items-center gap-2",
@@ -181,11 +191,11 @@ pub fn DiscoverView() -> Element {
                             }
                             span {
                                 if is_generating {
-                                    "Refreshing..."
+                                    "{t.discover_refreshing()}"
                                 } else if sync_st.syncing {
-                                    "Syncing..."
+                                    "{t.discover_syncing()}"
                                 } else {
-                                    "Refresh Discovery"
+                                    "{t.discover_refresh_discovery()}"
                                 }
                             }
                         }
@@ -194,14 +204,14 @@ pub fn DiscoverView() -> Element {
                             class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
                             onclick: move |_| studio.active_section.set(StudioNavSection::Settings),
                             IconSettings { size: 14 }
-                            span { "Settings" }
+                            span { "{t.nav_settings()}" }
                         }
                     }
                 }
 
                 // Sub-navigation strip matching Web (`For You` | `Play a Mood` | `Living Mixes` | `Your Sound`)
                 nav {
-                    aria_label: "Discover sections",
+                    aria_label: "{t.discover_sections_aria()}",
                     class: "flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5",
                     for tab in DiscoverSubPanel::ALL.iter().copied() {
                         {
@@ -218,7 +228,7 @@ pub fn DiscoverView() -> Element {
                                     aria_current: if is_active { Some("page") } else { None },
                                     class: "{tab_cls}",
                                     onclick: move |_| studio.discover_panel.set(tab),
-                                    "{tab.label()}"
+                                    "{tab.label_localized(t)}"
                                 }
                             }
                         }
@@ -228,7 +238,7 @@ pub fn DiscoverView() -> Element {
                 if is_generating {
                     {
                         let status_label = progress_label
-                            .unwrap_or_else(|| "Starting discovery refresh...".to_string());
+                            .unwrap_or_else(|| t.discover_starting_refresh().to_string());
                         let pct = progress_pct.unwrap_or(8);
                         rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-accent/30 px-4 py-3 space-y-2",
@@ -283,7 +293,7 @@ pub fn DiscoverView() -> Element {
                             .playlist
                             .slug
                             .as_deref()
-                            .map(|s| shared::recommendation::canonical_mix_title(s, None, None))
+                            .map(|s| format_mix_title_by_key_localized(s, None, None, t))
                             .unwrap_or_else(|| seasonal.playlist.name.clone())
                     } else {
                         seasonal.playlist.name.clone()
@@ -301,9 +311,7 @@ pub fn DiscoverView() -> Element {
                             !c.is_empty() && !c.to_ascii_lowercase().starts_with("soulbeet:")
                         })
                         .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            "Curated seasonal discovery pack mirrored offline.".to_string()
-                        });
+                        .unwrap_or_else(|| t.discover_seasonal_offline_subtitle().to_string());
                     let pl_id_inspect = seasonal.playlist.id.clone();
                     let slug_play = slug_art.clone();
                     let hero_is_active = player.active_playlist_id().as_deref()
@@ -317,7 +325,7 @@ pub fn DiscoverView() -> Element {
                             || m.slug.eq_ignore_ascii_case(&slug_art)
                     });
                     let seasonal_prep_label =
-                        matched_seasonal.and_then(|m| m.preparation_status_label());
+                        matched_seasonal.and_then(|m| format_mix_prep_status_localized(m, t));
                     let seasonal_prep_active =
                         matched_seasonal.is_some_and(|m| m.is_actively_preparing());
                     let seasonal_prep_queued = matched_seasonal.is_some_and(|m| m.is_queued());
@@ -326,7 +334,7 @@ pub fn DiscoverView() -> Element {
                             SeasonalHeroCard {
                                 title,
                                 subtitle,
-                                window_badge: Some("SEASONAL PACK · AUTO-EXPIRES".to_string()),
+                                window_badge: Some(t.discover_seasonal_pack_auto_expires().to_string()),
                                 mix_slug: Some(slug_art),
                                 track_count: count,
                                 local_ratio: effective_ratio,
@@ -380,7 +388,7 @@ pub fn DiscoverView() -> Element {
                                     class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
                                     onclick: move |_| studio.open_playlist_detail(pl_id_inspect.clone()),
                                     IconListMusic { size: 13 }
-                                    span { "Inspect Mix Tracklist" }
+                                    span { "{t.discover_inspect_mix_tracklist()}" }
                                 }
                             }
                         }
@@ -399,16 +407,16 @@ pub fn DiscoverView() -> Element {
                     let slug_steer = prep_pack.slug.clone();
                     rsx! {
                         SeasonalHeroCard {
-                            title: format_mix_title(&prep_pack),
-                            subtitle: format_mix_subtitle(&prep_pack),
-                            window_badge: format_mix_window_badge(&prep_pack),
+                            title: format_mix_title_localized(&prep_pack, t),
+                            subtitle: format_mix_subtitle_localized(&prep_pack, t),
+                            window_badge: format_mix_window_badge_localized(&prep_pack, t),
                             mix_slug: Some(prep_pack.slug.clone()),
                             track_count: prep_pack.track_count,
                             local_ratio: prep_ratio,
                             local_label: prep_country,
                             steering: prep_pack.steering.unwrap_or(steering()),
                             exclude_from_core_taste: prep_pack.exclude_from_core_taste,
-                            preparing_label: prep_pack.preparation_status_label(),
+                            preparing_label: format_mix_prep_status_localized(&prep_pack, t),
                             preparing_active: prep_pack.is_actively_preparing(),
                             preparing_queued: prep_pack.is_queued(),
                             on_play: move |_| {},
@@ -443,9 +451,9 @@ pub fn DiscoverView() -> Element {
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
-                                title: "Fresh Picks".to_string(),
-                                subtitle: "Keep your favorites in permanent lossless storage or drop them with 1 click (5-second Undo safety).".to_string(),
-                                window_badge: Some("DISCOVERY TRIAGE · OFFLINE READY".to_string()),
+                                title: t.mix_title_rolling_balanced().to_string(),
+                                subtitle: t.discover_fresh_picks_desktop_subtitle().to_string(),
+                                window_badge: Some(t.discover_triage_offline_ready_badge().to_string()),
                                 mix_slug: Some("balanced".to_string()),
                                 track_count: radar_count,
                                 local_ratio: effective_ratio,
@@ -454,12 +462,13 @@ pub fn DiscoverView() -> Element {
                                 exclude_from_core_taste: false,
                                 is_active: radar_is_active,
                                 on_play: move |_| {
+                                    let fresh_label = t.mix_title_rolling_balanced();
                                     if !tracks_play.is_empty() {
                                         studio.play_collection_from_source(
                                             player,
                                             tracks_play.clone(),
                                             0,
-                                            "Fresh Picks",
+                                            fresh_label,
                                             Some("balanced".to_string()),
                                             radar_id.clone(),
                                         );
@@ -470,7 +479,7 @@ pub fn DiscoverView() -> Element {
                                                 player,
                                                 tracks,
                                                 0,
-                                                "Fresh Picks",
+                                                fresh_label,
                                                 Some("balanced".to_string()),
                                                 Some(pid),
                                             );
@@ -478,10 +487,11 @@ pub fn DiscoverView() -> Element {
                                     }
                                 },
                                 on_pin_offline: move |_| {
+                                    let fresh_label = t.mix_title_rolling_balanced().to_string();
                                     if is_pinned {
-                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, "Fresh Picks".into());
+                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, fresh_label);
                                     } else {
-                                        studio.pin_target_offline(PinTarget::WeeklyRadar, "Fresh Picks".into());
+                                        studio.pin_target_offline(PinTarget::WeeklyRadar, fresh_label);
                                     }
                                 },
                             }
@@ -513,12 +523,12 @@ pub fn DiscoverView() -> Element {
                     } else {
                         "bg-beet-text-tertiary"
                     };
-                    let strip_count_suffix = if any_active_prep {
-                        "IN PROGRESS"
+                    let strip_count_label = if any_active_prep {
+                        t.discover_count_in_progress(preparing_mixes.len())
                     } else if any_queued {
-                        "QUEUED"
+                        t.discover_count_queued(preparing_mixes.len())
                     } else {
-                        "PENDING"
+                        t.discover_count_pending(preparing_mixes.len())
                     };
                     rsx! {
                         section { class: "space-y-3",
@@ -526,17 +536,17 @@ pub fn DiscoverView() -> Element {
                                 div { class: "flex items-center gap-2",
                                     span { class: "w-2 h-2 rounded-full {strip_dot_cls} shrink-0" }
                                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                        "Preparing Mixes"
+                                        "{t.discover_preparing_mixes()}"
                                     }
                                 }
                                 span { class: "tabular-nums-mono text-[11px] uppercase tracking-[0.06em] text-beet-text-tertiary",
-                                    "{preparing_mixes.len()} {strip_count_suffix}"
+                                    "{strip_count_label}"
                                 }
                             }
                             div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3",
                                 for (idx, mix) in preparing_mixes.iter().enumerate() {
                                     {
-                                        let mix_title = format_mix_title(mix);
+                                        let mix_title = format_mix_title_localized(mix, t);
                                         let matched_pl_id = mix
                                             .navidrome_playlist_id
                                             .as_deref()
@@ -556,9 +566,7 @@ pub fn DiscoverView() -> Element {
                                                     if let Some(ref pid) = matched_pl_id {
                                                         studio.open_playlist_detail(pid.clone());
                                                     } else {
-                                                        studio.show_notice(format!(
-                                                            "Still preparing \"{mix_title}\". Tracks will sync automatically when ready."
-                                                        ));
+                                                        studio.show_notice(t.mix_prep_still_preparing_notice(&mix_title));
                                                     }
                                                 },
                                             }
@@ -577,10 +585,10 @@ pub fn DiscoverView() -> Element {
                     div {
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary flex items-center gap-2",
                             IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
-                            span { "New Picks to Review" }
+                            span { "{t.discover_new_picks_heading()}" }
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Press P to Keep, X to Drop (5s Undo), or S to Favorite & Keep. Changes save offline and sync automatically."
+                            "{t.discover_triage_shortcuts_hint()}"
                         }
                     }
                     if !visible_tracks.is_empty() {
@@ -590,9 +598,9 @@ pub fn DiscoverView() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer",
-                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, "New Picks to Review"),
+                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, t.discover_new_picks_heading()),
                                     IconPlay { size: 13, filled: true }
-                                    span { "Triage All ({visible_tracks.len()})" }
+                                    span { "{t.discover_triage_all_count(visible_tracks.len())}" }
                                 }
                             }
                         }
@@ -602,14 +610,14 @@ pub fn DiscoverView() -> Element {
                 if visible_tracks.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2",
                         p { class: "text-[14px] font-medium text-beet-text-secondary",
-                            "All caught up: no pending discovery tracks awaiting review."
+                            "{t.discover_desktop_all_caught_up()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Click Refresh Discovery above after Soulbeet generates your next Fresh Picks."
+                            "{t.discover_desktop_refresh_hint()}"
                         }
                     }
                 } else {
-                    div { class: "space-y-1", role: "list", aria_label: "Pending discovery triage queue",
+                    div { class: "space-y-1", role: "list", aria_label: "{t.discover_triage_queue_aria()}",
                         for (idx, track) in visible_tracks.iter().enumerate() {
                             {
                                 let queue_all = visible_tracks.clone();
@@ -664,6 +672,7 @@ pub fn DiscoverView() -> Element {
 
 #[component]
 fn DesktopPlayAMoodView() -> Element {
+    let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only() || studio.config.read().offline_only;
@@ -671,12 +680,13 @@ fn DesktopPlayAMoodView() -> Element {
     let mut caps_tick = use_signal(|| 0u64);
     let caps_res = use_resource(move || {
         let _ = caps_tick();
+        let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
         let cfg = studio.config.read().clone();
         let offline = player.offline_only() || cfg.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
-                return Err("Offline Only mode is active.".to_string());
+                return Err(t.discover_offline_only_active().to_string());
             }
             let Some(base) = cfg
                 .soulbeet_base_url
@@ -684,7 +694,7 @@ fn DesktopPlayAMoodView() -> Element {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
-                return Err("Connect a Soulbeet server in Settings to use Play a Mood.".to_string());
+                return Err(t.discover_connect_server_mood().to_string());
             };
             let auth = cfg.soulbeet_auth();
             crate::vibe_api::fetch_vibe_capabilities(&client, base, auth.as_ref()).await
@@ -782,9 +792,11 @@ fn DesktopPlayAMoodView() -> Element {
         }
         let cfg = studio.config.peek().clone();
         if cfg.offline_only || player.offline_only() {
-            studio
-                .status_toast
-                .set(Some("Disable Offline Only mode to play a mood mix.".into()));
+            studio.status_toast.set(Some(
+                peek_translator(locale)
+                    .discover_offline_mood_toast()
+                    .into(),
+            ));
             return;
         }
         let Some(base) = cfg
@@ -826,27 +838,28 @@ fn DesktopPlayAMoodView() -> Element {
                             crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids)
                         })
                         .collect();
+                    let t = peek_translator(locale);
                     if tracks.is_empty() {
                         studio
                             .status_toast
-                            .set(Some("No matching songs found for this mood.".into()));
+                            .set(Some(t.discover_no_mood_matches_toast().into()));
                     } else {
                         let count = tracks.len();
                         let label = if resp.generated_title.trim().is_empty() {
-                            "Mood Mix".to_string()
+                            t.discover_mood_mix_fallback().to_string()
                         } else {
                             resp.generated_title
                         };
                         player.play_queue(tracks, 0);
                         studio
                             .status_toast
-                            .set(Some(format!("Playing {label} ({count} songs)")));
+                            .set(Some(t.discover_playing_mood_toast(count as u64, &label)));
                     }
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not start mix: {err}")));
+                    studio.status_toast.set(Some(
+                        peek_translator(locale).discover_start_mix_failed(&err),
+                    ));
                 }
             }
             playing_now.set(false);
@@ -883,7 +896,11 @@ fn DesktopPlayAMoodView() -> Element {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
         else {
-            save_error.set(Some("Connect a Soulbeet server first.".into()));
+            save_error.set(Some(
+                peek_translator(locale)
+                    .discover_connect_server_first()
+                    .into(),
+            ));
             return;
         };
         let auth = cfg.soulbeet_auth();
@@ -898,9 +915,9 @@ fn DesktopPlayAMoodView() -> Element {
                     studio.refresh_contextual_mixes_after_mutation();
                     let next = save_success_tick.peek().wrapping_add(1);
                     save_success_tick.set(next);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Saved Living Mix \"{name}\"")));
+                    studio.status_toast.set(Some(
+                        peek_translator(locale).discover_saved_living_mix_toast(&name),
+                    ));
                 }
                 Err(err) => {
                     save_error.set(Some(err));
@@ -940,6 +957,7 @@ fn DesktopPlayAMoodView() -> Element {
 
 #[component]
 fn DesktopLivingMixesView() -> Element {
+    let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only() || studio.config.read().offline_only;
@@ -954,12 +972,13 @@ fn DesktopLivingMixesView() -> Element {
     let defs_res = use_resource(move || {
         let _ = refresh_tick();
         let _ = (studio.library_revision)();
+        let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
         let cfg = studio.config.read().clone();
         let offline = player.offline_only() || cfg.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
-                return Err("Offline Only mode is active.".to_string());
+                return Err(t.discover_offline_only_active().to_string());
             }
             let Some(base) = cfg
                 .soulbeet_base_url
@@ -967,7 +986,7 @@ fn DesktopLivingMixesView() -> Element {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
-                return Err("Connect a Soulbeet server in Settings to manage Living Mixes.".to_string());
+                return Err(t.discover_connect_server_mixes().to_string());
             };
             let auth = cfg.soulbeet_auth();
             crate::vibe_api::fetch_mix_definitions(&client, base, auth.as_ref()).await
@@ -1025,10 +1044,11 @@ fn DesktopLivingMixesView() -> Element {
                         }
                     }
                     studio.refresh_contextual_mixes_after_mutation();
+                    let t = peek_translator(locale);
                     studio.status_toast.set(Some(if enabled {
-                        "Living Mix enabled".into()
+                        t.discover_living_mix_enabled_toast().into()
                     } else {
-                        "Living Mix muted".into()
+                        t.discover_living_mix_muted_toast().into()
                     }));
                 }
                 Err(err) => {
@@ -1051,7 +1071,11 @@ fn DesktopLivingMixesView() -> Element {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
         else {
-            mutation_error.set(Some("Connect a Soulbeet server first.".into()));
+            mutation_error.set(Some(
+                peek_translator(locale)
+                    .discover_connect_server_first()
+                    .into(),
+            ));
             return;
         };
         let auth = cfg.soulbeet_auth();
@@ -1067,9 +1091,9 @@ fn DesktopLivingMixesView() -> Element {
                     mutation_success_tick.set(next);
                     refresh_tick += 1;
                     studio.refresh_contextual_mixes_after_mutation();
-                    studio
-                        .status_toast
-                        .set(Some(format!("Saved Living Mix \"{name}\"")));
+                    studio.status_toast.set(Some(
+                        peek_translator(locale).discover_saved_living_mix_toast(&name),
+                    ));
                 }
                 Err(err) => {
                     mutation_error.set(Some(err));
@@ -1109,7 +1133,11 @@ fn DesktopLivingMixesView() -> Element {
                     mutation_success_tick.set(next);
                     refresh_tick += 1;
                     studio.refresh_contextual_mixes_after_mutation();
-                    studio.status_toast.set(Some("Living Mix removed".into()));
+                    studio.status_toast.set(Some(
+                        peek_translator(locale)
+                            .discover_living_mix_removed_toast()
+                            .into(),
+                    ));
                 }
                 Err(err) => {
                     mutation_error.set(Some(err));
@@ -1152,6 +1180,7 @@ fn DesktopLivingMixesView() -> Element {
 
 #[component]
 fn DesktopYourSoundView() -> Element {
+    let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only() || studio.config.read().offline_only;
@@ -1159,12 +1188,13 @@ fn DesktopYourSoundView() -> Element {
     let mut refresh_tick = use_signal(|| 0u64);
     let portrait_res = use_resource(move || {
         let _ = refresh_tick();
+        let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
         let cfg = studio.config.read().clone();
         let offline = player.offline_only() || cfg.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
-                return Err("Offline Only mode is active.".to_string());
+                return Err(t.discover_offline_only_active().to_string());
             }
             let Some(base) = cfg
                 .soulbeet_base_url
@@ -1172,7 +1202,7 @@ fn DesktopYourSoundView() -> Element {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
-                return Err("Connect a Soulbeet server in Settings to view Your Sound.".to_string());
+                return Err(t.discover_connect_server_sound().to_string());
             };
             let auth = cfg.soulbeet_auth();
             crate::vibe_api::fetch_your_sound_portrait(&client, base, auth.as_ref()).await

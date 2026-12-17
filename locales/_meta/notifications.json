@@ -23,5 +23,25 @@
     "slot": "notification_body",
     "max_chars": 72,
     "context": "Notification body when a downloaded release finishes importing"
+  },
+  "notifications.unread_badge": {
+    "slot": "compact_pill",
+    "max_chars": 28,
+    "context": "Compact unread count badge in the notifications drawer header"
+  },
+  "notifications.view": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Action button on live notification toast to open shared music"
+  },
+  "notifications.dismiss": {
+    "slot": "button",
+    "max_chars": 18,
+    "context": "Tooltip/label for dismissing a notification"
+  },
+  "notifications.empty_title": {
+    "slot": "empty_state_title",
+    "max_chars": 32,
+    "context": "Heading when the notifications inbox has no items"
   }
 }

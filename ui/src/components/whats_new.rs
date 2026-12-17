@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::changelog::{Release, Section, Span, Text};
+use soulbeet_i18n::use_i18n;
 
 use crate::{Button, ButtonSize, ButtonVariant, Modal};
 
@@ -17,6 +18,7 @@ pub struct WhatsNewProps {
 /// The release notes of CHANGELOG.md as a dialog.
 #[component]
 pub fn WhatsNew(props: WhatsNewProps) -> Element {
+    let t = use_i18n();
     let Some((newest, earlier)) = props.sections.split_first() else {
         return rsx! {};
     };
@@ -26,12 +28,13 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
         Modal {
             on_close: move |_| on_close.call(()),
             header: rsx! {
-                h2 { class: "text-sm font-semibold text-beet-text-primary font-display", "What's new in Soulbeet" }
+                h2 { class: "text-sm font-semibold text-beet-text-primary font-display", "{t.whats_new_title()}" }
             },
             footer: rsx! {
                 div { class: "flex flex-wrap items-center gap-x-4 gap-y-3",
                     if let Some(link) = &newest.link {
                         a {
+                            lang: "en",
                             class: "inline-flex items-center gap-1.5 py-2 -my-2 text-xs font-medium text-beet-text-secondary hover:text-beet-leaf-text underline decoration-dotted underline-offset-4 transition-colors",
                             href: "{link.url}",
                             target: "_blank",
@@ -57,7 +60,7 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
                         size: ButtonSize::Md,
                         class: "ml-auto",
                         onclick: move |_| on_close.call(()),
-                        "Got it"
+                        "{t.whats_new_got_it()}"
                     }
                 }
             },
@@ -65,7 +68,7 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
             if !earlier.is_empty() {
                 div { class: "mt-6 pt-4 border-t border-beet-border-subtle",
                     h3 { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
-                        "Earlier releases"
+                        "{t.whats_new_earlier_releases()}"
                     }
                     for section in earlier {
                         CompactRelease { section: section.clone() }
@@ -79,6 +82,7 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
 /// The version chip and date, or the next-release chip.
 #[component]
 fn ReleaseLabel(release: Option<Release>) -> Element {
+    let t = use_i18n();
     match release {
         Some(release) => {
             let date = release.date;
@@ -95,7 +99,7 @@ fn ReleaseLabel(release: Option<Release>) -> Element {
         None => rsx! {
             div { class: "flex",
                 span { class: "px-2.5 py-0.5 rounded-full border border-beet-accent-solid/35 bg-beet-accent-surface text-beet-accent-text text-[11px] tabular-nums-mono font-semibold tracking-wider",
-                    "{NEXT_RELEASE}"
+                    "{t.whats_new_next_release()}"
                 }
             }
         },
@@ -106,25 +110,27 @@ fn ReleaseLabel(release: Option<Release>) -> Element {
 fn ReleaseCard(section: Section) -> Element {
     rsx! {
         ReleaseLabel { release: section.release }
-        h3 { class: "mt-3 text-xl sm:text-2xl font-bold font-display text-beet-text-primary leading-tight tracking-tight",
-            RichText { text: section.headline }
-        }
-        p { class: "mt-2 text-sm text-beet-text-secondary leading-relaxed",
-            RichText { text: section.intro }
-        }
-        ul { class: "mt-5 space-y-3", role: "list",
-            for highlight in section.highlights {
-                li { class: "flex gap-3",
-                    span {
-                        class: "mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-beet-leaf-solid",
-                        aria_hidden: "true",
-                    }
-                    div { class: "min-w-0",
-                        p { class: "text-sm font-semibold text-beet-text-primary",
-                            RichText { text: highlight.title }
+        div { lang: "en",
+            h3 { class: "mt-3 text-xl sm:text-2xl font-bold font-display text-beet-text-primary leading-tight tracking-tight",
+                RichText { text: section.headline }
+            }
+            p { class: "mt-2 text-sm text-beet-text-secondary leading-relaxed",
+                RichText { text: section.intro }
+            }
+            ul { class: "mt-5 space-y-3", role: "list",
+                for highlight in section.highlights {
+                    li { class: "flex gap-3",
+                        span {
+                            class: "mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-beet-leaf-solid",
+                            aria_hidden: "true",
                         }
-                        p { class: "text-sm text-beet-text-secondary leading-relaxed",
-                            RichText { text: highlight.text }
+                        div { class: "min-w-0",
+                            p { class: "text-sm font-semibold text-beet-text-primary",
+                                RichText { text: highlight.title }
+                            }
+                            p { class: "text-sm text-beet-text-secondary leading-relaxed",
+                                RichText { text: highlight.text }
+                            }
                         }
                     }
                 }
@@ -139,24 +145,26 @@ fn CompactRelease(section: Section) -> Element {
     rsx! {
         div { class: "mt-4",
             ReleaseLabel { release: section.release }
-            h4 { class: "mt-1.5 text-sm font-semibold font-display text-beet-text-primary",
-                RichText { text: section.headline }
-            }
-            ul { class: "mt-1.5 space-y-1", role: "list",
-                for highlight in section.highlights {
-                    li { class: "flex gap-2 text-xs text-beet-text-secondary",
-                        span { class: "mt-1.5 h-1 w-1 shrink-0 rounded-full bg-beet-text-tertiary", aria_hidden: "true" }
-                        span { RichText { text: highlight.title } }
+            div { lang: "en",
+                h4 { class: "mt-1.5 text-sm font-semibold font-display text-beet-text-primary",
+                    RichText { text: section.headline }
+                }
+                ul { class: "mt-1.5 space-y-1", role: "list",
+                    for highlight in section.highlights {
+                        li { class: "flex gap-2 text-xs text-beet-text-secondary",
+                            span { class: "mt-1.5 h-1 w-1 shrink-0 rounded-full bg-beet-text-tertiary", aria_hidden: "true" }
+                            span { RichText { text: highlight.title } }
+                        }
                     }
                 }
-            }
-            if let Some(link) = section.link {
-                a {
-                    class: "-mt-1 -mb-2 inline-block py-2 text-xs font-medium text-beet-text-tertiary hover:text-beet-leaf-text underline decoration-dotted underline-offset-4 transition-colors",
-                    href: "{link.url}",
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    "{link.text}"
+                if let Some(link) = section.link {
+                    a {
+                        class: "-mt-1 -mb-2 inline-block py-2 text-xs font-medium text-beet-text-tertiary hover:text-beet-leaf-text underline decoration-dotted underline-offset-4 transition-colors",
+                        href: "{link.url}",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        "{link.text}"
+                    }
                 }
             }
         }

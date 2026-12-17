@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::recommendation::UserCultureProfile;
+use soulbeet_i18n::use_i18n;
 
 use crate::IconSlidersHorizontal;
 
@@ -124,12 +125,13 @@ pub fn TasteDnaBar(
     #[props(default)] on_edit: Option<EventHandler<()>>,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
     let (local_pct, intl_pct) = local_vs_international_split(&profile);
     let local_code = profile
         .effective_country()
         .map(|c| c.trim().to_ascii_uppercase())
         .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| "LOCAL".to_string());
+        .unwrap_or_else(|| t.discover_culture_local_short().to_string());
     let area_segments = normalize_taste_segments(&profile);
 
     let segment_colors = [
@@ -155,40 +157,54 @@ pub fn TasteDnaBar(
     );
 
     let weather_label = if live_weather_location {
-        "Weather: Live (Approx.)".to_string()
+        t.discover_dna_weather_live().to_string()
     } else {
         profile
             .weather_city
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|city| format!("Weather: {city}"))
-            .unwrap_or_else(|| "Weather: Auto (IP)".to_string())
+            .map(|city| t.discover_dna_weather_city(city))
+            .unwrap_or_else(|| t.discover_dna_weather_auto().to_string())
     };
+
+    let split_line = t.discover_culture_split(
+        local_pct,
+        &local_code,
+        intl_pct,
+        t.discover_culture_intl_short(),
+    );
 
     let bar_aria_label = if !area_segments.is_empty() {
         area_segments
             .iter()
-            .map(|s| format!("{} {} percent", s.label, s.percent))
+            .map(|s| {
+                let lbl = if s.label == "OTHER" {
+                    t.discover_dna_other_region()
+                } else {
+                    s.label.as_str()
+                };
+                t.discover_dna_aria_segment(lbl, s.percent)
+            })
             .collect::<Vec<_>>()
             .join(", ")
     } else {
-        format!("{local_pct} percent {local_code} and {intl_pct} percent International")
+        t.discover_dna_aria_split(local_pct, &local_code, intl_pct)
     };
 
     rsx! {
         section {
-            aria_label: "Your Taste DNA",
+            aria_label: "{t.discover_dna_title()}",
             class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-3.5 {class}",
 
             // Header row
             div { class: "flex items-center justify-between gap-3",
                 div { class: "min-w-0",
                     h3 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                        "Your Taste DNA"
+                        "{t.discover_dna_title()}"
                     }
                     p { class: "tabular-nums-mono text-[11px] font-semibold tracking-wider text-beet-text-tertiary mt-0.5",
-                        "{local_pct}% {local_code} · {intl_pct}% INTL"
+                        "{split_line}"
                     }
                     p { class: "text-[11px] text-beet-text-tertiary mt-0.5",
                         "{weather_label}"
@@ -201,7 +217,7 @@ pub fn TasteDnaBar(
                         class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium transition-colors duration-150 cursor-pointer shrink-0",
                         onclick: move |_| edit_cb.call(()),
                         IconSlidersHorizontal { size: 14 }
-                        span { "Tune Mix" }
+                        span { "{t.discover_dna_tune_mix()}" }
                     }
                 }
             }
@@ -240,14 +256,23 @@ pub fn TasteDnaBar(
             if !area_segments.is_empty() {
                 div { class: "flex flex-wrap items-center gap-3 text-[11px] tabular-nums-mono text-beet-text-secondary",
                     for (idx, seg) in area_segments.iter().enumerate() {
-                        div {
-                            key: "legend-{seg.label}",
-                            class: "inline-flex items-center gap-1.5",
-                            span {
-                                class: "w-2 h-2 rounded-full {segment_colors[idx % segment_colors.len()]}",
-                                aria_hidden: "true",
+                        {
+                            let seg_label = if seg.label == "OTHER" {
+                                t.discover_dna_other_region()
+                            } else {
+                                seg.label.as_str()
+                            };
+                            rsx! {
+                                div {
+                                    key: "legend-{seg.label}",
+                                    class: "inline-flex items-center gap-1.5",
+                                    span {
+                                        class: "w-2 h-2 rounded-full {segment_colors[idx % segment_colors.len()]}",
+                                        aria_hidden: "true",
+                                    }
+                                    span { "{seg_label} {seg.percent}%" }
+                                }
                             }
-                            span { "{seg.label} {seg.percent}%" }
                         }
                     }
                 }

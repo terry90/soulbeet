@@ -4,68 +4,69 @@
 use dioxus::prelude::*;
 use shared::download::{DiagnosticAttempt, DiagnosticEvent, JobDiagnostics, SearchStats};
 use shared::failure::{Failure, RetryAdvice, Stage};
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{friendly_error, Auth, Disclosure, IconLoader};
 
-fn reason_label(reason: &str) -> &str {
+fn reason_label(t: Translator, reason: &str) -> &str {
     match reason {
-        "version_veto" => "Different version (live/remix)",
-        "duration_delta" => "Duration mismatch",
-        "artist_gate" => "Artist mismatch",
-        "title_mismatch" => "Title mismatch",
-        "below_threshold" => "Not a close enough match",
-        "format_filtered" => "Format excluded",
-        "bitrate_filtered" => "Bitrate too low",
-        "queue_length" => "Wait queue too long",
-        "locked_only" => "Locked files only",
-        "excluded_source" => "Excluded source",
+        "version_veto" => t.downloads_diag_reason_version(),
+        "duration_delta" => t.downloads_diag_reason_duration(),
+        "artist_gate" => t.downloads_diag_reason_artist(),
+        "title_mismatch" => t.downloads_diag_reason_title(),
+        "below_threshold" => t.downloads_diag_reason_not_close(),
+        "format_filtered" => t.downloads_diag_reason_format(),
+        "bitrate_filtered" => t.downloads_diag_reason_bitrate(),
+        "queue_length" => t.downloads_diag_reason_queue(),
+        "locked_only" => t.downloads_diag_reason_locked(),
+        "excluded_source" => t.downloads_diag_reason_excluded(),
         other => other,
     }
 }
 
-fn stage_label(stage: Stage) -> &'static str {
+fn stage_label(t: Translator, stage: Stage) -> &'static str {
     match stage {
-        Stage::Input => "Request",
-        Stage::LibraryCheck => "Library check",
-        Stage::Metadata => "Metadata",
-        Stage::SourceSearch => "Source search",
-        Stage::Enqueue => "Queueing",
-        Stage::Transfer => "Download",
-        Stage::FileLookup => "Locating files",
-        Stage::Verify => "Verifying audio",
-        Stage::Import => "Organizing",
-        Stage::Index => "Library scan",
-        Stage::Delete => "Delete",
-        Stage::Playlist => "Playlist",
-        Stage::Share => "Share",
-        Stage::Retag => "Updating tags",
+        Stage::Input => t.downloads_diag_stage_request(),
+        Stage::LibraryCheck => t.downloads_diag_stage_library(),
+        Stage::Metadata => t.downloads_diag_stage_metadata(),
+        Stage::SourceSearch => t.downloads_diag_stage_search(),
+        Stage::Enqueue => t.downloads_diag_stage_queueing(),
+        Stage::Transfer => t.downloads_diag_stage_download(),
+        Stage::FileLookup => t.downloads_diag_stage_locating(),
+        Stage::Verify => t.downloads_diag_stage_verifying(),
+        Stage::Import => t.downloads_diag_stage_organizing(),
+        Stage::Index => t.downloads_diag_stage_scan(),
+        Stage::Delete => t.downloads_diag_stage_delete(),
+        Stage::Playlist => t.downloads_diag_stage_playlist(),
+        Stage::Share => t.downloads_diag_stage_share(),
+        Stage::Retag => t.downloads_diag_stage_tags(),
     }
 }
 
-fn outcome_label(outcome: &str) -> &str {
+fn outcome_label(t: Translator, outcome: &str) -> &str {
     match outcome {
-        "imported" => "In Library",
-        "downloaded" => "Downloaded",
-        "completed" => "Completed",
-        "failed" | "dead_lettered" => "Failed",
-        "skipped" => "Needs Match",
-        "downloading" => "Downloading",
-        "importing" => "Organizing",
-        "in_progress" => "In Progress",
-        "cancelled" => "Cancelled",
+        "imported" => t.downloads_state_in_library(),
+        "downloaded" => t.downloads_state_downloaded(),
+        "completed" => t.downloads_state_completed(),
+        "failed" | "dead_lettered" => t.downloads_state_failed(),
+        "skipped" => t.downloads_state_needs_match(),
+        "downloading" => t.downloads_state_downloading(),
+        "importing" => t.downloads_state_organizing(),
+        "in_progress" => t.downloads_state_in_progress(),
+        "cancelled" => t.downloads_state_cancelled(),
         other => other,
     }
 }
 
-fn retry_advice_label(advice: RetryAdvice) -> &'static str {
+fn retry_advice_label(t: Translator, advice: RetryAdvice) -> &'static str {
     match advice {
-        RetryAdvice::SameSourceLater => "Try again later",
-        RetryAdvice::OtherSource => "Try another source",
-        RetryAdvice::OtherQuery => "Try another search query",
-        RetryAdvice::NeedsDecision => "Needs manual choice",
-        RetryAdvice::NeedsUser => "Needs configuration",
-        RetryAdvice::NotRetryable => "Not retryable",
-        RetryAdvice::PerItem => "Check individual items",
+        RetryAdvice::SameSourceLater => t.downloads_diag_advice_later(),
+        RetryAdvice::OtherSource => t.downloads_diag_advice_source(),
+        RetryAdvice::OtherQuery => t.downloads_diag_advice_query(),
+        RetryAdvice::NeedsDecision => t.downloads_diag_advice_manual(),
+        RetryAdvice::NeedsUser => t.downloads_diag_advice_config(),
+        RetryAdvice::NotRetryable => t.downloads_diag_advice_no_retry(),
+        RetryAdvice::PerItem => t.downloads_diag_advice_items(),
     }
 }
 
@@ -95,7 +96,7 @@ fn outcome_badge_class(outcome: &str) -> &'static str {
     }
 }
 
-fn compact_event_detail(ev: &DiagnosticEvent) -> Option<String> {
+fn compact_event_detail(t: Translator, ev: &DiagnosticEvent) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(src) = ev.facts.get("source").and_then(|v| v.as_str()) {
         parts.push(src.to_string());
@@ -117,7 +118,11 @@ fn compact_event_detail(ev: &DiagnosticEvent) -> Option<String> {
             .get("file_count")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        parts.push(format!("{responses} responses, {files} files"));
+        parts.push(format!(
+            "{}, {}",
+            t.downloads_diag_responses(responses),
+            t.downloads_diag_files(files)
+        ));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -128,6 +133,7 @@ pub fn JobDiagnosticsPanel(
     #[props(default)] failed: bool,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
     let mut current_job_id = use_signal(|| job_id.clone());
     let mut open = use_signal(|| false);
     let mut loading = use_signal(|| false);
@@ -183,11 +189,11 @@ pub fn JobDiagnosticsPanel(
     };
 
     let toggle_label = if open() {
-        "Hide details"
+        t.downloads_diag_hide()
     } else if failed {
-        "Why?"
+        t.downloads_diag_why()
     } else {
-        "Details"
+        t.downloads_diag_details()
     };
 
     let toggle_class = if failed {
@@ -211,7 +217,7 @@ pub fn JobDiagnosticsPanel(
                         r#type: "button",
                         class: "inline-flex items-center justify-center min-h-[32px] h-8 px-2.5 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors cursor-pointer",
                         onclick: refresh,
-                        "Refresh"
+                        "{t.modal_refresh()}"
                     }
                 }
             }
@@ -221,7 +227,7 @@ pub fn JobDiagnosticsPanel(
                     if loading() && data.read().is_none() {
                         div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
                             IconLoader { size: 14 }
-                            span { "Loading diagnostics..." }
+                            span { "{t.downloads_diag_loading()}" }
                         }
                     } else if let Some(err_msg) = error() {
                         div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
@@ -238,6 +244,7 @@ pub fn JobDiagnosticsPanel(
 
 #[component]
 fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "space-y-3",
             // 1. Plain-language failure summary
@@ -266,7 +273,7 @@ fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
                 && diag.timeline.is_empty()
             {
                 p { class: "text-[12px] text-beet-text-tertiary",
-                    "No additional diagnostics recorded for this job."
+                    "{t.downloads_diag_empty()}"
                 }
             }
         }
@@ -275,8 +282,9 @@ fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
 
 #[component]
 fn FailureSummary(failure: Failure) -> Element {
-    let stage = stage_label(failure.stage);
-    let advice = retry_advice_label(failure.retry);
+    let t = use_i18n();
+    let stage = stage_label(t, failure.stage);
+    let advice = retry_advice_label(t, failure.retry);
     rsx! {
         div { class: "p-3 rounded-[10px] bg-beet-crimson-surface/40 border border-beet-crimson-text/25 space-y-2",
             div { class: "flex flex-wrap items-center gap-2",
@@ -295,7 +303,7 @@ fn FailureSummary(failure: Failure) -> Element {
             }
             if let Some(ref action) = failure.user_action {
                 p { class: "text-[12px] text-beet-gold leading-relaxed",
-                    "Action: {action.what} ({action.where_})"
+                    "{t.downloads_diag_action(&action.what, &action.where_)}"
                 }
             }
         }
@@ -304,16 +312,20 @@ fn FailureSummary(failure: Failure) -> Element {
 
 #[component]
 fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "space-y-2",
             div { class: "text-[11px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
-                "Tried sources ({attempts.len()})"
+                "{t.downloads_diag_tried_sources(attempts.len())}"
             }
             div { class: "space-y-2",
                 for att in attempts.iter() {
                     {
                         let badge_cls = outcome_badge_class(&att.outcome);
-                        let src = att.source.as_deref().unwrap_or("Unknown source");
+                        let src = att
+                            .source
+                            .as_deref()
+                            .unwrap_or_else(|| t.downloads_diag_unknown_source());
                         let span = format_duration_span(att.started_at, att.ended_at);
                         rsx! {
                             div {
@@ -340,7 +352,7 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                                             }
                                         }
                                         span { class: "px-2 py-0.5 rounded-full border text-[11px] font-semibold {badge_cls}",
-                                            "{outcome_label(&att.outcome)}"
+                                            "{outcome_label(t, &att.outcome)}"
                                         }
                                     }
                                 }
@@ -360,28 +372,29 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
 
 #[component]
 fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "space-y-2",
             div { class: "text-[11px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
-                "Search diagnostics"
+                "{t.downloads_diag_search_heading()}"
             }
             div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums-mono text-[12px] text-beet-text-secondary",
-                span { "{stats.response_count} responses" }
-                span { "{stats.file_count} files" }
+                span { "{t.downloads_diag_responses(stats.response_count as u64)}" }
+                span { "{t.downloads_diag_files(stats.file_count as u64)}" }
                 if stats.locked_file_count > 0 {
-                    span { class: "text-beet-gold", "{stats.locked_file_count} locked" }
+                    span { class: "text-beet-gold", "{t.downloads_diag_locked(stats.locked_file_count)}" }
                 }
                 if stats.below_floor > 0 {
-                    span { "{stats.below_floor} below floor" }
+                    span { "{t.downloads_diag_below_floor(stats.below_floor)}" }
                 }
                 if stats.not_audio > 0 {
-                    span { "{stats.not_audio} non-audio" }
+                    span { "{t.downloads_diag_non_audio(stats.not_audio)}" }
                 }
             }
             if !stats.query_text.is_empty() {
                 div { class: "text-[12px] text-beet-text-tertiary truncate",
                     title: "{stats.query_text}",
-                    "Query: {stats.query_text}"
+                    "{t.downloads_diag_query(&stats.query_text)}"
                 }
             }
             if !stats.rejection_counts.is_empty() {
@@ -390,7 +403,7 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                         span {
                             key: "rej-{reason}",
                             class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-[11px] tabular-nums-mono text-beet-text-secondary",
-                            "{reason_label(reason)}: {count}"
+                            "{reason_label(t, reason)}: {count}"
                         }
                     }
                 }
@@ -398,7 +411,7 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
             if !stats.top_rejected.is_empty() {
                 div { class: "space-y-1.5",
                     div { class: "text-[11px] font-medium text-beet-text-tertiary",
-                        "Closest skipped results"
+                        "{t.downloads_diag_closest_skipped()}"
                     }
                     for (idx, item) in stats.top_rejected.iter().enumerate() {
                         {
@@ -416,7 +429,7 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                                             "{item.label}"
                                         }
                                         span { class: "px-2 py-0.5 rounded-[6px] bg-beet-gold-surface text-beet-gold text-[11px] font-medium shrink-0",
-                                            "{reason_label(&item.reason)}"
+                                            "{reason_label(t, &item.reason)}"
                                         }
                                     }
                                     div { class: "flex items-center gap-2 text-[11px] tabular-nums-mono text-beet-text-tertiary",
@@ -437,14 +450,15 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
 
 #[component]
 fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
-    let label = format!("stage timeline ({})", timeline.len());
+    let t = use_i18n();
+    let label = t.downloads_diag_stage_timeline(timeline.len());
     rsx! {
         Disclosure { label,
             div { class: "mt-2 space-y-1.5 max-h-52 overflow-y-auto studio-scrollbar",
                 for ev in timeline.iter() {
                     {
-                        let detail = compact_event_detail(ev);
-                        let stage = stage_label(ev.stage);
+                        let detail = compact_event_detail(t, ev);
+                        let stage = stage_label(t, ev.stage);
                         rsx! {
                             div {
                                 key: "ev-{ev.seq}",

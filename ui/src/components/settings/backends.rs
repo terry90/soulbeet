@@ -6,6 +6,7 @@ use std::pin::Pin;
 use dioxus::prelude::*;
 use shared::backends::{BackendMeta, BackendSwitch, Switch};
 use shared::system::DownloaderHealth;
+use soulbeet_i18n::Translator;
 
 use super::connection_status_row::StatusLine;
 use super::direct_connect::DirectConnectSettings;
@@ -14,17 +15,75 @@ use super::panel::{
     FORM_SECONDARY_BUTTON_CLASS, PRIMARY_BUTTON_CLASS,
 };
 use super::toggle::{save_switch, Toggle};
-use crate::{friendly_error, use_auth, use_system_health};
+use crate::components::error_display::friendly_failure_message;
+use crate::{friendly_error, use_auth, use_i18n, use_system_health};
 
-fn backend_tag(meta: &BackendMeta) -> (&'static str, BadgeTone) {
+fn backend_tag(meta: &BackendMeta, t: Translator) -> (&'static str, BadgeTone) {
     if meta.delivery == shared::backends::Delivery::LossyOnly {
-        ("Lossy Fallback", BadgeTone::Gold)
+        (t.settings_backends_tag_lossy(), BadgeTone::Gold)
     } else if meta.id == shared::airdcpp::BACKEND_ID {
-        ("Sidecar", BadgeTone::Muted)
+        (t.settings_backends_tag_sidecar(), BadgeTone::Muted)
     } else if meta.id == "archive" {
-        ("Free · Lossless", BadgeTone::Muted)
+        (t.settings_backends_tag_free_lossless(), BadgeTone::Muted)
     } else {
-        ("Third-Party", BadgeTone::Muted)
+        (t.settings_backends_tag_third_party(), BadgeTone::Muted)
+    }
+}
+
+fn backend_about(meta: &BackendMeta, t: Translator) -> Vec<&'static str> {
+    let matches_canonical =
+        shared::backends::meta(meta.id).is_some_and(|canonical| canonical.about == meta.about);
+    if !matches_canonical {
+        return meta.about.to_vec();
+    }
+    match meta.id {
+        "archive" => vec![
+            t.settings_backends_archive_about_1(),
+            t.settings_backends_archive_about_2(),
+            t.settings_backends_archive_about_3(),
+        ],
+        "ytdlp" => vec![
+            t.settings_backends_ytdlp_about_1(),
+            t.settings_backends_ytdlp_about_2(),
+            t.settings_backends_ytdlp_about_3(),
+        ],
+        "gdstudio" => vec![
+            t.settings_backends_gdstudio_about_1(),
+            t.settings_backends_gdstudio_about_2(),
+            t.settings_backends_gdstudio_about_3(),
+            t.settings_backends_gdstudio_about_4(),
+        ],
+        shared::airdcpp::BACKEND_ID => vec![
+            t.settings_backends_airdcpp_about_1(),
+            t.settings_backends_airdcpp_about_2(),
+            t.settings_backends_airdcpp_about_3(),
+        ],
+        _ => meta.about.to_vec(),
+    }
+}
+
+fn backend_link_label(meta: &BackendMeta, fallback: &'static str, t: Translator) -> &'static str {
+    let matches_canonical = shared::backends::meta(meta.id)
+        .and_then(|canonical| canonical.link)
+        .is_some_and(|(label, _)| label == fallback);
+    if !matches_canonical {
+        return fallback;
+    }
+    match meta.id {
+        "archive" => t.settings_backends_archive_link(),
+        "ytdlp" => t.settings_backends_ytdlp_link(),
+        "gdstudio" => t.settings_backends_gdstudio_link(),
+        shared::airdcpp::BACKEND_ID => t.settings_backends_airdcpp_link(),
+        _ => fallback,
+    }
+}
+
+#[allow(dead_code)]
+pub fn backend_blocked_message(meta: &BackendMeta, t: Translator) -> String {
+    if meta.id == "slskd" {
+        t.settings_backends_blocked_slskd().to_string()
+    } else {
+        t.settings_backends_blocked_generic(meta.service)
     }
 }
 
@@ -44,6 +103,7 @@ pub(super) fn BackendSwitches() -> Element {
     }
     let auth = use_auth();
     let health = use_system_health();
+    let t = use_i18n();
     let mut stored =
         use_resource(move || async move { auth.call(api::get_backend_switches()).await });
     let save: SwitchSaver = use_callback(move |(id, enabled): (String, bool)| {
@@ -64,8 +124,8 @@ pub(super) fn BackendSwitches() -> Element {
     };
     rsx! {
         SettingsSection {
-            title: "Additional Download Sources",
-            subtitle: Some("Enable extra sources alongside Soulseek. Lossy-only sources automatically work with Automatic FLAC Upgrades.".to_string()),
+            title: t.settings_backends_title(),
+            subtitle: Some(t.settings_backends_subtitle().to_string()),
             SettingList {
                 for meta in switchable {
                     BackendSwitchRow {
@@ -90,19 +150,24 @@ fn BackendSwitchRow(
     health: Option<DownloaderHealth>,
     save: SwitchSaver,
 ) -> Element {
+    let t = use_i18n();
     let on = use_signal(|| enabled);
     let error = use_signal(String::new);
     let mut confirming = use_signal(|| false);
     let mut saving = use_signal(|| false);
     let id = meta.id;
     let store = move |value: bool| save.call((id.to_string(), value));
-    let (tag_label, tag_tone) = backend_tag(meta);
-    let summary_line = meta.about.first().copied().unwrap_or("");
-    let extra_lines = if meta.about.len() > 1 {
-        &meta.about[1..]
+    let (tag_label, tag_tone) = backend_tag(meta, t);
+    let about_lines = backend_about(meta, t);
+    let summary_line = about_lines.first().copied().unwrap_or("");
+    let extra_lines: Vec<&'static str> = if about_lines.len() > 1 {
+        about_lines[1..].to_vec()
     } else {
-        &[]
+        Vec::new()
     };
+    let link = meta
+        .link
+        .map(|(text, url)| (backend_link_label(meta, text, t), url));
 
     rsx! {
         SettingRow { stack: true,
@@ -120,7 +185,7 @@ fn BackendSwitchRow(
                 Toggle {
                     on: on(),
                     on_class: "bg-beet-leaf-solid",
-                    aria_label: format!("Enable {}", meta.name),
+                    aria_label: t.settings_backends_enable_aria(meta.name),
                     disabled: saving(),
                     onclick: move |_| {
                         if *saving.peek() {
@@ -140,13 +205,13 @@ fn BackendSwitchRow(
                 }
             }
 
-            if !extra_lines.is_empty() || meta.link.is_some() {
+            if !extra_lines.is_empty() || link.is_some() {
                 if confirming() {
                     div { class: "space-y-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle p-3.5",
                         for line in extra_lines {
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]", "{line}" }
                         }
-                        if let Some((text, url)) = meta.link {
+                        if let Some((text, url)) = link {
                             a {
                                 class: "inline-block text-[12.5px] font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
                                 href: "{url}",
@@ -159,13 +224,13 @@ fn BackendSwitchRow(
                 } else {
                     details { class: "text-[12.5px] text-beet-text-tertiary",
                         summary { class: "cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
-                            "Source notes & details"
+                            "{t.settings_backends_notes_summary()}"
                         }
                         div { class: "mt-2 space-y-1.5 pl-0.5 text-beet-text-secondary",
                             for line in extra_lines {
                                 p { class: "leading-[1.45]", "{line}" }
                             }
-                            if let Some((text, url)) = meta.link {
+                            if let Some((text, url)) = link {
                                 a {
                                     class: "inline-block font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
                                     href: "{url}",
@@ -196,14 +261,14 @@ fn BackendSwitchRow(
                                 saving.set(false);
                             });
                         },
-                        "Turn on {meta.name}"
+                        "{t.settings_backends_turn_on_btn(meta.name)}"
                     }
                     button {
                         r#type: "button",
                         disabled: saving(),
                         class: FORM_SECONDARY_BUTTON_CLASS,
                         onclick: move |_| confirming.set(false),
-                        "Cancel"
+                        "{t.settings_cancel()}"
                     }
                 }
             }
@@ -211,7 +276,7 @@ fn BackendSwitchRow(
                 p { class: "text-[12.5px] text-beet-crimson-text", "{error}" }
             }
             if on() {
-                {status_line(health.as_ref())}
+                {status_line(health.as_ref(), t)}
             }
             if let Some(form) = extra_settings(id) {
                 {form}
@@ -230,15 +295,19 @@ fn extra_settings(id: &str) -> Option<Element> {
 }
 
 /// Whether the backend can take work: what the last health check said, or that it is checked.
-fn status_line(health: Option<&DownloaderHealth>) -> Element {
+fn status_line(health: Option<&DownloaderHealth>, t: Translator) -> Element {
     let (dot, summary) = match health {
-        None => ("bg-beet-text-tertiary animate-pulse", "Checking...".to_string()),
-        Some(h) if h.online => ("bg-beet-leaf-solid", "Online".to_string()),
+        None => (
+            "bg-beet-text-tertiary animate-pulse",
+            t.settings_status_checking_dots().to_string(),
+        ),
+        Some(h) if h.online => ("bg-beet-leaf-solid", t.settings_status_online().to_string()),
         Some(h) => (
             "bg-beet-crimson-text",
-            h.failure
-                .as_ref()
-                .map_or_else(|| "Offline".to_string(), |f| f.message.clone()),
+            h.failure.as_ref().map_or_else(
+                || t.settings_status_offline().to_string(),
+                |f| friendly_failure_message(f, t),
+            ),
         ),
     };
     rsx! {

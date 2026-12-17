@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::{
     friendly_error, use_auth, IconCheck, IconListMusic, IconLoader, IconPlus, IconSearch, Modal,
@@ -35,6 +36,7 @@ pub fn CreateEditPlaylistModal(
     on_close: EventHandler<()>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let is_edit = editing_playlist_id.is_some();
     let form_id = use_hook(|| {
         format!(
@@ -57,7 +59,7 @@ pub fn CreateEditPlaylistModal(
     let submit = move || {
         let trimmed_name = name().trim().to_string();
         if trimmed_name.is_empty() {
-            error.set(Some("Please enter a playlist name.".to_string()));
+            error.set(Some(t.playlists_please_enter_name().to_string()));
             return;
         }
         if busy() {
@@ -108,23 +110,23 @@ pub fn CreateEditPlaylistModal(
     };
 
     let heading = if is_edit {
-        "Edit Playlist"
+        t.playlists_edit_title()
     } else if !initial_song_ids.is_empty() {
-        "Save as Playlist"
+        t.playlists_save_as_title()
     } else {
-        "New Playlist"
+        t.playlists_new_title()
     };
 
     let submit_label = if busy() {
         if is_edit {
-            "Saving..."
+            t.modal_saving()
         } else {
-            "Creating..."
+            t.playlists_creating()
         }
     } else if is_edit {
-        "Save Changes"
+        t.playlists_save_changes()
     } else {
-        "Create Playlist"
+        t.playlists_create_playlist()
     };
 
     let can_submit = !name().trim().is_empty() && !busy();
@@ -148,7 +150,7 @@ pub fn CreateEditPlaylistModal(
                         }
                         if !is_edit && !initial_song_ids.is_empty() {
                             p { class: "text-[12px] text-beet-text-tertiary mt-0.5 tabular-nums-mono",
-                                "{initial_song_ids.len()} tracks will be added"
+                                "{t.playlists_tracks_will_be_added(initial_song_ids.len() as u64)}"
                             }
                         }
                     }
@@ -161,7 +163,7 @@ pub fn CreateEditPlaylistModal(
                         disabled: busy(),
                         class: "h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                         onclick: move |_| on_close.call(()),
-                        "Cancel"
+                        "{t.modal_cancel()}"
                     }
                     button {
                         r#type: "submit",
@@ -192,13 +194,13 @@ pub fn CreateEditPlaylistModal(
                     label {
                         r#for: "{name_input_id}",
                         class: "block text-[12px] font-medium text-beet-text-secondary",
-                        "Name"
+                        "{t.playlists_field_name()}"
                     }
                     input {
                         id: "{name_input_id}",
                         r#type: "text",
                         value: "{name}",
-                        placeholder: "Late Night Drive",
+                        placeholder: "{t.playlists_field_name_placeholder()}",
                         maxlength: "255",
                         autofocus: true,
                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
@@ -209,13 +211,13 @@ pub fn CreateEditPlaylistModal(
                     label {
                         r#for: "{desc_input_id}",
                         class: "block text-[12px] font-medium text-beet-text-secondary",
-                        "Description"
+                        "{t.playlists_field_desc()}"
                     }
                     textarea {
                         id: "{desc_input_id}",
                         rows: 3,
                         value: "{comment}",
-                        placeholder: "Optional notes about this playlist...",
+                        placeholder: "{t.playlists_field_desc_placeholder()}",
                         maxlength: "2000",
                         class: "w-full p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary resize-none",
                         oninput: move |evt| comment.set(evt.value()),
@@ -224,10 +226,10 @@ pub fn CreateEditPlaylistModal(
                 label { class: "flex items-center justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer",
                     div {
                         p { class: "text-[13px] font-medium text-beet-text-primary",
-                            "Public playlist"
+                            "{t.playlists_public_label()}"
                         }
                         p { class: "text-[11px] text-beet-text-tertiary",
-                            "Visible to other listeners on your Navidrome server."
+                            "{t.playlists_public_desc()}"
                         }
                     }
                     input {
@@ -254,6 +256,7 @@ pub fn AddToPlaylistModal(
     on_close: EventHandler<()>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut filter = use_signal(String::new);
     let mut show_quick_create = use_signal(|| false);
     let mut new_name = use_signal(String::new);
@@ -302,7 +305,7 @@ pub fn AddToPlaylistModal(
             header: rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                        "Add to Playlist"
+                        "{t.track_row_add_to_playlist()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                         "{item_label}"
@@ -322,9 +325,9 @@ pub fn AddToPlaylistModal(
                     IconSearch { size: 14, class: "text-beet-text-tertiary".to_string() }
                     input {
                         r#type: "text",
-                        aria_label: "Filter playlists",
+                        aria_label: "{t.playlists_filter_aria()}",
                         value: "{filter}",
-                        placeholder: "Filter playlists...",
+                        placeholder: "{t.playlists_filter_placeholder()}",
                         class: "flex-1 bg-transparent text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary focus:outline-none",
                         oninput: move |evt| filter.set(evt.value()),
                     }
@@ -340,9 +343,9 @@ pub fn AddToPlaylistModal(
                         },
                         input {
                             r#type: "text",
-                            aria_label: "New playlist name",
+                            aria_label: "{t.playlists_new_name_aria()}",
                             value: "{new_name}",
-                            placeholder: "New playlist name...",
+                            placeholder: "{t.playlists_new_name_placeholder()}",
                             autofocus: true,
                             class: "flex-1 min-w-0 h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                             oninput: move |evt| new_name.set(evt.value()),
@@ -356,7 +359,7 @@ pub fn AddToPlaylistModal(
                             } else {
                                 IconCheck { size: 12 }
                             }
-                            span { "Create" }
+                            span { "{t.playlists_create_btn()}" }
                         }
                     }
                 } else {
@@ -368,7 +371,7 @@ pub fn AddToPlaylistModal(
                             show_quick_create.set(true);
                         },
                         IconPlus { size: 15 }
-                        span { "New Playlist" }
+                        span { "{t.playlists_new_title()}" }
                     }
                 }
 
@@ -376,7 +379,7 @@ pub fn AddToPlaylistModal(
                 div { class: "max-h-64 overflow-y-auto studio-scrollbar space-y-1",
                     if filtered.is_empty() {
                         p { class: "py-6 text-center text-[12px] text-beet-text-tertiary",
-                            "No matching personal playlists. Create one above."
+                            "{t.playlists_no_matching_personal()}"
                         }
                     } else {
                         for pl in filtered {

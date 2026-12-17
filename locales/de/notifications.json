@@ -6,5 +6,51 @@
     "one": "{count} ungelesene Benachrichtigung",
     "other": "{count} ungelesene Benachrichtigungen"
   },
-  "notifications.download_complete": "{title} ist in deiner Mediathek bereit."
+  "notifications.download_complete": "{title} ist in deiner Mediathek bereit.",
+  "notifications.unread_badge": {
+    "one": "{count} ungelesen",
+    "other": "{count} ungelesen"
+  },
+  "notifications.close_aria": "Benachrichtigungen schließen",
+  "notifications.loading": "Benachrichtigungen werden geladen...",
+  "notifications.empty_title": "Alles gelesen",
+  "notifications.empty_subtitle": "Mit dir geteilte Titel und Alben erscheinen hier.",
+  "notifications.unread_dot_aria": "Ungelesen",
+  "notifications.dismiss_aria": "Benachrichtigung ausblenden",
+  "notifications.dismiss": "Ausblenden",
+  "notifications.view": "Ansehen",
+  "notifications.someone": "Jemand",
+  "notifications.untitled_track": "Unbenannter Titel",
+  "notifications.unknown_artist": "Unbekannter Künstler",
+  "notifications.album_fallback": "Album",
+  "notifications.share.album_title": "{sender} hat ein Album geteilt",
+  "notifications.share.track_title": "{sender} hat einen Titel geteilt",
+  "notifications.share.tracks_title": {
+    "one": "{sender} hat {count} Titel geteilt",
+    "other": "{sender} hat {count} Titel geteilt"
+  },
+  "notifications.share.album_body_plain": "{album} · {artist}",
+  "notifications.share.album_body_tracks": {
+    "one": "{album} · {artist} ({count} Titel)",
+    "other": "{album} · {artist} ({count} Titel)"
+  },
+  "notifications.share.album_body_new_tracks": {
+    "one": "{album} · {artist} ({count} neuer Titel)",
+    "other": "{album} · {artist} ({count} neue Titel)"
+  },
+  "notifications.share.track_body": "{title} · {artist}",
+  "notifications.share.multi_body": {
+    "one": "{title} und {count} weiterer",
+    "other": "{title} und {count} weitere"
+  },
+  "notifications.toast.shared_items": {
+    "one": "{sender} hat {count} neuen Eintrag geteilt",
+    "other": "{sender} hat {count} neue Einträge geteilt"
+  },
+  "notifications.toast.click_to_open": "Klicke, um deine Benachrichtigungen zu öffnen",
+  "notifications.toast.new_count": {
+    "one": "{count} neue Benachrichtigung",
+    "other": "{count} neue Benachrichtigungen"
+  },
+  "notifications.toast.ready_to_preview": "Mit dir geteilte Musik ist bereit zur Vorschau"
 }

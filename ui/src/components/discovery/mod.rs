@@ -2,35 +2,18 @@ use dioxus::prelude::*;
 use shared::navidrome::{
     DiscoveryProgress, DiscoveryStatus, GenerationStatus, LastRun, ProfilePhase,
 };
-use shared::recommendation::{EngineState, NO_LISTENING_DATA};
+use shared::recommendation::EngineState;
 use shared::system::NavidromeStatus;
+use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
-use crate::friendly_error;
-use crate::use_auth;
-use crate::{ConfirmModal, Disclosure, IconCheck, IconSparkles, IconStar, IconThumbsDown};
-
-fn format_relative_time(ts: &str) -> String {
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts).or_else(|_| {
-        chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S")
-            .map(|naive| naive.and_utc().fixed_offset())
-    }) else {
-        return ts.to_string();
-    };
-    let delta = chrono::Utc::now().signed_duration_since(parsed);
-    let mins = delta.num_minutes();
-    if mins < 1 {
-        return "just now".to_string();
-    }
-    if mins < 60 {
-        return format!("{}m ago", mins);
-    }
-    let hours = delta.num_hours();
-    if hours < 24 {
-        return format!("{}h ago", hours);
-    }
-    let days = delta.num_days();
-    format!("{}d ago", days)
-}
+use crate::i18n::{
+    format_profile_phase_full_localized, format_relative_timestamp_localized,
+    format_rolling_profile_label_localized,
+};
+use crate::{
+    friendly_error, use_auth, ConfirmModal, Disclosure, IconCheck, IconSparkles, IconStar,
+    IconThumbsDown,
+};
 
 fn profile_badge_class(profile: &str) -> &'static str {
     match profile {
@@ -119,6 +102,7 @@ pub fn DiscoveryOverview() -> Element {
         }
     };
 
+    let t = use_i18n();
     let auth = use_auth();
     let nav_status = auth.navidrome_status();
 
@@ -126,42 +110,56 @@ pub fn DiscoveryOverview() -> Element {
         div { class: "space-y-4",
             div { class: "flex items-center gap-2",
                 IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
-                h3 { class: "text-[16px] font-semibold text-beet-text-primary", "Discovery" }
+                h3 { class: "text-[16px] font-semibold text-beet-text-primary", "{t.discover_overview_heading()}" }
             }
 
             if nav_status == NavidromeStatus::NotLinked {
                 div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
-                    "Your account is not connected to your music server yet. Connect it in "
-                    a {
-                        href: "/settings?tab=account",
-                        class: "underline font-semibold hover:brightness-110",
-                        "Settings > Account & Apps"
+                    for seg in t.discover_nav_not_linked_banner() {
+                        match seg {
+                            RichSegment::Link(label) => rsx! {
+                                a {
+                                    href: "/settings?tab=account",
+                                    class: "underline font-semibold hover:brightness-110",
+                                    "{label}"
+                                }
+                            },
+                            RichSegment::Strong(text) => rsx! { strong { "{text}" } },
+                            RichSegment::Code(text) => rsx! { code { "{text}" } },
+                            RichSegment::Text(text) => rsx! { "{text}" },
+                        }
                     }
-                    " for discovery playlists and rating sync."
                 }
             } else if matches!(nav_status, NavidromeStatus::InvalidCredentials | NavidromeStatus::Unknown) {
                 div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
-                    "Your username is not linked to Navidrome. Discovery playlists and rating sync require a matching Navidrome account."
+                    "{t.discover_nav_unlinked_username()}"
                 }
             }
 
             match info {
                 None => rsx! {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-[13px] text-beet-text-tertiary",
-                        "Loading discovery settings…"
+                        "{t.discover_loading_settings()}"
                     }
                 },
                 Some(cfg) => {
                     if !cfg.enabled {
                         rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-[13px] text-beet-text-secondary",
-                                "Discovery is not enabled. Turn it on in "
-                                a {
-                                    href: "/settings?tab=discovery",
-                                    class: "underline font-semibold text-beet-text-primary hover:text-beet-leaf-text",
-                                    "Settings > Discovery & Taste"
+                                for seg in t.discover_disabled_banner() {
+                                    match seg {
+                                        RichSegment::Link(label) => rsx! {
+                                            a {
+                                                href: "/settings?tab=discovery",
+                                                class: "underline font-semibold text-beet-text-primary hover:text-beet-leaf-text",
+                                                "{label}"
+                                            }
+                                        },
+                                        RichSegment::Strong(text) => rsx! { strong { "{text}" } },
+                                        RichSegment::Code(text) => rsx! { code { "{text}" } },
+                                        RichSegment::Text(text) => rsx! { "{text}" },
+                                    }
                                 }
-                                "."
                             }
                         }
                     } else {
@@ -171,7 +169,7 @@ pub fn DiscoveryOverview() -> Element {
                                     div { class: "space-y-1.5 min-w-0",
                                         if let Some(ref name) = cfg.folder_name {
                                             p { class: "text-[14px] font-semibold text-beet-text-primary",
-                                                "Folder: {name}"
+                                                "{t.discover_folder_label(name)}"
                                             }
                                         }
                                         div { class: "flex flex-wrap gap-2 pt-0.5",
@@ -179,10 +177,11 @@ pub fn DiscoveryOverview() -> Element {
                                                 {
                                                     let tc = cfg.track_counts.get(profile).copied().unwrap_or(10);
                                                     let lt = cfg.lifetime_days.get(profile).copied().unwrap_or(7);
+                                                    let meta = t.discover_profile_chip_meta(u64::from(tc), lt);
                                                     rsx! {
                                                         span { class: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-beet-surface-low border border-beet-border-subtle text-[11px] tabular-nums-mono",
                                                             span { class: "text-beet-leaf-text font-semibold", "{name}" }
-                                                            span { class: "text-beet-text-tertiary", "{tc} tracks · {lt}d" }
+                                                            span { class: "text-beet-text-tertiary", "{meta}" }
                                                         }
                                                     }
                                                 }
@@ -193,10 +192,10 @@ pub fn DiscoveryOverview() -> Element {
                                         }
                                         if let Some(ref ts) = cfg.last_generated_at {
                                             {
-                                                let ago = format_relative_time(ts);
+                                                let ago = format_relative_timestamp_localized(ts, t);
                                                 rsx! {
                                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary pt-0.5",
-                                                        "Last generated: {ago}"
+                                                        "{t.discover_last_generated(&ago)}"
                                                     }
                                                 }
                                             }
@@ -208,7 +207,7 @@ pub fn DiscoveryOverview() -> Element {
                                             class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-50 disabled:cursor-wait transition cursor-pointer",
                                             disabled: is_generating,
                                             onclick: handle_generate,
-                                            if is_generating { "Generating…" } else { "Generate" }
+                                            if is_generating { "{t.discover_generating_btn()}" } else { "{t.discover_generate_btn()}" }
                                         }
                                         if !start_error().is_empty() {
                                             span { class: "text-[12px] text-beet-crimson-text", "{start_error}" }
@@ -233,32 +232,34 @@ pub fn DiscoveryOverview() -> Element {
 
 #[component]
 fn LastRunLine(run: LastRun) -> Element {
+    let t = use_i18n();
     let used = run.sources.join(", ");
     rsx! {
         if run.state == EngineState::NoListeningData {
-            p { class: "text-[12px] text-beet-accent-text pt-0.5", "{NO_LISTENING_DATA}" }
+            p { class: "text-[12px] text-beet-accent-text pt-0.5", "{t.discover_no_listening_data()}" }
         } else if !run.sources.is_empty() {
             // A run that failed before recommending used no source.
-            p { class: "text-[12px] text-beet-text-secondary pt-0.5", "Last run used: {used}" }
+            p { class: "text-[12px] text-beet-text-secondary pt-0.5", "{t.discover_last_run_used(&used)}" }
         }
         for e in &run.source_errors {
-            p { class: "text-[12px] text-beet-crimson-text", "{e.source} failed: {e.message}" }
+            p { class: "text-[12px] text-beet-crimson-text", "{t.discover_source_failed(&e.source, &e.message)}" }
         }
     }
 }
 
 #[component]
 fn ProgressPanel(progress: DiscoveryProgress) -> Element {
+    let t = use_i18n();
     match progress.status {
         GenerationStatus::Running => {
             rsx! {
                 div { class: "mt-4 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
                     p { class: "tabular-nums-mono text-[11px] font-semibold text-beet-text-primary uppercase tracking-wider",
-                        "Generating Discovery"
+                        "{t.discover_generating_heading()}"
                     }
                     div { class: "space-y-2.5",
                         for pp in &progress.profiles {
-                            { render_profile_row(pp) }
+                            { render_profile_row(pp, t) }
                         }
                     }
                 }
@@ -276,7 +277,10 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
                 .map(|r| {
                     r.profiles
                         .iter()
-                        .map(|ps| format!("{}: {}", ps.profile, ps.imports_succeeded))
+                        .map(|ps| {
+                            let label = format_rolling_profile_label_localized(&ps.profile, t);
+                            format!("{label}: {}", ps.imports_succeeded)
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -284,7 +288,7 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
             rsx! {
                 div { class: "mt-4 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-4",
                     p { class: "tabular-nums-mono text-[12px] font-semibold text-beet-leaf-text",
-                        "{total} tracks imported"
+                        "{t.discover_tracks_imported(u64::from(total))}"
                     }
                     if !detail.is_empty() {
                         p { class: "tabular-nums-mono text-[11px] text-beet-text-secondary mt-1",
@@ -299,7 +303,7 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
                 .failure
                 .as_ref()
                 .map(|f| f.message.as_str())
-                .unwrap_or("Unknown error");
+                .unwrap_or_else(|| t.discover_unknown_error());
             rsx! {
                 div { class: "mt-4 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-solid/30 p-4",
                     p { class: "text-[12px] text-beet-crimson-text", "{msg}" }
@@ -310,15 +314,20 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
     }
 }
 
-fn render_profile_row(pp: &shared::navidrome::ProfileProgress) -> Element {
+fn render_profile_row(pp: &shared::navidrome::ProfileProgress, t: Translator) -> Element {
     let badge_class = profile_badge_class(&pp.profile);
+    let profile_label = if pp.profile.starts_with("Seasonal:") {
+        pp.profile.as_str()
+    } else {
+        format_rolling_profile_label_localized(&pp.profile, t)
+    };
     let phase_color = match pp.phase {
         ProfilePhase::Waiting => "text-beet-text-tertiary",
         ProfilePhase::Done => "text-beet-leaf-text",
         ProfilePhase::Skipped => "text-beet-text-disabled",
         _ => "text-beet-text-primary",
     };
-    let phase_text = pp.phase.to_string();
+    let phase_text = format_profile_phase_full_localized(pp.phase, t);
     let show_bar = !matches!(
         pp.phase,
         ProfilePhase::Waiting | ProfilePhase::Done | ProfilePhase::Skipped
@@ -332,8 +341,8 @@ fn render_profile_row(pp: &shared::navidrome::ProfileProgress) -> Element {
     rsx! {
         div { class: "flex items-center gap-3",
             span {
-                class: "tabular-nums-mono text-[11px] font-semibold px-2 py-0.5 rounded-full border {badge_class} w-28 text-center shrink-0",
-                "{pp.profile}"
+                class: "tabular-nums-mono text-[11px] font-semibold px-2 py-0.5 rounded-full border {badge_class} w-28 text-center shrink-0 truncate",
+                "{profile_label}"
             }
             span { class: "text-[12px] {phase_color} flex-1 truncate", "{phase_text}" }
             if show_bar {
@@ -383,6 +392,7 @@ struct PendingDrop {
 
 #[component]
 fn DiscoveryTrackList() -> Element {
+    let t = use_i18n();
     let mut tracks = use_resource(|| async { api::get_discovery_tracks().await });
     let mut pending_drop: Signal<Option<PendingDrop>> = use_signal(|| None);
     let player_opt = try_use_context::<crate::PlayerContext>();
@@ -445,7 +455,7 @@ fn DiscoveryTrackList() -> Element {
     if active.is_empty() && history.is_empty() {
         return rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-secondary",
-                "No discovery tracks staged yet."
+                "{t.discover_no_staged_tracks()}"
             }
         };
     }
@@ -456,16 +466,17 @@ fn DiscoveryTrackList() -> Element {
             for (profile, profile_tracks) in &active {
                 {
                     let badge_class = profile_badge_class(profile);
+                    let profile_label = format_rolling_profile_label_localized(profile, t);
                     let count = profile_tracks.len();
                     rsx! {
                         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-2.5",
                             div { class: "flex items-center justify-between gap-2",
                                 span {
                                     class: "tabular-nums-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full border {badge_class}",
-                                    "{profile}"
+                                    "{profile_label}"
                                 }
                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                    "{count} TRACKS"
+                                    "{t.mix_card_tracks_upper(count as u64)}"
                                 }
                             }
                             div { class: "space-y-1.5",
@@ -508,7 +519,7 @@ fn DiscoveryTrackList() -> Element {
                                                                 }));
                                                             },
                                                             IconThumbsDown { size: 13 }
-                                                            span { "Drop" }
+                                                            span { "{t.discover_drop()}" }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -518,7 +529,7 @@ fn DiscoveryTrackList() -> Element {
                                                                 async move { handle_promote(id).await }
                                                             },
                                                             IconCheck { size: 13 }
-                                                            span { "Keep" }
+                                                            span { "{t.discover_keep()}" }
                                                         }
                                                     }
                                                 }
@@ -539,7 +550,7 @@ fn DiscoveryTrackList() -> Element {
 
             // Collapsed history for promoted/removed
             if !history.is_empty() {
-                Disclosure { class: "pt-1", label: format!("history ({})", history.len()),
+                Disclosure { class: "pt-1", label: t.discover_history_count(history.len()),
                     div { class: "mt-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-2 space-y-1",
                         for track in &history {
                             {
@@ -548,12 +559,13 @@ fn DiscoveryTrackList() -> Element {
                                     DiscoveryStatus::Removed => ("\u{2717}", "text-beet-crimson-text"),
                                     _ => ("", "text-beet-text-tertiary"),
                                 };
+                                let hist_profile = format_rolling_profile_label_localized(&track.profile, t);
                                 rsx! {
                                     div { class: "flex items-center gap-2 px-2.5 py-1.5 rounded-[6px] text-[12px] text-beet-text-secondary",
                                         span { class: "tabular-nums-mono font-semibold {color}", "{icon}" }
                                         span { class: "truncate", "{track.artist} · {track.title}" }
                                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary ml-auto shrink-0",
-                                            "{track.profile}"
+                                            "{hist_profile}"
                                         }
                                     }
                                 }
@@ -566,8 +578,8 @@ fn DiscoveryTrackList() -> Element {
             // Confirmation modal for drop action
             if let Some(pending) = pending_drop() {
                 ConfirmModal {
-                    message: format!("Drop '{}' by {}? This removes the file from disk.", pending.title, pending.artist),
-                    confirm_label: "Drop",
+                    message: t.discover_drop_confirm_message(&pending.title, &pending.artist),
+                    confirm_label: t.discover_drop(),
                     danger: true,
                     on_confirm: move |_| {
                         let id = pending.track_id.clone();

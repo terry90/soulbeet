@@ -10,6 +10,7 @@
 //!   elevated `SettingList` surface (zero nested cards).
 
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 pub(super) const LABEL_CLASS: &str =
     "block text-[12px] leading-[1.4] font-medium text-beet-text-secondary mb-1.5";
@@ -237,6 +238,7 @@ pub fn NumberStepper(
     #[props(default)] full_width_mobile: bool,
     on_change: EventHandler<i64>,
 ) -> Element {
+    let t = use_i18n();
     let at_min = disabled || value <= min;
     let at_max = disabled || value >= max;
     let display = if unit.is_empty() {
@@ -263,7 +265,7 @@ pub fn NumberStepper(
             class: "inline-flex items-center h-10 min-h-[40px] rounded-[8px] bg-beet-sunken border border-beet-border-default overflow-hidden {outer_w}",
             button {
                 r#type: "button",
-                aria_label: format!("Decrease {aria_label}"),
+                aria_label: t.settings_stepper_decrease(&aria_label),
                 disabled: at_min,
                 class: "inline-flex items-center justify-center w-9 h-full shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
                 onclick: move |_| on_change.call((value - 1).clamp(min, max)),
@@ -275,7 +277,7 @@ pub fn NumberStepper(
             }
             button {
                 r#type: "button",
-                aria_label: format!("Increase {aria_label}"),
+                aria_label: t.settings_stepper_increase(&aria_label),
                 disabled: at_max,
                 class: "inline-flex items-center justify-center w-9 h-full shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
                 onclick: move |_| on_change.call((value + 1).clamp(min, max)),
@@ -299,13 +301,14 @@ pub fn SecretInput(
     #[props(default)] oninput: Option<EventHandler<String>>,
     #[props(default)] onchange: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     let mut revealed = use_signal(|| false);
     let input_type = if revealed() { "text" } else { "password" };
     let font_cls = if mono { "tabular-nums-mono" } else { "" };
     let toggle_label = if revealed() {
-        "Hide secret"
+        t.settings_secret_hide()
     } else {
-        "Show secret"
+        t.settings_secret_show()
     };
 
     rsx! {
@@ -435,9 +438,10 @@ pub(super) fn Messages(error: String, #[props(default)] success: String) -> Elem
 /// Shown while a panel's data loads.
 #[component]
 pub(super) fn Loading() -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "animate-pulse motion-reduce:animate-none text-[13px] text-beet-text-tertiary py-1",
-            "Loading..."
+            "{t.settings_loading()}"
         }
     }
 }
@@ -445,6 +449,7 @@ pub(super) fn Loading() -> Element {
 /// A failed load with a way to try again.
 #[component]
 pub(super) fn LoadError(message: String, on_retry: EventHandler<MouseEvent>) -> Element {
+    let t = use_i18n();
     rsx! {
         div {
             role: "alert",
@@ -455,7 +460,7 @@ pub(super) fn LoadError(message: String, on_retry: EventHandler<MouseEvent>) -> 
             r#type: "button",
             class: SECONDARY_BUTTON_CLASS,
             onclick: move |e| on_retry.call(e),
-            "Retry"
+            "{t.errors_retry()}"
         }
     }
 }

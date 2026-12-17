@@ -6,5 +6,51 @@
     "one": "{count} notificación sin leer",
     "other": "{count} notificaciones sin leer"
   },
-  "notifications.download_complete": "{title} ya está disponible en tu biblioteca."
+  "notifications.download_complete": "{title} ya está disponible en tu biblioteca.",
+  "notifications.unread_badge": {
+    "one": "{count} sin leer",
+    "other": "{count} sin leer"
+  },
+  "notifications.close_aria": "Cerrar notificaciones",
+  "notifications.loading": "Cargando notificaciones...",
+  "notifications.empty_title": "Todo al día",
+  "notifications.empty_subtitle": "Las canciones y álbumes que compartan contigo aparecerán aquí.",
+  "notifications.unread_dot_aria": "Sin leer",
+  "notifications.dismiss_aria": "Descartar notificación",
+  "notifications.dismiss": "Descartar",
+  "notifications.view": "Ver",
+  "notifications.someone": "Alguien",
+  "notifications.untitled_track": "Canción sin título",
+  "notifications.unknown_artist": "Artista desconocido",
+  "notifications.album_fallback": "Álbum",
+  "notifications.share.album_title": "{sender} compartió un álbum",
+  "notifications.share.track_title": "{sender} compartió una canción",
+  "notifications.share.tracks_title": {
+    "one": "{sender} compartió {count} canción",
+    "other": "{sender} compartió {count} canciones"
+  },
+  "notifications.share.album_body_plain": "{album} · {artist}",
+  "notifications.share.album_body_tracks": {
+    "one": "{album} · {artist} ({count} canción)",
+    "other": "{album} · {artist} ({count} canciones)"
+  },
+  "notifications.share.album_body_new_tracks": {
+    "one": "{album} · {artist} ({count} canción nueva)",
+    "other": "{album} · {artist} ({count} canciones nuevas)"
+  },
+  "notifications.share.track_body": "{title} · {artist}",
+  "notifications.share.multi_body": {
+    "one": "{title} y {count} más",
+    "other": "{title} y {count} más"
+  },
+  "notifications.toast.shared_items": {
+    "one": "{sender} compartió {count} elemento nuevo",
+    "other": "{sender} compartió {count} elementos nuevos"
+  },
+  "notifications.toast.click_to_open": "Haz clic para abrir tus notificaciones",
+  "notifications.toast.new_count": {
+    "one": "{count} notificación nueva",
+    "other": "{count} notificaciones nuevas"
+  },
+  "notifications.toast.ready_to_preview": "La música compartida contigo está lista para escuchar"
 }

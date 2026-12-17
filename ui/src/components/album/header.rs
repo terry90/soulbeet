@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::Album;
+use soulbeet_i18n::use_i18n;
 
 use crate::{ArtFallbackKind, CoverImage};
 
@@ -10,6 +11,7 @@ pub struct Props {
 
 #[component]
 pub fn AlbumHeader(props: Props) -> Element {
+    let t = use_i18n();
     let cover_url = props.album.cover_url.clone().or_else(|| {
         props
             .album
@@ -22,7 +24,7 @@ pub fn AlbumHeader(props: Props) -> Element {
         div { class: "w-20 h-20 flex-shrink-0 rounded-md overflow-hidden border border-white/5",
           CoverImage {
             src: cover_url,
-            alt: format!("Cover for {}", props.album.title),
+            alt: t.modal_cover_for(&props.album.title),
             kind: ArtFallbackKind::Album,
             icon_size: 28,
           }

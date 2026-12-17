@@ -10,6 +10,7 @@ use std::fmt::{self, Display, Formatter};
 
 use dioxus::prelude::*;
 use shared::notifications::{ShareBatchDetailDto, ShareBatchTrackDto, ShareBatchTrackStatus};
+use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     friendly_error, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconAlertTriangle,
     IconCheck, IconDisc3, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconPlay,
@@ -17,7 +18,7 @@ use ui::{
 };
 
 use crate::auth::use_auth;
-use crate::views::notifications_drawer::format_relative_timestamp;
+use crate::views::notifications_drawer::format_relative_timestamp_in;
 use crate::web_player::{use_studio, SharedBatchModalRequest, WebStudioContext};
 use crate::Route;
 
@@ -83,6 +84,7 @@ impl Display for SharedBatchQuery {
 /// without disturbing `PlayerState` or active audio.
 #[component]
 pub fn SharedBatchPage(batch_id: String, query: SharedBatchQuery) -> Element {
+    let t = use_i18n();
     let mut studio = use_studio();
     let nav = use_navigator();
 
@@ -96,7 +98,7 @@ pub fn SharedBatchPage(batch_id: String, query: SharedBatchQuery) -> Element {
     rsx! {
         div { class: "py-16 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
             IconLoader { size: 16, class: "text-beet-accent-text animate-spin".to_string() }
-            span { "Opening shared music..." }
+            span { "{t.share_opening()}" }
         }
     }
 }
@@ -107,7 +109,7 @@ fn format_duration_s(secs: u32) -> String {
     format!("{mins}:{rem:02}")
 }
 
-fn format_recipient_list(recipients: &[String]) -> String {
+fn format_recipient_list_localized(recipients: &[String], t: Translator) -> String {
     let clean: Vec<&str> = recipients
         .iter()
         .map(String::as_str)
@@ -115,18 +117,16 @@ fn format_recipient_list(recipients: &[String]) -> String {
         .filter(|s| !s.is_empty())
         .collect();
     match clean.as_slice() {
-        [] => "your household".to_string(),
+        [] => t.share_your_household().to_string(),
         [one] => (*one).to_string(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, rest @ ..] => {
-            let n = rest.len();
-            if n == 1 {
-                format!("{a}, {b}, and 1 other")
-            } else {
-                format!("{a}, {b}, and {n} others")
-            }
-        }
+        [a, b] => t.share_list_pair(a, b),
+        [a, b, rest @ ..] => t.share_list_more(rest.len() as u64, a, b),
     }
+}
+
+#[cfg(test)]
+fn format_recipient_list(recipients: &[String]) -> String {
+    format_recipient_list_localized(recipients, Translator(soulbeet_i18n::Locale::En))
 }
 
 fn is_not_found_error(err: &ServerFnError) -> bool {
@@ -255,6 +255,7 @@ enum BatchLoadState {
 /// Mounted once in `StudioShellContent` via `ui::Modal` (`<dialog>` Top Layer).
 #[component]
 pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -436,17 +437,17 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                        "Shared Music"
+                        "{t.share_shared_music()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "Loading details..."
+                        "{t.share_loading_details()}"
                     }
                 }
             },
             rsx! {
                 div { class: "py-10 flex flex-col items-center justify-center gap-3 text-beet-text-secondary",
                     IconLoader { size: 22, class: "text-beet-accent-text animate-spin".to_string() }
-                    p { class: "text-[13px]", "Preparing preview..." }
+                    p { class: "text-[13px]", "{t.share_preparing_preview()}" }
                 }
             },
             None,
@@ -456,7 +457,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                        "Shared Music"
+                        "{t.share_shared_music()}"
                     }
                 }
             },
@@ -466,10 +467,10 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         IconAlertTriangle { size: 20 }
                     }
                     p { class: "text-[14.5px] font-medium text-beet-text-primary",
-                        "This shared item is no longer available"
+                        "{t.share_unavailable_title()}"
                     }
                     p { class: "text-[12.5px] text-beet-text-secondary max-w-[34ch]",
-                        "It may have been removed from the library or shared with a different account."
+                        "{t.share_unavailable_body()}"
                     }
                 }
             },
@@ -479,7 +480,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         r#type: "button",
                         class: "h-11 sm:h-10 px-4 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                         onclick: move |_| on_close.call(()),
-                        "Close"
+                        "{t.modal_close()}"
                     }
                 }
             }),
@@ -489,7 +490,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                        "Shared Music"
+                        "{t.share_shared_music()}"
                     }
                 }
             },
@@ -499,7 +500,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         IconAlertTriangle { size: 20 }
                     }
                     p { class: "text-[14px] font-medium text-beet-text-primary",
-                        "Could not load shared music"
+                        "{t.share_load_error_title()}"
                     }
                     p { class: "text-[12.5px] text-beet-text-secondary max-w-[36ch]",
                         "{msg}"
@@ -512,7 +513,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         r#type: "button",
                         class: "h-11 sm:h-10 px-4 rounded-[10px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onclick: move |_| on_close.call(()),
-                        "Close"
+                        "{t.modal_close()}"
                     }
                     button {
                         r#type: "button",
@@ -523,7 +524,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                             fetch_tick.set(next);
                         },
                         IconRefreshCw { size: 14 }
-                        span { "Try Again" }
+                        span { "{t.modal_try_again()}" }
                     }
                 }
             }),
@@ -551,16 +552,19 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                     .all(|t| t.status == ShareBatchTrackStatus::Removed);
 
             let sender = if detail.sender_username.trim().is_empty() {
-                "Someone".to_string()
+                t.share_someone().to_string()
             } else {
                 detail.sender_username.clone()
             };
             let eyebrow = if detail.is_recipient {
-                format!("Shared by {sender}")
+                t.share_shared_by(&sender)
             } else {
-                format!("Shared with {}", format_recipient_list(&detail.recipient_usernames))
+                t.share_shared_with_list(format_recipient_list_localized(
+                    &detail.recipient_usernames,
+                    t,
+                ))
             };
-            let rel_time = format_relative_timestamp(&detail.created_at);
+            let rel_time = format_relative_timestamp_in(&detail.created_at, t.0);
 
             let primary_title = if is_multi {
                 detail
@@ -569,11 +573,11 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("{} Shared Tracks", detail.tracks.len()))
+                    .unwrap_or_else(|| t.share_n_shared_tracks(detail.tracks.len() as u64))
             } else {
                 lead_track
                     .map(|t| t.title.clone())
-                    .unwrap_or_else(|| "Shared Track".to_string())
+                    .unwrap_or_else(|| t.share_shared_track_singular().to_string())
             };
 
             let primary_subtitle = if is_multi {
@@ -581,12 +585,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                     .map(|t| t.artist.trim())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("");
-                let total_tracks = detail.tracks.len();
-                let count_label = if total_tracks == 1 {
-                    "1 track".to_string()
-                } else {
-                    format!("{total_tracks} tracks")
-                };
+                let count_label = t.player_track_count(detail.tracks.len() as u64);
                 if artist.is_empty() {
                     count_label
                 } else {
@@ -631,25 +630,15 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                 ArtFallbackKind::Track
             };
 
-            let partial_owned_note = if detail.already_owned_count > 0 {
-                if detail.already_owned_count == 1 {
-                    Some("1 track was already in your library".to_string())
-                } else {
-                    Some(format!(
-                        "{} tracks were already in your library",
-                        detail.already_owned_count
-                    ))
-                }
-            } else {
-                None
-            };
+            let partial_owned_note = (detail.already_owned_count > 0)
+                .then(|| t.share_already_in_your_lib(detail.already_owned_count as u64));
 
             let play_primary_label = if !is_multi || ready_count <= 1 {
-                "Play Now".to_string()
+                t.player_play_now().to_string()
             } else if detail.already_owned_count > 0 {
-                format!("Play {ready_count} New Tracks")
+                t.share_play_n_new_tracks(ready_count as u64)
             } else {
-                "Play All".to_string()
+                t.share_play_all().to_string()
             };
 
             let ready_for_play = ready_tracks.clone();
@@ -661,11 +650,11 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             let album_id_opt = detail.album_id.clone();
 
             let header_title = if detail.is_album {
-                "Shared Album"
+                t.share_shared_album()
             } else if is_multi {
-                "Shared Tracks"
+                t.share_shared_tracks_heading()
             } else {
-                "Shared Track"
+                t.share_shared_track_singular()
             };
 
             let header = rsx! {
@@ -716,7 +705,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         div { class: "rounded-[10px] bg-beet-accent-surface/60 border border-beet-accent/35 px-3.5 py-2.5 flex items-center justify-between gap-3",
                             div { class: "flex items-center gap-2 min-w-0 text-[12.5px] text-beet-accent-text",
                                 IconLoader { size: 14, class: "animate-spin shrink-0".to_string() }
-                                span { class: "leading-snug", "Finishing up in your library..." }
+                                span { class: "leading-snug", "{t.share_capture_finishing_library()}" }
                             }
                             button {
                                 r#type: "button",
@@ -728,13 +717,13 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                     fetch_tick.set(next);
                                 },
                                 IconRefreshCw { size: 12 }
-                                span { "Refresh" }
+                                span { "{t.modal_refresh()}" }
                             }
                         }
                     } else if all_removed {
                         div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-3 flex items-center gap-2.5 text-[13px] text-beet-text-secondary",
                             IconAlertTriangle { size: 16, class: "text-beet-text-tertiary shrink-0".to_string() }
-                            span { "No longer in your library" }
+                            span { "{t.share_no_longer_in_lib()}" }
                         }
                     }
 
@@ -743,10 +732,10 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         div { class: "space-y-1.5",
                             div { class: "flex items-center justify-between px-1",
                                 span { class: "tabular-nums-mono text-[10.5px] font-semibold uppercase tracking-[0.08em] text-beet-text-tertiary",
-                                    "Shared Tracks"
+                                    "{t.share_shared_tracks_heading()}"
                                 }
                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                    "{ready_count} ready"
+                                    "{t.share_n_ready(ready_count)}"
                                 }
                             }
                             div { class: "rounded-[12px] border border-beet-border-subtle bg-beet-sunken/35 divide-y divide-beet-border-subtle overflow-hidden",
@@ -821,11 +810,11 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                         }
                                                     } else if track.status == ShareBatchTrackStatus::Indexing {
                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[11px] font-medium shrink-0",
-                                                            "Finishing up"
+                                                            "{t.share_finishing_up()}"
                                                         }
                                                     } else if track.status == ShareBatchTrackStatus::Removed {
                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary text-[11px] font-medium shrink-0",
-                                                            "Unavailable"
+                                                            "{t.share_unavailable()}"
                                                         }
                                                     }
 
@@ -835,8 +824,8 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             button {
                                                                 r#type: "button",
                                                                 disabled: action_busy(),
-                                                                aria_label: format!("Play {}", track.title),
-                                                                title: "Play Now",
+                                                                aria_label: t.player_play_track_aria(&track.title),
+                                                                title: t.player_play_now(),
                                                                 class: "w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-solid hover:border-beet-accent-solid transition-colors inline-flex items-center justify-center cursor-pointer disabled:opacity-50",
                                                                 onclick: move |_| {
                                                                     let t = t_for_play.clone();
@@ -864,18 +853,18 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             button {
                                                                 r#type: "button",
                                                                 disabled: action_busy(),
-                                                                aria_label: format!("Play {} next", track.title),
-                                                                title: "Play Next",
+                                                                aria_label: t.share_play_track_next_aria(&track.title),
+                                                                title: t.player_play_next(),
                                                                 class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50",
                                                                 onclick: move |_| {
-                                                                    let t = t_for_next.clone();
+                                                                    let t_item = t_for_next.clone();
                                                                     let cov = cover_row_next.clone();
                                                                     let sid = sid_next.clone();
                                                                     action_busy.set(true);
                                                                     spawn(async move {
                                                                         let hydrated = hydrate_ready_tracks(
                                                                             studio,
-                                                                            vec![t],
+                                                                            vec![t_item],
                                                                             cov,
                                                                             hydrated_cache,
                                                                         )
@@ -883,7 +872,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                         action_busy.set(false);
                                                                         if let Some(pt) = hydrated.into_iter().next() {
                                                                             player.enqueue_next(pt);
-                                                                            show_row_feedback(sid, "Up next");
+                                                                            show_row_feedback(sid, t.share_up_next_pill());
                                                                         }
                                                                     });
                                                                 },
@@ -892,18 +881,18 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             button {
                                                                 r#type: "button",
                                                                 disabled: action_busy(),
-                                                                aria_label: format!("Add {} to queue", track.title),
-                                                                title: "Add to Queue",
+                                                                aria_label: t.share_add_track_queue_aria(&track.title),
+                                                                title: t.player_add_to_queue(),
                                                                 class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50",
                                                                 onclick: move |_| {
-                                                                    let t = t_for_queue.clone();
+                                                                    let t_item = t_for_queue.clone();
                                                                     let cov = cover_row_queue.clone();
                                                                     let sid = sid_queue.clone();
                                                                     action_busy.set(true);
                                                                     spawn(async move {
                                                                         let hydrated = hydrate_ready_tracks(
                                                                             studio,
-                                                                            vec![t],
+                                                                            vec![t_item],
                                                                             cov,
                                                                             hydrated_cache,
                                                                         )
@@ -911,7 +900,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                         action_busy.set(false);
                                                                         if let Some(pt) = hydrated.into_iter().next() {
                                                                             player.enqueue_last(pt);
-                                                                            show_row_feedback(sid, "Queued");
+                                                                            show_row_feedback(sid, t.share_queued_pill());
                                                                         }
                                                                     });
                                                                 },
@@ -921,7 +910,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             // Mobile overflow toggle (< sm)
                                                             button {
                                                                 r#type: "button",
-                                                                aria_label: format!("More actions for {}", track.title),
+                                                                aria_label: t.track_row_more_actions_for(&track.title),
                                                                 aria_expanded: if menu_is_open { "true" } else { "false" },
                                                                 class: "sm:hidden w-11 h-11 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                                                 onclick: move |_| {
@@ -946,14 +935,14 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
-                                                                let t = t_for_next_mob.clone();
+                                                                let t_item = t_for_next_mob.clone();
                                                                 let cov = cover_row_next_mob.clone();
                                                                 let sid = sid_next_mob.clone();
                                                                 action_busy.set(true);
                                                                 spawn(async move {
                                                                     let hydrated = hydrate_ready_tracks(
                                                                         studio,
-                                                                        vec![t],
+                                                                        vec![t_item],
                                                                         cov,
                                                                         hydrated_cache,
                                                                     )
@@ -961,12 +950,12 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                     action_busy.set(false);
                                                                     if let Some(pt) = hydrated.into_iter().next() {
                                                                         player.enqueue_next(pt);
-                                                                        show_row_feedback(sid, "Up next");
+                                                                        show_row_feedback(sid, t.share_up_next_pill());
                                                                     }
                                                                 });
                                                             },
                                                             IconListMusic { size: 13 }
-                                                            span { class: "min-w-0 truncate", "Play Next" }
+                                                            span { class: "min-w-0 truncate", "{t.player_play_next()}" }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -974,14 +963,14 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                             class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
-                                                                let t = t_for_queue_mob.clone();
+                                                                let t_item = t_for_queue_mob.clone();
                                                                 let cov = cover_row_queue_mob.clone();
                                                                 let sid = sid_queue_mob.clone();
                                                                 action_busy.set(true);
                                                                 spawn(async move {
                                                                     let hydrated = hydrate_ready_tracks(
                                                                         studio,
-                                                                        vec![t],
+                                                                        vec![t_item],
                                                                         cov,
                                                                         hydrated_cache,
                                                                     )
@@ -989,12 +978,12 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                     action_busy.set(false);
                                                                     if let Some(pt) = hydrated.into_iter().next() {
                                                                         player.enqueue_last(pt);
-                                                                        show_row_feedback(sid, "Queued");
+                                                                        show_row_feedback(sid, t.share_queued_pill());
                                                                     }
                                                                 });
                                                             },
                                                             IconListPlus { size: 13 }
-                                                            span { class: "min-w-0 truncate", "Add to Queue" }
+                                                            span { class: "min-w-0 truncate", "{t.player_add_to_queue()}" }
                                                         }
                                                     }
                                                 }
@@ -1015,7 +1004,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                             r#type: "button",
                             class: "w-full sm:w-auto h-11 sm:h-10 px-4 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                             onclick: move |_| on_close.call(()),
-                            "Close"
+                            "{t.modal_close()}"
                         }
                     }
                 }
@@ -1099,20 +1088,18 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                             1 => {
                                                 if let Some(pt) = hydrated.into_iter().next() {
                                                     player.enqueue_next(pt);
-                                                    show_footer_feedback("Playing next".to_string());
+                                                    show_footer_feedback(t.share_playing_next_single().to_string());
                                                 }
                                             }
                                             _ => {
                                                 player.enqueue_next_batch(hydrated);
-                                                show_footer_feedback(format!(
-                                                    "Added {n} tracks up next"
-                                                ));
+                                                show_footer_feedback(t.share_added_n_up_next(n as u64));
                                             }
                                         }
                                     });
                                 },
                                 IconListMusic { size: 15 }
-                                span { class: "min-w-0 truncate", "Play Next" }
+                                span { class: "min-w-0 truncate", "{t.player_play_next()}" }
                             }
 
                             button {
@@ -1138,20 +1125,18 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                             1 => {
                                                 if let Some(pt) = hydrated.into_iter().next() {
                                                     player.enqueue_last(pt);
-                                                    show_footer_feedback("Added to queue".to_string());
+                                                    show_footer_feedback(t.share_added_queue_single().to_string());
                                                 }
                                             }
                                             _ => {
                                                 player.enqueue_last_batch(hydrated);
-                                                show_footer_feedback(format!(
-                                                    "Added {n} tracks to queue"
-                                                ));
+                                                show_footer_feedback(t.share_added_n_queue(n as u64));
                                             }
                                         }
                                     });
                                 },
                                 IconListPlus { size: 15 }
-                                span { class: "min-w-0 truncate", "Add to Queue" }
+                                span { class: "min-w-0 truncate", "{t.player_add_to_queue()}" }
                             }
                         }
 
@@ -1167,7 +1152,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                     });
                                 },
                                 IconDisc3 { size: 15 }
-                                span { "Open Album" }
+                                span { "{t.share_open_album()}" }
                             }
                         }
                     }

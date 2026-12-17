@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::asks_no_title;
+use soulbeet_i18n::use_i18n;
 
 use super::search_type_toggle::{SearchType, SearchTypeToggle};
 use crate::{submitted_text, Button, FieldKind, FieldLook, TextInput, FOCUS_RING};
@@ -47,6 +48,7 @@ pub struct SearchBarProps {
 /// discography & filtered searches, and `ALBUM` / `TRACK` segmented radios.
 #[component]
 pub fn SearchBar(props: SearchBarProps) -> Element {
+    let t = use_i18n();
     let SearchBarProps {
         mut search,
         mut artist,
@@ -76,10 +78,10 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
     // With an artist, the title may be left out to list the artist's albums.
     let placeholder = placeholder_override.unwrap_or_else(|| {
         match (search_type(), artist_shown) {
-            (SearchType::Album, false) => "Search albums",
-            (SearchType::Track, false) => "Search tracks",
-            (SearchType::Album, true) => "Album title (optional)",
-            (SearchType::Track, true) => "Track title (optional)",
+            (SearchType::Album, false) => t.search_bar_albums_placeholder(),
+            (SearchType::Track, false) => t.search_bar_tracks_placeholder(),
+            (SearchType::Album, true) => t.search_bar_album_opt(),
+            (SearchType::Track, true) => t.search_bar_track_opt(),
         }
         .to_string()
     });
@@ -88,7 +90,7 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
       form {
         class: "group relative",
         role: "search",
-        aria_label: "Search music",
+        aria_label: t.search_bar_aria(),
         aria_busy: loading,
         onsubmit: move |evt: Event<FormData>| {
             evt.prevent_default();
@@ -139,9 +141,9 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
                   class: "size-[14px] rounded-full border-2 border-beet-leaf/20 border-t-beet-leaf-text animate-spin motion-reduce:animate-none",
                   aria_hidden: "true",
                 }
-                span { class: "sr-only", "Searching" }
+                span { class: "sr-only", "{t.search_bar_searching()}" }
               } else {
-                "Search"
+                "{t.nav_search()}"
               }
             }
             // The light along the seam under the query while a search runs.
@@ -156,8 +158,8 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
           if artist_shown {
             div { class: "{ROW_CLASS} group/row min-h-[46px] border-t border-beet-border-subtle",
               label { class: "{LEAD_CLASS} tabular-nums-mono text-[12px] italic", r#for: ARTIST_ID,
-                span { aria_hidden: "true", "by" }
-                span { class: "sr-only", "Artist" }
+                span { aria_hidden: "true", "{t.search_bar_by()}" }
+                span { class: "sr-only", "{t.care_field_artist()}" }
               }
               TextInput {
                 look: FieldLook::Bar,
@@ -174,12 +176,12 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
                     artist.set((!text.is_empty()).then_some(text));
                 },
                 onmounted: focus_if_moved,
-                placeholder: "Artist name",
+                placeholder: t.search_bar_artist_name(),
               }
               button {
                 class: "flex-none size-[44px] flex items-center justify-center rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer transition-colors {FOCUS_RING}",
                 r#type: "button",
-                aria_label: "Remove artist filter",
+                aria_label: t.search_bar_remove_artist(),
                 onclick: move |_| {
                     artist.set(None);
                     artist_open.set(false);
@@ -206,7 +208,7 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
               button {
                 class: "flex-none inline-flex items-center gap-1.5 h-[36px] px-2.5 max-[399px]:px-2 rounded-[8px] tabular-nums-mono text-[11px] font-semibold tracking-[0.06em] uppercase text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors {FOCUS_RING}",
                 r#type: "button",
-                aria_label: "Add artist filter",
+                aria_label: t.search_bar_add_artist(),
                 onmounted: focus_if_moved,
                 onclick: move |_| {
                     artist_open.set(true);
@@ -221,7 +223,7 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
                   "aria-hidden": "true",
                   path { stroke_linecap: "round", d: "M12 5v14M5 12h14" }
                 }
-                "Artist"
+                "{t.care_field_artist()}"
               }
             }
           }
@@ -230,7 +232,7 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
       // Outside the busy form, whose changes a screen reader may hold back.
       p { class: "sr-only", role: "status",
         if loading {
-          "Searching"
+          "{t.search_bar_searching()}"
         }
       }
     }

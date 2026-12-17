@@ -8,7 +8,9 @@
     "slot": "error_banner",
     "max_chars": 80,
     "context": "Message shown when the Soulbeet server cannot be reached",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "errors.unauthorized": {
     "slot": "error_banner",
@@ -29,5 +31,63 @@
     "slot": "button",
     "max_chars": 18,
     "context": "Button label to retry a failed request"
+  },
+  "errors.session_expired": {
+    "slot": "error_banner",
+    "max_chars": 72,
+    "context": "Banner shown when the user's session returns HTTP 401"
+  },
+  "errors.invalid_credentials": {
+    "slot": "error_banner",
+    "max_chars": 64,
+    "context": "Login form error message for bad credentials"
+  },
+  "errors.oauth.unknown_app": {
+    "slot": "oauth_error",
+    "max_chars": 120,
+    "context": "OAuth HTML error page when client_id is unrecognized",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "errors.oauth.session_ended": {
+    "slot": "oauth_error",
+    "max_chars": 120,
+    "context": "OAuth HTML error page when user session ended",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "errors.oauth.database_unavailable": {
+    "slot": "oauth_error",
+    "max_chars": 120,
+    "context": "OAuth HTML error page when SQLite database is unavailable",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "errors.code.slskd_too_old": {
+    "slot": "error_detail",
+    "max_chars": 96,
+    "context": "FailureCode::SlskdTooOld localized message",
+    "protected_terms": [
+      "slskd"
+    ]
+  },
+  "errors.code.navidrome_unreachable": {
+    "slot": "error_detail",
+    "max_chars": 64,
+    "context": "FailureCode::NavidromeUnreachable localized message",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "errors.code.import_beets_failed": {
+    "slot": "error_detail",
+    "max_chars": 96,
+    "context": "FailureCode::ImportBeetsFailed localized message",
+    "protected_terms": [
+      "Beets"
+    ]
   }
 }

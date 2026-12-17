@@ -21,6 +21,7 @@ use client_core::{ShareTrackEntry, ShareTracksRequest, ShareTracksResponse};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder};
 use shared::client::ConnectDevice;
+use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
@@ -121,6 +122,7 @@ fn DesktopRoot() -> Element {
 
 #[component]
 fn DesktopShell() -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let cfg = studio.config.read().clone();
@@ -191,13 +193,14 @@ fn DesktopShell() -> Element {
         }
     });
 
-    let palette_commands = build_palette_commands(
+    let palette_commands = build_palette_commands_localized(
         offline_only,
         mini_open,
         cfg.replaygain,
         &connect_devices,
         &cfg.device_id,
         controlled_device_id.as_deref(),
+        t,
     );
 
     // Clean up window keyboard listener when DesktopShell unmounts (e.g. on Disconnect).
@@ -459,8 +462,10 @@ fn DesktopShell() -> Element {
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
                         active_transfers_count: total_active_badge,
                         needs_attention_count: needs_attention_badge,
-                        culture_badge: Some(format!("Volume: {}", cfg.replaygain.label())),
-                        culture_tooltip: Some("Open Playback & Volume Settings".to_string()),
+                        culture_badge: Some(t.library_desktop_volume_badge(
+                            localized_replaygain_label(cfg.replaygain, t),
+                        )),
+                        culture_tooltip: Some(t.library_desktop_volume_tooltip().to_string()),
                         on_open_culture: Some(EventHandler::new(move |_| {
                             studio.active_section.set(StudioNavSection::Settings);
                         })),
@@ -499,7 +504,7 @@ fn DesktopShell() -> Element {
                         let id = track.id.clone();
                         studio.guard_preview.set(Some(fail_closed_guard_preview(
                             id.clone(),
-                            "Inspecting household listener protection…".into(),
+                            t.guard_inspecting_protection().into(),
                         )));
                         studio.guard_modal_track.set(Some(track));
                         studio.audit_delete_guard(id);
@@ -515,13 +520,13 @@ fn DesktopShell() -> Element {
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
                         let title = track.title.clone();
                         player.enqueue_next(track);
-                        studio.show_notice(format!("Playing \"{title}\" next"));
+                        studio.show_notice(t.library_playing_next_toast(&title));
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
                             let title = track.title.clone();
                             player.enqueue_last(track);
-                            studio.show_notice(format!("Added \"{title}\" to queue"));
+                            studio.show_notice(t.library_added_queue_toast(&title));
                         },
                     )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {
@@ -541,7 +546,7 @@ fn DesktopShell() -> Element {
                         if ids.is_empty() {
                             studio
                                 .status_toast
-                                .set(Some("No playable library tracks in queue to save.".into()));
+                                .set(Some(t.playlists_no_playable_queue().into()));
                         } else {
                             save_queue_ids.set(Some(ids));
                         }
@@ -666,7 +671,7 @@ fn DesktopShell() -> Element {
                 div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
                     UndoSnackbar {
                         message: msg,
-                        action_label: "OK".to_string(),
+                        action_label: t.modal_ok().to_string(),
                         duration_ms: 3500,
                         key_id: Some(format!("status-toast-{}", status_toast_gen())),
                         on_undo: move |_| studio.status_toast.set(None),
@@ -718,7 +723,7 @@ fn DesktopShell() -> Element {
                         .unwrap_or_else(|| {
                             fail_closed_guard_preview(
                                 track.id.clone(),
-                                "Verifying household listener protection…".into(),
+                                t.guard_verifying_protection().into(),
                             )
                         });
                     let preview_confirm = preview.clone();
@@ -810,6 +815,15 @@ fn DesktopShell() -> Element {
     }
 }
 
+fn localized_replaygain_label(mode: audio_mpv::ReplayGainMode, t: Translator) -> &'static str {
+    match mode {
+        audio_mpv::ReplayGainMode::Track => t.settings_audio_rg_track(),
+        audio_mpv::ReplayGainMode::Album => t.settings_audio_rg_album(),
+        audio_mpv::ReplayGainMode::Off => t.settings_audio_rg_off(),
+    }
+}
+
+#[cfg(test)]
 fn build_palette_commands(
     offline_only: bool,
     mini_open: bool,
@@ -818,27 +832,47 @@ fn build_palette_commands(
     local_device_id: &str,
     controlled_device_id: Option<&str>,
 ) -> Vec<PaletteCommand> {
+    build_palette_commands_localized(
+        offline_only,
+        mini_open,
+        rg,
+        connect_devices,
+        local_device_id,
+        controlled_device_id,
+        Translator(soulbeet_i18n::Locale::En),
+    )
+}
+
+fn build_palette_commands_localized(
+    offline_only: bool,
+    mini_open: bool,
+    rg: audio_mpv::ReplayGainMode,
+    connect_devices: &[ConnectDevice],
+    local_device_id: &str,
+    controlled_device_id: Option<&str>,
+    t: Translator,
+) -> Vec<PaletteCommand> {
     let mut commands = vec![
         PaletteCommand {
             id: "nav.home".into(),
-            label: "Go to Home".into(),
-            subtitle: Some("Recent albums & starred favorites".into()),
+            label: t.palette_go_home().into(),
+            subtitle: Some(t.palette_go_home_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["jump".into(), "start".into()],
         },
         PaletteCommand {
             id: "nav.discover".into(),
-            label: "Go to Discover".into(),
-            subtitle: Some("New picks to review & seasonal mixes".into()),
+            label: t.palette_go_discover().into(),
+            subtitle: Some(t.palette_go_discover_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["radar".into(), "seasonal".into(), "triage".into()],
         },
         PaletteCommand {
             id: "discover.mood".into(),
-            label: "Play a Mood".into(),
-            subtitle: Some("Shape a live mood mix from your library".into()),
+            label: t.palette_play_mood().into(),
+            subtitle: Some(t.palette_play_mood_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
@@ -851,8 +885,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "discover.living_mixes".into(),
-            label: "Living Mixes Studio".into(),
-            subtitle: Some("Schedule, mute, edit & duplicate living mixes".into()),
+            label: t.palette_living_mixes().into(),
+            subtitle: Some(t.palette_living_mixes_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
@@ -865,8 +899,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "discover.your_sound".into(),
-            label: "Your Sound".into(),
-            subtitle: Some("Listening style, rising artists, favorite eras & sounds".into()),
+            label: t.palette_your_sound().into(),
+            subtitle: Some(t.palette_your_sound_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
@@ -879,47 +913,47 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "nav.search".into(),
-            label: "Go to Search".into(),
-            subtitle: Some("Instant library search & music catalog".into()),
+            label: t.palette_go_search().into(),
+            subtitle: Some(t.palette_go_search_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: Some("/".into()),
             keywords: vec!["find".into(), "catalog".into()],
         },
         PaletteCommand {
             id: "nav.library".into(),
-            label: "Go to Library & Offline Cache".into(),
-            subtitle: Some("Playlists, albums, and offline pinning".into()),
+            label: t.palette_go_library_desktop().into(),
+            subtitle: Some(t.palette_go_library_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["cache".into(), "pin".into()],
         },
         PaletteCommand {
             id: "nav.activity".into(),
-            label: "Go to Activity".into(),
-            subtitle: Some("Pending offline changes & multi-device status".into()),
+            label: t.palette_go_activity().into(),
+            subtitle: Some(t.palette_go_activity_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["outbox".into(), "sync".into()],
         },
         PaletteCommand {
             id: "nav.settings".into(),
-            label: "Go to Settings".into(),
-            subtitle: Some("Volume leveling, OLED mode & server config".into()),
+            label: t.palette_go_settings().into(),
+            subtitle: Some(t.palette_go_settings_desktop_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["audio".into(), "oled".into()],
         },
         PaletteCommand {
             id: "ui.shortcuts".into(),
-            label: "Show keyboard shortcuts".into(),
-            subtitle: Some("Playback, navigation, curation & panels".into()),
+            label: t.palette_show_shortcuts().into(),
+            subtitle: Some(t.palette_show_shortcuts_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: Some("?".into()),
             keywords: vec!["keys".into(), "help".into(), "hotkeys".into()],
         },
         PaletteCommand {
             id: "play.toggle".into(),
-            label: "Play / Pause".into(),
+            label: t.palette_play_pause().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Space".into()),
@@ -927,7 +961,7 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "play.next".into(),
-            label: "Next Track".into(),
+            label: t.palette_next_track().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Shift+→".into()),
@@ -935,7 +969,7 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "play.prev".into(),
-            label: "Previous Track".into(),
+            label: t.palette_prev_track().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Shift+←".into()),
@@ -944,19 +978,19 @@ fn build_palette_commands(
         PaletteCommand {
             id: "play.mini".into(),
             label: if mini_open {
-                "Close Floating Mini-Player".into()
+                t.palette_close_mini_player().into()
             } else {
-                "Switch to Floating Mini-Player (360×110)".into()
+                t.palette_open_mini_player().into()
             },
-            subtitle: Some("Always-on-top compact desktop player".into()),
+            subtitle: Some(t.palette_mini_player_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec!["pip".into(), "float".into(), "compact".into()],
         },
         PaletteCommand {
             id: "play.replaygain".into(),
-            label: format!("Cycle Volume Leveling (Current: {})", rg.label()),
-            subtitle: Some("Track -> Album -> Off".into()),
+            label: t.palette_cycle_replaygain(localized_replaygain_label(rg, t)),
+            subtitle: Some(t.palette_cycle_replaygain_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec!["loudness".into(), "replaygain".into()],
@@ -964,26 +998,26 @@ fn build_palette_commands(
         PaletteCommand {
             id: "mode.offline".into(),
             label: if offline_only {
-                "Disable Offline Only Mode".into()
+                t.palette_disable_offline().into()
             } else {
-                "Enable Offline Only Mode".into()
+                t.palette_enable_offline().into()
             },
-            subtitle: Some("Play strictly from local cached audio".into()),
+            subtitle: Some(t.palette_offline_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec!["airplane".into(), "cache".into()],
         },
         PaletteCommand {
             id: "sync.now".into(),
-            label: "Sync Library Now".into(),
-            subtitle: Some("Refresh your library, discovery picks & pending changes".into()),
+            label: t.palette_sync_now().into(),
+            subtitle: Some(t.palette_sync_now_sub().into()),
             category: PaletteCategory::Curation,
             shortcut: None,
             keywords: vec!["refresh".into(), "sync".into()],
         },
         PaletteCommand {
             id: "drawer.queue".into(),
-            label: "Toggle Up Next Queue".into(),
+            label: t.palette_toggle_queue().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Q".into()),
@@ -991,7 +1025,7 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "drawer.lyrics".into(),
-            label: "Toggle Synced Lyrics".into(),
+            label: t.palette_toggle_lyrics().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("L".into()),
@@ -999,8 +1033,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "drawer.inspector".into(),
-            label: "Toggle Track Inspector".into(),
-            subtitle: Some("Audio details & track info".into()),
+            label: t.palette_toggle_inspector().into(),
+            subtitle: Some(t.palette_toggle_inspector_desktop_sub().into()),
             category: PaletteCategory::Curation,
             shortcut: Some("I".into()),
             keywords: vec!["codec".into(), "flac".into()],
@@ -1013,8 +1047,8 @@ fn build_palette_commands(
     if remote_active || controlled_device_id.is_some() {
         commands.push(PaletteCommand {
             id: "connect.claim".into(),
-            label: "Connect: Play on this device".into(),
-            subtitle: Some("Pull active playback onto this desktop".into()),
+            label: t.palette_connect_play_here().into(),
+            subtitle: Some(t.palette_connect_play_here_desktop_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec![
@@ -1028,8 +1062,8 @@ fn build_palette_commands(
     if controlled_device_id.is_some() {
         commands.push(PaletteCommand {
             id: "connect.local".into(),
-            label: "Connect: Return to local control".into(),
-            subtitle: Some("Control this desktop without interrupting remote playback".into()),
+            label: t.palette_connect_return_local().into(),
+            subtitle: Some(t.palette_connect_return_local_desktop_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec![
@@ -1049,11 +1083,11 @@ fn build_palette_commands(
         let is_controlled = controlled_device_id == Some(dev.device_id.as_str());
         commands.push(PaletteCommand {
             id: format!("connect.control:{}", dev.device_id),
-            label: format!("Connect: Control {}", dev.name),
+            label: t.palette_connect_control_device(&dev.name),
             subtitle: Some(if is_controlled {
-                "Currently controlling this device".into()
+                t.palette_connect_controlling_sub().into()
             } else {
-                "Remote-control playback and queue on this device".into()
+                t.palette_connect_control_desktop_sub().into()
             }),
             category: PaletteCategory::Playback,
             shortcut: None,
@@ -1066,8 +1100,8 @@ fn build_palette_commands(
         });
         commands.push(PaletteCommand {
             id: format!("connect.transfer:{}", dev.device_id),
-            label: format!("Connect: Transfer playback to {}", dev.name),
-            subtitle: Some("Move current track, position, and queue to this device".into()),
+            label: t.palette_connect_transfer_device(&dev.name),
+            subtitle: Some(t.palette_connect_transfer_desktop_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: None,
             keywords: vec![
@@ -1085,6 +1119,7 @@ fn build_palette_commands(
 
 #[component]
 fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -1133,7 +1168,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
             header: rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-base font-semibold text-beet-text-primary truncate",
-                        "Add to Playlist"
+                        "{t.track_row_add_to_playlist()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                         "{track.title} · {track.artist}"
@@ -1143,24 +1178,24 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
             div { class: "space-y-4",
                 if !has_server {
                     div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
-                        "Connect a Soulbeet server in Settings to edit playlists."
+                        "{t.playlists_connect_edit_hint()}"
                     }
                 } else if offline_only {
                     div { class: "p-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary",
-                        "Disable Offline Only mode to add tracks to playlists."
+                        "{t.playlists_offline_add_hint()}"
                     }
                 }
 
                 // Quick create new playlist with this track
                 div { class: "space-y-2",
                     p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Quick Create"
+                        "{t.playlists_quick_create()}"
                     }
                     div { class: "flex items-center gap-2",
                         input {
                             r#type: "text",
                             value: "{new_name}",
-                            placeholder: "New playlist name...",
+                            placeholder: t.playlists_new_name_placeholder(),
                             disabled: !can_edit,
                             class: "flex-1 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
                             oninput: move |evt| new_name.set(evt.value()),
@@ -1183,7 +1218,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                 }
                             },
                             IconPlus { size: 13 }
-                            span { if mutating { "Saving..." } else { "Create & Add" } }
+                            span { if mutating { "{t.modal_saving()}" } else { "{t.playlists_create_and_add()}" } }
                         }
                     }
                 }
@@ -1192,7 +1227,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                 div { class: "space-y-2",
                     div { class: "flex items-center justify-between gap-2",
                         p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Your Playlists ({editable_playlists.len()})"
+                            "{t.playlists_your_playlists_count(editable_playlists.len())}"
                         }
                     }
 
@@ -1200,7 +1235,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                         input {
                             r#type: "text",
                             value: "{filter_text}",
-                            placeholder: "Filter playlists...",
+                            placeholder: t.playlists_filter_placeholder(),
                             class: "w-full h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[12px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
                             oninput: move |evt| filter_text.set(evt.value()),
                         }
@@ -1209,9 +1244,9 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                     if filtered_playlists.is_empty() {
                         p { class: "text-[12px] text-beet-text-tertiary py-3 text-center",
                             if editable_playlists.is_empty() {
-                                "No editable playlists yet. Create one above."
+                                "{t.playlists_no_editable()}"
                             } else {
-                                "No playlists match your filter."
+                                "{t.playlists_no_match_filter()}"
                             }
                         }
                     } else {
@@ -1242,11 +1277,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                                 }
                                             }
                                             span { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary shrink-0",
-                                                if item.playlist.song_count == 1 {
-                                                    "1 TRACK"
-                                                } else {
-                                                    "{item.playlist.song_count} TRACKS"
-                                                }
+                                                "{t.library_track_count_upper(item.playlist.song_count.max(0) as u64)}"
                                             }
                                         }
                                     }
@@ -1262,6 +1293,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
 
 #[component]
 fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -1271,12 +1303,11 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
         .soulbeet_base_url
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
-    let mut name = use_signal(|| "Queue Playlist".to_string());
+    let mut name = use_signal(move || t.playlists_queue_playlist_default().to_string());
     let mut is_public = use_signal(|| false);
     let mutating = (studio.playlist_mutating)();
     let can_submit = !offline_only && has_server && !mutating && !name().trim().is_empty();
     let track_count = song_ids.len();
-    let track_word = if track_count == 1 { "track" } else { "tracks" };
 
     rsx! {
         Modal {
@@ -1284,30 +1315,30 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
             header: rsx! {
                 div { class: "min-w-0",
                     h2 { class: "text-base font-semibold text-beet-text-primary",
-                        "Save Queue as Playlist"
+                        "{t.playlists_save_queue_title()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{track_count} {track_word} in queue"
+                        "{t.playlists_tracks_in_queue(track_count as u64)}"
                     }
                 }
             },
             div { class: "space-y-4",
                 if !has_server {
                     div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
-                        "Connect a Soulbeet server in Settings to save playlists."
+                        "{t.playlists_connect_save_hint()}"
                     }
                 } else if offline_only {
                     div { class: "p-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary",
-                        "Disable Offline Only mode to save playlists."
+                        "{t.playlists_offline_save_hint()}"
                     }
                 }
 
                 label { class: "block space-y-1.5",
-                    span { class: "text-[12px] text-beet-text-secondary", "Playlist Name" }
+                    span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
                     input {
                         r#type: "text",
                         value: "{name}",
-                        placeholder: "Queue Playlist",
+                        placeholder: t.playlists_queue_playlist_default(),
                         disabled: mutating,
                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
                         oninput: move |evt| name.set(evt.value()),
@@ -1322,7 +1353,7 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
                         class: "accent-beet-leaf-solid cursor-pointer",
                         onchange: move |evt| is_public.set(evt.checked()),
                     }
-                    span { "Public playlist (visible to other household listeners)" }
+                    span { "{t.playlists_public_desktop_label()}" }
                 }
 
                 div { class: "flex justify-end gap-2.5 pt-2",
@@ -1330,7 +1361,7 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
                         r#type: "button",
                         class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
                         onclick: move |_| on_close.call(()),
-                        "Cancel"
+                        "{t.modal_cancel()}"
                     }
                     button {
                         r#type: "button",
@@ -1349,7 +1380,7 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
                                 );
                             }
                         },
-                        if mutating { "Saving..." } else { "Save Playlist" }
+                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
                     }
                 }
             }
@@ -1358,28 +1389,33 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
 }
 
 /// Formats a single share entry into a human-friendly outcome message.
-pub(crate) fn format_share_entry_summary(entry: &ShareTrackEntry) -> String {
+pub(crate) fn format_share_entry_summary_localized(entry: &ShareTrackEntry, t: Translator) -> String {
     match entry.status.as_str() {
         "shared" => {
             let mode_detail = match entry.link_mode.as_deref() {
-                Some("hardlink") | Some("reflink") => "no extra storage used",
-                Some("copy") => "copied",
+                Some("hardlink") | Some("reflink") => t.share_mode_no_extra(),
+                Some("copy") => t.share_mode_copied(),
                 Some(other) => other,
-                None => "linked",
+                None => t.share_mode_linked(),
             };
-            format!("Shared with {} ({mode_detail})", entry.recipient_username)
+            t.share_outcome_shared(&entry.recipient_username, mode_detail)
         }
-        "would_share" => format!("Would share with {}", entry.recipient_username),
-        "already_in_library" => format!("Already in {}'s library", entry.recipient_username),
+        "would_share" => t.share_outcome_would_share(&entry.recipient_username),
+        "already_in_library" => t.share_outcome_already(&entry.recipient_username),
         _ => {
             let reason = entry
                 .error
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Could not share track");
+                .unwrap_or_else(|| t.share_outcome_failed_fallback());
             format!("{}: {reason}", entry.recipient_username)
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn format_share_entry_summary(entry: &ShareTrackEntry) -> String {
+    format_share_entry_summary_localized(entry, Translator(soulbeet_i18n::Locale::En))
 }
 
 /// Aggregated per-recipient summary when sharing multiple tracks (e.g. a whole album).
@@ -1444,87 +1480,75 @@ pub(crate) fn summarize_by_recipient(entries: &[ShareTrackEntry]) -> Vec<Recipie
     out
 }
 
-pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
+pub(crate) fn format_recipient_batch_line_localized(
+    summary: &RecipientBatchSummary,
+    t: Translator,
+) -> String {
     let mut parts = Vec::new();
     if summary.shared > 0 {
         let mode_label = match summary.link_modes.as_slice() {
             [only] if only == "hardlink" || only == "reflink" => {
-                " (no extra storage used)".to_string()
+                format!(" ({})", t.share_mode_no_extra())
             }
-            [only] if only == "copy" => " (copied)".to_string(),
+            [only] if only == "copy" => format!(" ({})", t.share_mode_copied()),
             [] => String::new(),
             modes => {
                 let labels: Vec<&str> = modes
                     .iter()
                     .map(|m| match m.as_str() {
-                        "hardlink" => "linked",
-                        "reflink" => "instant copy",
-                        "copy" => "copied",
+                        "hardlink" => t.share_mode_linked(),
+                        "reflink" => t.share_mode_instant_copy(),
+                        "copy" => t.share_mode_copied(),
                         other => other,
                     })
                     .collect();
                 format!(" ({})", labels.join(", "))
             }
         };
-        let noun = if summary.shared == 1 {
-            "track"
-        } else {
-            "tracks"
-        };
-        parts.push(format!("{} {noun} shared{mode_label}", summary.shared));
+        parts.push(t.share_batch_shared(summary.shared as u64, &mode_label));
     }
     if summary.already_in_library > 0 {
-        parts.push(format!("{} already in library", summary.already_in_library));
+        parts.push(t.share_batch_already(summary.already_in_library));
     }
     if summary.failed > 0 {
-        parts.push(format!("{} failed", summary.failed));
+        parts.push(t.share_batch_failed(summary.failed));
     }
     if parts.is_empty() {
-        format!("{}: no changes", summary.username)
+        t.share_batch_no_changes(&summary.username)
     } else {
         format!("{}: {}", summary.username, parts.join(", "))
     }
 }
 
-pub(crate) fn format_share_toast_message(resp: &ShareTracksResponse) -> String {
-    let shared_noun = if resp.shared_count == 1 {
-        "track"
-    } else {
-        "tracks"
-    };
+#[cfg(test)]
+pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
+    format_recipient_batch_line_localized(summary, Translator(soulbeet_i18n::Locale::En))
+}
+
+pub(crate) fn format_share_toast_message_localized(
+    resp: &ShareTracksResponse,
+    t: Translator,
+) -> String {
     if resp.shared_count > 0 && resp.failed_count == 0 {
         if resp.already_in_library_count > 0 {
-            format!(
-                "Shared {} {shared_noun} ({} already in library).",
-                resp.shared_count, resp.already_in_library_count
-            )
+            t.share_toast_shared_and_already(resp.shared_count, resp.already_in_library_count)
         } else {
-            format!("Shared {} {shared_noun}.", resp.shared_count)
+            t.share_toast_shared(resp.shared_count)
         }
     } else if resp.shared_count > 0 && resp.failed_count > 0 {
-        format!(
-            "Shared {} {shared_noun}, {} failed.",
-            resp.shared_count, resp.failed_count
-        )
+        t.share_toast_shared_and_failed(resp.shared_count, resp.failed_count)
     } else if resp.already_in_library_count > 0 && resp.failed_count == 0 {
-        if resp.already_in_library_count == 1 {
-            "Track is already in recipient's library.".to_string()
-        } else {
-            format!(
-                "{} tracks already in recipients' libraries.",
-                resp.already_in_library_count
-            )
-        }
+        t.share_toast_already(resp.already_in_library_count)
     } else if resp.failed_count > 0 {
-        let failed_noun = if resp.failed_count == 1 {
-            "track"
-        } else {
-            "tracks"
-        };
-        format!("Share failed for {} {failed_noun}.", resp.failed_count)
+        t.share_toast_failed(resp.failed_count)
     } else {
-        "Share completed with no changes.".to_string()
+        t.share_toast_no_changes().to_string()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn format_share_toast_message(resp: &ShareTracksResponse) -> String {
+    format_share_toast_message_localized(resp, Translator(soulbeet_i18n::Locale::En))
 }
 
 pub(crate) fn share_modal_target_key(target: &ShareModalTarget) -> String {
@@ -1550,6 +1574,7 @@ pub(crate) fn intersect_selected_recipients(
 
 #[component]
 fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -1568,12 +1593,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         let album_id = query_album_id.clone();
         async move {
             if !has_srv {
-                return Err(
-                    "Connect a Soulbeet server in Settings to share music.".to_string(),
-                );
+                return Err(t.share_desktop_connect_hint().to_string());
             }
             if offline {
-                return Err("Disable Offline Only mode to share music.".to_string());
+                return Err(t.share_desktop_offline_hint().to_string());
             }
             studio.list_share_recipients(song_id, album_id).await
         }
@@ -1629,10 +1652,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
             artist,
             track_count,
             ..
-        } => {
-            let noun = if *track_count == 1 { "track" } else { "tracks" };
-            (title.clone(), format!("{artist} · {track_count} {noun}"))
-        }
+        } => (
+            title.clone(),
+            format!("{artist} · {}", t.player_track_count(*track_count as u64)),
+        ),
     };
 
     let available_recipient_ids: Vec<String> = match &*recipients_res.read() {
@@ -1682,7 +1705,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         spawn(async move {
             match studio.share_tracks(request).await {
                 Ok(resp) => {
-                    studio.show_notice(format_share_toast_message(&resp));
+                    studio.show_notice(format_share_toast_message_localized(&resp, t));
                     response.set(Some(resp));
                 }
                 Err(msg) => error.set(Some(msg)),
@@ -1699,7 +1722,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     r#type: "button",
                     class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| on_close.call(()),
-                    "Done"
+                    "{t.modal_done()}"
                 }
             }
         }
@@ -1715,7 +1738,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                             on_close.call(());
                         }
                     },
-                    "Cancel"
+                    "{t.modal_cancel()}"
                 }
                 button {
                     r#type: "button",
@@ -1724,13 +1747,13 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     onclick: run_share,
                     if sharing() {
                         IconLoader { size: 14 }
-                        span { "Sharing..." }
+                        span { "{t.share_sharing()}" }
                     } else {
                         IconShare2 { size: 14 }
                         if selected_count > 1 {
-                            span { "Share with {selected_count} users" }
+                            span { "{t.share_share_with_n(selected_count as u64)}" }
                         } else {
-                            span { "Share" }
+                            span { "{t.share_share_btn()}" }
                         }
                     }
                 }
@@ -1749,10 +1772,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 div { class: "space-y-0.5",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary flex items-center gap-2",
                         IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { if is_album { "Share Album" } else { "Share Track" } }
+                        span { if is_album { "{t.share_title_album()}" } else { "{t.share_title_track()}" } }
                     }
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Links directly into recipients' personal libraries with zero duplicate storage."
+                        "{t.share_subtitle()}"
                     }
                 }
             },
@@ -1791,17 +1814,17 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                             if resp.shared_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
                                     IconCheck { size: 12 }
-                                    "{resp.shared_count} shared"
+                                    "{t.share_shared_pill(resp.shared_count)}"
                                 }
                             }
                             if resp.already_in_library_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{resp.already_in_library_count} already in library"
+                                    "{t.share_batch_already(resp.already_in_library_count)}"
                                 }
                             }
                             if resp.failed_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{resp.failed_count} failed"
+                                    "{t.share_batch_failed(resp.failed_count)}"
                                 }
                             }
                         }
@@ -1810,7 +1833,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
                                     {
-                                        let line = format_share_entry_summary(entry);
+                                        let line = format_share_entry_summary_localized(entry, t);
                                         let row_cls = match entry.status.as_str() {
                                             "shared" => "bg-beet-leaf-surface/60 border-beet-leaf-solid/30 text-beet-leaf-text",
                                             "already_in_library" => "bg-beet-surface border-beet-border-subtle text-beet-text-secondary",
@@ -1836,7 +1859,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                     div { class: "space-y-1.5 max-h-60 overflow-y-auto studio-scrollbar pr-1",
                                         for summary in summaries.iter() {
                                             {
-                                                let line = format_recipient_batch_line(summary);
+                                                let line = format_recipient_batch_line_localized(summary, t);
                                                 let row_cls = if summary.failed > 0 && summary.shared == 0 {
                                                     "bg-beet-crimson-surface/60 border-beet-crimson-text/30 text-beet-crimson-text"
                                                 } else if summary.shared > 0 {
@@ -1866,7 +1889,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
                         if let Some(scan) = resp.scan_status.as_deref() {
                             p { class: "text-[11px] text-beet-text-tertiary tabular-nums-mono",
-                                "Navidrome scan: {scan}"
+                                "{t.share_navidrome_scan(scan)}"
                             }
                         }
                     }
@@ -1875,7 +1898,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                         None => rsx! {
                             div { class: "py-6 flex items-center justify-center gap-2 text-[13px] text-beet-text-tertiary",
                                 IconLoader { size: 15 }
-                                span { "Loading recipients..." }
+                                span { "{t.share_loading_recipients()}" }
                             }
                         },
                         Some(Err(err_msg)) => rsx! {
@@ -1886,7 +1909,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                         r#type: "button",
                                         class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
                                         onclick: move |_| recipients_res.restart(),
-                                        "Retry"
+                                        "{t.modal_retry()}"
                                     }
                                 }
                             }
@@ -1894,10 +1917,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                         Some(Ok(recipients)) if recipients.is_empty() => rsx! {
                             div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
                                 p { class: "text-[13px] font-medium text-beet-text-primary",
-                                    "No recipients available"
+                                    "{t.share_no_recipients_title()}"
                                 }
                                 p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                    "No other household users currently have a music library configured with Track Sharing enabled. Other users can enable it in Settings."
+                                    "{t.share_no_recipients_desktop_body()}"
                                 }
                             }
                         },
@@ -1914,7 +1937,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                 div { class: "space-y-2.5",
                                     div { class: "flex items-center justify-between text-[12px]",
                                         span { class: "font-medium text-beet-text-secondary",
-                                            "Share with"
+                                            "{t.share_share_with_label()}"
                                         }
                                         if shareable_ids.len() > 1 {
                                             button {
@@ -1931,7 +1954,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                                         selected_ids.set(shareable_ids.iter().cloned().collect());
                                                     }
                                                 },
-                                                if all_selected { "Clear all" } else { "Select all" }
+                                                if all_selected { "{t.modal_clear_all()}" } else { "{t.modal_select_all()}" }
                                             }
                                         }
                                     }
@@ -1945,7 +1968,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                                     recip
                                                         .owned_track_count
                                                         .zip(recip.total_track_count)
-                                                        .map(|(o, t)| format!("Has {o} of {t}"))
+                                                        .map(|(owned, total)| t.share_has_of_total(owned, total))
                                                 } else {
                                                     None
                                                 };
@@ -1961,7 +1984,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                                                 }
                                                             }
                                                             span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] font-medium text-beet-text-secondary shrink-0",
-                                                                "Already in library"
+                                                                "{t.share_already_in_library()}"
                                                             }
                                                         }
                                                     }
@@ -2015,9 +2038,9 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                     if everyone_has_it {
                                         p { class: "text-[12px] text-beet-text-tertiary",
                                             if is_album {
-                                                "Everyone already has all tracks of this album in their library."
+                                                "{t.share_everyone_has_album()}"
                                             } else {
-                                                "Everyone already has this track in their library."
+                                                "{t.share_everyone_has_track()}"
                                             }
                                         }
                                     }

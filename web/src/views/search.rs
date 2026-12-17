@@ -26,8 +26,11 @@ use shared::search_norm::{
     album_dedup_key, base_song_title_key, canonical_artist_key, classify_track_variant,
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
+use soulbeet_i18n::{use_i18n, Translator};
+#[cfg(test)]
+use soulbeet_i18n::Locale;
 use ui::{
-    common_album_title, format_mix_title, friendly_error, restore_focus_to_trigger,
+    common_album_title, friendly_error, restore_focus_to_trigger,
     run_multi_backend_source_search, submit_multi_backend_download, use_player, use_system_health,
     AcquireStageBadge, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
     DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
@@ -504,16 +507,19 @@ fn artist_initials(name: &str) -> String {
     }
 }
 
-fn format_fan_count(fans: u64) -> String {
+fn format_fan_count_localized(fans: u64, t: Translator) -> String {
     if fans >= 1_000_000 {
-        format!("{:.1}M fans", fans as f64 / 1_000_000.0)
+        t.search_fans_m(format!("{:.1}", fans as f64 / 1_000_000.0))
     } else if fans >= 1_000 {
-        format!("{:.1}K fans", fans as f64 / 1_000.0)
-    } else if fans == 1 {
-        "1 fan".to_string()
+        t.search_fans_k(format!("{:.1}", fans as f64 / 1_000.0))
     } else {
-        format!("{fans} fans")
+        t.search_fans_count(fans)
     }
+}
+
+#[cfg(test)]
+fn format_fan_count(fans: u64) -> String {
+    format_fan_count_localized(fans, Translator::new(Locale::En))
 }
 
 fn format_catalog_duration(duration: Option<&str>, duration_secs: Option<u32>) -> Option<String> {
@@ -525,7 +531,7 @@ fn format_catalog_duration(duration: Option<&str>, duration_secs: Option<u32>) -
         .map(|s| format!("{}:{:02}", s / 60, s % 60))
 }
 
-fn catalog_album_facts(album: &CatalogAlbum) -> Option<String> {
+fn catalog_album_facts_localized(album: &CatalogAlbum, t: Translator) -> Option<String> {
     let year: Option<String> = album
         .first_release_date
         .as_deref()
@@ -545,13 +551,14 @@ fn catalog_album_facts(album: &CatalogAlbum) -> Option<String> {
         }
     }
     if let Some(count) = album.track_count.filter(|&c| c > 0) {
-        parts.push(if count == 1 {
-            "1 track".to_string()
-        } else {
-            format!("{count} tracks")
-        });
+        parts.push(t.player_track_count(u64::from(count)));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+#[cfg(test)]
+fn catalog_album_facts(album: &CatalogAlbum) -> Option<String> {
+    catalog_album_facts_localized(album, Translator::new(Locale::En))
 }
 
 fn parse_duration_secs(raw: Option<&str>) -> Option<u32> {
@@ -585,6 +592,7 @@ async fn sleep_ms(ms: u32) {
 
 #[component]
 pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -782,17 +790,20 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     .peek()
                     .get(&batch_id)
                     .cloned()
-                    .unwrap_or_else(|| "Download".to_string());
+                    .unwrap_or_else(|| t.playlists_badge_download().to_string());
                 let detail = if !quality.trim().is_empty() && track_count > 1 {
-                    Some(format!("{track_count} tracks · {quality}"))
+                    Some(format!(
+                        "{} · {quality}",
+                        t.player_track_count(track_count as u64)
+                    ))
                 } else if !quality.trim().is_empty() {
                     Some(quality)
                 } else if track_count > 1 {
-                    Some(format!("{track_count} tracks"))
+                    Some(t.player_track_count(track_count as u64))
                 } else {
                     None
                 };
-                show_queued_notice(format!("Queued \"{label}\" for download"), detail);
+                show_queued_notice(t.search_queued_item_download(&label), detail);
             }
             spawn(async move {
                 sleep_ms(5000).await;
@@ -820,8 +831,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     .peek()
                     .get(&batch_id)
                     .cloned()
-                    .unwrap_or_else(|| "Download".to_string());
-                show_queued_notice(format!("Queued \"{label}\" for download"), None);
+                    .unwrap_or_else(|| t.playlists_badge_download().to_string());
+                show_queued_notice(t.search_queued_item_download(&label), None);
             }
             spawn(async move {
                 sleep_ms(5000).await;
@@ -999,7 +1010,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     }
                     None => {
                         remote_results.set(None);
-                        search_error.set("Catalog search timed out. Try searching again or pick sources directly.".to_string());
+                        search_error.set(t.search_catalog_timeout().to_string());
                     }
                 }
                 remote_loading.set(false);
@@ -1151,7 +1162,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         }
                         None => {
                             remote_results.set(None);
-                            search_error.set("Catalog search timed out. Try searching again or pick sources directly.".to_string());
+                            search_error.set(t.search_catalog_timeout().to_string());
                         }
                     }
                     remote_loading.set(false);
@@ -1241,12 +1252,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     let mut open_catalog_artist = move |artist_id: String, artist_name: String| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: catalog lookup is unavailable.");
+            studio.show_toast(t.search_offline_catalog_err());
             return;
         }
         let next_detail = detail_requests.begin();
         let display_name = if artist_name.trim().is_empty() {
-            "Artist".to_string()
+            t.care_field_artist().to_string()
         } else {
             artist_name.clone()
         };
@@ -1281,7 +1292,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         loading: false,
                         artist_name: display_name,
                         catalog: None,
-                        error: Some("No artist discography found in catalog.".to_string()),
+                        error: Some(t.search_no_discography().to_string()),
                     }));
                 }
                 Err(e) => {
@@ -1301,12 +1312,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                        artist: String,
                                        return_to_artist: Option<(String, String)>| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: album lookup is unavailable.");
+            studio.show_toast(t.search_offline_album_err());
             return;
         }
         let next_detail = detail_requests.begin();
         let display_title = if title.trim().is_empty() {
-            "Album".to_string()
+            t.care_field_album().to_string()
         } else {
             title.clone()
         };
@@ -1377,7 +1388,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                          artist: String,
                                          return_to_artist: Option<(String, String)>| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: editions lookup is unavailable.");
+            studio.show_toast(t.search_offline_editions_err());
             return;
         }
         let cache_key = mbid.clone().unwrap_or_else(|| {
@@ -1467,9 +1478,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 query
                     .tracks
                     .first()
-                    .map(|t| format!("{} - {}", t.artist, t.title))
+                    .map(|track| format!("{} - {}", track.artist, track.title))
             })
-            .unwrap_or_else(|| "Unknown".to_string());
+            .unwrap_or_else(|| t.modal_unknown().to_string());
         let query_for_recovery = query.clone();
 
         spawn(async move {
@@ -1560,7 +1571,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             // Backends have not loaded yet: let `run_multi_backend_source_search` fetch and filter.
             Vec::new()
         } else if all_direct.is_empty() {
-            direct_error.set("No enabled download source supports direct search.".to_string());
+            direct_error.set(t.search_no_direct_source().to_string());
             return;
         } else {
             let selected = direct_selected_backends.peek();
@@ -1569,7 +1580,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 .filter(|b| selected.contains(b.id))
                 .collect();
             if filtered.is_empty() {
-                direct_error.set("Select at least one source to search.".to_string());
+                direct_error.set(t.search_select_one_source().to_string());
                 return;
             }
             filtered
@@ -1621,7 +1632,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     let mut play_local_album = move |album_id: String| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: album streaming is unavailable.");
+            studio.show_toast(t.library_offline_album_stream());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -1783,14 +1794,15 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             is_downloading.set(false);
 
                             if outcome.queued_count > 0 || outcome.already_running_count > 0 {
-                                let message = outcome.confirmation_message(single_album.as_deref());
+                                let message =
+                                    outcome.confirmation_message_localized(single_album.as_deref(), t);
                                 let detail = (outcome.queued_backends.len() > 1).then(|| {
-                                    format!("Sources: {}", outcome.queued_backends.join(", "))
+                                    t.search_sources_prefix(outcome.queued_backends.join(", "))
                                 });
                                 show_queued_notice(message, detail);
                             }
 
-                            if let Some(err) = outcome.error_summary() {
+                            if let Some(err) = outcome.error_summary_localized(t) {
                                 if !outcome.succeeded_item_keys.is_empty() {
                                     deselect_keys.set(outcome.succeeded_item_keys.clone());
                                 }
@@ -1843,16 +1855,16 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 r#type: "search",
                                 value: "{current_query}",
                                 placeholder: if offline_only {
-                                    "Search cached library tracks..."
+                                    t.search_placeholder_cached()
                                 } else if in_direct_mode {
-                                    "Search artist, album, track, or filename..."
+                                    t.search_placeholder_direct()
                                 } else {
-                                    "Search tracks, albums, or artists..."
+                                    t.search_placeholder_unified()
                                 },
                                 aria_label: if in_direct_mode {
-                                    "Search sources directly by artist, album, track, or filename"
+                                    t.search_direct_input_aria()
                                 } else {
-                                    "Search tracks, albums, or artists"
+                                    t.search_bar_aria()
                                 },
                                 autocomplete: "off",
                                 spellcheck: "false",
@@ -1893,8 +1905,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             if !current_query.is_empty() {
                                 button {
                                     r#type: "button",
-                                    aria_label: "Clear search",
-                                    title: "Clear search",
+                                    aria_label: t.search_clear_search(),
+                                    title: t.search_clear_search(),
                                     class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
                                     onclick: move |evt| {
                                         evt.stop_propagation();
@@ -1916,17 +1928,17 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             // Submit search button (accessible for keyboard, mouse, and E2E)
                             button {
                                 r#type: "submit",
-                                aria_label: if in_direct_mode { "Search sources" } else { "Search" },
-                                title: if in_direct_mode { "Search sources" } else { "Search" },
+                                aria_label: if in_direct_mode { t.search_sources_btn() } else { t.nav_search() },
+                                title: if in_direct_mode { t.search_sources_btn() } else { t.nav_search() },
                                 class: if in_direct_mode {
                                     "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-highest hover:bg-beet-surface-highest/90 border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer shrink-0"
                                 } else {
                                     "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0"
                                 },
                                 if in_direct_mode {
-                                    "Search sources"
+                                    "{t.search_sources_btn()}"
                                 } else {
-                                    "Search"
+                                    "{t.nav_search()}"
                                 }
                             }
                         }
@@ -1936,10 +1948,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     div { class: "flex flex-wrap items-center justify-between gap-2",
                         div { class: "flex flex-wrap items-center gap-1.5",
                             for (tab, label, count) in [
-                                (SearchFilter::All, "All", total_all_count),
-                                (SearchFilter::Tracks, "Tracks", total_tracks_count),
-                                (SearchFilter::Albums, "Albums", total_albums_count),
-                                (SearchFilter::Artists, "Artists", total_artists_count),
+                                (SearchFilter::All, t.search_filter_all(), total_all_count),
+                                (SearchFilter::Tracks, t.library_tracks(), total_tracks_count),
+                                (SearchFilter::Albums, t.library_albums(), total_albums_count),
+                                (SearchFilter::Artists, t.library_artists(), total_artists_count),
                             ] {
                                 {
                                     let active = !in_direct_mode && active_filter == tab && detail_snapshot.is_none();
@@ -1951,7 +1963,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     let show_count = has_searched() && count > 0;
                                     rsx! {
                                         button {
-                                            key: "filter-{label}",
+                                            key: "filter-{tab.as_slug()}",
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                             onclick: move |_| {
@@ -2028,7 +2040,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     }
                                 },
                                 IconSlidersHorizontal { size: 13 }
-                                span { "Direct search" }
+                                span { "{t.search_direct_search()}" }
                             }
                         }
                     }
@@ -2041,7 +2053,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 div {
                                     class: "inline-flex items-center p-0.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle",
                                     role: "group",
-                                    aria_label: "Direct search scope",
+                                    aria_label: t.search_direct_scope_aria(),
                                     button {
                                         r#type: "button",
                                         aria_pressed: if direct_scope() == DirectSearchScope::Folders { "true" } else { "false" },
@@ -2061,7 +2073,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             view_box: "0 0 24 24",
                                             path { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" }
                                         }
-                                        span { "Folders / Albums" }
+                                        span { "{t.search_scope_folders()}" }
                                     }
                                     button {
                                         r#type: "button",
@@ -2073,7 +2085,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         },
                                         onclick: move |_| direct_scope.set(DirectSearchScope::Files),
                                         IconMusic { size: 13 }
-                                        span { "Files / Tracks" }
+                                        span { "{t.search_scope_files()}" }
                                     }
                                 }
 
@@ -2082,9 +2094,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     div {
                                         class: "flex flex-wrap items-center gap-1.5",
                                         role: "group",
-                                        aria_label: "Direct search sources",
+                                        aria_label: t.search_direct_sources_aria(),
                                         span { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary mr-1",
-                                            "Query"
+                                            "{t.search_query_label()}"
                                         }
                                         for backend in direct_backends.iter().copied() {
                                             {
@@ -2131,7 +2143,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
                             if dc_selected_in_direct {
                                 span { class: "text-[12px] text-beet-text-tertiary",
-                                    "Direct Connect searches run one at a time (~20-30s)"
+                                    "{t.search_dc_rate_note()}"
                                 }
                             }
                         }
@@ -2139,13 +2151,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
                     if !offline_only && (has_searched() || in_direct_mode) && folder_missing {
                         div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
-                            span { "Configure a music download folder in Settings to enable direct folder downloads." }
+                            span { "{t.search_configure_folder_direct()}" }
                             Link {
                                 to: Route::SettingsPage {
                                     tab: Some("library".to_string()),
                                 },
                                 class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
-                                "Open Settings"
+                                "{t.search_open_settings()}"
                             }
                         }
                     }
@@ -2179,12 +2191,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     if let Some(choices) = direct_options.read().clone() {
                         {
                             let note = match direct_results_scope() {
-                                DirectSearchScope::Folders => {
-                                    "Multi-file folder picks queue as an album import. Unmatched releases pause in Activity for 1-click Import as-is or tag edits."
-                                }
-                                DirectSearchScope::Files => {
-                                    "Queues selected files as individual tracks. Unmatched files pause in Activity for 1-click Import as-is or tag edits."
-                                }
+                                DirectSearchScope::Folders => t.search_direct_folder_hint(),
+                                DirectSearchScope::Files => t.search_direct_file_hint(),
                             };
                             let results_key = format!("direct-results-{}", direct_search_gen());
                             rsx! {
@@ -2212,14 +2220,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             is_downloading.set(false);
 
                                             if outcome.queued_count > 0 || outcome.already_running_count > 0 {
-                                                let message = outcome.confirmation_message(single_album.as_deref());
+                                                let message = outcome.confirmation_message_localized(single_album.as_deref(), t);
                                                 let detail = (outcome.queued_backends.len() > 1).then(|| {
-                                                    format!("Sources: {}", outcome.queued_backends.join(", "))
+                                                    t.search_sources_prefix(outcome.queued_backends.join(", "))
                                                 });
                                                 show_queued_notice(message, detail);
                                             }
 
-                                            if let Some(err) = outcome.error_summary() {
+                                            if let Some(err) = outcome.error_summary_localized(t) {
                                                 if !outcome.succeeded_item_keys.is_empty() {
                                                     direct_deselect_keys.set(outcome.succeeded_item_keys.clone());
                                                 }
@@ -2238,10 +2246,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     } else {
                         div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
                             p { class: "text-[14px] font-medium text-beet-text-primary",
-                                "Search enabled sources without a catalog entry"
+                                "{t.search_direct_empty_title()}"
                             }
                             p { class: "text-[13px] text-beet-text-secondary max-w-xl mx-auto",
-                                "Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources."
+                                "{t.search_direct_empty_body()}"
                             }
                             if !trimmed_query.is_empty() {
                                 div { class: "pt-1",
@@ -2253,7 +2261,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             move |_| run_direct_search(q.clone())
                                         },
                                         IconSearch { size: 13 }
-                                        span { "Search sources for “{trimmed_query}”" }
+                                        span { "{t.search_search_sources_for(&trimmed_query)}" }
                                     }
                                 }
                             }
@@ -2270,7 +2278,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                             onclick: move |_| close_detail(),
                                             IconChevronLeft { size: 14 }
-                                            span { "Back to results" }
+                                            span { "{t.search_back_to_results()}" }
                                         }
                                         if let Some(ref cat) = catalog {
                                             span { class: "tabular-nums-mono text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary",
@@ -2283,7 +2291,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         div { class: "flex flex-col items-center justify-center py-12 gap-3",
                                             div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
-                                                "Loading {artist_name} discography..."
+                                                "{t.search_loading_discography(&artist_name)}"
                                             }
                                         }
                                     } else if let Some(err) = error {
@@ -2310,7 +2318,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                     }
                                                     if let Some(fans) = cat.artist.fan_count.filter(|&f| f > 0) {
                                                         span { class: "tabular-nums-mono text-beet-text-tertiary",
-                                                            "{format_fan_count(fans)}"
+                                                            "{format_fan_count_localized(fans, t)}"
                                                         }
                                                     }
                                                 }
@@ -2321,7 +2329,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         if !cat.others.is_empty() {
                                             div { class: "space-y-2",
                                                 p { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Other artists named {cat.artist.name}"
+                                                    "{t.search_other_artists_named(&cat.artist.name)}"
                                                 }
                                                 div { class: "flex flex-wrap gap-1.5",
                                                     for other in cat.others.iter() {
@@ -2352,7 +2360,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             div { class: "space-y-2.5",
                                                 div { class: "flex items-center justify-between",
                                                     h3 { class: "text-[14px] font-semibold text-beet-text-primary",
-                                                        "Top Tracks"
+                                                        "{t.search_top_tracks()}"
                                                     }
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                         "{cat.top_tracks.len()}"
@@ -2446,13 +2454,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             div { class: "space-y-2.5",
                                                 div { class: "flex flex-wrap items-center justify-between gap-2",
                                                     h3 { class: "text-[14px] font-semibold text-beet-text-primary",
-                                                        "Albums, EPs & Singles"
+                                                        "{t.search_albums_eps_singles()}"
                                                     }
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                         if !cat.albums_complete || !cat.singles_complete {
-                                                            "SHOWING {cat.albums.len()} RELEASES"
+                                                            "{t.search_showing_releases_upper(cat.albums.len() as u64)}"
                                                         } else {
-                                                            "{cat.albums.len()} RELEASES"
+                                                            "{t.search_releases_upper(cat.albums.len() as u64)}"
                                                         }
                                                     }
                                                 }
@@ -2541,7 +2549,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
                                         if cat.top_tracks.is_empty() && cat.albums.is_empty() {
                                             p { class: "text-center text-[13px] text-beet-text-tertiary py-8",
-                                                "No releases listed for this artist."
+                                                "{t.search_no_releases_artist()}"
                                             }
                                         }
                                     }
@@ -2559,8 +2567,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         } => {
                             let back_label = return_to_artist
                                 .as_ref()
-                                .map(|(_, name)| format!("Back to {name}"))
-                                .unwrap_or_else(|| "Back to results".to_string());
+                                .map(|(_, name)| t.search_back_to_name(name))
+                                .unwrap_or_else(|| t.search_back_to_results().to_string());
                             let return_target = return_to_artist.clone();
                             rsx! {
                                 section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-4 sm:p-5 space-y-5",
@@ -2589,7 +2597,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         div { class: "flex flex-col items-center justify-center py-12 gap-3",
                                             div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
-                                                "Loading {title}..."
+                                                "{t.search_loading_title(&title)}"
                                             }
                                         }
                                     } else if let Some(err) = error {
@@ -2607,7 +2615,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             if alb_for_facts.track_count.is_none() && !det.tracks.is_empty() {
                                                 alb_for_facts.track_count = Some(det.tracks.len() as u32);
                                             }
-                                            let facts = catalog_album_facts(&alb_for_facts);
+                                            let facts = catalog_album_facts_localized(&alb_for_facts, t);
                                             let alb_art_id = alb.artist_id.clone().unwrap_or_default();
                                             let alb_art_name = alb.artist.clone();
                                             let alb_src = alb.clone();
@@ -2660,8 +2668,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[12px] font-medium text-beet-accent-text transition-colors cursor-pointer",
-                                                            aria_label: "Switch album edition",
-                                                            title: "Browse pressings and switch edition",
+                                                            aria_label: t.search_switch_edition_aria(),
+                                                            title: t.search_browse_editions_title(),
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 open_editions_picker(
@@ -2673,19 +2681,19 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 );
                                                             },
                                                             IconDisc3 { size: 13 }
-                                                            span { "Editions" }
+                                                            span { "{t.search_editions_btn()}" }
                                                         }
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                                                            aria_label: "Search sources",
-                                                            title: "Pick source manually",
+                                                            aria_label: t.search_sources_btn(),
+                                                            title: t.track_row_pick_source_manual(),
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
                                                             },
                                                             IconSlidersHorizontal { size: 13 }
-                                                            span { "Search sources" }
+                                                            span { "{t.search_sources_btn()}" }
                                                         }
                                                         DownloadIcon {
                                                             state: alb_eff_state,
@@ -2705,7 +2713,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 // Ordered Album Tracklist
                                                 if det.tracks.is_empty() {
                                                     p { class: "text-center text-[13px] text-beet-text-tertiary py-8",
-                                                        "No tracklist available for this release."
+                                                        "{t.search_no_tracklist()}"
                                                     }
                                                 } else {
                                                     ul { class: "list-none p-0 space-y-0.5",
@@ -2829,7 +2837,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         if !idle_ready {
                             div {
                                 aria_busy: "true",
-                                aria_label: "Loading stations and favorites",
+                                aria_label: t.search_loading_stations_aria(),
                                 class: "space-y-6",
                                 section { class: "space-y-3",
                                     div { class: "h-4 w-52 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
@@ -2878,13 +2886,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             if !mixes.is_empty() {
                                 section { class: "space-y-3",
                                     h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                        "Quick Mood & Seasonal Stations"
+                                        "{t.search_quick_stations()}"
                                     }
                                     div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3",
                                         for mix in mixes.iter().take(6) {
                                             {
                                                 let slug_play = mix.slug.clone();
-                                                let track_word = if mix.track_count == 1 { "TRACK" } else { "TRACKS" };
+                                                let mix_title = ui::studio::i18n::format_mix_title_localized(mix, t);
+                                                let track_count_upper = t.library_track_count_upper(u64::from(mix.track_count));
                                                 rsx! {
                                                     article {
                                                         key: "srch-mix-{mix.slug}",
@@ -2893,15 +2902,15 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             Link {
                                                                 to: Route::MixDetailPage { slug: mix.slug.clone() },
                                                                 class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
-                                                                "{format_mix_title(mix)}"
+                                                                "{mix_title}"
                                                             }
                                                             p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
-                                                                "{mix.track_count} {track_word}"
+                                                                "{track_count_upper}"
                                                             }
                                                         }
                                                         button {
                                                             r#type: "button",
-                                                            aria_label: format!("Play {}", format_mix_title(mix)),
+                                                            aria_label: t.player_play_track_aria(&mix_title),
                                                             class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
                                                             onclick: move |_| {
                                                                 studio.play_contextual_mix(auth, player, slug_play.clone());
@@ -2919,7 +2928,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             if !starred.is_empty() {
                                 section { class: "space-y-2",
                                     h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                        "Recently Starred"
+                                        "{t.search_recently_starred()}"
                                     }
                                     div { class: "space-y-1", role: "list",
                                         for (idx, track) in starred.iter().take(6).enumerate() {
@@ -2953,11 +2962,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         on_play: move |_| player.play_queue(queue.clone(), idx),
                                                         on_play_next: move |_| {
                                                             player.enqueue_next(t_next.clone());
-                                                            studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                            studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                         },
                                                         on_add_to_queue: move |_| {
                                                             player.enqueue_last(t_queue.clone());
-                                                            studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                            studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                         },
                                                         on_add_to_playlist: move |_| {
                                                             studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -2977,7 +2986,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         }
 
                         div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3 text-[12px] text-beet-text-secondary",
-                            "Type any track, album, or artist to search your library and the remote catalog simultaneously."
+                            "{t.search_empty_hint()}"
                         }
                     }
                 } else {
@@ -2997,10 +3006,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 section { class: "space-y-4",
                                     div { class: "flex items-center justify-between",
                                         h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                            "In Your Library"
+                                            "{t.search_in_your_library()}"
                                         }
                                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                            "{visible_local_count} MATCHES"
+                                            "{t.search_matches_upper(visible_local_count as u64)}"
                                         }
                                     }
 
@@ -3008,7 +3017,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     if show_local_artists {
                                         div { class: "space-y-2",
                                             p { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                "Artists"
+                                                "{t.library_artists()}"
                                             }
                                             div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5",
                                                 for art in local_snapshot.artists.iter() {
@@ -3032,11 +3041,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                         "{art.name}"
                                                                     }
                                                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
-                                                                        if art.album_count == 1 {
-                                                                            "1 album"
-                                                                        } else {
-                                                                            "{art.album_count} albums"
-                                                                        }
+                                                                        "{t.library_album_count(u64::from(art.album_count))}"
                                                                     }
                                                                 }
                                                             }
@@ -3051,7 +3056,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     if show_local_albums {
                                         div { class: "space-y-2",
                                             p { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                "Albums"
+                                                "{t.library_albums()}"
                                             }
                                             div { class: "grid grid-cols-2 sm:grid-cols-4 gap-3",
                                                 for alb in local_snapshot.albums.iter().take(if active_filter == SearchFilter::Albums { 8 } else { 4 }) {
@@ -3070,7 +3075,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                     }
                                                                     button {
                                                                         r#type: "button",
-                                                                        aria_label: format!("Play {}", alb.name),
+                                                                        aria_label: t.player_play_track_aria(&alb.name),
                                                                         class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                                         onclick: move |_| {
                                                                             play_local_album(aid_play.clone());
@@ -3098,9 +3103,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     if show_local_tracks {
                                         div { class: "space-y-2",
                                             p { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                "Tracks"
+                                                "{t.library_tracks()}"
                                             }
-                                            div { class: "space-y-1", role: "list", aria_label: "Library matches",
+                                            div { class: "space-y-1", role: "list", aria_label: t.search_library_matches_aria(),
                                                 for dt in matching_triage.iter() {
                                                     {
                                                         let t_play = dt.clone();
@@ -3127,11 +3132,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 on_play: move |_| player.play_track(t_play.clone()),
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
-                                                                    studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                                 },
                                                                 on_add_to_queue: move |_| {
                                                                     player.enqueue_last(t_queue.clone());
-                                                                    studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                                 },
                                                                 on_add_to_playlist: move |_| {
                                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -3178,11 +3183,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 on_play: move |_| player.play_queue(all_songs.clone(), idx),
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
-                                                                    studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                                 },
                                                                 on_add_to_queue: move |_| {
                                                                     player.enqueue_last(t_queue.clone());
-                                                                    studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                                 },
                                                                 on_add_to_playlist: move |_| {
                                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -3200,7 +3205,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         }
                                     } else if offline_only && !has_visible_local {
                                         p { class: "text-[13px] text-beet-text-tertiary py-2",
-                                            "No matching cached tracks in your library."
+                                            "{t.search_no_cached_matches()}"
                                         }
                                     }
                                 }
@@ -3214,13 +3219,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     if offline_only {
                         div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-3 text-[13px] text-beet-text-secondary",
                             IconWifiOff { size: 17, class: "text-beet-leaf-text".to_string() }
-                            span { "Remote catalog search is hidden while Offline Only mode is active." }
+                            span { "{t.search_catalog_hidden_offline()}" }
                         }
                     } else if remote_loading() {
                         div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle flex flex-col items-center justify-center py-12 gap-3",
                             div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
-                                "Searching catalog..."
+                                "{t.search_searching_catalog()}"
                             }
                         }
                     } else if let Some(ref res) = remote_snapshot {
@@ -3236,7 +3241,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     div { class: "flex flex-wrap items-center justify-between gap-2 border-b border-beet-border-subtle pb-3",
                                         div { class: "flex items-center gap-2.5",
                                             h2 { class: "text-[17px] font-semibold text-beet-text-primary",
-                                                "Catalog"
+                                                "{t.search_catalog_heading()}"
                                             }
                                             span { class: "tabular-nums-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary",
                                                 "{res.provider.display_name()}"
@@ -3248,7 +3253,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     if res.fallback_used {
                                         div { class: "rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2 flex items-center gap-2 text-[12px] text-beet-text-secondary",
                                             IconSparkles { size: 14, class: "text-beet-accent-text".to_string() }
-                                            span { "Showing deeper catalog results from MusicBrainz" }
+                                            span { "{t.search_deeper_mb_active()}" }
                                         }
                                     }
 
@@ -3257,7 +3262,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         div { class: "space-y-2.5",
                                             div { class: "flex items-center justify-between",
                                                 h3 { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Artists"
+                                                    "{t.library_artists()}"
                                                 }
                                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                     "{remote_artists.len()}"
@@ -3268,7 +3273,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                     {
                                                         let aid = artist.id.clone();
                                                         let aname = artist.name.clone();
-                                                        let subtitle = artist_subtitle(artist);
+                                                        let subtitle = artist_subtitle(artist, t);
                                                         rsx! {
                                                             button {
                                                                 key: "cat-art-{artist.id}",
@@ -3303,7 +3308,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         div { class: "space-y-2.5",
                                             div { class: "flex items-center justify-between",
                                                 h3 { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Tracks"
+                                                    "{t.library_tracks()}"
                                                 }
                                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                     "{deduped_remote_tracks.len()}"
@@ -3394,7 +3399,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         div { class: "space-y-2.5",
                                             div { class: "flex items-center justify-between",
                                                 h3 { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Albums"
+                                                    "{t.library_albums()}"
                                                 }
                                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                     "{deduped_remote_albums.len()}"
@@ -3489,13 +3494,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     if !has_visible_remote {
                                         div { class: "text-center text-beet-text-tertiary py-6 text-[13px]",
                                             if res.tracks.is_empty() && res.albums.is_empty() && res.artists.is_empty() {
-                                                p { "No catalog matches for \"{trimmed_query}\"." }
+                                                p { "{t.search_no_catalog_matches_query(&trimmed_query)}" }
                                             } else if active_filter == SearchFilter::Tracks && !res.tracks.is_empty() {
-                                                p { "All matching catalog tracks are already in your library." }
+                                                p { "{t.search_all_catalog_tracks_owned()}" }
                                             } else if active_filter == SearchFilter::Albums && !res.albums.is_empty() {
-                                                p { "All matching catalog albums are already in your library." }
+                                                p { "{t.search_all_catalog_albums_owned()}" }
                                             } else {
-                                                p { "No additional catalog items in this category." }
+                                                p { "{t.search_no_more_catalog_cat()}" }
                                             }
                                         }
                                     }
@@ -3503,7 +3508,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     // Escalation Footer: deeper catalog (MusicBrainz) + Direct Source Search
                                     if !trimmed_query.is_empty() {
                                         div { class: "pt-4 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-text-tertiary",
-                                            span { "Didn't find a niche or out-of-print release?" }
+                                            span { "{t.search_niche_prompt()}" }
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 if res.provider == CatalogProvider::Deezer {
                                                     button {
@@ -3517,7 +3522,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             }
                                                         },
                                                         IconSearch { size: 13 }
-                                                        span { "Search deeper catalog (MusicBrainz)" }
+                                                        span { "{t.search_deeper_mb_btn()}" }
                                                     }
                                                 }
                                                 button {
@@ -3531,7 +3536,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         }
                                                     },
                                                     IconSlidersHorizontal { size: 13 }
-                                                    span { "Search sources directly" }
+                                                    span { "{t.search_sources_btn()}" }
                                                 }
                                             }
                                         }
@@ -3542,7 +3547,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     } else if !trimmed_query.is_empty() {
                         div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
                             p { class: "text-[13px] text-beet-text-secondary",
-                                "No catalog results found for “{trimmed_query}”."
+                                "{t.search_no_catalog_for(&trimmed_query)}"
                             }
                             div { class: "flex flex-wrap items-center justify-center gap-2",
                                 button {
@@ -3556,7 +3561,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         }
                                     },
                                     IconSearch { size: 13 }
-                                    span { "Search deeper catalog (MusicBrainz)" }
+                                    span { "{t.search_deeper_mb_btn()}" }
                                 }
                                 button {
                                     r#type: "button",
@@ -3569,7 +3574,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         }
                                     },
                                     IconSlidersHorizontal { size: 13 }
-                                    span { "Search sources directly" }
+                                    span { "{t.search_sources_btn()}" }
                                 }
                             }
                         }
@@ -3616,14 +3621,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             class: "bg-beet-surface-high border border-beet-crimson-text/45 rounded-[12px] shadow-xl p-4 relative",
                             button {
                                 r#type: "button",
-                                aria_label: "Dismiss error notice",
+                                aria_label: t.search_dismiss_error(),
                                 class: "absolute top-1.5 right-1.5 min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest/60 transition-colors cursor-pointer",
                                 onclick: move |_| auto_download_error.set(None),
                                 IconX { size: 15 }
                             }
                             div { class: "pr-11 space-y-1.5",
                                 div { class: "text-[13px] font-semibold text-beet-crimson-text leading-snug",
-                                    "Could not auto-download {err_notice.item_label}"
+                                    "{t.search_auto_download_failed(&err_notice.item_label)}"
                                 }
                                 div { class: "text-[12px] text-beet-text-secondary leading-snug break-words",
                                     "{err_notice.message}"
@@ -3637,7 +3642,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         open_source_picker(q);
                                     },
                                     IconSlidersHorizontal { size: 12 }
-                                    span { "Pick Source" }
+                                    span { "{t.search_pick_source_title_case()}" }
                                 }
                             }
                         }
@@ -3648,7 +3653,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             class: "bg-beet-surface-high border border-beet-leaf/40 rounded-[12px] shadow-xl p-4 relative",
                             button {
                                 r#type: "button",
-                                aria_label: "Dismiss notice",
+                                aria_label: t.search_dismiss_notice(),
                                 class: "absolute top-1.5 right-1.5 min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest/60 transition-colors cursor-pointer",
                                 onclick: move |_| queued_notice.set(None),
                                 IconX { size: 15 }
@@ -3673,7 +3678,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             studio.open_downloads_drawer();
                                             queued_notice.set(None);
                                         },
-                                        "View Transfers"
+                                        "{t.search_view_transfers()}"
                                     }
                                 }
                             }
@@ -3712,7 +3717,7 @@ fn auto_dl_batch_id(event: &AutoDownloadEvent) -> &str {
     }
 }
 
-fn artist_subtitle(artist: &CatalogArtist) -> Option<String> {
+fn artist_subtitle(artist: &CatalogArtist, t: Translator) -> Option<String> {
     if let Some(d) = artist
         .disambiguation
         .as_deref()
@@ -3724,7 +3729,7 @@ fn artist_subtitle(artist: &CatalogArtist) -> Option<String> {
     artist
         .fan_count
         .filter(|&f| f > 0)
-        .map(format_fan_count)
+        .map(|f| format_fan_count_localized(f, t))
 }
 
 fn build_acquire_request(track: &CatalogTrack) -> AcquireAndPlayRequest {
@@ -3820,6 +3825,7 @@ struct CatalogTrackRowProps {
 
 #[component]
 fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
+    let t = use_i18n();
     let mut failed_url = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
     let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
@@ -3888,7 +3894,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
             button {
                 r#type: "button",
                 class: "relative w-10 h-10 sm:w-11 sm:h-11 shrink-0 bg-beet-surface border border-beet-border-subtle rounded-[6px] flex items-center justify-center overflow-hidden cursor-pointer disabled:cursor-default",
-                aria_label: "Acquire and play {track.title}",
+                aria_label: t.track_row_acquire_play_track_aria(&track.title),
                 disabled: in_flight,
                 onclick: on_art_click,
                 if let Some(url) = active_cover_url {
@@ -3996,8 +4002,8 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                         r#type: "button",
                         aria_haspopup: "menu",
                         aria_expanded: if menu_open() { "true" } else { "false" },
-                        aria_label: format!("More options for {}", track.title),
-                        title: "More options",
+                        aria_label: t.search_more_options_for(&track.title),
+                        title: t.search_more_options(),
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
                         onkeydown: move |evt: KeyboardEvent| {
@@ -4028,7 +4034,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                             };
                             rsx! {
                                 StudioMenu {
-                                    aria_label: format!("More options for {}", track.title),
+                                    aria_label: t.search_more_options_for(&track.title),
                                     popover_class: format!("absolute right-0 {menu_pos} z-50 w-56"),
                                     trigger_el: menu_trigger_el.read().clone(),
                                     on_close: move |_| menu_open.set(false),
@@ -4042,7 +4048,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                             props.on_search_sources.call(());
                                         },
                                         IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Pick source manually" }
+                                        span { "{t.track_row_pick_source_manual()}" }
                                     }
 
                                     if has_folder {
@@ -4055,11 +4061,11 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                                 props.on_download.call(());
                                             },
                                             IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
-                                            span { "Download to library" }
+                                            span { "{t.search_download_to_library()}" }
                                         }
                                     } else {
                                         div { class: "px-2.5 py-2 text-[11px] text-beet-text-tertiary",
-                                            "Configure your music library folder in Settings to download directly."
+                                            "{t.search_configure_folder_direct_dl()}"
                                         }
                                     }
                                 }
@@ -4088,6 +4094,7 @@ fn AlbumTrackOverflowActions(
     on_pick_source: EventHandler<()>,
     on_pick_source_badge: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mut menu_open = use_signal(|| false);
     let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let has_folder = !matches!(download_state, DownloadRowState::Disabled);
@@ -4109,8 +4116,8 @@ fn AlbumTrackOverflowActions(
                 r#type: "button",
                 aria_haspopup: "menu",
                 aria_expanded: if menu_open() { "true" } else { "false" },
-                aria_label: format!("More options for {track_title}"),
-                title: "More options",
+                aria_label: t.search_more_options_for(&track_title),
+                title: t.search_more_options(),
                 class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                 onmounted: move |evt| trigger_el.set(Some(MenuTriggerRef(evt.data()))),
                 onclick: move |evt: MouseEvent| {
@@ -4121,7 +4128,7 @@ fn AlbumTrackOverflowActions(
             }
             if menu_open() {
                 StudioMenu {
-                    aria_label: format!("More options for {track_title}"),
+                    aria_label: t.search_more_options_for(&track_title),
                     popover_class: "absolute right-0 top-full mt-1 z-50 w-52".to_string(),
                     trigger_el: trigger_el.read().clone(),
                     on_close: move |_| menu_open.set(false),
@@ -4135,7 +4142,7 @@ fn AlbumTrackOverflowActions(
                                 on_download.call(());
                             },
                             IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
-                            span { "Download to library" }
+                            span { "{t.search_download_to_library()}" }
                         }
                     }
                     button {
@@ -4147,7 +4154,7 @@ fn AlbumTrackOverflowActions(
                             on_pick_source.call(());
                         },
                         IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                        span { "Pick source manually" }
+                        span { "{t.track_row_pick_source_manual()}" }
                     }
                 }
             }
@@ -4170,6 +4177,7 @@ struct AcquireActionPillProps {
 
 #[component]
 fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
+    let t = use_i18n();
     let h_cls = if props.compact {
         "min-h-[36px] py-1.5 px-2.5"
     } else {
@@ -4180,13 +4188,13 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
             span {
                 class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
                 IconLoader { size: 12 }
-                span { "{stage.badge_label()}" }
+                span { "{stage.badge_label_localized(t)}" }
             }
         },
         Some(AcquireStageBadge::NeedsManualChoice { message }) => {
             let tip = message
                 .clone()
-                .unwrap_or_else(|| "Pick a source".to_string());
+                .unwrap_or_else(|| t.search_pick_a_source().to_string());
             let manual_choice = props.manual_choice.clone();
             let mbid = props.recording_mbid.clone();
             let catalog_id = props.catalog_id.clone();
@@ -4211,14 +4219,14 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                         }
                     },
                     IconSlidersHorizontal { size: 12 }
-                    span { "Pick Source" }
+                    span { "{t.search_pick_source_title_case()}" }
                 }
             }
         }
         Some(AcquireStageBadge::Failed { message }) => {
             let tip = message
                 .clone()
-                .unwrap_or_else(|| "Retry Acquire & Play".to_string());
+                .unwrap_or_else(|| t.search_retry_acquire_play().to_string());
             rsx! {
                 button {
                     r#type: "button",
@@ -4229,15 +4237,15 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                         props.on_acquire.call(());
                     },
                     IconRefreshCw { size: 12 }
-                    span { "Retry" }
+                    span { "{t.modal_retry()}" }
                 }
             }
         }
         _ => rsx! {
             button {
                 r#type: "button",
-                aria_label: "Acquire and play",
-                title: "Acquire & Play",
+                aria_label: t.track_row_acquire_and_play_lower(),
+                title: t.track_row_acquire_and_play(),
                 class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
@@ -4245,7 +4253,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 },
                 IconPlay { size: 11, filled: true }
                 if !props.compact {
-                    span { class: "hidden sm:inline", "Acquire" }
+                    span { class: "hidden sm:inline", "{t.search_acquire_short()}" }
                 }
             }
         },
@@ -4275,9 +4283,10 @@ struct CatalogAlbumRowProps {
 
 #[component]
 fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
+    let t = use_i18n();
     let mut failed_url = use_signal(|| None::<String>);
     let album = &props.album;
-    let facts = catalog_album_facts(album);
+    let facts = catalog_album_facts_localized(album, t);
     let has_folder = props.has_folder;
     let active_cover_url = album
         .cover_url
@@ -4364,22 +4373,22 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         button {
                             r#type: "button",
                             class: "inline-flex items-center justify-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[11px] font-medium text-beet-accent-text transition-colors cursor-pointer",
-                            aria_label: "Choose album edition",
-                            title: "Browse pressings and switch edition",
+                            aria_label: t.search_choose_edition_aria(),
+                            title: t.search_browse_editions_title(),
                             onclick: move |evt: MouseEvent| {
                                 evt.stop_propagation();
                                 on_editions.call(());
                             },
                             IconDisc3 { size: 12 }
-                            span { class: "hidden sm:inline", "Editions" }
+                            span { class: "hidden sm:inline", "{t.search_editions_btn()}" }
                         }
                     }
 
                     button {
                         r#type: "button",
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                        aria_label: "Search sources",
-                        title: "Pick source manually",
+                        aria_label: t.search_sources_btn(),
+                        title: t.track_row_pick_source_manual(),
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             props.on_search_sources.call(());
@@ -4405,12 +4414,12 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         None => rsx! {
                             div { class: "flex items-center justify-center py-5 gap-2.5 text-beet-text-tertiary",
                                 IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                                span { class: "tabular-nums-mono text-[11px]", "Loading tracklist..." }
+                                span { class: "tabular-nums-mono text-[11px]", "{t.search_loading_tracklist()}" }
                             }
                         },
                         Some(detail) if detail.tracks.is_empty() => rsx! {
                             p { class: "text-center text-[12px] text-beet-text-tertiary py-4",
-                                "No tracklist available for this release."
+                                "{t.search_no_tracklist()}"
                             }
                         },
                         Some(detail) => rsx! {
@@ -4525,6 +4534,7 @@ pub(crate) struct AlbumEditionsPickerPanelProps {
 /// Title, Disambiguation, Year, Country, Format, and Track Count.
 #[component]
 pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> Element {
+    let t = use_i18n();
     let edition_count = props.editions.len();
     rsx! {
         div {
@@ -4535,23 +4545,23 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             div { class: "px-5 py-4 border-b border-beet-border-subtle flex items-start justify-between gap-4 bg-beet-sunken/40",
                 div { class: "min-w-0",
                     span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text inline-block",
-                        "SELECT EDITION"
+                        "{t.search_select_edition_upper()}"
                     }
                     h2 { class: "text-[18px] font-bold tracking-[-0.015em] text-beet-text-primary mt-1.5 truncate",
                         "{props.album_title}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5 truncate",
                         if props.album_artist.trim().is_empty() {
-                            "Choose a pressing to load its exact tracklist and release metadata."
+                            "{t.search_select_edition_sub()}"
                         } else {
-                            "{props.album_artist} · Choose a pressing to load its exact tracklist."
+                            "{t.search_select_edition_artist_sub(&props.album_artist)}"
                         }
                     }
                 }
                 button {
                     r#type: "button",
-                    aria_label: "Close edition picker",
-                    title: "Close",
+                    aria_label: t.search_close_edition_aria(),
+                    title: t.modal_close(),
                     class: "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                     onclick: move |_| props.on_close.call(()),
                     IconX { size: 18 }
@@ -4563,7 +4573,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                 if props.loading {
                     div { class: "py-10 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
                         IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "Loading official audio editions..." }
+                        span { "{t.search_loading_editions()}" }
                     }
                 } else if let Some(ref err) = props.error {
                     div { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-3 text-[13px] text-beet-crimson-text",
@@ -4572,16 +4582,16 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                 } else if props.editions.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-1",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "No alternate audio editions found"
+                            "{t.search_no_editions_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "MusicBrainz did not list any additional official audio pressings for this release group."
+                            "{t.search_no_editions_body()}"
                         }
                     }
                 } else {
                     div {
                         role: "listbox",
-                        aria_label: "Available album editions",
+                        aria_label: t.search_available_editions_aria(),
                         class: "space-y-2",
                         for edition in props.editions.iter() {
                             {
@@ -4590,11 +4600,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                                     .as_deref()
                                     .is_some_and(|aid| aid == edition.id);
                                 let ed_click = edition.clone();
-                                let track_label = if edition.track_count == 1 {
-                                    "1 track".to_string()
-                                } else {
-                                    format!("{} tracks", edition.track_count)
-                                };
+                                let track_label = t.player_track_count(u64::from(edition.track_count));
                                 let card_cls = if is_selected {
                                     "bg-beet-leaf-surface/55 border-beet-leaf-solid/50"
                                 } else {
@@ -4623,7 +4629,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                                                 if is_selected {
                                                     span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide",
                                                         IconCheck { size: 11 }
-                                                        span { "Selected" }
+                                                        span { "{t.search_selected_badge()}" }
                                                     }
                                                 }
                                                 span { class: "inline-flex items-center px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary tabular-nums-mono text-[11px] font-semibold",
@@ -4659,13 +4665,9 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             // Footer
             div { class: "px-5 py-3 border-t border-beet-border-subtle bg-beet-sunken/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-beet-text-tertiary",
                 span { class: "tabular-nums-mono uppercase tracking-wide",
-                    if edition_count == 1 {
-                        "1 AUDIO EDITION"
-                    } else {
-                        "{edition_count} AUDIO EDITIONS"
-                    }
+                    "{t.search_audio_editions_upper(edition_count as u64)}"
                 }
-                span { "Audio tracks only (DVD-Video & bonus video discs excluded)" }
+                span { "{t.search_audio_only_note()}" }
             }
         }
     }
@@ -4690,6 +4692,7 @@ pub(crate) struct AlbumEditionsPickerModalProps {
 /// for browser focus trapping, `inert` background, Escape handling, and focus return.
 #[component]
 pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> Element {
+    let t = use_i18n();
     let dialog_id = "album-editions-picker-dialog";
     let shown = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let open = {
@@ -4724,7 +4727,7 @@ pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> 
         dialog {
             id: "{dialog_id}",
             aria_modal: "true",
-            aria_label: "Select album edition",
+            aria_label: t.search_select_edition_dialog_aria(),
             class: "m-0 h-full w-full max-h-none max-w-none bg-transparent text-beet-text-primary backdrop:bg-beet-sunken/75 backdrop:backdrop-blur-md",
             onmounted: open,
             oncancel: move |evt| {

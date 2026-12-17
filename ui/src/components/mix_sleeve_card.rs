@@ -10,8 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::prelude::*;
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary, MixPreparationState};
+use soulbeet_i18n::{use_i18n, Translator};
 
-use crate::{format_mix_subtitle, format_mix_title};
+use crate::i18n::{
+    active_translator, format_mix_compact_prep_pill_localized, format_mix_prep_status_localized,
+    format_mix_subtitle_localized, format_mix_title, format_mix_title_localized,
+};
 
 fn matches_progress_profile(mix: &ContextualMixSummary, profile: &str) -> bool {
     let p = profile.trim();
@@ -111,21 +115,30 @@ pub fn overlay_mix_preparation(
         .collect()
 }
 
+/// Formats a localized compact status badge label for narrow sidebars (e.g. `"3/15"`,
+/// `"Queued"`, `"Pending"`, `"Filling"`).
+pub fn sidebar_preparation_label_localized(
+    mix: &ContextualMixSummary,
+    t: Translator,
+) -> Option<String> {
+    let state = mix.preparation_state?;
+    match mix.preparation_phase {
+        Some(ProfilePhase::Waiting) => Some(t.nav_prep_queued().to_string()),
+        Some(phase) if phase.is_active() => match (mix.preparation_current, mix.preparation_total) {
+            (Some(cur), Some(tot)) if tot > 0 => Some(format!("{cur}/{tot}")),
+            _ => Some(t.mix_prep_filling().to_string()),
+        },
+        _ => match state {
+            MixPreparationState::Pending => Some(t.nav_prep_pending().to_string()),
+            MixPreparationState::Preparing => Some(t.nav_prep_preparing().to_string()),
+        },
+    }
+}
+
 /// Formats a compact status badge label for narrow sidebars (e.g. `"3/15"`, `"Queued"`,
 /// `"Pending"`, `"Filling"`).
 pub fn sidebar_preparation_label(mix: &ContextualMixSummary) -> Option<String> {
-    let state = mix.preparation_state?;
-    match mix.preparation_phase {
-        Some(ProfilePhase::Waiting) => Some("Queued".to_string()),
-        Some(phase) if phase.is_active() => match (mix.preparation_current, mix.preparation_total) {
-            (Some(cur), Some(tot)) if tot > 0 => Some(format!("{cur}/{tot}")),
-            _ => Some("Filling".to_string()),
-        },
-        _ => match state {
-            MixPreparationState::Pending => Some("Pending".to_string()),
-            MixPreparationState::Preparing => Some("Preparing".to_string()),
-        },
-    }
+    sidebar_preparation_label_localized(mix, active_translator())
 }
 
 static NEXT_SVG_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
@@ -338,10 +351,13 @@ pub fn partition_discover_mixes(mixes: &[ContextualMixSummary]) -> DiscoverMixGr
     groups
 }
 
-/// Compact pill tag displayed in the top-left of a mix sleeve card.
+/// Localized compact pill tag displayed in the top-left of a mix sleeve card.
 ///
 /// Intentionally never renders temperature readouts or weather telemetry.
-pub fn format_mix_sleeve_tag(summary: &ContextualMixSummary) -> &'static str {
+pub fn format_mix_sleeve_tag_localized(
+    summary: &ContextualMixSummary,
+    t: Translator,
+) -> &'static str {
     if summary.is_taste_island() {
         let is_specialty = summary
             .taste_island
@@ -349,24 +365,35 @@ pub fn format_mix_sleeve_tag(summary: &ContextualMixSummary) -> &'static str {
             .and_then(|meta| meta.specialty)
             .is_some()
             || normalize_slug(&summary.slug).starts_with("taste_island_specialty_");
-        return if is_specialty { "SPECIALTY" } else { "DAILY MIX" };
+        return if is_specialty {
+            t.mix_badge_specialty()
+        } else {
+            t.mix_badge_daily_mix()
+        };
     }
     match normalize_slug(&summary.slug).as_str() {
-        "decade_80s" => "1980S",
-        "decade_90s" => "1990S",
-        "decade_2000s" => "2000S",
-        "time_capsules" => "TIME CAPSULES",
-        "forgotten_gems" => "VAULT",
-        "fresh_arrivals" => "NEW",
-        "friday_night" => "WEEKEND",
-        "sunday_morning" => "SUNDAY",
-        _ if summary.offline_priority => "OFFLINE PRIORITY",
+        "decade_80s" => t.mix_tag_1980s(),
+        "decade_90s" => t.mix_tag_1990s(),
+        "decade_2000s" => t.mix_tag_2000s(),
+        "time_capsules" => t.mix_tag_time_capsules(),
+        "forgotten_gems" => t.mix_tag_vault(),
+        "fresh_arrivals" => t.mix_tag_new(),
+        "friday_night" => t.mix_tag_weekend(),
+        "sunday_morning" => t.mix_tag_sunday(),
+        _ if summary.offline_priority => t.mix_badge_offline_priority(),
         _ => match summary.kind {
-            ContextualMixKind::Seasonal => "SEASONAL",
-            ContextualMixKind::Rolling => "ROLLING",
-            ContextualMixKind::Moment => "MOMENT",
+            ContextualMixKind::Seasonal => t.mix_tag_seasonal(),
+            ContextualMixKind::Rolling => t.mix_tag_rolling(),
+            ContextualMixKind::Moment => t.mix_tag_moment(),
         },
     }
+}
+
+/// Compact pill tag displayed in the top-left of a mix sleeve card.
+///
+/// Intentionally never renders temperature readouts or weather telemetry.
+pub fn format_mix_sleeve_tag(summary: &ContextualMixSummary) -> &'static str {
+    format_mix_sleeve_tag_localized(summary, active_translator())
 }
 
 /// Color tokens for a procedural Midnight Studio mix sleeve.
@@ -3135,16 +3162,13 @@ pub fn MixSleeveCard(
     on_play: EventHandler<String>,
     #[props(default)] on_open: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     let instance_id = use_hook(next_svg_instance_id);
     let theme = mix_sleeve_theme(&mix.slug);
-    let tag = format_mix_sleeve_tag(&mix);
-    let title = format_mix_title(&mix);
-    let subtitle = format_mix_subtitle(&mix);
-    let track_word = if mix.track_count == 1 {
-        "TRACK"
-    } else {
-        "TRACKS"
-    };
+    let tag = format_mix_sleeve_tag_localized(&mix, t);
+    let title = format_mix_title_localized(&mix, t);
+    let subtitle = format_mix_subtitle_localized(&mix, t);
+    let tracks_upper_label = t.mix_card_tracks_upper(u64::from(mix.track_count));
     let base_prefix = if id_prefix.trim().is_empty() {
         "card"
     } else {
@@ -3160,19 +3184,19 @@ pub fn MixSleeveCard(
     let is_preparing = mix.is_preparing();
     let is_active_prep = mix.is_actively_preparing();
     let is_queued = mix.is_queued();
-    let prep_status = mix.preparation_status_label();
-    let compact_prep_status = mix.compact_preparation_pill_label();
+    let prep_status = format_mix_prep_status_localized(&mix, t);
+    let compact_prep_status = format_mix_compact_prep_pill_localized(&mix, t);
     let card_aria_label = if is_preparing && mix.track_count == 0 {
-        let status = prep_status.as_deref().unwrap_or("Preparing");
+        let status = prep_status.as_deref().unwrap_or_else(|| t.nav_prep_preparing());
         if on_open.is_some() {
-            format!("Open {title}, {status}")
+            t.mix_card_open_status_aria(&title, status)
         } else {
-            format!("{title}, {status}")
+            t.mix_card_title_status_aria(&title, status)
         }
     } else if on_open.is_some() {
-        format!("Open {title}")
+        t.mix_card_open_aria(&title)
     } else {
-        format!("Play {title}")
+        t.mix_card_play_aria(&title)
     };
     let (prep_pill_cls, prep_dot_cls, prep_line_cls) = if is_active_prep {
         (
@@ -3196,18 +3220,18 @@ pub fn MixSleeveCard(
     let zero_track_prep_line = if is_preparing && mix.track_count == 0 {
         if is_active_prep {
             match (mix.preparation_current, mix.preparation_total) {
-                (Some(cur), Some(tot)) if tot > 0 => Some(format!("{cur}/{tot} READY")),
-                _ if mix.target_tracks > 0 => Some(format!("Preparing · 0/{}", mix.target_tracks)),
-                _ => Some("Preparing".to_string()),
+                (Some(cur), Some(tot)) if tot > 0 => Some(t.mix_prep_ready_fraction(cur, tot)),
+                _ if mix.target_tracks > 0 => Some(t.mix_prep_preparing_zero(mix.target_tracks)),
+                _ => Some(t.nav_prep_preparing().to_string()),
             }
         } else if is_queued {
             if mix.target_tracks > 0 {
-                Some(format!("Queued · 0/{}", mix.target_tracks))
+                Some(t.mix_prep_queued_zero(mix.target_tracks))
             } else {
-                Some("Queued".to_string())
+                Some(t.nav_prep_queued().to_string())
             }
         } else {
-            Some("Awaiting fill".to_string())
+            Some(t.mix_prep_awaiting_fill().to_string())
         }
     } else {
         None
@@ -3266,7 +3290,7 @@ pub fn MixSleeveCard(
                         p {
                             class: "mt-1 tabular-nums-mono text-[11px] tracking-[0.04em] truncate",
                             style: "color:rgba(216,194,245,0.72);",
-                            "{mix.track_count} {track_word}"
+                            "{tracks_upper_label}"
                         }
                     }
                 }
@@ -3339,9 +3363,9 @@ pub fn MixSleeveCard(
                     div {
                         class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
                         style: "color:rgba(216,194,245,0.68);",
-                        span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
+                        span { class: "whitespace-nowrap", "{tracks_upper_label}" }
                         if show_owned_pct && mix.owned_pct > 0 {
-                            span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
+                            span { class: "whitespace-nowrap", "· {t.mix_card_owned_pct_upper(mix.owned_pct)}" }
                         }
                     }
                 }

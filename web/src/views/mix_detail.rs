@@ -6,9 +6,12 @@ use shared::navidrome::ProfilePhase;
 use shared::recommendation::{
     ContextualMixKind, ContextualMixPlaylist, CultureSteering, SteerSeasonalPackRequest,
 };
+use ui::i18n::{
+    format_mix_prep_status_localized, format_mix_subtitle_localized, format_mix_title_localized,
+};
 use ui::{
-    format_duration, format_mix_sleeve_tag, format_mix_subtitle, format_mix_title, friendly_error,
-    mix_sleeve_theme, render_mix_sleeve_stage, restore_focus_to_trigger, use_player, IconListPlus,
+    format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
+    render_mix_sleeve_stage, restore_focus_to_trigger, use_i18n, use_player, IconListPlus,
     IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, MenuTriggerRef, MixSleeveLayout,
     PlayerTrack, StudioMenu, TrackRow, TrackRowState,
 };
@@ -20,6 +23,7 @@ use crate::Route;
 
 #[component]
 pub fn MixDetailPage(slug: String) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -245,7 +249,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     if route.is_current(next_req) {
                         let summary = data.summary.clone();
                         playlist.set(Some(data));
-                        studio.show_toast("Mix refreshed");
+                        studio.show_toast(t.mix_detail_refreshed_toast());
                         refreshing.set(false);
                         {
                             let mut mixes = studio.contextual_mixes.write();
@@ -257,7 +261,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                 }
                 Err(err) => {
                     if route.is_current(next_req) {
-                        studio.show_toast(format!("Refresh failed: {}", friendly_error(&err)));
+                        studio.show_toast(t.mix_detail_refresh_failed_toast(friendly_error(&err)));
                         refreshing.set(false);
                     }
                 }
@@ -278,16 +282,16 @@ pub fn MixDetailPage(slug: String) -> Element {
             div { class: "flex items-center justify-between gap-2",
                 DetailBackPill {
                     fallback_route: Some(Route::DiscoverPage { panel: None }),
-                    fallback_label: Some("Discover"),
+                    fallback_label: Some(t.nav_discover()),
                 }
             }
 
             if route.show_placeholder(loading()) {
-                DetailPageSkeleton { label: "Loading mix tracklist".to_string() }
+                DetailPageSkeleton { label: t.mix_detail_loading_tracklist().to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
-                        "Could not load mix"
+                        "{t.mix_detail_load_error()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary", "{err}" }
                     button {
@@ -299,7 +303,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                             reload_tick += 1;
                         },
                         IconRefreshCw { size: 14 }
-                        span { "Try Again" }
+                        span { "{t.vibe_mood_try_again()}" }
                     }
                 }
             } else if let Some(data) = playlist.read().clone() {
@@ -311,7 +315,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     let is_preparing = summary.is_preparing();
                     let is_active_prep = summary.is_actively_preparing();
                     let is_queued = summary.is_queued();
-                    let prep_status = summary.preparation_status_label();
+                    let prep_status = format_mix_prep_status_localized(summary, t);
                     let (prep_pill_cls, prep_dot_cls, prep_meta_cls) = if is_active_prep {
                         (
                             "border-beet-accent/40 text-beet-text-primary",
@@ -332,9 +336,9 @@ pub fn MixDetailPage(slug: String) -> Element {
                         )
                     };
                     let theme = mix_sleeve_theme(&summary.slug);
-                    let title = format_mix_title(summary);
-                    let subtitle = format_mix_subtitle(summary);
-                    let tag = format_mix_sleeve_tag(summary);
+                    let title = format_mix_title_localized(summary, t);
+                    let subtitle = format_mix_subtitle_localized(summary, t);
+                    let tag = format_mix_sleeve_tag_localized(summary, t);
                     let pending_drops = studio.pending_drops.read();
                     let committed_drops = studio.committed_drops.read();
                     let tracks: Vec<PlayerTrack> = data
@@ -376,14 +380,20 @@ pub fn MixDetailPage(slug: String) -> Element {
                         .unwrap_or_else(|| local_code.clone())
                         .to_ascii_uppercase();
                     let more_local = if country_code.is_empty() || country_code == "LOCAL" {
-                        "More Local".to_string()
+                        t.discover_culture_more_local().to_string()
                     } else {
-                        format!("More {country_code}")
+                        t.discover_culture_more_code(&country_code)
                     };
                     let steering_opts = [
                         (CultureSteering::MoreLocal, more_local),
-                        (CultureSteering::Balanced, "Balanced".to_string()),
-                        (CultureSteering::MoreInternational, "More Intl".to_string()),
+                        (
+                            CultureSteering::Balanced,
+                            t.discover_culture_balanced().to_string(),
+                        ),
+                        (
+                            CultureSteering::MoreInternational,
+                            t.discover_culture_more_intl().to_string(),
+                        ),
                     ];
 
                     rsx! {
@@ -435,41 +445,37 @@ pub fn MixDetailPage(slug: String) -> Element {
                                             if is_active_prep {
                                                 if let (Some(cur), Some(tot)) = (summary.preparation_current, summary.preparation_total) {
                                                     if tot > 0 {
-                                                        "{cur}/{tot} READY"
+                                                        "{t.mix_prep_ready_fraction(cur, tot)}"
                                                     } else if summary.target_tracks > 0 {
-                                                        "Preparing · 0/{summary.target_tracks}"
+                                                        "{t.mix_prep_preparing_zero(summary.target_tracks)}"
                                                     } else {
-                                                        {prep_status.as_deref().unwrap_or("Preparing")}
+                                                        {prep_status.as_deref().unwrap_or_else(|| t.nav_prep_preparing())}
                                                     }
                                                 } else if summary.target_tracks > 0 {
-                                                    "Preparing · 0/{summary.target_tracks}"
+                                                    "{t.mix_prep_preparing_zero(summary.target_tracks)}"
                                                 } else {
-                                                    {prep_status.as_deref().unwrap_or("Preparing")}
+                                                    {prep_status.as_deref().unwrap_or_else(|| t.nav_prep_preparing())}
                                                 }
                                             } else if is_queued {
                                                 if summary.target_tracks > 0 {
-                                                    "Queued · 0/{summary.target_tracks}"
+                                                    "{t.mix_prep_queued_zero(summary.target_tracks)}"
                                                 } else {
-                                                    "Queued"
+                                                    "{t.nav_prep_queued()}"
                                                 }
                                             } else {
-                                                "Awaiting first fill"
+                                                "{t.mix_prep_awaiting_first_fill()}"
                                             }
                                         }
                                     } else {
                                         span {
-                                            if track_count == 1 {
-                                                "1 TRACK"
-                                            } else {
-                                                "{track_count} TRACKS"
-                                            }
+                                            "{t.mix_card_tracks_upper(track_count as u64)}"
                                         }
                                     }
                                     if total_secs > 0 {
                                         span { "· {format_duration(total_secs)}" }
                                     }
                                     if summary.owned_pct > 0 {
-                                        span { "· {summary.owned_pct}% IN LIBRARY" }
+                                        span { "· {t.mix_card_in_library_pct_upper(summary.owned_pct)}" }
                                     }
                                 }
 
@@ -491,7 +497,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     }
                                                 },
                                                 IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
-                                                span { "Play" }
+                                                span { "{t.vibe_studio_play()}" }
                                             }
                                             button {
                                                 r#type: "button",
@@ -504,7 +510,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     }
                                                 },
                                                 IconShuffle { size: 14 }
-                                                span { "Shuffle" }
+                                                span { "{t.mix_detail_shuffle()}" }
                                             }
                                             button {
                                                 r#type: "button",
@@ -515,7 +521,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     size: 14,
                                                     class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                                 }
-                                                span { if refreshing() { "Refreshing..." } else { "Refresh Mix" } }
+                                                span { if refreshing() { "{t.discover_refreshing()}" } else { "{t.mix_detail_refresh_mix()}" } }
                                             }
                                             button {
                                                 r#type: "button",
@@ -525,16 +531,16 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     studio.open_create_playlist(save_title.clone(), save_ids.clone());
                                                 },
                                                 IconListPlus { size: 14 }
-                                                span { "Save as Playlist" }
+                                                span { "{t.mix_detail_save_as_playlist()}" }
                                             }
                                             div {
                                                 class: "relative sm:hidden",
                                                 button {
                                                     r#type: "button",
-                                                    aria_label: "More mix actions",
+                                                    aria_label: "{t.mix_detail_more_actions_aria()}",
                                                     aria_haspopup: "menu",
                                                     aria_expanded: if mix_menu_open() { "true" } else { "false" },
-                                                    title: "More actions",
+                                                    title: "{t.mix_detail_more_actions_title()}",
                                                     class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest flex items-center justify-center transition-colors cursor-pointer",
                                                     onmounted: move |evt| mix_menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
                                                     onkeydown: move |evt: KeyboardEvent| {
@@ -555,7 +561,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 }
                                                 if mix_menu_open() {
                                                     StudioMenu {
-                                                        aria_label: "Mix actions".to_string(),
+                                                        aria_label: t.mix_detail_actions_menu_aria().to_string(),
                                                         popover_class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52".to_string(),
                                                         trigger_el: mix_menu_trigger_el.read().clone(),
                                                         on_close: move |_| mix_menu_open.set(false),
@@ -572,7 +578,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                 size: 14,
                                                                 class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                                             }
-                                                            span { if refreshing() { "Refreshing..." } else { "Refresh Mix" } }
+                                                            span { if refreshing() { "{t.discover_refreshing()}" } else { "{t.mix_detail_refresh_mix()}" } }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -584,7 +590,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                 studio.open_create_playlist(save_title_menu.clone(), save_ids_menu.clone());
                                                             },
                                                             IconListPlus { size: 14 }
-                                                            span { "Save as Playlist" }
+                                                            span { "{t.mix_detail_save_as_playlist()}" }
                                                         }
                                                     }
                                                 }
@@ -597,7 +603,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                 if is_seasonal {
                                     div {
                                         role: "group",
-                                        aria_label: "Culture mix steering",
+                                        aria_label: "{t.discover_culture_steering_aria()}",
                                         class: "flex sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-full bg-beet-sunken/80 border border-beet-border-subtle mt-1",
                                         for (opt, label) in steering_opts {
                                             {
@@ -651,7 +657,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                     }
                                                                     Err(err) => {
                                                                         if route.is_current(next_req) {
-                                                                            studio.show_toast(format!("Steering failed: {}", friendly_error(&err)));
+                                                                            studio.show_toast(t.mix_detail_steering_failed_toast(friendly_error(&err)));
                                                                         }
                                                                     }
                                                                 }
@@ -676,33 +682,33 @@ pub fn MixDetailPage(slug: String) -> Element {
                                 {
                                     let phase_detail = match summary.preparation_phase {
                                         Some(ProfilePhase::PullingCandidates) => {
-                                            "Scanning listening history".to_string()
+                                            t.mix_prep_phase_scanning_history().to_string()
                                         }
                                         Some(ProfilePhase::GeneratingRecommendations) => {
-                                            "Curating recommendations".to_string()
+                                            t.mix_prep_phase_curating().to_string()
                                         }
                                         Some(ProfilePhase::SearchingSoulseek) => {
-                                            "Searching Soulseek".to_string()
+                                            t.mix_prep_phase_searching_soulseek().to_string()
                                         }
                                         Some(ProfilePhase::Downloading) => {
                                             match (summary.preparation_current, summary.preparation_total)
                                             {
                                                 (Some(cur), Some(tot)) if tot > 0 => {
-                                                    format!("Downloading {cur} of {tot}")
+                                                    t.mix_prep_phase_downloading_progress(cur, tot)
                                                 }
-                                                _ => "Downloading tracks".to_string(),
+                                                _ => t.mix_prep_phase_downloading_tracks().to_string(),
                                             }
                                         }
                                         Some(ProfilePhase::Importing) => {
                                             match (summary.preparation_current, summary.preparation_total)
                                             {
                                                 (Some(cur), Some(tot)) if tot > 0 => {
-                                                    format!("Importing {cur} of {tot}")
+                                                    t.mix_prep_phase_importing_progress(cur, tot)
                                                 }
-                                                _ => "Importing into your library".to_string(),
+                                                _ => t.mix_prep_phase_importing_library().to_string(),
                                             }
                                         }
-                                        _ => "Preparing tracks".to_string(),
+                                        _ => t.mix_prep_phase_preparing_tracks().to_string(),
                                     };
                                     let determinate_pct =
                                         match (summary.preparation_current, summary.preparation_total) {
@@ -720,7 +726,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 div { class: "flex items-center gap-2.5 min-w-0",
                                                     span { class: "w-2 h-2 rounded-full bg-beet-accent animate-pulse motion-reduce:animate-none shrink-0" }
                                                     h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                        "Preparing this mix"
+                                                        "{t.mix_prep_preparing_mix_title()}"
                                                     }
                                                 }
                                                 span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
@@ -744,7 +750,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 }
                                             }
                                             p { class: "text-[13px] text-beet-text-secondary",
-                                                "Tracks will appear here automatically as they finish importing."
+                                                "{t.mix_prep_tracks_appear_auto()}"
                                             }
                                         }
                                     }
@@ -755,15 +761,15 @@ pub fn MixDetailPage(slug: String) -> Element {
                                         div { class: "flex items-center gap-2.5 min-w-0",
                                             span { class: "w-2 h-2 rounded-full bg-beet-accent shrink-0" }
                                             h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                "Queued to prepare"
+                                                "{t.mix_prep_queued_to_prepare()}"
                                             }
                                         }
                                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
-                                            "Queued"
+                                            "{t.nav_prep_queued()}"
                                         }
                                     }
                                     p { class: "text-[13px] text-beet-text-secondary",
-                                        "Waiting for the current discovery run to finish."
+                                        "{t.mix_prep_waiting_current_run()}"
                                     }
                                 }
                             } else {
@@ -772,24 +778,24 @@ pub fn MixDetailPage(slug: String) -> Element {
                                         div { class: "flex items-center gap-2.5 min-w-0",
                                             span { class: "w-2 h-2 rounded-full bg-beet-text-tertiary shrink-0" }
                                             h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                "Awaiting first fill"
+                                                "{t.mix_prep_awaiting_first_fill()}"
                                             }
                                         }
                                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-secondary",
-                                            "Pending"
+                                            "{t.nav_prep_pending()}"
                                         }
                                     }
                                     p { class: "text-[13px] text-beet-text-secondary",
-                                        "Tracks will be fetched automatically on the next Discovery refresh, or click Refresh Mix."
+                                        "{t.mix_prep_awaiting_first_fill_desc()}"
                                     }
                                 }
                             }
                         } else if tracks.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "No ready tracks in this mix yet. Try Refresh Mix or generate Discovery tracks."
+                                "{t.mix_detail_no_ready_tracks()}"
                             }
                         } else {
-                            div { class: "space-y-1", role: "list", aria_label: "Mix tracks",
+                            div { class: "space-y-1", role: "list", aria_label: "{t.mix_detail_tracks_aria()}",
                                 for (idx, track) in tracks.iter().enumerate() {
                                     {
                                         let all = tracks.clone();
@@ -836,11 +842,11 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
-                                                    studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                    studio.show_toast(t.mix_detail_playing_next_toast(&t_next.title));
                                                 },
                                                 on_add_to_queue: move |_| {
                                                     player.enqueue_last(t_queue.clone());
-                                                    studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                    studio.show_toast(t.mix_detail_added_queue_toast(&t_queue.title));
                                                 },
                                                 on_add_to_playlist: move |_| {
                                                     studio.open_add_to_playlist(

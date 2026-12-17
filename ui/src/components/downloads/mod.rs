@@ -9,6 +9,7 @@ use shared::download::{
     DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport,
     MatchChoices,
 };
+use soulbeet_i18n::use_i18n;
 
 mod diagnostics;
 mod item;
@@ -64,6 +65,7 @@ fn AcquireTransfersSection(
     #[props(default)] on_retry: Option<EventHandler<String>>,
     #[props(default)] on_dismiss: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     if items.is_empty() {
         return rsx! {};
     }
@@ -73,7 +75,7 @@ fn AcquireTransfersSection(
             div { class: "flex items-center justify-between gap-2 px-0.5",
                 span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                     IconSparkles { size: 12, class: "text-beet-accent-text".to_string() }
-                    "Instant Play"
+                    "{t.downloads_instant_play()}"
                 }
                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                     "{sorted.len()}"
@@ -131,7 +133,7 @@ fn AcquireTransfersSection(
                                                 r#type: "button",
                                                 class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-gold text-beet-sunken hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                                 onclick: move |_| pick_cb.call(key_pick.clone()),
-                                                "Pick source"
+                                                "{t.downloads_pick_source()}"
                                             }
                                         }
                                     }
@@ -141,7 +143,7 @@ fn AcquireTransfersSection(
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
                                             onclick: move |_| retry_cb.call(key_retry.clone()),
                                             IconRefreshCw { size: 12 }
-                                            "Retry"
+                                            "{t.modal_retry()}"
                                         }
                                     }
                                     if let Some(dismiss_cb) = on_dismiss {
@@ -149,7 +151,7 @@ fn AcquireTransfersSection(
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-0 sm:h-8 px-2.5 rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors ml-auto",
                                             onclick: move |_| dismiss_cb.call(key_dismiss.clone()),
-                                            "Dismiss"
+                                            "{t.modal_dismiss()}"
                                         }
                                     }
                                 }
@@ -252,7 +254,7 @@ pub fn downloads_needs_attention_count(downloads: &HashMap<String, DownloadProgr
         .count()
 }
 
-fn infer_batch_label(rows: &[DownloadProgress]) -> String {
+fn infer_batch_label(rows: &[DownloadProgress], fallback: &str) -> String {
     if let Some(label) = rows
         .iter()
         .filter_map(|r| r.batch_label.as_deref())
@@ -271,10 +273,17 @@ fn infer_batch_label(rows: &[DownloadProgress]) -> String {
             return parts[parts.len() - 2].to_string();
         }
     }
-    "Album Download".to_string()
+    fallback.to_string()
 }
 
 pub(crate) fn group_entries(downloads: &HashMap<String, DownloadProgress>) -> Vec<DownloadEntry> {
+    group_entries_with_fallback(downloads, "Album Download")
+}
+
+fn group_entries_with_fallback(
+    downloads: &HashMap<String, DownloadProgress>,
+    album_fallback: &str,
+) -> Vec<DownloadEntry> {
     let mut by_batch: BTreeMap<String, Vec<DownloadProgress>> = BTreeMap::new();
     let mut singles: Vec<DownloadProgress> = Vec::new();
 
@@ -295,7 +304,7 @@ pub(crate) fn group_entries(downloads: &HashMap<String, DownloadProgress>) -> Ve
     for (batch_id, mut rows) in by_batch {
         rows.sort_by(|a, b| a.item.cmp(&b.item));
         if rows.len() > 1 {
-            let label = infer_batch_label(&rows);
+            let label = infer_batch_label(&rows, album_fallback);
             entries.push(DownloadEntry::AlbumBatch {
                 batch_id,
                 label,
@@ -440,6 +449,7 @@ fn TransferStatusChips(
     imported_count: usize,
     #[props(default)] inline: bool,
 ) -> Element {
+    let t = use_i18n();
     if processing_count == 0 && imported_count == 0 {
         return rsx! {};
     }
@@ -453,12 +463,12 @@ fn TransferStatusChips(
             if processing_count > 0 {
                 span { class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
                     span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-solid shrink-0" }
-                    "{processing_count} Active"
+                    "{t.downloads_active_count(processing_count)}"
                 }
             }
             if imported_count > 0 {
                 span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface-high text-beet-text-secondary border border-beet-border-subtle",
-                    "{imported_count} In Library"
+                    "{t.downloads_in_library_count(imported_count)}"
                 }
             }
         }
@@ -467,6 +477,7 @@ fn TransferStatusChips(
 
 #[component]
 fn NeedsAttentionCallout(count: usize, #[props(default)] class: String) -> Element {
+    let t = use_i18n();
     rsx! {
         div {
             role: "status",
@@ -474,9 +485,9 @@ fn NeedsAttentionCallout(count: usize, #[props(default)] class: String) -> Eleme
             class: "rounded-[10px] bg-beet-gold/10 border border-beet-gold/25 px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] text-beet-gold {class}",
             IconShieldAlert { size: 16, class: "shrink-0".to_string() }
             div { class: "min-w-0 leading-snug",
-                span { class: "font-semibold", "Needs Attention ({count})" }
+                span { class: "font-semibold", "{t.downloads_needs_attention_n(count)}" }
                 span { class: "text-beet-gold/85 ml-1.5",
-                    "Review items waiting for a match or retry."
+                    "{t.downloads_needs_attention_hint()}"
                 }
             }
         }
@@ -485,13 +496,14 @@ fn NeedsAttentionCallout(count: usize, #[props(default)] class: String) -> Eleme
 
 #[component]
 fn TransfersEmptyState(#[props(default)] subtitle: Option<&'static str>) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "flex flex-col items-center justify-center text-center py-12 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
             div { class: "w-11 h-11 rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-3",
                 IconDownload { size: 18 }
             }
             p { class: "text-[14px] font-medium text-beet-text-primary",
-                "No active transfers"
+                "{t.downloads_none_active()}"
             }
             if let Some(text) = subtitle {
                 p { class: "mt-1 text-[13px] text-beet-text-secondary max-w-sm leading-relaxed",
@@ -529,9 +541,10 @@ pub struct DownloadsProps {
 
 #[component]
 pub fn Downloads(mut props: DownloadsProps) -> Element {
+    let t = use_i18n();
     let auth = try_use_context::<Auth>();
     let downloads_snapshot = props.downloads.read().clone();
-    let entries = group_entries(&downloads_snapshot);
+    let entries = group_entries_with_fallback(&downloads_snapshot, t.downloads_album_fallback());
 
     let acquire_in_flight = props
         .acquire_items
@@ -620,13 +633,13 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
           "inert": (!open).then_some(true),
           role: open.then_some("dialog"),
           aria_modal: open.then_some("true"),
-          aria_label: "Active Transfers",
+          aria_label: "{t.downloads_active_transfers()}",
           class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col safe-top safe-bottom safe-right {panel_translate}",
           // Header
           div { class: "px-5 py-4 border-b border-beet-border-subtle flex justify-between items-center gap-3 shrink-0",
             div { class: "min-w-0",
               h3 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
-                "Active Transfers"
+                "{t.downloads_active_transfers()}"
               }
               TransferStatusChips {
                 processing_count,
@@ -636,7 +649,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             button {
               r#type: "button",
               class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors cursor-pointer shrink-0",
-              aria_label: "Close downloads",
+              aria_label: "{t.downloads_close_aria()}",
               onmounted: move |e| close_button.set(Some(e.data())),
               onclick: move |_| close_drawer(),
               IconX { size: 18 }
@@ -659,11 +672,11 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                   aria_busy: "true",
                   class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                   IconLoader { size: 14 }
-                  span { "Loading active transfers..." }
+                  span { "{t.downloads_loading_active()}" }
                 }
               } else {
                 TransfersEmptyState {
-                  subtitle: Some("Downloads you start appear here with live progress."),
+                  subtitle: Some(t.downloads_empty_drawer_hint()),
                 }
               }
             } else {
@@ -711,9 +724,9 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
               class: "flex-1 h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
               onclick: move |_| clear_finished_rows(props.downloads, auth),
               if clearable_count > 0 {
-                "Clear completed ({clearable_count})"
+                "{t.downloads_clear_completed_n(clearable_count)}"
               } else {
-                "Clear completed"
+                "{t.downloads_clear_completed()}"
               }
             }
             if let Some(open_activity) = props.on_open_activity {
@@ -724,7 +737,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                   close_drawer();
                   open_activity.call(());
                 },
-                span { "Activity" }
+                span { "{t.nav_activity()}" }
                 IconArrowRight { size: 13 }
               }
             }
@@ -745,9 +758,10 @@ pub fn InlineTransfers(
     #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
     #[props(default = true)] loaded: bool,
 ) -> Element {
+    let t = use_i18n();
     let auth = try_use_context::<Auth>();
     let downloads_snapshot = downloads.read().clone();
-    let entries = group_entries(&downloads_snapshot);
+    let entries = group_entries_with_fallback(&downloads_snapshot, t.downloads_album_fallback());
 
     let acquire_in_flight = acquire_items
         .iter()
@@ -790,7 +804,7 @@ pub fn InlineTransfers(
                             r#type: "button",
                             class: "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-surface-high/80 border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer",
                             onclick: move |_| clear_finished_rows(downloads, auth),
-                            "Clear completed ({clearable_count})"
+                            "{t.downloads_clear_completed_n(clearable_count)}"
                         }
                     }
                 }
@@ -807,11 +821,11 @@ pub fn InlineTransfers(
                         aria_busy: "true",
                         class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                         IconLoader { size: 14 }
-                        span { "Loading active transfers..." }
+                        span { "{t.downloads_loading_active()}" }
                     }
                 } else {
                     TransfersEmptyState {
-                        subtitle: Some("Downloads started from Search appear here with live progress and match controls."),
+                        subtitle: Some(t.downloads_empty_inline_hint()),
                     }
                 }
             } else {

@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 /// Awaited before the body opens. Resolves to whether to open it.
 pub type OpenHandler = Callback<(), Pin<Box<dyn Future<Output = bool>>>>;
@@ -40,6 +41,7 @@ pub struct DisclosureProps {
 /// A disclosure toggle that shows its children only while open.
 #[component]
 pub fn Disclosure(props: DisclosureProps) -> Element {
+    let t = use_i18n();
     let mut open = use_signal(|| false);
     let mut loading = use_signal(|| false);
     let on_open = props.on_open;
@@ -81,11 +83,11 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
                 disabled: loading(),
                 onclick: toggle,
                 if loading() {
-                    "Loading..."
+                    "{t.modal_loading()}"
                 } else if open() {
-                    "Hide {label}"
+                    "{t.modal_hide_label(label)}"
                 } else {
-                    "Show {label}"
+                    "{t.modal_show_label(label)}"
                 }
             }
             if open() {

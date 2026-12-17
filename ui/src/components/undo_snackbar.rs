@@ -1,5 +1,6 @@
 use dioxus::core::Task;
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::{sleep_ms, IconX};
 
@@ -10,7 +11,7 @@ use crate::{sleep_ms, IconX};
 #[component]
 pub fn UndoSnackbar(
     message: String,
-    #[props(default = "Undo".to_string())] action_label: String,
+    #[props(into, default)] action_label: Option<String>,
     #[props(default = 5000)] duration_ms: u32,
     on_undo: EventHandler<()>,
     on_dismiss: EventHandler<()>,
@@ -20,6 +21,10 @@ pub fn UndoSnackbar(
     key_id: Option<String>,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
+    let action_label = action_label
+        .as_deref()
+        .unwrap_or_else(|| t.modal_undo());
     let rail_key = key_id.unwrap_or_else(|| message.clone());
 
     let mut active_key = use_signal(|| rail_key.clone());
@@ -97,8 +102,8 @@ pub fn UndoSnackbar(
 
                     button {
                         r#type: "button",
-                        aria_label: "Dismiss notification",
-                        title: "Dismiss",
+                        aria_label: t.modal_dismiss_notification(),
+                        title: t.modal_dismiss(),
                         class: "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors duration-150 cursor-pointer",
                         onclick: move |_| {
                             if let Some(prev) = timer_task.take() {

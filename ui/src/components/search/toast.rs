@@ -1,6 +1,7 @@
 use super::SourceChoices;
 use dioxus::prelude::*;
 use shared::download::{DownloadableGroup, ManualReason};
+use soulbeet_i18n::{use_i18n, Translator};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct FallbackToastData {
@@ -14,15 +15,14 @@ pub struct FallbackToastData {
 }
 
 /// What the toast says of `track_name` for `reason`.
-fn fallback_message(track_name: &str, reason: &ManualReason) -> String {
+fn fallback_message(track_name: &str, reason: &ManualReason, t: Translator) -> String {
     match reason {
-        ManualReason::NoConfidentMatch => format!("No confident match for {track_name}."),
-        ManualReason::LossyOnly { backend } => format!(
-            "Only {} has {track_name}, and its files are lossy.",
-            shared::backends::name(backend)
-        ),
+        ManualReason::NoConfidentMatch => t.search_toast_no_match(track_name),
+        ManualReason::LossyOnly { backend } => {
+            t.search_toast_lossy_only(shared::backends::name(backend), track_name)
+        }
         ManualReason::IncompleteAlbum { found, expected } => {
-            format!("Only found {found} of {expected} tracks for {track_name}.")
+            t.search_toast_incomplete(u64::from(*expected), found, track_name)
         }
     }
 }
@@ -38,12 +38,13 @@ pub struct FallbackToastProps {
 
 #[component]
 pub fn FallbackToast(props: FallbackToastProps) -> Element {
+    let t = use_i18n();
     let toast = &props.toast;
     let on_pick_source = props.on_pick_source;
     let on_dismiss = props.on_dismiss;
     let toast_id = toast.id.clone();
     let toast_id_pick = toast.id.clone();
-    let message = fallback_message(&toast.track_name, &toast.reason);
+    let message = fallback_message(&toast.track_name, &toast.reason, t);
     let choices = SourceChoices::single(toast.search_id.clone(), toast.results.clone(), None);
 
     rsx! {
@@ -51,7 +52,7 @@ pub fn FallbackToast(props: FallbackToastProps) -> Element {
             // Close button
             button {
                 r#type: "button",
-                aria_label: "Dismiss notice",
+                aria_label: t.search_dismiss_notice(),
                 class: "absolute top-2.5 right-2.5 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1 rounded-[6px]",
                 onclick: move |_| {
                     on_dismiss.call(toast_id.clone());
@@ -83,7 +84,7 @@ pub fn FallbackToast(props: FallbackToastProps) -> Element {
                     on_pick_source.call(choices.clone());
                     on_dismiss.call(toast_id_pick.clone());
                 },
-                "Pick a source manually"
+                "{t.track_row_pick_source_manual()}"
             }
         }
     }

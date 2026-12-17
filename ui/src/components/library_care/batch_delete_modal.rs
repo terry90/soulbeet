@@ -1,14 +1,27 @@
 //! Multi-Listener Household Delete Protection batch preview & confirm modal for Duplicate Cleanup.
 
 use dioxus::prelude::*;
+use shared::client::ListenerProtectionKind;
 use shared::library_care::{BatchDeleteConfirmation, BatchDeletePreview};
+use soulbeet_i18n::format::format_bytes;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    classify_guard_mode, protection_kind_label, GuardModalMode, IconLoader, IconShieldAlert,
-    IconShieldCheck, IconTrash2, Modal,
+    classify_guard_mode, GuardModalMode, IconLoader, IconShieldAlert, IconShieldCheck, IconTrash2,
+    Modal,
 };
 
-use super::format_bytes;
+fn localized_protection_kind(t: Translator, kind: ListenerProtectionKind) -> &'static str {
+    match kind {
+        ListenerProtectionKind::OtherListenerMark => t.guard_kind_favorite(),
+        ListenerProtectionKind::OtherListenerPlaylist => t.guard_kind_shared_playlist(),
+        ListenerProtectionKind::UnreadableListener => t.guard_kind_protected_account(),
+        ListenerProtectionKind::OutsideLibrary => t.guard_kind_outside_library(),
+        ListenerProtectionKind::PathUnresolved => t.guard_kind_path_unresolved(),
+        ListenerProtectionKind::InUse => t.guard_kind_active_use(),
+        ListenerProtectionKind::Other => t.guard_kind_protected(),
+    }
+}
 
 /// Displays the live Multi-Listener Delete Guard preview across selected duplicate copies
 /// before any file is removed. Protected and blocked tracks are always left untouched.
@@ -20,6 +33,7 @@ pub fn BatchDeleteGuardModal(
     on_confirm: EventHandler<BatchDeleteConfirmation>,
     on_cancel: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     // Send only the exact rows marked "Will remove" in this rendered review.
     let confirmation = preview.confirmation.as_ref().filter(|confirmation| {
         confirmation.song_ids.len() == preview.deletable_count
@@ -56,13 +70,13 @@ pub fn BatchDeleteGuardModal(
                     }
                     div { class: "min-w-0",
                         h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
-                            "Review Duplicate Removal"
+                            "{t.care_batch_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
                             if preview.deletable_count > 0 {
-                                "Only copies marked “Will remove” will be permanently deleted."
+                                "{t.care_batch_sub_removable()}"
                             } else {
-                                "All the copies you selected will stay in your library."
+                                "{t.care_batch_sub_none()}"
                             }
                         }
                     }
@@ -72,11 +86,11 @@ pub fn BatchDeleteGuardModal(
                 div { class: "flex flex-wrap items-center justify-between gap-3 w-full",
                     p { class: "tabular-nums-mono text-[12px] text-beet-text-secondary",
                         if can_confirm {
-                            "Reclaims ~{format_bytes(preview.reclaimable_bytes)}"
+                            "{t.care_batch_reclaims(format_bytes(t.0, preview.reclaimable_bytes))}"
                         } else if preview.deletable_count > 0 {
-                            "Review these copies again before removing them."
+                            "{t.care_batch_review_again()}"
                         } else {
-                            "No copies can be removed"
+                            "{t.care_batch_none_removable()}"
                         }
                     }
                     div { class: "flex items-center gap-2 ml-auto",
@@ -85,7 +99,7 @@ pub fn BatchDeleteGuardModal(
                             disabled: busy,
                             class: "min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            if can_confirm { "Cancel" } else { "Back to Copies" }
+                            if can_confirm { "{t.modal_cancel()}" } else { "{t.care_batch_back_copies()}" }
                         }
                         if can_confirm {
                             button {
@@ -99,15 +113,11 @@ pub fn BatchDeleteGuardModal(
                                 },
                                 if busy {
                                     IconLoader { size: 14 }
-                                    span { "Removing..." }
+                                    span { "{t.modal_removing()}" }
                                 } else {
                                     IconTrash2 { size: 14 }
                                     span {
-                                        if preview.deletable_count == 1 {
-                                            "Remove 1 Copy"
-                                        } else {
-                                            "Remove {preview.deletable_count} Copies"
-                                        }
+                                        "{t.care_batch_remove_n(preview.deletable_count as u64)}"
                                     }
                                 }
                             }
@@ -121,7 +131,7 @@ pub fn BatchDeleteGuardModal(
                 div { class: "grid grid-cols-3 gap-2",
                     div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
                         p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
-                            "Will Remove"
+                            "{t.care_batch_will_remove_header()}"
                         }
                         p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-crimson-text whitespace-nowrap",
                             "{preview.deletable_count}"
@@ -129,7 +139,7 @@ pub fn BatchDeleteGuardModal(
                     }
                     div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
                         p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
-                            "Protected"
+                            "{t.care_batch_protected_header()}"
                         }
                         p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-gold whitespace-nowrap",
                             "{preview.protected_count + preview.blocked_count}"
@@ -137,10 +147,10 @@ pub fn BatchDeleteGuardModal(
                     }
                     div { class: "flex flex-col justify-between rounded-[10px] bg-beet-surface border border-beet-border-subtle p-2.5 sm:p-3 min-w-0",
                         p { class: "tabular-nums-mono text-[10px] sm:text-[11px] leading-tight uppercase tracking-wider text-beet-text-tertiary",
-                            "Space Saved"
+                            "{t.care_batch_space_saved()}"
                         }
                         p { class: "mt-1.5 tabular-nums-mono text-[15px] sm:text-[18px] font-bold text-beet-leaf-text whitespace-nowrap",
-                            "{format_bytes(preview.reclaimable_bytes)}"
+                            "{format_bytes(t.0, preview.reclaimable_bytes)}"
                         }
                     }
                 }
@@ -149,7 +159,7 @@ pub fn BatchDeleteGuardModal(
                     div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 p-3 flex items-start gap-2.5 text-[12px] text-beet-gold",
                         IconShieldAlert { size: 16, class: "shrink-0 mt-0.5".to_string() }
                         p { class: "leading-relaxed",
-                            "Protected copies will stay in your library. We’ll check the others once more before removing them."
+                            "{t.care_batch_protected_note()}"
                         }
                     }
                 }
@@ -168,20 +178,20 @@ pub fn BatchDeleteGuardModal(
                             let format_label = match (entry.format.as_deref(), entry.bitrate_kbps) {
                                 (Some(fmt), Some(br)) if br > 0 => format!("{} {br} kbps", fmt.to_ascii_uppercase()),
                                 (Some(fmt), _) => fmt.to_ascii_uppercase(),
-                                _ => "Audio".to_string(),
+                                _ => t.care_audio_fallback().to_string(),
                             };
                             let (pill_cls, pill_label) = match mode {
                                 GuardModalMode::PermanentDelete => (
                                     "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-                                    "Will remove",
+                                    t.care_batch_badge_will_remove(),
                                 ),
                                 GuardModalMode::ListenerProtected => (
                                     "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
-                                    "Kept safe",
+                                    t.care_batch_badge_kept_safe(),
                                 ),
                                 _ => (
                                     "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-                                    "Skipped",
+                                    t.care_status_skipped(),
                                 ),
                             };
                             rsx! {
@@ -207,10 +217,10 @@ pub fn BatchDeleteGuardModal(
                                         }
                                     }
                                     div { class: "flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums-mono text-beet-text-tertiary",
-                                        span { "{format_label} · {format_bytes(entry.file_size_bytes)}" }
+                                        span { "{format_label} · {format_bytes(t.0, entry.file_size_bytes)}" }
                                         if !entry.guard.own_playlists.is_empty() && mode == GuardModalMode::PermanentDelete {
                                             span { class: "text-beet-gold",
-                                                "In {entry.guard.own_playlists.len()} of your playlists"
+                                                "{t.care_batch_in_playlists(entry.guard.own_playlists.len() as u64)}"
                                             }
                                         }
                                     }
@@ -222,7 +232,7 @@ pub fn BatchDeleteGuardModal(
                                                     class: "flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] bg-beet-surface-high text-[11px] min-w-0",
                                                     span { class: "text-beet-text-secondary truncate min-w-0", "{prot.summary}" }
                                                     span { class: "tabular-nums-mono uppercase text-beet-gold shrink-0",
-                                                        "{protection_kind_label(prot.kind)}"
+                                                        "{localized_protection_kind(t, prot.kind)}"
                                                     }
                                                 }
                                             }

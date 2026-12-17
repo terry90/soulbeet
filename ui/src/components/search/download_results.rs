@@ -2,6 +2,7 @@ use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::{BackendMeta, Delivery};
 use shared::download::{DownloadableGroup, DownloadableItem};
+use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -55,6 +56,16 @@ impl SourceSort {
             SourceSort::Lossless => "Lossless",
         }
     }
+
+    pub fn label_localized(self, t: Translator) -> &'static str {
+        match self {
+            SourceSort::BestMatch => t.search_sort_recommended(),
+            SourceSort::Fastest => t.search_sort_fastest(),
+            SourceSort::MostTracks => t.search_sort_most_tracks(),
+            SourceSort::FreeSlot => t.search_sort_free_slot(),
+            SourceSort::Lossless => t.player_lossless(),
+        }
+    }
 }
 
 /// Track coverage classification for a candidate group header pill.
@@ -68,26 +79,42 @@ pub enum CoverageBadge {
     CountOnly(String),
 }
 
-/// Builds the track coverage pill for a group header.
-pub fn track_coverage_badge(
+/// Builds the localized track coverage pill for a group header.
+pub fn track_coverage_badge_localized(
     item_count: usize,
     expected_count: Option<u32>,
+    t: Translator,
 ) -> Option<CoverageBadge> {
     if let Some(expected) = expected_count.filter(|&n| n > 1) {
         let expected_usize = expected as usize;
         if item_count >= expected_usize {
-            return Some(CoverageBadge::Complete(format!(
-                "{item_count}/{expected} tracks"
-            )));
+            return Some(CoverageBadge::Complete(
+                t.search_coverage_of_tracks(u64::from(expected), item_count),
+            ));
         }
-        return Some(CoverageBadge::Incomplete(format!(
-            "{item_count}/{expected} tracks · Incomplete"
-        )));
+        return Some(CoverageBadge::Incomplete(
+            t.search_coverage_incomplete(u64::from(expected), item_count),
+        ));
     }
     if item_count > 1 {
-        return Some(CoverageBadge::CountOnly(format!("{item_count} tracks")));
+        return Some(CoverageBadge::CountOnly(
+            t.player_track_count(item_count as u64),
+        ));
     }
     None
+}
+
+/// Builds the track coverage pill for a group header.
+#[allow(dead_code)]
+pub fn track_coverage_badge(
+    item_count: usize,
+    expected_count: Option<u32>,
+) -> Option<CoverageBadge> {
+    track_coverage_badge_localized(
+        item_count,
+        expected_count,
+        crate::i18n::active_translator(),
+    )
 }
 
 /// Formats a byte count as human-readable B / KB / MB / GB; returns `None` for 0.
@@ -110,6 +137,17 @@ pub fn format_bytes(bytes: u64) -> Option<String> {
         Some(format!("{:.0} KB", b / KB))
     } else {
         Some(format!("{bytes} B"))
+    }
+}
+
+fn format_bytes_localized(locale: Locale, bytes: u64) -> Option<String> {
+    if bytes == 0 {
+        return None;
+    }
+    if locale == Locale::En {
+        format_bytes(bytes)
+    } else {
+        Some(i18n_format::format_bytes(locale, bytes))
     }
 }
 
@@ -548,10 +586,11 @@ pub fn apply_deselected_keys(selected: &mut HashSet<String>, keys: &[String]) ->
 
 #[component]
 fn TrackItem(props: TrackItemProps) -> Element {
+    let t = use_i18n();
     let unique_id = track_selection_key(&props.track);
     let remote_name = display_remote_filename(&props.track);
     let duration_str = props.track.duration.and_then(format_duration);
-    let size_str = props.track.size.and_then(format_bytes);
+    let size_str = props.track.size.and_then(|b| format_bytes_localized(t.0, b));
 
     rsx! {
         li {
@@ -593,12 +632,13 @@ fn TrackItem(props: TrackItemProps) -> Element {
 
 #[component]
 fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
+    let t = use_i18n();
     let album = props.album.clone();
     let source_page = item_url(&album);
     let mut is_expanded = use_signal(|| props.starts_expanded);
 
-    let coverage = track_coverage_badge(album.item_count, album.expected_count);
-    let total_size_label = format_bytes(group_total_bytes(&album));
+    let coverage = track_coverage_badge_localized(album.item_count, album.expected_count, t);
+    let total_size_label = format_bytes_localized(t.0, group_total_bytes(&album));
     let peer_name = display_peer_name(&album);
     let upload_speed = group_upload_speed(&album);
     let speed_label = upload_speed.and_then(format_upload_speed);
@@ -635,7 +675,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                         if props.is_best {
                             span {
                                 class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border bg-beet-accent-surface text-beet-accent-text border-beet-accent/40",
-                                "Best match"
+                                "{t.search_best_match()}"
                             }
                         }
                         if let Some(meta) = props.backend {
@@ -673,7 +713,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                                     class: "size-1.5 rounded-full bg-beet-leaf-solid shrink-0",
                                     aria_hidden: "true",
                                 }
-                                "Free slot"
+                                "{t.search_free_slot()}"
                             }
                         }
                         if let Some(q) = queue_length {
@@ -686,7 +726,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                                 rsx! {
                                     span {
                                         class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border {q_cls}",
-                                        "Queue: {q}"
+                                        "{t.search_queue_pos(q)}"
                                     }
                                 }
                             }
@@ -736,7 +776,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                             target: "_blank",
                             rel: "noopener noreferrer",
                             onclick: move |e| e.stop_propagation(),
-                            "Source page"
+                            "{t.search_source_page()}"
                         }
                     }
                 }
@@ -768,11 +808,11 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                         r#type: "button",
                         class: "inline-flex items-center min-h-[36px] py-1.5 px-3 tabular-nums-mono uppercase text-[10px] whitespace-nowrap tracking-wider font-semibold border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer rounded-[8px]",
                         onclick: move |_| props.on_album_select_all.call(album.clone()),
-                        "Select All"
+                        "{t.modal_select_all()}"
                     }
                     if group_selected_count > 0 {
                         span { class: "text-[11px] tabular-nums-mono text-beet-leaf-text",
-                            "{group_selected_count} of {props.album.items.len()} selected"
+                            "{t.playlists_selected_of_total(group_selected_count, props.album.items.len())}"
                         }
                     }
                 }
@@ -801,6 +841,7 @@ fn GroupList(
     on_album_select_all: EventHandler<DownloadableGroup>,
     on_track_toggle: EventHandler<String>,
 ) -> Element {
+    let t = use_i18n();
     let first_lossy = backends.iter().position(|b| is_lossy(*b));
     let tail_is_all_lossy =
         first_lossy.is_some_and(|idx| backends[idx..].iter().all(|b| is_lossy(*b)));
@@ -846,7 +887,7 @@ fn GroupList(
         }
         if let Some(meta) = lossy_header_meta {
             h4 { class: "pt-2 text-[13px] tabular-nums-mono font-semibold text-beet-gold",
-                "Lossy, from {meta.name}"
+                "{t.search_lossy_from(meta.name)}"
             }
         }
         for (idx, album, backend) in tail {
@@ -913,6 +954,7 @@ fn backend_filter_entries(
 /// Main component responsible for displaying multi-backend manual download options.
 #[component]
 pub fn DownloadResults(props: Props) -> Element {
+    let t = use_i18n();
     let mut selected_tracks = use_signal(HashSet::<String>::new);
     let mut active_backend_filter = use_signal(|| None::<String>);
     let mut active_sort = use_signal(SourceSort::default);
@@ -1050,9 +1092,9 @@ pub fn DownloadResults(props: Props) -> Element {
         "w-full max-w-3xl mx-auto"
     };
     let all_filter_label = if props.embedded {
-        format!("All Results ({})", results.len())
+        t.search_all_results_n(results.len())
     } else {
-        format!("All Sources ({})", results.len())
+        t.search_all_sources_n(results.len())
     };
     let footer_note = props
         .footer_note
@@ -1068,7 +1110,7 @@ pub fn DownloadResults(props: Props) -> Element {
                     button {
                         r#type: "button",
                         class: "absolute left-0 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-high text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                        aria_label: "Back",
+                        aria_label: t.modal_back(),
                         onclick: move |_| props.on_back.call(()),
                         svg {
                             class: "w-5 h-5",
@@ -1084,7 +1126,7 @@ pub fn DownloadResults(props: Props) -> Element {
                         }
                     }
                     h3 { class: "text-[20px] font-bold text-center text-beet-text-primary",
-                        "Download Options"
+                        "{t.search_download_options()}"
                     }
                 }
             }
@@ -1147,9 +1189,9 @@ pub fn DownloadResults(props: Props) -> Element {
                 div {
                     class: "flex flex-wrap items-center gap-2",
                     role: "group",
-                    aria_label: "Sort sources",
+                    aria_label: t.search_sort_sources_aria(),
                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary mr-1",
-                        "Sort"
+                        "{t.search_sort_label()}"
                     }
                     for mode in SourceSort::ALL {
                         {
@@ -1166,7 +1208,7 @@ pub fn DownloadResults(props: Props) -> Element {
                                     aria_pressed: if is_active { "true" } else { "false" },
                                     class: "inline-flex items-center min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {pill_cls}",
                                     onclick: move |_| active_sort.set(mode),
-                                    "{mode.label()}"
+                                    "{mode.label_localized(t)}"
                                 }
                             }
                         }
@@ -1191,7 +1233,7 @@ pub fn DownloadResults(props: Props) -> Element {
             // Warning when the user has not configured their personal library folder yet
             if folder_checked() && !has_folder() {
                 div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 px-3 py-2 text-[12px] text-beet-gold",
-                    "No music library folder configured. Set your library folder in Settings > Library before downloading."
+                    "{t.search_no_folder_download()}"
                 }
             }
 
@@ -1201,7 +1243,7 @@ pub fn DownloadResults(props: Props) -> Element {
                     div { class: "relative overflow-hidden flex flex-col items-center justify-center p-4 bg-beet-surface-low border border-beet-border-subtle rounded-[12px] gap-2",
                         div { class: "size-6 animate-spin rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                         p { class: "text-[13px] text-beet-text-secondary text-center",
-                            "Searching enabled sources… Results appear as each backend responds."
+                            "{t.search_searching_sources()}"
                         }
                         span {
                             class: "beet-seam-light absolute inset-x-0 bottom-0",
@@ -1210,7 +1252,7 @@ pub fn DownloadResults(props: Props) -> Element {
                     }
                 } else if visible_results.is_empty() {
                     div { class: "text-center text-beet-text-tertiary py-8 text-[13px]",
-                        p { "No results found" }
+                        p { "{t.search_no_results_found()}" }
                         if let Some(note) = &props.unanswered_note {
                             p { class: "text-[12px] mt-2 tabular-nums-mono", "{note}" }
                         }
@@ -1246,18 +1288,18 @@ pub fn DownloadResults(props: Props) -> Element {
                 div { class: "flex items-center gap-2.5 ml-auto",
                     if selected_backend_count > 1 {
                         span { class: "pointer-events-auto text-[11px] tabular-nums-mono font-medium px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary shadow",
-                            "{selected_backend_count} sources"
+                            "{t.search_n_sources(selected_backend_count as u64)}"
                         }
                     }
                     button {
                         r#type: "button",
                         class: "pointer-events-auto inline-flex items-center justify-center gap-2 min-h-[44px] h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                        aria_label: "Start download",
+                        aria_label: t.search_start_download(),
                         disabled: selected_count == 0 || !has_folder() || *is_downloading.read(),
                         onclick: handle_download,
                         if *is_downloading.read() {
                             div { class: "animate-spin rounded-full h-5 w-5 border-2 border-beet-leaf-ink/30 border-t-beet-leaf-ink" }
-                            span { "Starting…" }
+                            span { "{t.care_starting()}" }
                         } else {
                             svg {
                                 class: "w-5 h-5",
@@ -1272,9 +1314,9 @@ pub fn DownloadResults(props: Props) -> Element {
                                 }
                             }
                             if selected_count > 0 {
-                                span { "Download ({selected_count})" }
+                                span { "{t.search_download_n(selected_count)}" }
                             } else {
-                                span { "Start download" }
+                                span { "{t.search_start_download()}" }
                             }
                         }
                     }

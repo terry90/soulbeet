@@ -1,12 +1,13 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::{Button, ButtonSize, ButtonVariant, Modal};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct ConfirmModalProps {
     pub message: String,
-    #[props(default = "Confirm".to_string())]
-    pub confirm_label: String,
+    #[props(into, default)]
+    pub confirm_label: Option<String>,
     #[props(default = false)]
     pub danger: bool,
     pub on_confirm: EventHandler,
@@ -15,6 +16,11 @@ pub struct ConfirmModalProps {
 
 #[component]
 pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
+    let t = use_i18n();
+    let confirm_label = props
+        .confirm_label
+        .as_deref()
+        .unwrap_or_else(|| t.modal_confirm());
     let confirm_variant = if props.danger {
         ButtonVariant::DangerSolid
     } else {
@@ -25,7 +31,7 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
         Modal {
             on_close: move |_| props.on_cancel.call(()),
             header: rsx! {
-                h2 { class: "text-base font-semibold text-beet-text-primary font-display", "Confirm" }
+                h2 { class: "text-base font-semibold text-beet-text-primary font-display", "{t.modal_confirm()}" }
             },
             footer: rsx! {
                 div { class: "flex justify-end gap-2.5",
@@ -33,13 +39,13 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
                         variant: ButtonVariant::Secondary,
                         size: ButtonSize::Md,
                         onclick: move |_| props.on_cancel.call(()),
-                        "Cancel"
+                        "{t.modal_cancel()}"
                     }
                     Button {
                         variant: confirm_variant,
                         size: ButtonSize::Md,
                         onclick: move |_| props.on_confirm.call(()),
-                        "{props.confirm_label}"
+                        "{confirm_label}"
                     }
                 }
             },

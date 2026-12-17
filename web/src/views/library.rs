@@ -7,6 +7,8 @@ use dioxus::prelude::*;
 use shared::navidrome::{
     LibrarySongItem, LibrarySongSort, LibrarySongsQuery, LibraryStats, TopPlayedTrack,
 };
+use soulbeet_i18n::format::format_number;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
@@ -29,38 +31,66 @@ const TRACKS_QUEUE_CAP: usize = 500;
 const TRACKS_QUEUE_FETCH_LIMIT: u32 = 200;
 const TRACKS_SEARCH_DEBOUNCE_MS: u32 = 300;
 
-/// Formats a non-negative integer with thousands separators (e.g., `1444` -> `"1,444"`).
+/// Formats a non-negative integer with English thousands separators (e.g., `1444` -> `"1,444"`).
+#[cfg(test)]
 fn format_count(n: u64) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    format_number(Locale::En, n)
 }
 
+fn tracks_count_summary_localized(t: Translator, total: u64, is_filtered: bool) -> String {
+    let formatted = format_number(t.0, total);
+    if is_filtered {
+        t.library_matching_track_count(total, formatted)
+    } else {
+        t.library_formatted_track_count(total, formatted)
+    }
+}
+
+#[cfg(test)]
 fn tracks_count_summary(total: u64, is_filtered: bool) -> String {
-    let formatted = format_count(total);
-    match (is_filtered, total) {
-        (true, 1) => "1 matching track".to_string(),
-        (true, _) => format!("{formatted} matching tracks"),
-        (false, 1) => "1 track".to_string(),
-        (false, _) => format!("{formatted} tracks"),
-    }
+    tracks_count_summary_localized(Translator::new(Locale::En), total, is_filtered)
 }
 
-fn tracks_badge_text(
+fn tracks_badge_text_localized(
+    locale: Locale,
     unfiltered_total: Option<u64>,
     current_total: Option<u64>,
 ) -> Option<String> {
     unfiltered_total
         .or(current_total)
         .filter(|&n| n > 0)
-        .map(format_count)
+        .map(|n| format_number(locale, n))
+}
+
+#[cfg(test)]
+fn tracks_badge_text(
+    unfiltered_total: Option<u64>,
+    current_total: Option<u64>,
+) -> Option<String> {
+    tracks_badge_text_localized(Locale::En, unfiltered_total, current_total)
+}
+
+fn album_sort_label(sort: AlbumListSort, t: Translator) -> &'static str {
+    match sort {
+        AlbumListSort::AlphabeticalByName => t.library_sort_az(),
+        AlbumListSort::AlphabeticalByArtist => t.library_sort_by_artist(),
+        AlbumListSort::Newest => t.library_sort_newest(),
+        AlbumListSort::Recent => t.library_sort_recent(),
+        AlbumListSort::Frequent => t.library_sort_frequent(),
+    }
+}
+
+fn track_sort_label(sort: LibrarySongSort, t: Translator) -> &'static str {
+    match sort {
+        LibrarySongSort::Title => t.library_sort_title(),
+        LibrarySongSort::Artist => t.library_sort_artist(),
+        LibrarySongSort::Album => t.library_sort_album(),
+        LibrarySongSort::RecentlyAdded => t.library_sort_recently_added(),
+        LibrarySongSort::PlayCount => t.library_sort_frequent(),
+        LibrarySongSort::Rating => t.library_sort_rating(),
+        LibrarySongSort::Year => t.library_sort_year(),
+        LibrarySongSort::Duration => t.library_sort_duration(),
+    }
 }
 
 fn format_library_codec_badge(suffix: Option<&str>, bit_rate: Option<u32>) -> Option<String> {
@@ -78,7 +108,7 @@ fn format_library_codec_badge(suffix: Option<&str>, bit_rate: Option<u32>) -> Op
     }
 }
 
-fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
+fn library_song_to_player_track_localized(item: &LibrarySongItem, t: Translator) -> PlayerTrack {
     let cover_id = item
         .cover_art_id
         .as_deref()
@@ -88,7 +118,7 @@ fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
         .to_string();
     let cover_art_url = (!cover_id.is_empty()).then(|| web_cover_art_url(&cover_id, 256));
     let artist = if item.artist.trim().is_empty() {
-        "Unknown Artist".to_string()
+        t.modal_unknown_artist().to_string()
     } else {
         item.artist.clone()
     };
@@ -116,6 +146,11 @@ fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
     }
 }
 
+#[cfg(test)]
+fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
+    library_song_to_player_track_localized(item, Translator::new(Locale::En))
+}
+
 /// Merges a fetched `get_library_songs` page into `existing`, deduplicating song IDs
 /// while advancing the server offset by the raw page length returned by Navidrome.
 fn merge_library_song_page(
@@ -136,20 +171,35 @@ fn merge_library_song_page(
     (next_offset, has_more)
 }
 
-fn empty_tracks_message(
+fn empty_tracks_message_localized(
+    t: Translator,
     has_navidrome: bool,
     offline_only: bool,
     applied_query: &str,
 ) -> String {
     if offline_only {
-        "Offline Only mode is active. Turn it off to browse tracks from Navidrome.".to_string()
+        t.library_empty_tracks_offline().to_string()
     } else if !has_navidrome {
-        "Connect Navidrome in Settings to browse your tracks.".to_string()
+        t.library_empty_tracks_connect().to_string()
     } else if !applied_query.is_empty() {
-        format!("No tracks match \"{applied_query}\".")
+        t.library_empty_tracks_query(applied_query)
     } else {
-        "No tracks found in your Navidrome library.".to_string()
+        t.library_empty_tracks_none().to_string()
     }
+}
+
+#[cfg(test)]
+fn empty_tracks_message(
+    has_navidrome: bool,
+    offline_only: bool,
+    applied_query: &str,
+) -> String {
+    empty_tracks_message_localized(
+        Translator::new(Locale::En),
+        has_navidrome,
+        offline_only,
+        applied_query,
+    )
 }
 
 /// Merges a fetched `getAlbumList2` page into `existing`, deduplicating album IDs
@@ -172,28 +222,43 @@ fn merge_album_page(
     (next_offset, has_more)
 }
 
-fn albums_badge_text(count: usize, has_more: bool) -> Option<String> {
+fn albums_badge_text_localized(locale: Locale, count: usize, has_more: bool) -> Option<String> {
     if count == 0 {
         None
     } else if has_more {
-        Some(format!("{count}+"))
+        Some(format!("{}+", format_number(locale, count as u64)))
     } else {
-        Some(count.to_string())
+        Some(format_number(locale, count as u64))
     }
 }
 
-fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumListSort) -> &'static str {
+#[cfg(test)]
+fn albums_badge_text(count: usize, has_more: bool) -> Option<String> {
+    albums_badge_text_localized(Locale::En, count, has_more)
+}
+
+fn empty_albums_message_localized(
+    t: Translator,
+    has_navidrome: bool,
+    offline_only: bool,
+    sort: AlbumListSort,
+) -> &'static str {
     if offline_only {
-        "Offline Only mode is active. Turn it off to browse albums from Navidrome."
+        t.library_empty_albums_offline()
     } else if !has_navidrome {
-        "Connect Navidrome in Settings to browse your albums."
+        t.library_empty_albums_connect()
     } else if sort == AlbumListSort::Recent {
-        "No recently played albums yet. Play an album or switch to A-Z to see your full library."
+        t.library_empty_albums_recent()
     } else if sort == AlbumListSort::Frequent {
-        "No played albums yet. Switch to A-Z or Newest to see your full library."
+        t.library_empty_albums_frequent()
     } else {
-        "No albums found in Navidrome."
+        t.library_empty_albums_none()
     }
+}
+
+#[cfg(test)]
+fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumListSort) -> &'static str {
+    empty_albums_message_localized(Translator::new(Locale::En), has_navidrome, offline_only, sort)
 }
 
 fn render_track_row_skeletons(prefix: &str, label: &str, count: usize) -> Element {
@@ -218,11 +283,11 @@ fn render_track_row_skeletons(prefix: &str, label: &str, count: usize) -> Elemen
     }
 }
 
-fn render_playlist_grid_skeletons() -> Element {
+fn render_playlist_grid_skeletons(t: Translator) -> Element {
     rsx! {
         div {
             role: "status",
-            aria_label: "Loading playlists",
+            aria_label: t.nav_loading_playlists_aria(),
             class: "space-y-3",
             div { class: "h-5 w-32 rounded bg-beet-surface-high animate-pulse motion-reduce:animate-none" }
             div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
@@ -310,6 +375,7 @@ impl LibraryTab {
 
 #[component]
 pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -497,7 +563,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 }
                 Err(e) => {
                     if append {
-                        studio.show_toast(format!("Could not load more tracks: {e}"));
+                        studio.show_toast(t.library_err_load_more_tracks(&e));
                     } else {
                         loaded_tracks_key.set(None);
                         tracks_items.set(Vec::new());
@@ -651,9 +717,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
             let queue: Vec<PlayerTrack> = loaded
                 .iter()
                 .map(|item| {
-                    let mut t = library_song_to_player_track(item);
-                    studio.apply_curation_overrides(&mut t);
-                    t
+                    let mut track = library_song_to_player_track_localized(item, t);
+                    studio.apply_curation_overrides(&mut track);
+                    track
                 })
                 .collect();
             if !queue.is_empty() {
@@ -715,10 +781,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         }
                     }
                     Err(e) => {
-                        studio.show_toast(format!(
-                            "Loaded {} tracks before an error: {}",
+                        studio.show_toast(t.library_err_partial_load_tracks(
                             collected.len(),
-                            friendly_error(&e)
+                            friendly_error(&e),
                         ));
                         break;
                     }
@@ -735,9 +800,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
             let queue: Vec<PlayerTrack> = collected
                 .iter()
                 .map(|item| {
-                    let mut t = library_song_to_player_track(item);
-                    studio.apply_curation_overrides(&mut t);
-                    t
+                    let mut track = library_song_to_player_track_localized(item, t);
+                    studio.apply_curation_overrides(&mut track);
+                    track
                 })
                 .collect();
             if !queue.is_empty() {
@@ -752,7 +817,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
     let play_album_now = use_callback(move |(aid, name): (String, String)| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: album streaming is unavailable.");
+            studio.show_toast(t.library_offline_album_stream());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -761,14 +826,14 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         spawn(async move {
             match fetch_album_tracks(&info, &aid).await {
                 Ok(mut tracks) if !tracks.is_empty() => {
-                    for t in &mut tracks {
-                        studio.apply_curation_overrides(t);
+                    for track in &mut tracks {
+                        studio.apply_curation_overrides(track);
                     }
                     player.play_queue(tracks, 0);
                     player.set_album_source(Some(aid));
                 }
                 _ => {
-                    studio.show_toast(format!("No playable tracks found in {name}"));
+                    studio.show_toast(t.library_no_playable_in(&name));
                 }
             }
         });
@@ -776,7 +841,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
     let play_playlist_now = use_callback(move |(pid, name): (String, String)| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: playlist streaming is unavailable.");
+            studio.show_toast(t.library_offline_playlist_stream());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -787,10 +852,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 Ok(mut tracks) => {
                     studio.sync_playlist_count(&pid, tracks.len() as u32);
                     if tracks.is_empty() {
-                        studio.show_toast(format!("Playlist \"{name}\" has no playable tracks yet"));
+                        studio.show_toast(t.library_playlist_no_playable(&name));
                     } else {
-                        for t in &mut tracks {
-                            studio.apply_curation_overrides(t);
+                        for track in &mut tracks {
+                            studio.apply_curation_overrides(track);
                         }
                         let resolved_slug = {
                             let pl_opt = studio
@@ -816,7 +881,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
                 Err(_) => {
-                    studio.show_toast(format!("Playlist \"{name}\" has no playable tracks yet"));
+                    studio.show_toast(t.library_playlist_no_playable(&name));
                 }
             }
         });
@@ -824,7 +889,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
     let load_albums_page = use_callback(move |(sort, append): (AlbumListSort, bool)| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: remote albums cannot be loaded.");
+            studio.show_toast(t.library_offline_remote_albums());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -867,7 +932,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 }
                 Err(e) => {
                     if append {
-                        studio.show_toast(format!("Could not load more albums: {e}"));
+                        studio.show_toast(t.library_err_load_more_albums(&e));
                     } else {
                         loaded_albums_key.set(None);
                         albums_error.set(Some(e));
@@ -1187,9 +1252,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let library_tracks: Vec<PlayerTrack> = library_song_items
         .iter()
         .map(|item| {
-            let mut t = library_song_to_player_track(item);
-            studio.apply_curation_overrides(&mut t);
-            t
+            let mut track = library_song_to_player_track_localized(item, t);
+            studio.apply_curation_overrides(&mut track);
+            track
         })
         .collect();
     let current_tracks_key = nav_info.as_ref().map(|info| {
@@ -1215,43 +1280,43 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 div { class: "relative w-full min-w-0 sm:w-auto",
                     div {
                         role: "tablist",
-                        aria_label: "Library sections",
+                        aria_label: t.library_sections_aria(),
                         "data-scrollable-tabs": "true",
                         class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar max-w-full",
                         for (tab, label, badge) in [
                             (
                                 LibraryTab::Playlists,
-                                "Playlists",
+                                t.library_playlists(),
                                 (!playlists_loading && total_playlists_count > 0)
-                                    .then(|| total_playlists_count.to_string()),
+                                    .then(|| format_number(t.0, total_playlists_count as u64)),
                             ),
                             (
                                 LibraryTab::Tracks,
-                                "Tracks",
-                                tracks_badge_text(tracks_unfiltered_total(), tracks_total()),
+                                t.library_tracks(),
+                                tracks_badge_text_localized(t.0, tracks_unfiltered_total(), tracks_total()),
                             ),
                             (
                                 LibraryTab::Albums,
-                                "Albums",
-                                albums_badge_text(albums.len(), albums_has_more()),
+                                t.library_albums(),
+                                albums_badge_text_localized(t.0, albums.len(), albums_has_more()),
                             ),
                             (
                                 LibraryTab::Artists,
-                                "Artists",
-                                (!artists.is_empty()).then(|| artists.len().to_string()),
+                                t.library_artists(),
+                                (!artists.is_empty()).then(|| format_number(t.0, artists.len() as u64)),
                             ),
                             (
                                 LibraryTab::Starred,
-                                "Starred",
-                                (!starred.is_empty()).then(|| starred.len().to_string()),
+                                t.library_tab_starred(),
+                                (!starred.is_empty()).then(|| format_number(t.0, starred.len() as u64)),
                             ),
                             (
                                 LibraryTab::Discovery,
-                                "Discovery",
-                                (!triage.is_empty()).then(|| triage.len().to_string()),
+                                t.library_tab_discovery(),
+                                (!triage.is_empty()).then(|| format_number(t.0, triage.len() as u64)),
                             ),
-                            (LibraryTab::Care, "Care", None),
-                            (LibraryTab::Stats, "Stats", None),
+                            (LibraryTab::Care, t.care_tab_short(), None),
+                            (LibraryTab::Stats, t.library_tab_stats(), None),
                         ] {
                             {
                                 let active = active_tab() == tab;
@@ -1264,7 +1329,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 };
                                 rsx! {
                                     button {
-                                        key: "{label}",
+                                        key: "{tab_id}",
                                         id: "library-tab-{tab_id}",
                                         r#type: "button",
                                         role: "tab",
@@ -1317,14 +1382,14 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
                             onclick: move |_| studio.open_create_playlist("", Vec::new()),
                             IconPlus { size: 15 }
-                            span { "New Playlist" }
+                            span { "{t.playlists_new_title()}" }
                         }
                         button {
                             r#type: "button",
                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
                             onclick: move |_| import_modal_open.set(true),
                             IconListPlus { size: 15 }
-                            span { "Import Playlist" }
+                            span { "{t.playlists_import_title()}" }
                         }
                     }
                 }
@@ -1340,7 +1405,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     match active_tab() {
                     LibraryTab::Playlists => rsx! {
                         if playlists_loading {
-                            {render_playlist_grid_skeletons()}
+                            {render_playlist_grid_skeletons(t)}
                         } else {
                             {
                                 let active_mix_slug = player.active_mix_slug();
@@ -1349,7 +1414,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
                                         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                            "No Navidrome playlists loaded yet. Connect Navidrome in Settings or create a new playlist above."
+                                            "{t.library_no_playlists_connect()}"
                                         }
                                     }
                                 } else {
@@ -1359,10 +1424,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             section { class: "space-y-3",
                                                 div { class: "flex items-center justify-between gap-2",
                                                     h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                        "Your Playlists"
+                                                        "{t.nav_your_playlists()}"
                                                     }
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{user_playlists.len()}"
+                                                        "{format_number(t.0, user_playlists.len() as u64)}"
                                                     }
                                                 }
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
@@ -1438,10 +1503,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             section { class: "space-y-3",
                                                 div { class: "flex items-center justify-between gap-2",
                                                     h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                        "Discovery & Mixes"
+                                                        "{t.library_discovery_and_mixes()}"
                                                     }
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{mix_playlists.len() + synth_preparing_mixes.len()}"
+                                                        "{format_number(t.0, (mix_playlists.len() + synth_preparing_mixes.len()) as u64)}"
                                                     }
                                                 }
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
@@ -1452,7 +1517,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()));
                                                             let matched_slug = matched_mix.map(|m| m.slug.as_str());
                                                             let preparing_label = matched_mix
-                                                                .and_then(|m| m.preparation_status_label());
+                                                                .and_then(|m| ui::studio::i18n::format_mix_prep_status_localized(m, t));
                                                             let preparing_active = matched_mix
                                                                 .is_some_and(|m| m.is_actively_preparing());
                                                             let preparing_queued = matched_mix
@@ -1510,7 +1575,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             };
                                                             let synth_pl = SubsonicPlaylistSummary {
                                                                 id: format!("mix:{}", mix.slug),
-                                                                name: ui::format_mix_title(mix),
+                                                                name: ui::studio::i18n::format_mix_title_localized(mix, t),
                                                                 song_count: mix.track_count,
                                                                 duration: 0,
                                                                 cover_art: None,
@@ -1521,9 +1586,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 category: synth_category,
                                                             };
                                                             let slug_open = mix.slug.clone();
-                                                            let preparing_label = mix
-                                                                .preparation_status_label()
-                                                                .or_else(|| Some("Preparing".to_string()));
+                                                            let preparing_label = ui::studio::i18n::format_mix_prep_status_localized(mix, t)
+                                                                .or_else(|| Some(t.nav_prep_preparing().to_string()));
                                                             let preparing_active = mix.is_actively_preparing();
                                                             let preparing_queued = mix.is_queued();
                                                             rsx! {
@@ -1581,15 +1645,15 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         "data-search-input": "true",
                                         value: "{alb_q}",
                                         disabled: offline_only || !has_navidrome,
-                                        placeholder: "Filter loaded albums or artists...",
-                                        aria_label: "Filter albums by title or artist",
+                                        placeholder: t.library_filter_albums_placeholder(),
+                                        aria_label: t.library_filter_albums_aria(),
                                         class: "w-full min-h-[36px] py-1.5 pl-9 pr-9 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 transition-colors",
                                         oninput: move |evt| albums_filter.set(evt.value()),
                                     }
                                     if !alb_q.is_empty() {
                                         button {
                                             r#type: "button",
-                                            aria_label: "Clear album filter",
+                                            aria_label: t.library_clear_album_filter(),
                                             class: "absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                                             onclick: move |_| albums_filter.set(String::new()),
                                             IconX { size: 13 }
@@ -1627,7 +1691,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 load_albums_page.call((sort, false));
                                                             }
                                                         },
-                                                        "{sort.label()}"
+                                                        "{album_sort_label(sort, t)}"
                                                     }
                                                 }
                                             }
@@ -1641,8 +1705,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 if has_navidrome {
                                     button {
                                         r#type: "button",
-                                        aria_label: "Refresh albums",
-                                        title: "Refresh albums",
+                                        aria_label: t.library_refresh_albums(),
+                                        title: t.library_refresh_albums(),
                                         disabled: albums_loading() || albums_loading_more() || offline_only,
                                         class: "inline-flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] py-1.5 px-2.5 sm:px-3 shrink-0 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
@@ -1659,7 +1723,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             size: 13,
                                             class: if albums_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { class: "hidden sm:inline", "Refresh" }
+                                        span { class: "hidden sm:inline", "{t.modal_refresh()}" }
                                     }
                                 }
                             }
@@ -1667,12 +1731,12 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             if (albums_loading() || albums_load_pending) && albums.is_empty() {
                                 div { class: "py-10 flex items-center justify-center gap-2 text-beet-text-tertiary text-[13px]",
                                     IconLoader { size: 16 }
-                                    span { "Loading albums…" }
+                                    span { "{t.library_loading_albums()}" }
                                 }
                             } else if let Some(err) = albums_error() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
                                     p { class: "text-[13px] text-beet-text-secondary",
-                                        "Could not load albums from Navidrome: {err}"
+                                        "{t.library_err_load_albums(&err)}"
                                     }
                                     button {
                                         r#type: "button",
@@ -1689,16 +1753,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             load_albums_page.call((album_sort(), false));
                                         },
                                         IconRefreshCw { size: 13 }
-                                        span { "Retry" }
+                                        span { "{t.modal_retry()}" }
                                     }
                                 }
                             } else if albums.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "{empty_albums_message(has_navidrome, offline_only, album_sort())}"
+                                    "{empty_albums_message_localized(t, has_navidrome, offline_only, album_sort())}"
                                 }
                             } else if filtered_albums.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "No loaded albums match \"{alb_q.trim()}\"."
+                                    "{t.library_no_albums_match(alb_q.trim())}"
                                 }
                             } else {
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4",
@@ -1729,8 +1793,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                         }
                                                         button {
                                                             r#type: "button",
-                                                            aria_label: format!("Play {}", alb.name),
-                                                            title: format!("Play {}", alb.name),
+                                                            aria_label: t.player_play_track_aria(&alb.name),
+                                                            title: t.player_play_track_aria(&alb.name),
                                                             class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                             onclick: move |_| {
                                                                 play_album_now.call((aid_play.clone(), name_play.clone()));
@@ -1752,8 +1816,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 r#type: "button",
                                                                 aria_haspopup: "menu",
                                                                 aria_expanded: if is_menu_open { "true" } else { "false" },
-                                                                aria_label: format!("Actions for {}", alb.name),
-                                                                title: format!("Actions for {}", alb.name),
+                                                                aria_label: t.track_row_actions_for(&alb.name),
+                                                                title: t.track_row_actions_for(&alb.name),
                                                                 class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                                                 onmounted: move |evt| {
                                                                     album_menu_triggers.write().insert(aid_mount.clone(), MenuTriggerRef(evt.data()));
@@ -1779,7 +1843,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             }
                                                             if is_menu_open {
                                                                 StudioMenu {
-                                                                    aria_label: format!("Options for {}", alb.name),
+                                                                    aria_label: t.library_options_for(&alb.name),
                                                                     popover_class: "absolute right-0 top-full mt-1 z-50 w-44".to_string(),
                                                                     trigger_el: trigger_ref,
                                                                     on_close: move |_| open_album_menu.set(None),
@@ -1792,7 +1856,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                             play_album_now.call((aid_menu_play.clone(), name_menu_play.clone()));
                                                                         },
                                                                         IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                                        span { "Play Album" }
+                                                                        span { "{t.library_play_album()}" }
                                                                     }
                                                                     div { class: "my-1 border-t border-beet-border-subtle" }
                                                                     button {
@@ -1810,7 +1874,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                             );
                                                                         },
                                                                         IconTrash2 { size: 14 }
-                                                                        span { "Delete Album" }
+                                                                        span { "{t.guard_delete_album_btn()}" }
                                                                     }
                                                                 }
                                                             }
@@ -1830,9 +1894,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             onclick: move |_| load_albums_page.call((album_sort(), true)),
                                             if albums_loading_more() {
                                                 IconLoader { size: 14 }
-                                                span { "Loading more…" }
+                                                span { "{t.modal_loading_more()}" }
                                             } else {
-                                                span { "Load More Albums" }
+                                                span { "{t.library_load_more_albums()}" }
                                             }
                                         }
                                     }
@@ -1864,15 +1928,15 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     "data-search-input": "true",
                                     value: "{art_q}",
                                     disabled: offline_only || !has_navidrome,
-                                    placeholder: "Filter artists...",
-                                    aria_label: "Filter artists by name",
+                                    placeholder: t.library_filter_artists_placeholder(),
+                                    aria_label: t.library_filter_artists_aria(),
                                     class: "w-full min-h-[36px] py-1.5 pl-9 pr-9 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 transition-colors",
                                     oninput: move |evt| artists_filter.set(evt.value()),
                                 }
                                 if !art_q.is_empty() {
                                     button {
                                         r#type: "button",
-                                        aria_label: "Clear artist filter",
+                                        aria_label: t.library_clear_artist_filter(),
                                         class: "absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                                         onclick: move |_| artists_filter.set(String::new()),
                                         IconX { size: 13 }
@@ -1882,26 +1946,26 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             if (artists_loading() || artists_load_pending) && artists.is_empty() {
                                 div { class: "py-10 flex items-center justify-center gap-2 text-beet-text-tertiary text-[13px]",
                                     IconLoader { size: 16 }
-                                    span { "Loading artists..." }
+                                    span { "{t.library_loading_artists()}" }
                                 }
                             } else if let Some(err) = artists_error() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
-                                    p { class: "text-[13px] text-beet-text-secondary", "Could not load artists: {err}" }
+                                    p { class: "text-[13px] text-beet-text-secondary", "{t.library_err_load_artists(&err)}" }
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary cursor-pointer",
                                         onclick: move |_| load_artists.call(()),
                                         IconRefreshCw { size: 13 }
-                                        span { "Retry" }
+                                        span { "{t.modal_retry()}" }
                                     }
                                 }
                             } else if artists.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "No artists found in your library."
+                                    "{t.library_no_artists_found()}"
                                 }
                             } else if filtered_artists.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "No artists match \"{art_q.trim()}\"."
+                                    "{t.library_no_artists_match(art_q.trim())}"
                                 }
                             } else {
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5",
@@ -1930,7 +1994,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             "{art.name}"
                                                         }
                                                         p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
-                                                            if art.album_count == 1 { "1 album" } else { "{art.album_count} albums" }
+                                                            "{t.library_album_count(u64::from(art.album_count))}"
                                                         }
                                                     }
                                                 }
@@ -1951,21 +2015,21 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         let total_count = tracks_total();
                         let sort_options: Vec<SelectOption> = LibrarySongSort::ALL
                             .iter()
-                            .map(|s| SelectOption::new(s.as_navidrome_sort(), s.label()))
+                            .map(|s| SelectOption::new(s.as_navidrome_sort(), track_sort_label(*s, t)))
                             .collect();
                         let queue_action = tracks_queue_action();
                         let play_all_busy = queue_action == Some(false);
                         let shuffle_busy = queue_action == Some(true);
                         let queue_busy = queue_action.is_some();
-                        let play_all_title = if total_count.is_some_and(|t| t > TRACKS_QUEUE_CAP as u64) {
-                            format!("Play up to {TRACKS_QUEUE_CAP} matching tracks")
+                        let play_all_title = if total_count.is_some_and(|total| total > TRACKS_QUEUE_CAP as u64) {
+                            t.library_play_up_to_matching(TRACKS_QUEUE_CAP)
                         } else {
-                            "Play all matching tracks".to_string()
+                            t.library_play_all_matching().to_string()
                         };
-                        let shuffle_title = if total_count.is_some_and(|t| t > TRACKS_QUEUE_CAP as u64) {
-                            format!("Shuffle up to {TRACKS_QUEUE_CAP} matching tracks")
+                        let shuffle_title = if total_count.is_some_and(|total| total > TRACKS_QUEUE_CAP as u64) {
+                            t.library_shuffle_up_to_matching(TRACKS_QUEUE_CAP)
                         } else {
-                            "Shuffle all matching tracks".to_string()
+                            t.library_shuffle_all_matching().to_string()
                         };
 
                         rsx! {
@@ -1983,8 +2047,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 "data-search-input": "true",
                                                 value: "{query_input_val}",
                                                 disabled: offline_only || !has_navidrome,
-                                                placeholder: "Filter tracks by title, artist, or album...",
-                                                aria_label: "Filter tracks by title, artist, or album",
+                                                placeholder: t.library_filter_tracks_placeholder(),
+                                                aria_label: t.library_filter_tracks_aria(),
                                                 class: "w-full min-h-[40px] py-1.5 pl-9 pr-11 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
                                                 oninput: move |evt| {
                                                     let val = evt.value();
@@ -2023,8 +2087,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             if !query_input_val.is_empty() {
                                                 button {
                                                     r#type: "button",
-                                                    aria_label: "Clear track filter",
-                                                    title: "Clear Filter",
+                                                    aria_label: t.library_clear_track_filter(),
+                                                    title: t.library_clear_filter(),
                                                     class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                                     onclick: move |_| {
                                                         let gen = tracks_debounce_gen.peek().wrapping_add(1);
@@ -2042,7 +2106,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             StudioSelect {
                                                 value: current_sort.as_navidrome_sort().to_string(),
                                                 options: sort_options,
-                                                aria_label: "Sort library tracks".to_string(),
+                                                aria_label: t.library_sort_tracks_aria().to_string(),
                                                 disabled: offline_only || !has_navidrome,
                                                 class: "w-44 sm:w-48 shrink-0".to_string(),
                                                 on_change: move |val: String| {
@@ -2055,8 +2119,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 disabled: offline_only || !has_navidrome,
-                                                aria_label: if is_asc { "Sort ascending, click to switch to descending" } else { "Sort descending, click to switch to ascending" },
-                                                title: if is_asc { "Ascending (click to reverse)" } else { "Descending (click to reverse)" },
+                                                aria_label: if is_asc { t.library_sort_asc_aria() } else { t.library_sort_desc_aria() },
+                                                title: if is_asc { t.library_sort_asc_title() } else { t.library_sort_desc_title() },
                                                 class: "inline-flex items-center justify-center gap-1 min-h-[40px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                 onclick: move |_| {
                                                     let next = !*tracks_ascending.peek();
@@ -2064,10 +2128,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 },
                                                 if is_asc {
                                                     IconChevronUp { size: 14 }
-                                                    span { "Asc" }
+                                                    span { "{t.library_sort_asc_short()}" }
                                                 } else {
                                                     IconChevronDown { size: 14 }
-                                                    span { "Desc" }
+                                                    span { "{t.library_sort_desc_short()}" }
                                                 }
                                             }
                                         }
@@ -2082,10 +2146,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 onclick: move |_| play_or_shuffle_tracks.call(false),
                                                 if play_all_busy {
                                                     IconLoader { size: 14 }
-                                                    span { "Loading..." }
+                                                    span { "{t.modal_loading()}" }
                                                 } else {
                                                     IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
-                                                    span { "Play All" }
+                                                    span { "{t.share_play_all()}" }
                                                 }
                                             }
                                             button {
@@ -2096,25 +2160,25 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 onclick: move |_| play_or_shuffle_tracks.call(true),
                                                 if shuffle_busy {
                                                     IconLoader { size: 14 }
-                                                    span { "Shuffling..." }
+                                                    span { "{t.library_shuffling()}" }
                                                 } else {
                                                     IconShuffle { size: 14 }
-                                                    span { "Shuffle" }
+                                                    span { "{t.player_shuffle()}" }
                                                 }
                                             }
                                             if has_navidrome {
                                                 button {
                                                     r#type: "button",
                                                     disabled: tracks_loading() || tracks_loading_more() || offline_only,
-                                                    aria_label: "Refresh tracks",
-                                                    title: "Refresh tracks",
+                                                    aria_label: t.library_refresh_tracks(),
+                                                    title: t.library_refresh_tracks(),
                                                     class: "inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] py-1.5 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                     onclick: move |_| load_tracks_page.call(false),
                                                     IconRefreshCw {
                                                         size: 13,
                                                         class: if tracks_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                                     }
-                                                    span { class: "hidden sm:inline", "Refresh" }
+                                                    span { class: "hidden sm:inline", "{t.modal_refresh()}" }
                                                 }
                                             }
                                         }
@@ -2126,11 +2190,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             div { class: "flex items-center gap-2",
                                                 if let Some(total) = total_count {
                                                     span { class: "tabular-nums-mono text-beet-text-secondary font-medium",
-                                                        "{tracks_count_summary(total, is_filtered)}"
+                                                        "{tracks_count_summary_localized(t, total, is_filtered)}"
                                                     }
                                                     if (library_tracks.len() as u64) < total {
                                                         span { class: "tabular-nums-mono",
-                                                            "(showing {format_count(library_tracks.len() as u64)})"
+                                                            "{t.library_showing_count_parens(format_number(t.0, library_tracks.len() as u64))}"
                                                         }
                                                     }
                                                 }
@@ -2138,7 +2202,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             if tracks_loading() && !library_tracks.is_empty() {
                                                 span { class: "inline-flex items-center gap-1.5 text-beet-text-tertiary",
                                                     IconLoader { size: 12 }
-                                                    span { "Updating..." }
+                                                    span { "{t.modal_updating()}" }
                                                 }
                                             }
                                         }
@@ -2147,23 +2211,23 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
                                 // Track list states
                                 if (tracks_loading() || tracks_load_pending) && library_tracks.is_empty() {
-                                    {render_track_row_skeletons("trk-skel", "Loading tracks", 8)}
+                                    {render_track_row_skeletons("trk-skel", t.library_loading_tracks_aria(), 8)}
                                 } else if let Some(err) = tracks_error() {
                                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
-                                        p { class: "text-[13px] text-beet-text-secondary", "Could not load tracks: {err}" }
+                                        p { class: "text-[13px] text-beet-text-secondary", "{t.library_err_load_tracks(&err)}" }
                                         button {
                                             r#type: "button",
                                             disabled: tracks_loading() || offline_only,
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                             onclick: move |_| load_tracks_page.call(false),
                                             IconRefreshCw { size: 13 }
-                                            span { "Retry" }
+                                            span { "{t.modal_retry()}" }
                                         }
                                     }
                                 } else if library_tracks.is_empty() {
                                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                                         p { class: "text-[13px] text-beet-text-secondary",
-                                            "{empty_tracks_message(has_navidrome, offline_only, &applied_q)}"
+                                            "{empty_tracks_message_localized(t, has_navidrome, offline_only, &applied_q)}"
                                         }
                                         if is_filtered {
                                             button {
@@ -2176,7 +2240,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                     tracks_applied_query.set(String::new());
                                                 },
                                                 IconX { size: 12 }
-                                                span { "Clear Filter" }
+                                                span { "{t.library_clear_filter()}" }
                                             }
                                         }
                                     }
@@ -2185,7 +2249,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         div {
                                             class: if tracks_loading() { "space-y-1 opacity-60 transition-opacity" } else { "space-y-1 transition-opacity" },
                                             role: "list",
-                                            aria_label: "Library tracks",
+                                            aria_label: t.library_tracks_aria(),
                                             for (idx, (song, track)) in library_song_items.iter().zip(library_tracks.iter()).enumerate() {
                                                 {
                                                     let t_next = track.clone();
@@ -2232,9 +2296,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     .iter()
                                                                     .filter(|item| !deleted.iter().any(|d| d == &item.id))
                                                                     .map(|item| {
-                                                                        let mut t = library_song_to_player_track(item);
-                                                                        studio.apply_curation_overrides(&mut t);
-                                                                        t
+                                                                        let mut track = library_song_to_player_track_localized(item, t);
+                                                                        studio.apply_curation_overrides(&mut track);
+                                                                        track
                                                                     })
                                                                     .collect();
                                                                 if !queue.is_empty() {
@@ -2244,11 +2308,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             },
                                                             on_play_next: move |_| {
                                                                 player.enqueue_next(t_next.clone());
-                                                                studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                                studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                             },
                                                             on_add_to_queue: move |_| {
                                                                 player.enqueue_last(t_queue.clone());
-                                                                studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                                studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                             },
                                                             on_add_to_playlist: move |_| {
                                                                 studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -2303,13 +2367,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                     onclick: move |_| load_tracks_page.call(true),
                                                     if tracks_loading_more() {
                                                         IconLoader { size: 14 }
-                                                        span { "Loading more..." }
+                                                        span { "{t.modal_loading_more()}" }
                                                     } else if let Some(total) = total_count {
                                                         span {
-                                                            "Load More Tracks (showing {format_count(library_tracks.len() as u64)} of {format_count(total)})"
+                                                            "{t.library_load_more_tracks_of(format_number(t.0, library_tracks.len() as u64), format_number(t.0, total))}"
                                                         }
                                                     } else {
-                                                        span { "Load More Tracks" }
+                                                        span { "{t.library_load_more_tracks()}" }
                                                     }
                                                 }
                                             }
@@ -2321,20 +2385,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     },
                     LibraryTab::Starred => rsx! {
                         if !browse_loaded && starred.is_empty() {
-                            {render_track_row_skeletons("star-skel", "Loading starred tracks", 6)}
+                            {render_track_row_skeletons("star-skel", t.library_loading_starred_aria(), 6)}
                         } else if starred.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "No starred tracks yet. Press S on any playing track to star it."
+                                "{t.library_no_starred_yet()}"
                             }
                         } else {
                             div { class: "space-y-3",
                                 div { class: "flex flex-wrap items-center justify-between gap-2",
                                     p { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                        if starred.len() == 1 {
-                                            "1 starred track"
-                                        } else {
-                                            "{starred.len()} starred tracks"
-                                        }
+                                        "{t.library_starred_track_count(starred.len() as u64)}"
                                     }
                                     div { class: "flex items-center gap-2",
                                         {
@@ -2348,7 +2408,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                         player.play_queue(starred_play.clone(), 0);
                                                     },
                                                     IconPlay { size: 13, filled: true }
-                                                    span { "Play All" }
+                                                    span { "{t.share_play_all()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -2357,13 +2417,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                         player.play_queue_shuffled(starred_shuf.clone());
                                                     },
                                                     IconShuffle { size: 13 }
-                                                    span { "Shuffle" }
+                                                    span { "{t.player_shuffle()}" }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                div { class: "space-y-1", role: "list", aria_label: "Starred tracks",
+                                div { class: "space-y-1", role: "list", aria_label: t.library_starred_tracks_aria(),
                                 for (idx, track) in starred.iter().enumerate() {
                                     {
                                         let all = starred.clone();
@@ -2403,11 +2463,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 on_play: move |_| player.play_queue(all.clone(), idx),
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
-                                                    studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                 },
                                                 on_add_to_queue: move |_| {
                                                     player.enqueue_last(t_queue.clone());
-                                                    studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                 },
                                                 on_add_to_playlist: move |_| {
                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -2429,10 +2489,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     },
                     LibraryTab::Discovery => rsx! {
                         if !triage_loaded && triage.is_empty() {
-                            {render_track_row_skeletons("lib-disc-skel", "Loading pending discovery tracks", 5)}
+                            {render_track_row_skeletons("lib-disc-skel", t.library_loading_discovery_aria(), 5)}
                         } else if triage.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "No pending discovery tracks staged right now."
+                                "{t.library_no_pending_discovery()}"
                             }
                         } else {
                             div { class: "space-y-1", role: "list",
@@ -2471,11 +2531,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
-                                                    studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                 },
                                                 on_add_to_queue: move |_| {
                                                     player.enqueue_last(t_queue.clone());
-                                                    studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                 },
                                                 on_add_to_playlist: move |_| {
                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -2524,9 +2584,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 PlaylistImportModal {
                     on_close: move |_| import_modal_open.set(false),
                     on_imported: move |resp: shared::playlist_import::CommitPlaylistImportResponse| {
-                        studio.show_toast(format!(
-                            "Imported \"{}\": {} in library, {} queued.",
-                            resp.playlist_name, resp.already_in_library, resp.queued_for_download
+                        studio.show_toast(t.library_imported_playlist_toast(
+                            &resp.playlist_name,
+                            resp.already_in_library,
+                            resp.queued_for_download,
                         ));
                         studio.refresh_playlists();
                     },
@@ -2536,13 +2597,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
             if let Some((pl_id, pl_name)) = delete_playlist_target.read().clone() {
                 ConfirmModal {
-                    message: format!(
-                        "Delete playlist \"{pl_name}\"? Your library files on disk will not be deleted."
-                    ),
+                    message: t.library_confirm_delete_playlist(&pl_name),
                     confirm_label: if deleting_playlist() {
-                        "Deleting…".to_string()
+                        t.modal_deleting().to_string()
                     } else {
-                        "Delete Playlist".to_string()
+                        t.library_delete_playlist().to_string()
                     },
                     danger: true,
                     on_confirm: move |_| {
@@ -2557,12 +2616,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 Ok(()) => {
                                     delete_playlist_target.set(None);
                                     studio.refresh_playlists();
-                                    studio.show_toast(format!("Deleted playlist \"{pname}\""));
+                                    studio.show_toast(t.library_deleted_playlist_toast(&pname));
                                 }
                                 Err(err) => {
-                                    studio.show_toast(format!(
-                                        "Could not delete playlist: {}",
-                                        friendly_error(&err)
+                                    studio.show_toast(t.library_err_delete_playlist(
+                                        friendly_error(&err),
                                     ));
                                 }
                             }
@@ -2596,13 +2654,14 @@ fn PlaylistGridCard(
     #[props(default)] on_edit: Option<EventHandler<()>>,
     #[props(default)] on_delete: Option<EventHandler<()>>,
 ) -> Element {
+    let t = use_i18n();
     let pid_open = playlist.id.clone();
     let pid_play = playlist.id.clone();
     let name_play = playlist.name.clone();
     let pid_menu_play = playlist.id.clone();
     let name_menu_play = playlist.name.clone();
     let category = playlist.category;
-    let track_word = if playlist.song_count == 1 { "TRACK" } else { "TRACKS" };
+    let track_count_label = t.library_track_count_upper(u64::from(playlist.song_count));
     let cover_art_url = playlist.cover_art_url(300);
     let has_menu = on_toggle_menu.is_some() && (on_edit.is_some() || on_delete.is_some());
     let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
@@ -2685,7 +2744,7 @@ fn PlaylistGridCard(
                                 }
                             } else {
                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                    "{playlist.song_count} {track_word}"
+                                    "{track_count_label}"
                                 }
                                 span { class: "inline-flex items-center gap-1 min-w-0 max-w-full px-1.5 py-0.5 rounded border {prep_badge_cls} tabular-nums-mono text-[10px] font-semibold",
                                     span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
@@ -2694,10 +2753,10 @@ fn PlaylistGridCard(
                             }
                         } else {
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                "{playlist.song_count} {track_word}"
+                                "{track_count_label}"
                             }
                         }
-                        if let Some(tag) = category.badge_label() {
+                        if let Some(tag) = category.badge_label_localized(t) {
                             span { class: "px-1.5 py-0.5 rounded border tabular-nums-mono text-[10px] font-semibold tracking-wider {tag_cls}",
                                 "{tag}"
                             }
@@ -2709,8 +2768,8 @@ fn PlaylistGridCard(
                 if !is_empty_preparing {
                     button {
                         r#type: "button",
-                        aria_label: format!("Play {}", playlist.name),
-                        title: format!("Play {}", playlist.name),
+                        aria_label: t.player_play_track_aria(&playlist.name),
+                        title: t.player_play_track_aria(&playlist.name),
                         class: "relative z-10 hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                         onclick: move |_| {
                             on_play.call((pid_play.clone(), name_play.clone()));
@@ -2724,8 +2783,8 @@ fn PlaylistGridCard(
                             r#type: "button",
                             aria_haspopup: "menu",
                             aria_expanded: if menu_open { "true" } else { "false" },
-                            aria_label: format!("Actions for {}", playlist.name),
-                            title: format!("Actions for {}", playlist.name),
+                            aria_label: t.track_row_actions_for(&playlist.name),
+                            title: t.track_row_actions_for(&playlist.name),
                             class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                             onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
                             onkeydown: move |evt: KeyboardEvent| {
@@ -2751,7 +2810,7 @@ fn PlaylistGridCard(
                         }
                         if menu_open {
                             StudioMenu {
-                                aria_label: format!("Options for {}", playlist.name),
+                                aria_label: t.library_options_for(&playlist.name),
                                 popover_class: "absolute right-0 top-full mt-1 z-50 w-48".to_string(),
                                 trigger_el: menu_trigger_el.read().clone(),
                                 on_close: move |_| {
@@ -2770,7 +2829,7 @@ fn PlaylistGridCard(
                                         on_play.call((pid_menu_play.clone(), name_menu_play.clone()));
                                     },
                                     IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                    span { "Play Playlist" }
+                                    span { "{t.library_play_playlist()}" }
                                 }
                                 if let Some(edit_cb) = on_edit {
                                     button {
@@ -2784,7 +2843,7 @@ fn PlaylistGridCard(
                                             edit_cb.call(());
                                         },
                                         IconPencil { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Rename / Edit" }
+                                        span { "{t.library_rename_edit()}" }
                                     }
                                 }
                                 if let Some(del_cb) = on_delete {
@@ -2800,7 +2859,7 @@ fn PlaylistGridCard(
                                             del_cb.call(());
                                         },
                                         IconTrash2 { size: 14 }
-                                        span { "Delete Playlist" }
+                                        span { "{t.library_delete_playlist()}" }
                                     }
                                 }
                             }
@@ -2814,6 +2873,7 @@ fn PlaylistGridCard(
 
 #[component]
 fn LibraryStatsPanel() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -2867,7 +2927,7 @@ fn LibraryStatsPanel() -> Element {
 
     let on_play_track = use_callback(move |clicked: TopPlayedTrack| {
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: remote playback is unavailable.");
+            studio.show_toast(t.library_offline_remote_playback());
             return;
         }
         let nav = studio.navidrome_info();
@@ -2930,7 +2990,7 @@ fn LibraryStatsPanel() -> Element {
         Some(Err(err)) => rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
                 p { class: "text-[13px] text-beet-text-secondary",
-                    "Could not load library stats: {err}"
+                    "{t.library_err_load_stats(&err)}"
                 }
                 button {
                     r#type: "button",
@@ -2941,14 +3001,14 @@ fn LibraryStatsPanel() -> Element {
                         size: 13,
                         class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                     }
-                    span { if refreshing() { "Retrying…" } else { "Retry" } }
+                    span { if refreshing() { "{t.modal_retrying()}" } else { "{t.modal_retry()}" } }
                 }
             }
         },
         None => rsx! {
             div { class: "py-10 flex items-center justify-center gap-2 text-beet-text-tertiary text-[13px]",
                 IconLoader { size: 16 }
-                span { "Loading library stats…" }
+                span { "{t.library_loading_stats()}" }
             }
         },
     }

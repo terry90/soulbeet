@@ -14,6 +14,7 @@ use client_core::models::{
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::search_norm::canonical_artist_key;
+use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, IconCheck, IconChevronLeft, IconChevronRight, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch, IconWifiOff, IconX,
@@ -72,12 +73,12 @@ enum CatalogDetailView {
 }
 
 impl CatalogDetailView {
-    fn breadcrumb_label(&self) -> String {
+    fn breadcrumb_label(&self, t: Translator) -> String {
         match self {
-            Self::None => "Search".to_string(),
+            Self::None => t.nav_search().to_string(),
             Self::LocalArtist { artist_name, .. } => {
                 if artist_name.trim().is_empty() {
-                    "Artist".to_string()
+                    t.library_sort_artist().to_string()
                 } else {
                     artist_name.clone()
                 }
@@ -90,7 +91,7 @@ impl CatalogDetailView {
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| {
                     if title_hint.trim().is_empty() {
-                        "Album".to_string()
+                        t.library_sort_album().to_string()
                     } else {
                         title_hint.clone()
                     }
@@ -100,13 +101,14 @@ impl CatalogDetailView {
                 .map(|d| d.artist.name.clone())
                 .filter(|n| !n.trim().is_empty())
                 .or_else(|| name.clone().filter(|n| !n.trim().is_empty()))
-                .unwrap_or_else(|| "Artist".to_string()),
+                .unwrap_or_else(|| t.library_sort_artist().to_string()),
         }
     }
 }
 
 #[component]
 pub fn SearchView() -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -303,7 +305,7 @@ pub fn SearchView() -> Element {
         if player.offline_only() {
             studio
                 .status_toast
-                .set(Some("Disable Offline Only mode to browse remote albums.".into()));
+                .set(Some(t.search_offline_remote_albums().into()));
             return;
         }
         let Some(core) = studio.core.peek().clone() else {
@@ -331,7 +333,7 @@ pub fn SearchView() -> Element {
         if player.offline_only() {
             studio
                 .status_toast
-                .set(Some("Disable Offline Only mode to browse remote artists.".into()));
+                .set(Some(t.search_offline_remote_artists().into()));
             return;
         }
         let Some(core) = studio.core.peek().clone() else {
@@ -355,7 +357,7 @@ pub fn SearchView() -> Element {
             stack.push(entry);
         }
 
-        spawn_artist_detail_fetch(core, artist_id, name, gen_arc, req_gen, detail_stack);
+        spawn_artist_detail_fetch(core, artist_id, name, gen_arc, req_gen, detail_stack, t);
     };
 
     let stack_snapshot = detail_stack.read().clone();
@@ -377,9 +379,9 @@ pub fn SearchView() -> Element {
                     r#type: "text",
                     value: "{query}",
                     placeholder: if offline_only {
-                        "Search your downloaded offline library..."
+                        t.search_placeholder_desktop_offline()
                     } else {
-                        "Search library & global catalog (artists, albums, tracks)..."
+                        t.search_placeholder_desktop_online()
                     },
                     class: "flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
                     oninput: move |evt| {
@@ -404,8 +406,8 @@ pub fn SearchView() -> Element {
                 if !query().is_empty() {
                     button {
                         r#type: "button",
-                        aria_label: "Clear search",
-                        title: "Clear search",
+                        aria_label: t.search_clear_search(),
+                        title: t.search_clear_search(),
                         class: "w-7 h-7 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onclick: move |_| {
                             remote_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -422,7 +424,7 @@ pub fn SearchView() -> Element {
                 if offline_only {
                     span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold shrink-0",
                         IconWifiOff { size: 11 }
-                        "OFFLINE"
+                        "{t.search_desktop_offline_badge()}"
                     }
                 }
             }
@@ -439,13 +441,13 @@ pub fn SearchView() -> Element {
                     error,
                 } => {
                     let prev_label = if stack_snapshot.len() > 1 {
-                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label())
+                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
                     } else {
                         None
                     };
                     let crumbs: Vec<String> = stack_snapshot
                         .iter()
-                        .map(CatalogDetailView::breadcrumb_label)
+                        .map(|v| v.breadcrumb_label(t))
                         .collect();
                     let retry_id = artist_id.clone();
                     let retry_name = artist_name.clone();
@@ -467,12 +469,12 @@ pub fn SearchView() -> Element {
                         if loading {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 flex items-center justify-center gap-3 text-beet-text-secondary",
                                 IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
-                                span { class: "text-[14px]", "Loading {artist_name} from your library..." }
+                                span { class: "text-[14px]", "{t.search_desktop_loading_artist_lib(&artist_name)}" }
                             }
                         } else if let Some(err_msg) = error {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
                                 p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "Could not load local artist"
+                                    "{t.search_desktop_local_artist_err()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
                                 button {
@@ -499,7 +501,7 @@ pub fn SearchView() -> Element {
                                         }
                                     },
                                     IconRefreshCw { size: 13 }
-                                    "Retry"
+                                    "{t.modal_retry()}"
                                 }
                             }
                         } else {
@@ -527,13 +529,13 @@ pub fn SearchView() -> Element {
                     error,
                 } => {
                     let prev_label = if stack_snapshot.len() > 1 {
-                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label())
+                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
                     } else {
                         None
                     };
                     let crumbs: Vec<String> = stack_snapshot
                         .iter()
-                        .map(CatalogDetailView::breadcrumb_label)
+                        .map(|v| v.breadcrumb_label(t))
                         .collect();
                     let retry_id = album_id.clone();
                     rsx! {
@@ -555,16 +557,16 @@ pub fn SearchView() -> Element {
                                 IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
                                 span { class: "text-[14px]",
                                     if title_hint.is_empty() {
-                                        "Loading album details..."
+                                        "{t.search_desktop_loading_album()}"
                                     } else {
-                                        "Loading \"{title_hint}\"..."
+                                        "{t.search_desktop_loading_album_named(&title_hint)}"
                                     }
                                 }
                             }
                         } else if let Some(err_msg) = error {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
                                 p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "Could not load album details"
+                                    "{t.search_desktop_album_err()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
                                 button {
@@ -590,7 +592,7 @@ pub fn SearchView() -> Element {
                                         }
                                     },
                                     IconRefreshCw { size: 13 }
-                                    "Retry"
+                                    "{t.modal_retry()}"
                                 }
                             }
                         } else if let Some(album_detail) = detail {
@@ -609,9 +611,9 @@ pub fn SearchView() -> Element {
                         } else {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 text-[13px] text-beet-text-tertiary",
                                 if artist_hint.is_empty() {
-                                    "No album details available."
+                                    "{t.search_desktop_no_album_details()}"
                                 } else {
-                                    "No album details available for {artist_hint}."
+                                    "{t.search_desktop_no_album_details_for(&artist_hint)}"
                                 }
                             }
                         }
@@ -625,13 +627,13 @@ pub fn SearchView() -> Element {
                     error,
                 } => {
                     let prev_label = if stack_snapshot.len() > 1 {
-                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label())
+                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
                     } else {
                         None
                     };
                     let crumbs: Vec<String> = stack_snapshot
                         .iter()
-                        .map(CatalogDetailView::breadcrumb_label)
+                        .map(|v| v.breadcrumb_label(t))
                         .collect();
                     let retry_id = artist_id.clone();
                     let retry_name = name.clone();
@@ -654,16 +656,16 @@ pub fn SearchView() -> Element {
                                 IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
                                 span { class: "text-[14px]",
                                     if let Some(n) = name.as_deref().filter(|s| !s.is_empty()) {
-                                        "Loading {n}..."
+                                        "{t.search_loading_title(n)}"
                                     } else {
-                                        "Loading artist catalog..."
+                                        "{t.search_desktop_loading_artist_cat()}"
                                     }
                                 }
                             }
                         } else if let Some(err_msg) = error {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
                                 p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "Could not load artist catalog"
+                                    "{t.search_desktop_artist_cat_err()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
                                 button {
@@ -686,11 +688,12 @@ pub fn SearchView() -> Element {
                                                 gen_arc,
                                                 req_gen,
                                                 detail_stack,
+                                                t,
                                             );
                                         }
                                     },
                                     IconRefreshCw { size: 13 }
-                                    "Retry"
+                                    "{t.modal_retry()}"
                                 }
                             }
                         } else if let Some(artist_detail) = detail {
@@ -707,7 +710,7 @@ pub fn SearchView() -> Element {
                             }
                         } else {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 text-[13px] text-beet-text-tertiary",
-                                "No artist details available."
+                                "{t.search_desktop_no_artist_details()}"
                             }
                         }
                     }
@@ -719,13 +722,13 @@ pub fn SearchView() -> Element {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                                 IconSearch { size: 28, class: "mx-auto text-beet-text-disabled".to_string() }
                                 p { class: "text-[15px] font-medium text-beet-text-secondary",
-                                    "Instant library & catalog search"
+                                    "{t.search_desktop_empty_title()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-tertiary max-w-md mx-auto",
                                     if offline_only {
-                                        "Type any artist, track, album, or genre for instant offline results."
+                                        "{t.search_desktop_empty_offline()}"
                                     } else {
-                                        "Your library matches appear right away, with catalog artists, albums, and tracks loading below."
+                                        "{t.search_desktop_empty_online()}"
                                     }
                                 }
                             }
@@ -806,17 +809,17 @@ pub fn SearchView() -> Element {
                                 // Filter Pills + Timing Telemetry Row
                                 div { class: "flex flex-wrap items-center justify-between gap-3",
                                     div { class: "flex flex-wrap items-center gap-1.5",
-                                        for (pill, label, count) in [
-                                            (SearchFilter::All, "All", total_all),
-                                            (SearchFilter::Tracks, "Tracks", total_tracks),
-                                            (SearchFilter::Albums, "Albums", total_albums),
-                                            (SearchFilter::Artists, "Artists", total_artists),
+                                        for (pill, pill_key, label, count) in [
+                                            (SearchFilter::All, "all", t.search_filter_all(), total_all),
+                                            (SearchFilter::Tracks, "tracks", t.library_tracks(), total_tracks),
+                                            (SearchFilter::Albums, "albums", t.library_albums(), total_albums),
+                                            (SearchFilter::Artists, "artists", t.library_artists(), total_artists),
                                         ] {
                                             {
                                                 let active = filter == pill;
                                                 rsx! {
                                                     button {
-                                                        key: "filter-{label}",
+                                                        key: "filter-{pill_key}",
                                                         r#type: "button",
                                                         aria_pressed: if active { "true" } else { "false" },
                                                         class: if active {
@@ -836,7 +839,7 @@ pub fn SearchView() -> Element {
                                     }
 
                                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                        "{local_tracks.len()} LOCAL TRACKS · {local_albums.len()} ALBUMS · {local_artists.len()} ARTISTS · {elapsed_ms} MS"
+                                        "{t.search_desktop_local_summary(t.search_desktop_local_tracks_upper(local_tracks.len() as u64), t.library_album_count_upper(local_albums.len() as u64), t.dashboard_n_artists_upper(local_artists.len() as u64), elapsed_ms)}"
                                     }
                                 }
 
@@ -845,7 +848,7 @@ pub fn SearchView() -> Element {
                                     section { class: "space-y-5",
                                         div { class: "flex items-center justify-between",
                                             h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                "In Your Library"
+                                                "{t.search_in_your_library()}"
                                             }
                                         }
 
@@ -853,7 +856,7 @@ pub fn SearchView() -> Element {
                                         if show_artists && !local_artists.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Artists ({local_artists.len()})"
+                                                    "{t.library_desktop_artists_n(local_artists.len())}"
                                                 }
                                                 div { class: "flex flex-wrap gap-2.5",
                                                     for artist in local_artists.iter() {
@@ -864,11 +867,7 @@ pub fn SearchView() -> Element {
                                                             let art_url = desktop_cover_art_url(
                                                                 artist.cover_art_id.as_deref(),
                                                             );
-                                                            let album_label = if artist.album_count == 1 {
-                                                                "1 album".to_string()
-                                                            } else {
-                                                                format!("{} albums", artist.album_count)
-                                                            };
+                                                            let album_label = t.library_album_count(artist.album_count.max(0) as u64);
                                                             rsx! {
                                                                 button {
                                                                     key: "la-{artist.id}",
@@ -906,7 +905,7 @@ pub fn SearchView() -> Element {
                                         if show_tracks && !local_tracks.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Tracks ({local_tracks.len()})"
+                                                    "{t.library_desktop_tracks_n(local_tracks.len())}"
                                                 }
                                                 div { class: "space-y-1", role: "list",
                                                     for (idx, track) in local_tracks.iter().enumerate() {
@@ -966,7 +965,7 @@ pub fn SearchView() -> Element {
                                         if show_albums && !local_albums.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Albums ({local_albums.len()})"
+                                                    "{t.library_desktop_albums_n(local_albums.len())}"
                                                 }
                                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                                                     for album in local_albums.iter() {
@@ -1029,7 +1028,7 @@ pub fn SearchView() -> Element {
                                         div { class: "flex flex-wrap items-center justify-between gap-2",
                                             div { class: "flex items-center gap-2.5",
                                                 h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                                    "Catalog"
+                                                    "{t.search_catalog_heading()}"
                                                 }
                                                 if !remote_provider.is_empty() {
                                                     span { class: "px-2 py-0.5 rounded-md bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
@@ -1040,7 +1039,7 @@ pub fn SearchView() -> Element {
                                             if is_remote_loading {
                                                 span { class: "inline-flex items-center gap-1.5 text-[12px] text-beet-text-tertiary",
                                                     IconLoader { size: 13, class: "animate-spin text-beet-leaf-text".to_string() }
-                                                    "Searching catalog..."
+                                                    "{t.search_searching_catalog()}"
                                                 }
                                             }
                                         }
@@ -1048,14 +1047,14 @@ pub fn SearchView() -> Element {
                                         if let Some(err_msg) = remote_err.as_ref() {
                                             div { class: "rounded-[12px] bg-beet-crimson-surface/40 border border-beet-crimson-text/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3",
                                                 span { class: "text-[13px] text-beet-crimson-text",
-                                                    "Catalog search failed: {err_msg}"
+                                                    "{t.search_desktop_catalog_failed(err_msg)}"
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary text-[12px] font-medium cursor-pointer",
                                                     onclick: move |_| trigger_remote_now(None),
                                                     IconRefreshCw { size: 12 }
-                                                    "Retry"
+                                                    "{t.modal_retry()}"
                                                 }
                                             }
                                         }
@@ -1064,14 +1063,14 @@ pub fn SearchView() -> Element {
                                         if show_artists && !remote_artists.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Artists ({remote_artists.len()})"
+                                                    "{t.library_desktop_artists_n(remote_artists.len())}"
                                                 }
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3",
                                                     for artist in remote_artists.iter() {
                                                         {
                                                             let aid = artist.id.clone();
                                                             let aname = artist.name.clone();
-                                                            let subtitle = artist_subtitle(artist);
+                                                            let subtitle = artist_subtitle(artist, t);
                                                             rsx! {
                                                                 button {
                                                                     key: "ra-{artist.id}",
@@ -1111,7 +1110,7 @@ pub fn SearchView() -> Element {
                                         if show_tracks && !remote_tracks.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Tracks ({remote_tracks.len()})"
+                                                    "{t.library_desktop_tracks_n(remote_tracks.len())}"
                                                 }
                                                 div { class: "space-y-1", role: "list",
                                                     for (idx, remote) in remote_tracks.iter().enumerate() {
@@ -1149,7 +1148,7 @@ pub fn SearchView() -> Element {
                                         if show_albums && !remote_albums.is_empty() {
                                             div { class: "space-y-2",
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Albums ({remote_albums.len()})"
+                                                    "{t.library_desktop_albums_n(remote_albums.len())}"
                                                 }
                                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                                                     for album in remote_albums.iter() {
@@ -1157,7 +1156,7 @@ pub fn SearchView() -> Element {
                                                             let aid = album.id.clone();
                                                             let atitle = album.title.clone();
                                                             let aartist = album.artist.clone();
-                                                            let meta_line = format_album_meta(album);
+                                                            let meta_line = format_album_meta_localized(album, t);
                                                             rsx! {
                                                                 button {
                                                                     key: "ralb-{album.id}",
@@ -1201,7 +1200,7 @@ pub fn SearchView() -> Element {
                                             div { class: "pt-2 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3",
                                                 if remote_fallback_used {
                                                     p { class: "text-[12px] text-beet-text-tertiary",
-                                                        "Showing deeper catalog results from MusicBrainz"
+                                                        "{t.search_deeper_mb_active()}"
                                                     }
                                                 } else if remote_provider == "deezer" {
                                                     button {
@@ -1210,19 +1209,19 @@ pub fn SearchView() -> Element {
                                                         class: "inline-flex items-center gap-2 text-[12px] font-medium text-beet-text-secondary hover:text-beet-leaf-text disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                                         onclick: move |_| trigger_remote_now(Some("musicbrainz")),
                                                         IconDisc3 { size: 14 }
-                                                        span { "Didn't find a niche release? Search deeper catalog (MusicBrainz)" }
+                                                        span { "{t.search_desktop_niche_btn()}" }
                                                     }
                                                 } else if remote_provider == "musicbrainz" {
                                                     div { class: "flex flex-wrap items-center gap-3",
                                                         p { class: "text-[12px] text-beet-text-tertiary",
-                                                            "Showing deeper catalog results from MusicBrainz"
+                                                            "{t.search_deeper_mb_active()}"
                                                         }
                                                         button {
                                                             r#type: "button",
                                                             disabled: is_remote_loading,
                                                             class: "text-[12px] font-medium text-beet-leaf-text hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
                                                             onclick: move |_| trigger_remote_now(None),
-                                                            "Return to default catalog"
+                                                            "{t.search_desktop_return_default()}"
                                                         }
                                                     }
                                                 }
@@ -1236,17 +1235,17 @@ pub fn SearchView() -> Element {
                                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2.5",
                                         if filter != SearchFilter::All && total_all > 0 {
                                             p { class: "text-[13px] text-beet-text-secondary",
-                                                "No matching {filter_plural_label(filter)} for \"{trimmed_q}\"."
+                                                "{t.search_desktop_no_matching_filter(filter_plural_label(filter, t), &trimmed_q)}"
                                             }
                                             button {
                                                 r#type: "button",
                                                 class: "inline-flex items-center h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[12px] font-medium cursor-pointer",
                                                 onclick: move |_| active_filter.set(SearchFilter::All),
-                                                "Show all {total_all} results"
+                                                "{t.search_desktop_show_all_results(total_all as u64)}"
                                             }
                                         } else {
                                             p { class: "text-[13px] text-beet-text-tertiary",
-                                                "No matches found for \"{trimmed_q}\"."
+                                                "{t.search_desktop_no_matches_for(&trimmed_q)}"
                                             }
                                         }
                                     }
@@ -1381,6 +1380,7 @@ fn spawn_artist_detail_fetch(
     gen_arc: Arc<AtomicU64>,
     req_gen: u64,
     mut detail_stack: Signal<Vec<CatalogDetailView>>,
+    t: Translator,
 ) {
     spawn(async move {
         let result = core.get_remote_artist(&artist_id, name.as_deref()).await;
@@ -1403,7 +1403,7 @@ fn spawn_artist_detail_fetch(
                         *error = None;
                     }
                     Ok(None) => {
-                        *error = Some("Artist details were not found in the catalog.".to_string());
+                        *error = Some(t.search_desktop_artist_not_found().to_string());
                     }
                     Err(err) => {
                         *error = Some(err.to_string());
@@ -1421,6 +1421,7 @@ fn DetailNavHeader(
     on_back_one: EventHandler<()>,
     on_back_to_search: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "flex flex-wrap items-center justify-between gap-3",
             div { class: "flex flex-wrap items-center gap-2",
@@ -1430,13 +1431,13 @@ fn DetailNavHeader(
                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-semibold cursor-pointer transition-colors",
                         onclick: move |_| on_back_one.call(()),
                         IconChevronLeft { size: 14 }
-                        span { "Back to {prev}" }
+                        span { "{t.search_back_to_name(&prev)}" }
                     }
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1 h-8 px-3 rounded-full bg-beet-surface-low border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| on_back_to_search.call(()),
-                        "Back to search"
+                        "{t.search_back_to_search()}"
                     }
                 } else {
                     button {
@@ -1444,14 +1445,14 @@ fn DetailNavHeader(
                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-semibold cursor-pointer transition-colors",
                         onclick: move |_| on_back_to_search.call(()),
                         IconChevronLeft { size: 14 }
-                        span { "Back to search" }
+                        span { "{t.search_back_to_search()}" }
                     }
                 }
             }
 
             if !breadcrumbs.is_empty() {
                 div { class: "hidden sm:flex items-center gap-1.5 text-[12px] text-beet-text-tertiary min-w-0",
-                    span { "Search" }
+                    span { "{t.nav_search()}" }
                     for (idx, crumb) in breadcrumbs.iter().enumerate() {
                         IconChevronRight { size: 12, class: "shrink-0".to_string() }
                         span {
@@ -1480,19 +1481,12 @@ fn LocalArtistDetailPanel(
     is_playing: bool,
     on_explore_catalog: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let art_url = desktop_cover_art_url(cover_art_id.as_deref());
-    let album_label = if albums.len() == 1 {
-        "1 ALBUM".to_string()
-    } else {
-        format!("{} ALBUMS", albums.len())
-    };
-    let track_label = if tracks.len() == 1 {
-        "1 TRACK".to_string()
-    } else {
-        format!("{} TRACKS", tracks.len())
-    };
+    let album_label = t.library_album_count_upper(albums.len() as u64);
+    let track_label = t.library_track_count_upper(tracks.len() as u64);
     let play_tracks = tracks.clone();
     let play_label = artist_name.clone();
 
@@ -1509,7 +1503,7 @@ fn LocalArtistDetailPanel(
                 div { class: "flex-1 min-w-0 space-y-3",
                     div { class: "space-y-1",
                         span { class: "inline-block px-2 py-0.5 rounded-md bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
-                            "In Your Library"
+                            "{t.search_in_your_library()}"
                         }
                         h2 { class: "text-[24px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight",
                             "{artist_name}"
@@ -1528,7 +1522,7 @@ fn LocalArtistDetailPanel(
                                     studio.play_collection(player, play_tracks.clone(), 0, &play_label);
                                 },
                                 IconPlay { size: 13, filled: true }
-                                span { "Play All" }
+                                span { "{t.share_play_all()}" }
                             }
                         }
                         button {
@@ -1536,7 +1530,7 @@ fn LocalArtistDetailPanel(
                             class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:border-beet-leaf-solid/50 text-beet-text-primary text-[13px] font-semibold cursor-pointer transition-colors",
                             onclick: move |_| on_explore_catalog.call(()),
                             IconDisc3 { size: 14 }
-                            span { "Explore full catalog" }
+                            span { "{t.search_desktop_explore_catalog()}" }
                         }
                     }
                 }
@@ -1546,7 +1540,7 @@ fn LocalArtistDetailPanel(
             if !albums.is_empty() {
                 section { class: "space-y-2",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Albums ({albums.len()})"
+                        "{t.library_desktop_albums_n(albums.len())}"
                     }
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                         for album in albums.iter() {
@@ -1603,7 +1597,7 @@ fn LocalArtistDetailPanel(
             if !tracks.is_empty() {
                 section { class: "space-y-2",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Tracks ({tracks.len()})"
+                        "{t.library_desktop_tracks_n(tracks.len())}"
                     }
                     div { class: "space-y-1", role: "list",
                         for (idx, track) in tracks.iter().enumerate() {
@@ -1664,7 +1658,7 @@ fn LocalArtistDetailPanel(
 
             if albums.is_empty() && tracks.is_empty() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                    "No local albums or tracks found for {artist_name}."
+                    "{t.search_desktop_no_local_for(&artist_name)}"
                 }
             }
         }
@@ -1678,6 +1672,7 @@ fn RemoteAlbumDetailPanel(
     downloading_albums: HashMap<String, RemoteAlbumDownloadState>,
     on_open_artist: EventHandler<(Option<String>, String)>,
 ) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let album = detail.album.clone();
@@ -1754,9 +1749,9 @@ fn RemoteAlbumDetailPanel(
 
                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                         if let Some(ref date) = release_display {
-                            "{date} · {track_count} TRACKS"
+                            "{date} · {t.library_track_count_upper(track_count as u64)}"
                         } else {
-                            "{track_count} TRACKS"
+                            "{t.library_track_count_upper(track_count as u64)}"
                         }
                     }
 
@@ -1769,13 +1764,13 @@ fn RemoteAlbumDetailPanel(
                                     disabled: true,
                                     class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[13px] font-semibold cursor-wait",
                                     IconLoader { size: 14, class: "animate-spin".to_string() }
-                                    span { "Downloading..." }
+                                    span { "{t.search_desktop_downloading()}" }
                                 }
                             },
                             Some(RemoteAlbumDownloadState::Queued { .. }) => rsx! {
                                 span { class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/45 text-beet-leaf-text text-[13px] font-semibold",
                                     IconCheck { size: 14 }
-                                    span { "Queued in Activity" }
+                                    span { "{t.search_desktop_queued_activity()}" }
                                 }
                             },
                             Some(RemoteAlbumDownloadState::Failed(ref err_msg)) => rsx! {
@@ -1787,7 +1782,7 @@ fn RemoteAlbumDetailPanel(
                                             studio.download_remote_album(album_for_download.clone());
                                         },
                                         IconRefreshCw { size: 14 }
-                                        span { "Retry Download" }
+                                        span { "{t.search_desktop_retry_download()}" }
                                     }
                                     span { class: "text-[12px] text-beet-crimson-text",
                                         "{err_msg}"
@@ -1802,7 +1797,7 @@ fn RemoteAlbumDetailPanel(
                                         studio.download_remote_album(album_for_download.clone());
                                     },
                                     IconDownload { size: 14 }
-                                    span { "Download Album" }
+                                    span { "{t.search_desktop_download_album()}" }
                                 }
                             },
                         }
@@ -1813,11 +1808,11 @@ fn RemoteAlbumDetailPanel(
             // Ordered Tracklist with per-track 1-tap Acquire & Play
             section { class: "space-y-2",
                 h3 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                    "Tracklist ({detail.tracks.len()})"
+                    "{t.search_desktop_tracklist_n(detail.tracks.len())}"
                 }
                 if detail.tracks.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "No tracklist available from this catalog provider."
+                        "{t.search_desktop_no_tracklist_provider()}"
                     }
                 } else {
                     div { class: "space-y-1", role: "list",
@@ -1869,6 +1864,7 @@ fn RemoteArtistDetailPanel(
     on_select_other_artist: EventHandler<RemoteCatalogArtist>,
     on_open_album: EventHandler<RemoteCatalogAlbum>,
 ) -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let mut disc_filter = use_signal(|| DiscographyFilter::All);
@@ -1925,7 +1921,7 @@ fn RemoteArtistDetailPanel(
                             }
                             if let Some(fans) = artist.fan_count.filter(|f| *f > 0) {
                                 span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-text-tertiary",
-                                    "{format_fan_count(fans)}"
+                                    "{format_fan_count_localized(fans, t)}"
                                 }
                             }
                         }
@@ -1951,7 +1947,7 @@ fn RemoteArtistDetailPanel(
                 if !detail.others.is_empty() {
                     div { class: "pt-3 border-t border-beet-border-subtle space-y-2",
                         p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Other matching artists"
+                            "{t.search_other_matching_artists()}"
                         }
                         div { class: "flex flex-wrap gap-2",
                             for other in detail.others.iter() {
@@ -1986,7 +1982,7 @@ fn RemoteArtistDetailPanel(
             if !detail.top_tracks.is_empty() {
                 section { class: "space-y-2",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Top Tracks"
+                        "{t.search_top_tracks()}"
                     }
                     div { class: "space-y-1", role: "list",
                         for (idx, track) in detail.top_tracks.iter().enumerate() {
@@ -2025,23 +2021,23 @@ fn RemoteArtistDetailPanel(
             section { class: "space-y-3",
                 div { class: "flex flex-wrap items-center justify-between gap-3",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Discography"
+                        "{t.search_desktop_discography()}"
                     }
 
                     if !detail.albums.is_empty() {
                         div { class: "flex flex-wrap items-center gap-1.5",
-                            for (pill, label, count) in [
-                                (DiscographyFilter::All, "All", detail.albums.len()),
-                                (DiscographyFilter::Albums, "Albums", albums_count),
-                                (DiscographyFilter::Eps, "EPs", eps_count),
-                                (DiscographyFilter::Singles, "Singles", singles_count),
+                            for (pill, pill_key, label, count) in [
+                                (DiscographyFilter::All, "all", t.search_filter_all(), detail.albums.len()),
+                                (DiscographyFilter::Albums, "albums", t.library_albums(), albums_count),
+                                (DiscographyFilter::Eps, "eps", t.search_desktop_eps(), eps_count),
+                                (DiscographyFilter::Singles, "singles", t.search_desktop_singles(), singles_count),
                             ] {
                                 if pill == DiscographyFilter::All || count > 0 {
                                     {
                                         let active = active_disc_filter == pill;
                                         rsx! {
                                             button {
-                                                key: "df-{label}",
+                                                key: "df-{pill_key}",
                                                 r#type: "button",
                                                 class: if active {
                                                     "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/45 text-beet-leaf-text text-[11px] font-semibold cursor-pointer"
@@ -2062,14 +2058,14 @@ fn RemoteArtistDetailPanel(
 
                 if filtered_albums.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "No releases found in this category."
+                        "{t.search_desktop_no_releases_cat()}"
                     }
                 } else {
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                         for album in filtered_albums.iter() {
                             {
                                 let album_click = album.clone();
-                                let meta_line = format_album_meta(album);
+                                let meta_line = format_album_meta_localized(album, t);
                                 rsx! {
                                     button {
                                         key: "disc-{album.id}",
@@ -2161,12 +2157,12 @@ fn RemoteArtistAvatar(url: Option<String>, name: String, size_class: String) -> 
     }
 }
 
-fn filter_plural_label(filter: SearchFilter) -> &'static str {
+fn filter_plural_label(filter: SearchFilter, t: Translator) -> &'static str {
     match filter {
-        SearchFilter::All => "results",
-        SearchFilter::Tracks => "tracks",
-        SearchFilter::Albums => "albums",
-        SearchFilter::Artists => "artists",
+        SearchFilter::All => t.search_desktop_kind_results(),
+        SearchFilter::Tracks => t.search_desktop_kind_tracks(),
+        SearchFilter::Albums => t.search_desktop_kind_albums(),
+        SearchFilter::Artists => t.search_desktop_kind_artists(),
     }
 }
 
@@ -2178,22 +2174,25 @@ fn artist_initial(name: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
-fn format_fan_count(count: u64) -> String {
+fn format_fan_count_localized(count: u64, t: Translator) -> String {
     if count >= 1_000_000 {
-        format!("{:.1}M fans", count as f64 / 1_000_000.0)
+        t.search_fans_m(format!("{:.1}", count as f64 / 1_000_000.0))
     } else if count >= 1_000 {
-        format!("{:.1}K fans", count as f64 / 1_000.0)
-    } else if count == 1 {
-        "1 fan".to_string()
+        t.search_fans_k(format!("{:.1}", count as f64 / 1_000.0))
     } else {
-        format!("{count} fans")
+        t.search_fans_count(count)
     }
 }
 
-fn artist_subtitle(artist: &RemoteCatalogArtist) -> Option<String> {
+#[cfg(test)]
+fn format_fan_count(count: u64) -> String {
+    format_fan_count_localized(count, Translator(soulbeet_i18n::Locale::En))
+}
+
+fn artist_subtitle(artist: &RemoteCatalogArtist, t: Translator) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(fans) = artist.fan_count.filter(|f| *f > 0) {
-        parts.push(format_fan_count(fans));
+        parts.push(format_fan_count_localized(fans, t));
     }
     if let Some(d) = artist
         .disambiguation
@@ -2219,7 +2218,7 @@ fn extract_year(release_date: Option<&str>) -> Option<&str> {
     }
 }
 
-fn format_album_meta(album: &RemoteCatalogAlbum) -> String {
+fn format_album_meta_localized(album: &RemoteCatalogAlbum, t: Translator) -> String {
     let mut parts = Vec::new();
     if let Some(yr) = extract_year(album.release_date.as_deref()) {
         parts.push(yr.to_string());
@@ -2233,13 +2232,14 @@ fn format_album_meta(album: &RemoteCatalogAlbum) -> String {
         parts.push(primary_type.to_string());
     }
     if let Some(count) = album.track_count.filter(|c| *c > 0) {
-        if count == 1 {
-            parts.push("1 track".to_string());
-        } else {
-            parts.push(format!("{count} tracks"));
-        }
+        parts.push(t.player_track_count(u64::from(count)));
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+fn format_album_meta(album: &RemoteCatalogAlbum) -> String {
+    format_album_meta_localized(album, Translator(soulbeet_i18n::Locale::En))
 }
 
 fn format_remote_track_badge(track: &RemoteCatalogTrack) -> Option<String> {

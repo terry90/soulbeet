@@ -21,7 +21,7 @@ use p256::{
 };
 use reqwest::redirect::Policy;
 use sha2::Sha256;
-use shared::notifications::UserNotificationDto;
+use shared::notifications::{ShareNotificationPayload, UserNotificationDto};
 use sqlx::SqlitePool;
 use tracing::{debug, warn};
 use url::{Host, Url};
@@ -520,14 +520,83 @@ pub(crate) fn encrypt_aes128gcm(
     encrypt_aes128gcm_with_params(&ua_pub_bytes, &auth_bytes, &as_secret, &salt, plaintext)
 }
 
-/// Builds the compact JSON payload sent via Web Push, respecting the 3500-byte ceiling.
-pub(crate) fn build_push_payload_bytes(
+/// Renders a localized `(title, body)` for a [`ShareNotificationPayload`] in `locale`.
+pub(crate) fn format_share_notification(
+    payload: &ShareNotificationPayload,
+    locale: soulbeet_i18n::Locale,
+) -> (String, String) {
+    let t = soulbeet_i18n::Translator(locale);
+    let sender = {
+        let s = payload.sender_username.trim();
+        if s.is_empty() {
+            t.notifications_someone()
+        } else {
+            s
+        }
+    };
+    let lead_title = {
+        let s = payload.lead_title.trim();
+        if s.is_empty() {
+            t.notifications_untitled_track()
+        } else {
+            s
+        }
+    };
+    let lead_artist = {
+        let s = payload.lead_artist.trim();
+        if s.is_empty() {
+            t.notifications_unknown_artist()
+        } else {
+            s
+        }
+    };
+    let lead_album = {
+        let s = payload.lead_album.trim();
+        if s.is_empty() {
+            t.notifications_album_fallback()
+        } else {
+            s
+        }
+    };
+    let n = payload.track_count as u64;
+
+    if payload.is_album {
+        let title = t.notifications_share_album_title(sender);
+        let body = if payload.already_owned_count > 0 {
+            t.notifications_share_album_body_new_tracks(n, lead_album, lead_artist)
+        } else if n > 1 {
+            t.notifications_share_album_body_tracks(n, lead_album, lead_artist)
+        } else {
+            t.notifications_share_album_body_plain(lead_album, lead_artist)
+        };
+        (title, body)
+    } else if n <= 1 {
+        (
+            t.notifications_share_track_title(sender),
+            t.notifications_share_track_body(lead_title, lead_artist),
+        )
+    } else {
+        (
+            t.notifications_share_tracks_title(n, sender),
+            t.notifications_share_multi_body(n - 1, lead_title),
+        )
+    }
+}
+
+/// Builds the compact JSON payload sent via Web Push in `locale`, respecting the 3500-byte ceiling.
+pub(crate) fn build_push_payload_bytes_for_locale(
     recipient_user_id: &str,
     notification: &UserNotificationDto,
+    locale: soulbeet_i18n::Locale,
 ) -> Result<Vec<u8>, String> {
-    let title = truncate_chars(&notification.title, MAX_TITLE_CHARS, true);
-    let body = truncate_chars(&notification.body, MAX_BODY_CHARS, true);
-    let batch_id = notification.share_payload().map(|p| p.batch_id);
+    let share_payload = notification.share_payload();
+    let (raw_title, raw_body) = match &share_payload {
+        Some(payload) => format_share_notification(payload, locale),
+        None => (notification.title.clone(), notification.body.clone()),
+    };
+    let title = truncate_chars(&raw_title, MAX_TITLE_CHARS, true);
+    let body = truncate_chars(&raw_body, MAX_BODY_CHARS, true);
+    let batch_id = share_payload.map(|p| p.batch_id);
     let url = match &batch_id {
         Some(bid) => format!("/shared/{bid}?notif={}", notification.id),
         None => "/".to_string(),
@@ -549,6 +618,15 @@ pub(crate) fn build_push_payload_bytes(
         ));
     }
     Ok(bytes)
+}
+
+/// Builds the compact JSON payload sent via Web Push in English, respecting the 3500-byte ceiling.
+#[allow(dead_code)]
+pub(crate) fn build_push_payload_bytes(
+    recipient_user_id: &str,
+    notification: &UserNotificationDto,
+) -> Result<Vec<u8>, String> {
+    build_push_payload_bytes_for_locale(recipient_user_id, notification, soulbeet_i18n::Locale::En)
 }
 
 /// Applies push delivery status accounting rules to `push_subscriptions`:
@@ -725,13 +803,15 @@ pub(crate) async fn dispatch_notification_push_in(
         }
     };
 
-    let plaintext = match build_push_payload_bytes(&recipient_user_id, &notification) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!("Could not build Web Push payload: {e}");
-            return;
-        }
-    };
+    let user_locale: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT locale FROM user_settings WHERE user_id = ?",
+    )
+    .bind(&recipient_user_id)
+    .fetch_optional(&db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
 
     let subject = current_vapid_subject();
     let now = chrono::Utc::now().timestamp();
@@ -740,12 +820,23 @@ pub(crate) async fn dispatch_notification_push_in(
         let db = &db;
         let keypair = &keypair;
         let subject = &subject;
-        let plaintext = &plaintext;
+        let recipient_user_id = &recipient_user_id;
+        let notification = &notification;
+        let user_locale = user_locale.as_deref();
         async move {
+            let locale = resolve_push_locale(user_locale, sub.locale.as_deref());
+            let plaintext =
+                match build_push_payload_bytes_for_locale(recipient_user_id, notification, locale) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        warn!("Could not build Web Push payload for subscription {}: {e}", sub.id);
+                        return;
+                    }
+                };
             let Ok(_permit) = PUSH_DISPATCH_SEMAPHORE.acquire().await else {
                 return;
             };
-            send_single_push_with_client(db, client, keypair, subject, &sub, plaintext, now).await;
+            send_single_push_with_client(db, client, keypair, subject, &sub, &plaintext, now).await;
         }
     });
 
@@ -1172,5 +1263,99 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.locale, None);
         assert_eq!(legacy.user_agent, None);
+    }
+
+    #[test]
+    fn localized_push_payloads_render_across_fr_de_es_ru() {
+        use shared::notifications::NotificationKind;
+        use soulbeet_i18n::Locale;
+
+        let album_payload = ShareNotificationPayload {
+            batch_id: "b-1".into(),
+            sender_user_id: "u-alice".into(),
+            sender_username: "alice".into(),
+            is_album: true,
+            track_count: 5,
+            already_owned_count: 1,
+            lead_title: "Teardrop".into(),
+            lead_artist: "Massive Attack".into(),
+            lead_album: "Mezzanine".into(),
+            lead_song_id: Some("s-1".into()),
+            cover_art_id: Some("s-1".into()),
+        };
+        let album_dto = UserNotificationDto {
+            id: "n-1".into(),
+            kind: NotificationKind::ShareReceived,
+            title: "alice shared an album".into(),
+            body: "Mezzanine · Massive Attack (5 new tracks)".into(),
+            payload: serde_json::to_value(&album_payload).unwrap(),
+            created_at: "2026-12-12T12:00:00Z".into(),
+            read_at: None,
+        };
+
+        let cases = [
+            (
+                Locale::Fr,
+                "alice a partagé un album",
+                "Mezzanine · Massive Attack (5 nouveaux titres)",
+            ),
+            (
+                Locale::De,
+                "alice hat ein Album geteilt",
+                "Mezzanine · Massive Attack (5 neue Titel)",
+            ),
+            (
+                Locale::Es,
+                "alice compartió un álbum",
+                "Mezzanine · Massive Attack (5 canciones nuevas)",
+            ),
+            (
+                Locale::Ru,
+                "alice поделился альбомом",
+                "Mezzanine · Massive Attack (5 новых треков)",
+            ),
+        ];
+        for (locale, expected_title, expected_body) in cases {
+            let bytes = build_push_payload_bytes_for_locale("u-bob", &album_dto, locale).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v["title"], expected_title, "locale={locale:?}");
+            assert_eq!(v["body"], expected_body, "locale={locale:?}");
+            assert_eq!(v["url"], "/shared/b-1?notif=n-1");
+        }
+
+        // Verify Russian 4-form CLDR pluralization for multi-track shares (2 -> трека, 5 -> треков).
+        let multi_2 = UserNotificationDto {
+            payload: serde_json::to_value(ShareNotificationPayload {
+                is_album: false,
+                track_count: 2,
+                already_owned_count: 0,
+                ..album_payload.clone()
+            })
+            .unwrap(),
+            ..album_dto.clone()
+        };
+        let ru_2: serde_json::Value = serde_json::from_slice(
+            &build_push_payload_bytes_for_locale("u-bob", &multi_2, Locale::Ru).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ru_2["title"], "alice поделился: 2 трека");
+        assert_eq!(ru_2["body"], "Teardrop и ещё 1");
+
+        let single_track = UserNotificationDto {
+            payload: serde_json::to_value(ShareNotificationPayload {
+                is_album: false,
+                track_count: 1,
+                already_owned_count: 0,
+                ..album_payload
+            })
+            .unwrap(),
+            ..album_dto
+        };
+        let fr_1: serde_json::Value = serde_json::from_slice(
+            &build_push_payload_bytes_for_locale("u-bob", &single_track, Locale::Fr).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fr_1["title"], "alice a partagé un titre");
+        assert_eq!(fr_1["body"], "Teardrop · Massive Attack");
     }
 }

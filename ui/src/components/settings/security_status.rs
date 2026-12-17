@@ -1,5 +1,6 @@
 use api::security::SecurityStatus;
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use super::panel::{
     BadgeTone, LoadError, Loading, SettingBadge, SettingList, SettingRow, SettingsSection,
@@ -11,6 +12,7 @@ use crate::friendly_error;
 /// access off.
 #[component]
 pub fn SecurityStatusPanel() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut status =
         use_resource(move || async move { auth.call(api::get_security_status()).await });
@@ -25,11 +27,11 @@ pub fn SecurityStatusPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Security Checks",
+            title: t.settings_security_title(),
             header_right: Some(if all_pass {
-                rsx! { SettingBadge { label: "Passed", tone: BadgeTone::Leaf, dot: true } }
+                rsx! { SettingBadge { label: t.settings_security_badge_passed(), tone: BadgeTone::Leaf, dot: true } }
             } else {
-                rsx! { SettingBadge { label: "Review", tone: BadgeTone::Gold, dot: true } }
+                rsx! { SettingBadge { label: t.settings_security_badge_review(), tone: BadgeTone::Gold, dot: true } }
             }),
             SettingList {
                 SettingRow { stack: true,
@@ -48,6 +50,7 @@ pub fn SecurityStatusPanel() -> Element {
 
 #[component]
 fn SecurityChecks(status: SecurityStatus) -> Element {
+    let t = use_i18n();
     if status.mcp_off.is_none()
         && status.sign_in_problem.is_none()
         && status.sso_off.is_none()
@@ -56,7 +59,7 @@ fn SecurityChecks(status: SecurityStatus) -> Element {
         return rsx! {
             p { class: "flex items-center gap-2 text-[13px] font-medium text-beet-leaf-text",
                 span { class: "w-2 h-2 rounded-full shrink-0 bg-beet-leaf-solid" }
-                "All security checks pass."
+                "{t.settings_security_all_pass()}"
             }
         };
     }
@@ -66,18 +69,18 @@ fn SecurityChecks(status: SecurityStatus) -> Element {
         }
         if let Some(why) = status.sso_off {
             p { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/25 text-[13px] leading-[1.4] text-beet-gold",
-                "Single sign-on is off: {why}."
+                "{t.settings_security_sso_off(&why)}"
             }
         }
         if let Some(why) = status.mcp_off {
             p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                "MCP access is turned off: {why}."
+                "{t.settings_security_mcp_off(&why)}"
             }
         }
         if !status.mcp_blocked_by.is_empty() {
             div { class: "space-y-2",
                 p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                    "MCP access stays off until these are fixed:"
+                    "{t.settings_security_mcp_blocked_heading()}"
                 }
                 ul { class: "list-disc pl-4 space-y-1.5 text-[13px] leading-[1.4] text-beet-gold",
                     for reason in status.mcp_blocked_by {

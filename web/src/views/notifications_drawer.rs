@@ -4,17 +4,31 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
-use shared::notifications::UserNotificationDto;
+use shared::notifications::{ShareNotificationPayload, UserNotificationDto};
+use ui::soulbeet_i18n::{format as i18n_format, Locale, Translator};
 use ui::{
-    web_cover_art_url, ArtFallbackKind, CoverImage, IconBell, IconCheck, IconLoader, IconShare2,
-    IconX,
+    use_i18n, web_cover_art_url, ArtFallbackKind, CoverImage, IconBell, IconCheck, IconLoader,
+    IconShare2, IconX,
 };
 
 use crate::auth::use_auth;
 use crate::web_player::use_studio;
 
-/// Formats an RFC 3339 timestamp into a compact human-readable relative label.
+/// Formats an RFC 3339 timestamp into a compact locale-aware relative label.
+#[allow(dead_code)]
 pub(crate) fn format_relative_timestamp(rfc3339: &str) -> String {
+    let locale = if dioxus::core::Runtime::try_current().is_some() {
+        try_consume_context::<Signal<Locale>>()
+            .map(|sig| *sig.peek())
+            .unwrap_or(Locale::En)
+    } else {
+        Locale::En
+    };
+    format_relative_timestamp_in(rfc3339, locale)
+}
+
+/// Formats an RFC 3339 timestamp using an explicit [`Locale`].
+pub(crate) fn format_relative_timestamp_in(rfc3339: &str, locale: Locale) -> String {
     let Ok(parsed) = DateTime::parse_from_rfc3339(rfc3339.trim()) else {
         return String::new();
     };
@@ -23,21 +37,91 @@ pub(crate) fn format_relative_timestamp(rfc3339: &str) -> String {
     let delta = now.signed_duration_since(then);
     let secs = delta.num_seconds();
     if secs < 45 {
-        return "Just now".to_string();
+        return i18n_format::format_relative_minutes(locale, 0);
     }
-    let mins = secs / 60;
+    let mins = (secs / 60).max(1) as u64;
     if mins < 60 {
-        return format!("{mins}m ago");
+        return i18n_format::format_relative_minutes(locale, mins);
     }
-    let hours = mins / 60;
+    let hours = (mins / 60).max(1);
     if hours < 24 {
-        return format!("{hours}h ago");
+        return i18n_format::format_relative_hours(locale, hours);
     }
-    let days = hours / 24;
+    let days = (hours / 24).max(1);
     if days < 7 {
-        return format!("{days}d ago");
+        return i18n_format::format_relative_days(locale, days);
     }
-    then.format("%b %-d").to_string()
+    i18n_format::format_short_iso_date(locale, &then.to_rfc3339())
+}
+
+/// Renders localized `(title, body)` for a share notification payload in `t.locale()`.
+pub(crate) fn render_share_notification(
+    payload: &ShareNotificationPayload,
+    t: Translator,
+) -> (String, String) {
+    let sender = {
+        let s = payload.sender_username.trim();
+        if s.is_empty() {
+            t.notifications_someone()
+        } else {
+            s
+        }
+    };
+    let lead_title = {
+        let s = payload.lead_title.trim();
+        if s.is_empty() {
+            t.notifications_untitled_track()
+        } else {
+            s
+        }
+    };
+    let lead_artist = {
+        let s = payload.lead_artist.trim();
+        if s.is_empty() {
+            t.notifications_unknown_artist()
+        } else {
+            s
+        }
+    };
+    let lead_album = {
+        let s = payload.lead_album.trim();
+        if s.is_empty() {
+            t.notifications_album_fallback()
+        } else {
+            s
+        }
+    };
+    let n = payload.track_count as u64;
+
+    if payload.is_album {
+        let title = t.notifications_share_album_title(sender);
+        let body = if payload.already_owned_count > 0 {
+            t.notifications_share_album_body_new_tracks(n, lead_album, lead_artist)
+        } else if n > 1 {
+            t.notifications_share_album_body_tracks(n, lead_album, lead_artist)
+        } else {
+            t.notifications_share_album_body_plain(lead_album, lead_artist)
+        };
+        (title, body)
+    } else if n <= 1 {
+        (
+            t.notifications_share_track_title(sender),
+            t.notifications_share_track_body(lead_title, lead_artist),
+        )
+    } else {
+        (
+            t.notifications_share_tracks_title(n, sender),
+            t.notifications_share_multi_body(n - 1, lead_title),
+        )
+    }
+}
+
+fn localized_notification_copy(item: &UserNotificationDto, t: Translator) -> (String, String) {
+    if let Some(payload) = item.share_payload() {
+        render_share_notification(&payload, t)
+    } else {
+        (item.title.clone(), item.body.clone())
+    }
 }
 
 fn focus_element(el: Option<Rc<MountedData>>) {
@@ -52,6 +136,7 @@ fn focus_element(el: Option<Rc<MountedData>>) {
 /// (never inside `<header overflow-hidden>`), mutually exclusive with the Transfers drawer.
 #[component]
 pub fn NotificationsDrawer() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut studio = use_studio();
 
@@ -111,7 +196,7 @@ pub fn NotificationsDrawer() -> Element {
                 "inert": (!open).then_some(true),
                 role: open.then_some("dialog"),
                 aria_modal: open.then_some("true"),
-                aria_label: "Notifications",
+                aria_label: "{t.notifications_title()}",
                 class: "relative w-full max-w-md h-full bg-beet-surface-low border-l border-beet-border-subtle shadow-2xl flex flex-col transform transition-transform duration-200 ease-out {panel_translate} safe-top safe-bottom",
 
                 // Header (Row 1 keeps [Bell] Notifications [N unread] + [Close] on < sm;
@@ -124,11 +209,11 @@ pub fn NotificationsDrawer() -> Element {
                         div { class: "min-w-0",
                             div { class: "flex items-center gap-2",
                                 h2 { class: "text-[16px] font-semibold tracking-[-0.01em] text-beet-text-primary leading-tight whitespace-nowrap",
-                                    "Notifications"
+                                    "{t.notifications_title()}"
                                 }
                                 if unread > 0 {
                                     span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                        "{unread} unread"
+                                        "{t.notifications_unread_badge(unread)}"
                                     }
                                 }
                             }
@@ -152,13 +237,13 @@ pub fn NotificationsDrawer() -> Element {
                                 });
                             },
                             IconCheck { size: 13 }
-                            span { "Mark all read" }
+                            span { "{t.notifications_mark_all_read()}" }
                         }
                     }
 
                     button {
                         r#type: "button",
-                        aria_label: "Close notifications",
+                        aria_label: "{t.notifications_close_aria()}",
                         onmounted: move |evt| close_button.set(Some(evt.data())),
                         class: "order-2 sm:order-3 min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] w-[44px] h-[44px] sm:w-[36px] sm:h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                         onclick: move |_| close_drawer(),
@@ -171,7 +256,7 @@ pub fn NotificationsDrawer() -> Element {
                     if !loaded && items.is_empty() {
                         div { class: "py-12 flex flex-col items-center justify-center gap-3 text-beet-text-secondary",
                             IconLoader { size: 20, class: "text-beet-accent-text animate-spin".to_string() }
-                            p { class: "text-[13px]", "Loading notifications..." }
+                            p { class: "text-[13px]", "{t.notifications_loading()}" }
                         }
                     } else if items.is_empty() {
                         div { class: "py-14 px-6 flex flex-col items-center justify-center text-center space-y-3",
@@ -180,10 +265,10 @@ pub fn NotificationsDrawer() -> Element {
                             }
                             div { class: "space-y-1 max-w-[26ch]",
                                 p { class: "text-[15px] font-semibold text-beet-text-primary",
-                                    "All caught up"
+                                    "{t.notifications_empty_title()}"
                                 }
                                 p { class: "text-[13px] leading-[1.45] text-beet-text-secondary",
-                                    "Tracks and albums shared with you will show up here."
+                                    "{t.notifications_empty_subtitle()}"
                                 }
                             }
                         }
@@ -195,6 +280,7 @@ pub fn NotificationsDrawer() -> Element {
                                 let id_for_dismiss = id.clone();
                                 let is_unread = item.is_unread();
                                 let payload = item.share_payload();
+                                let (item_title, item_body) = localized_notification_copy(&item, t);
                                 let batch_id = payload.as_ref().map(|p| p.batch_id.clone());
                                 let cover_url = payload
                                     .as_ref()
@@ -206,7 +292,7 @@ pub fn NotificationsDrawer() -> Element {
                                 } else {
                                     ArtFallbackKind::Track
                                 };
-                                let rel_time = format_relative_timestamp(&item.created_at);
+                                let rel_time = format_relative_timestamp_in(&item.created_at, t.locale());
                                 let card_cls = if is_unread {
                                     "bg-beet-surface border-beet-accent/35 hover:border-beet-accent/55 hover:bg-beet-surface-high"
                                 } else {
@@ -290,7 +376,7 @@ pub fn NotificationsDrawer() -> Element {
                                                 if cover_url.is_some() {
                                                     CoverImage {
                                                         src: cover_url,
-                                                        alt: item.title.clone(),
+                                                        alt: item_title.clone(),
                                                         kind: fallback_kind,
                                                         icon_size: 18,
                                                     }
@@ -304,17 +390,17 @@ pub fn NotificationsDrawer() -> Element {
                                                 div { class: "flex items-center gap-1.5 min-w-0",
                                                     if is_unread {
                                                         span {
-                                                            aria_label: "Unread",
+                                                            aria_label: "{t.notifications_unread_dot_aria()}",
                                                             class: "w-2 h-2 rounded-full bg-beet-accent-solid shrink-0",
                                                         }
                                                     }
                                                     p { class: "text-[13.5px] font-semibold text-beet-text-primary leading-snug truncate",
-                                                        "{item.title}"
+                                                        "{item_title}"
                                                     }
                                                 }
-                                                if !item.body.trim().is_empty() {
+                                                if !item_body.trim().is_empty() {
                                                     p { class: "text-[12.5px] text-beet-text-secondary leading-[1.4] line-clamp-2",
-                                                        "{item.body}"
+                                                        "{item_body}"
                                                     }
                                                 }
                                                 if !rel_time.is_empty() {
@@ -328,8 +414,8 @@ pub fn NotificationsDrawer() -> Element {
                                         // Dismiss button
                                         button {
                                             r#type: "button",
-                                            aria_label: "Dismiss notification",
-                                            title: "Dismiss",
+                                            aria_label: "{t.notifications_dismiss_aria()}",
+                                            title: "{t.notifications_dismiss()}",
                                             class: "w-11 h-11 sm:w-8 sm:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0 -mr-1.5 sm:-mr-1 -mt-1 sm:-mt-0.5",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
@@ -365,6 +451,7 @@ pub fn NotificationsDrawer() -> Element {
 /// so it never collides with the bottom `UndoSnackbar` or status `toast_notice`.
 #[component]
 pub fn LiveNotificationToast() -> Element {
+    let t = use_i18n();
     let mut studio = use_studio();
 
     // Shell-scoped 6s auto-dismiss for incoming live share notifications.
@@ -383,6 +470,36 @@ pub fn LiveNotificationToast() -> Element {
 
     let Some(toast) = studio.live_notification_toast.read().clone() else {
         return rsx! {};
+    };
+
+    let (toast_title, toast_body) = if toast.count == 1 {
+        toast
+            .notification_id
+            .as_deref()
+            .and_then(|nid| {
+                studio
+                    .notifications
+                    .read()
+                    .iter()
+                    .find(|n| n.id == nid)
+                    .map(|n| localized_notification_copy(n, t))
+            })
+            .unwrap_or_else(|| (toast.title.clone(), toast.body.clone()))
+    } else if toast.title.contains("shared") {
+        let sender = if toast.sender == "Someone" || toast.sender.trim().is_empty() {
+            t.notifications_someone()
+        } else {
+            toast.sender.as_str()
+        };
+        (
+            t.notifications_toast_shared_items(toast.count as u64, sender),
+            t.notifications_toast_click_to_open().to_string(),
+        )
+    } else {
+        (
+            t.notifications_toast_new_count(toast.count as u64),
+            t.notifications_toast_ready_to_preview().to_string(),
+        )
     };
 
     let open_target = {
@@ -421,11 +538,11 @@ pub fn LiveNotificationToast() -> Element {
 
                 div { class: "min-w-0 flex-1 space-y-0.5",
                     p { class: "text-[13px] font-semibold text-beet-text-primary leading-snug truncate",
-                        "{toast.title}"
+                        "{toast_title}"
                     }
-                    if !toast.body.trim().is_empty() {
+                    if !toast_body.trim().is_empty() {
                         p { class: "text-[12px] text-beet-text-secondary leading-snug truncate",
-                            "{toast.body}"
+                            "{toast_body}"
                         }
                     }
                 }
@@ -437,12 +554,12 @@ pub fn LiveNotificationToast() -> Element {
                         evt.stop_propagation();
                         open_from_cta();
                     },
-                    "View"
+                    "{t.notifications_view()}"
                 }
 
                 button {
                     r#type: "button",
-                    aria_label: "Dismiss notification",
+                    aria_label: "{t.notifications_dismiss_aria()}",
                     class: "w-11 h-11 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0 -mr-1",
                     onclick: move |evt| {
                         evt.stop_propagation();

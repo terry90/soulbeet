@@ -9,7 +9,8 @@ use super::panel::{
 };
 use super::toggle::Toggle;
 use crate::auth::use_auth;
-use crate::{friendly_error, ConfirmModal};
+use crate::components::error_display::current_translator;
+use crate::{friendly_error, use_i18n, ConfirmModal};
 
 /// The page's origin, `https://music.example.com`. Empty until the first
 /// effect runs, which happens only in the browser, so the server render and
@@ -30,6 +31,7 @@ pub(super) fn use_browser_origin() -> Signal<String> {
 #[component]
 pub fn ConnectedAppsPanel() -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let origin = use_browser_origin();
     let mut apps = use_resource(move || async move { auth.call(get_connected_apps()).await });
     let mut error = use_signal(String::new);
@@ -61,10 +63,10 @@ pub fn ConnectedAppsPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Connected Apps (MCP)",
+            title: t.settings_apps_title(),
             header_right: active_count.map(|n| rsx! {
                 SettingBadge {
-                    label: format!("{n} active"),
+                    label: t.settings_apps_active_count(n as u64),
                     tone: if n > 0 { BadgeTone::Leaf } else { BadgeTone::Muted },
                     mono: true,
                 }
@@ -121,15 +123,11 @@ fn needs_confirmation(was_allowed: bool) -> bool {
 /// everything the switch opens, including moving and re-tagging tracks, the two deletions that
 /// need no preview, and the daily deletion limit shared by every app of the user.
 fn enable_deletion_message(app_host: &str) -> String {
-    format!(
-        "Let {app_host} manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated 1 star when auto-delete is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most {DAILY_APP_DELETIONS} tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored."
-    )
+    current_translator().settings_apps_enable_deletion_confirm(app_host, DAILY_APP_DELETIONS)
 }
 
 fn enable_admin_message(app_host: &str) -> String {
-    format!(
-        "Grant {app_host} admin library access across all users' folders? While this is on, it can list and inspect all registered library folders across users (including private and shared folders) and move tracks between any users' folders when file management is also enabled."
-    )
+    current_translator().settings_apps_enable_admin_confirm(app_host)
 }
 
 /// One row per app, or how to connect one. `origin` is the page's, empty
@@ -144,6 +142,7 @@ fn AppList(
     on_allow_admin: EventHandler<(String, bool)>,
     on_disconnect: EventHandler<String>,
 ) -> Element {
+    let t = use_i18n();
     let mut pending = use_signal(|| None::<PendingApp>);
     let mut pending_enable = use_signal(|| None::<PendingApp>);
     let mut pending_enable_admin = use_signal(|| None::<PendingApp>);
@@ -155,9 +154,9 @@ fn AppList(
         if !origin.is_empty() {
             SettingRow { stack: true,
                 div { class: "min-w-0 space-y-1",
-                    p { class: "text-[14px] font-medium text-beet-text-primary", "Remote MCP Endpoint" }
+                    p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_apps_mcp_endpoint_title()}" }
                     p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
-                        "Add this URL as a remote MCP server in your AI assistant to connect."
+                        "{t.settings_apps_mcp_endpoint_desc()}"
                     }
                 }
                 div { class: "flex items-center gap-2 w-full min-w-0",
@@ -178,7 +177,7 @@ fn AppList(
                                 copied.set(true);
                             }
                         },
-                        if copied() { "Copied" } else { "Copy" }
+                        if copied() { "{t.settings_common_copied()}" } else { "{t.settings_common_copy()}" }
                     }
                 }
             }
@@ -187,7 +186,7 @@ fn AppList(
         if apps.is_empty() {
             SettingRow {
                 p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
-                    "No app is connected. Add {origin}/mcp as a remote MCP server in your AI assistant to connect one."
+                    "{t.settings_apps_empty(&mcp_url)}"
                 }
             }
         } else {
@@ -202,16 +201,16 @@ fn AppList(
                                     span { class: "text-[12.5px] text-beet-text-tertiary", "({owner})" }
                                 }
                                 if !app.mine && app.allow_admin {
-                                    SettingBadge { label: "Admin access", tone: BadgeTone::Accent }
+                                    SettingBadge { label: t.settings_apps_badge_admin_access(), tone: BadgeTone::Accent }
                                 }
                             }
                             if let Some(name) = &app.client_name {
-                                p { class: "text-[12.5px] text-beet-text-secondary", "Client: {name}" }
+                                p { class: "text-[12.5px] text-beet-text-secondary", "{t.settings_apps_client_name(name)}" }
                             }
                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                                 match app.last_used_at {
-                                    Some(at) => format!("Last used {}", utc_time(at, "%Y-%m-%d")),
-                                    None => "Never used".to_string(),
+                                    Some(at) => t.settings_apps_last_used(utc_time(at, "%Y-%m-%d")),
+                                    None => t.settings_apps_never_used().to_string(),
                                 }
                             }
                         }
@@ -225,7 +224,7 @@ fn AppList(
                                 };
                                 move |_| pending.set(Some(asked.clone()))
                             },
-                            "Disconnect"
+                            "{t.settings_apps_disconnect()}"
                         }
                     }
                     if app.mine {
@@ -234,7 +233,7 @@ fn AppList(
                                 Toggle {
                                     on: app.allow_delete,
                                     on_class: "bg-beet-leaf-solid",
-                                    aria_label: "Allow managing library files (delete, move, re-tag)",
+                                    aria_label: t.settings_apps_allow_delete_label(),
                                     disabled: saving.as_deref() == Some(app.grant_id.as_str()),
                                     onclick: {
                                         let asked = PendingApp {
@@ -252,7 +251,7 @@ fn AppList(
                                     },
                                 }
                                 span { class: "text-[13px] text-beet-text-secondary",
-                                    "Allow managing library files (delete, move, re-tag)"
+                                    "{t.settings_apps_allow_delete_label()}"
                                 }
                             }
                             if is_admin {
@@ -260,7 +259,7 @@ fn AppList(
                                     Toggle {
                                         on: app.allow_admin,
                                         on_class: "bg-beet-accent-solid",
-                                        aria_label: "Admin library access (all users' folders)",
+                                        aria_label: t.settings_apps_allow_admin_label(),
                                         disabled: saving.as_deref() == Some(app.grant_id.as_str()),
                                         onclick: {
                                             let asked = PendingApp {
@@ -278,7 +277,7 @@ fn AppList(
                                         },
                                     }
                                     span { class: "text-[13px] text-beet-text-secondary",
-                                        "Admin library access (all users' folders)"
+                                        "{t.settings_apps_allow_admin_label()}"
                                     }
                                 }
                             }
@@ -291,7 +290,7 @@ fn AppList(
         if let Some(asked) = pending_enable() {
             ConfirmModal {
                 message: enable_deletion_message(&asked.app_host),
-                confirm_label: "Allow managing files",
+                confirm_label: t.settings_apps_allow_delete_confirm_btn(),
                 danger: true,
                 on_confirm: move |_| {
                     pending_enable.set(None);
@@ -305,7 +304,7 @@ fn AppList(
         if let Some(asked) = pending_enable_admin() {
             ConfirmModal {
                 message: enable_admin_message(&asked.app_host),
-                confirm_label: "Allow admin access",
+                confirm_label: t.settings_apps_allow_admin_confirm_btn(),
                 danger: true,
                 on_confirm: move |_| {
                     pending_enable_admin.set(None);
@@ -318,11 +317,8 @@ fn AppList(
         }
         if let Some(asked) = pending() {
             ConfirmModal {
-                message: format!(
-                    "Disconnect {}? It will have to be connected again from the app.",
-                    asked.app_host,
-                ),
-                confirm_label: "Disconnect",
+                message: t.settings_apps_disconnect_confirm(&asked.app_host),
+                confirm_label: t.settings_apps_disconnect(),
                 danger: true,
                 on_confirm: move |_| {
                     pending.set(None);

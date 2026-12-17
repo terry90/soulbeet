@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, ImporterHealth};
+use soulbeet_i18n::{use_i18n, Translator};
 
 use super::panel::{BadgeTone, SettingBadge, COMPACT_SECONDARY_BUTTON_CLASS};
 use crate::importer_chip;
@@ -31,6 +32,7 @@ pub(crate) fn should_auto_expand(dot_class: &str) -> bool {
 /// Details auto-expand whenever the service is in a Degraded warning state.
 #[component]
 pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
+    let t = use_i18n();
     let auto_open = props.default_open || should_auto_expand(props.dot_class);
     let mut open = use_signal(|| auto_open);
     let mut last_auto_open = use_signal(|| auto_open);
@@ -58,7 +60,7 @@ pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
                         class: COMPACT_SECONDARY_BUTTON_CLASS,
                         aria_expanded: open(),
                         onclick: move |_| open.toggle(),
-                        if open() { "Hide details" } else { "Show details" }
+                        if open() { "{t.settings_common_hide_details()}" } else { "{t.settings_common_show_details()}" }
                     }
                     if open() {
                         {details}
@@ -90,16 +92,21 @@ pub(crate) struct BeetsRow {
     pub note: Option<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn beets_row(h: &ImporterHealth) -> BeetsRow {
+    beets_row_in(h, crate::components::error_display::current_translator())
+}
+
+pub(crate) fn beets_row_in(h: &ImporterHealth, t: Translator) -> BeetsRow {
     let (dot_class, _) = importer_chip(h.level);
     let blocking = h.blocking_issue();
     let summary = match h.level {
-        HealthLevel::Checking => "Checking...".to_string(),
-        HealthLevel::Ready => "Ready".to_string(),
-        HealthLevel::Degraded => "Ready with warnings".to_string(),
+        HealthLevel::Checking => t.settings_status_checking_dots().to_string(),
+        HealthLevel::Ready => t.settings_status_ready().to_string(),
+        HealthLevel::Degraded => t.settings_status_ready_warnings().to_string(),
         HealthLevel::Broken => blocking
             .map(|issue| issue.title.clone())
-            .unwrap_or_else(|| h.level.chip().to_string()),
+            .unwrap_or_else(|| t.settings_status_broken().to_string()),
     };
     let note = match h.level {
         HealthLevel::Broken => blocking
@@ -117,6 +124,7 @@ pub(crate) fn beets_row(h: &ImporterHealth) -> BeetsRow {
 /// The importer's issues and facts, shown under the Beets row.
 #[component]
 pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "mt-3 pt-3 border-t border-beet-border-subtle space-y-3 text-[13px]",
             if !health.issues.is_empty() {
@@ -125,7 +133,7 @@ pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
                         li { class: "space-y-1",
                             div { class: "flex items-center gap-2 flex-wrap",
                                 SettingBadge {
-                                    label: issue_label(issue.severity),
+                                    label: issue_label(issue.severity, t),
                                     tone: issue_tone(issue.severity),
                                     mono: true,
                                 }
@@ -159,12 +167,12 @@ fn issue_tone(severity: HealthLevel) -> BadgeTone {
     }
 }
 
-fn issue_label(severity: HealthLevel) -> &'static str {
+fn issue_label(severity: HealthLevel, t: Translator) -> &'static str {
     match severity {
-        HealthLevel::Broken => "Broken",
-        HealthLevel::Degraded => "Warning",
-        HealthLevel::Ready => "Ready",
-        HealthLevel::Checking => "Checking",
+        HealthLevel::Broken => t.settings_status_broken(),
+        HealthLevel::Degraded => t.settings_status_warning(),
+        HealthLevel::Ready => t.settings_status_ready(),
+        HealthLevel::Checking => t.settings_status_checking(),
     }
 }
 

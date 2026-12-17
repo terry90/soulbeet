@@ -8,5 +8,65 @@
     "many": "{count} непрочитанных уведомлений",
     "other": "{count} непрочитанных уведомления"
   },
-  "notifications.download_complete": "«{title}» уже в вашей медиатеке."
+  "notifications.download_complete": "«{title}» уже в вашей медиатеке.",
+  "notifications.unread_badge": {
+    "one": "{count} непрочитанное",
+    "few": "{count} непрочитанных",
+    "many": "{count} непрочитанных",
+    "other": "{count} непрочитанных"
+  },
+  "notifications.close_aria": "Закрыть уведомления",
+  "notifications.loading": "Загрузка уведомлений...",
+  "notifications.empty_title": "Всё прочитано",
+  "notifications.empty_subtitle": "Здесь появятся треки и альбомы, которыми с вами поделились.",
+  "notifications.unread_dot_aria": "Непрочитано",
+  "notifications.dismiss_aria": "Скрыть уведомление",
+  "notifications.dismiss": "Скрыть",
+  "notifications.view": "Открыть",
+  "notifications.someone": "Кто-то",
+  "notifications.untitled_track": "Трек без названия",
+  "notifications.unknown_artist": "Неизвестный исполнитель",
+  "notifications.album_fallback": "Альбом",
+  "notifications.share.album_title": "{sender} поделился альбомом",
+  "notifications.share.track_title": "{sender} поделился треком",
+  "notifications.share.tracks_title": {
+    "one": "{sender} поделился: {count} трек",
+    "few": "{sender} поделился: {count} трека",
+    "many": "{sender} поделился: {count} треков",
+    "other": "{sender} поделился: {count} трека"
+  },
+  "notifications.share.album_body_plain": "{album} · {artist}",
+  "notifications.share.album_body_tracks": {
+    "one": "{album} · {artist} ({count} трек)",
+    "few": "{album} · {artist} ({count} трека)",
+    "many": "{album} · {artist} ({count} треков)",
+    "other": "{album} · {artist} ({count} трека)"
+  },
+  "notifications.share.album_body_new_tracks": {
+    "one": "{album} · {artist} ({count} новый трек)",
+    "few": "{album} · {artist} ({count} новых трека)",
+    "many": "{album} · {artist} ({count} новых треков)",
+    "other": "{album} · {artist} ({count} новых трека)"
+  },
+  "notifications.share.track_body": "{title} · {artist}",
+  "notifications.share.multi_body": {
+    "one": "{title} и ещё {count}",
+    "few": "{title} и ещё {count}",
+    "many": "{title} и ещё {count}",
+    "other": "{title} и ещё {count}"
+  },
+  "notifications.toast.shared_items": {
+    "one": "{sender} поделился: {count} новый элемент",
+    "few": "{sender} поделился: {count} новых элемента",
+    "many": "{sender} поделился: {count} новых элементов",
+    "other": "{sender} поделился: {count} новых элемента"
+  },
+  "notifications.toast.click_to_open": "Нажмите, чтобы открыть уведомления",
+  "notifications.toast.new_count": {
+    "one": "{count} новое уведомление",
+    "few": "{count} новых уведомления",
+    "many": "{count} новых уведомлений",
+    "other": "{count} новых уведомления"
+  },
+  "notifications.toast.ready_to_preview": "Музыка, которой с вами поделились, готова к прослушиванию"
 }

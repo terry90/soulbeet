@@ -56,7 +56,9 @@
     "max_chars": 72,
     "context": "Helper text describing the display language preference",
     "android": "app",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.language.auto": {
     "slot": "select_option",
@@ -93,90 +95,177 @@
     "slot": "setting_label",
     "max_chars": 32,
     "context": "Toggle label for True-Black OLED display mode",
-    "protected_terms": ["OLED"]
+    "protected_terms": [
+      "OLED"
+    ]
   },
   "settings.appearance.oled_description": {
     "slot": "setting_description",
     "max_chars": 120,
     "context": "Helper description for True-Black OLED mode",
-    "protected_terms": ["OLED"]
+    "protected_terms": [
+      "OLED"
+    ]
   },
   "settings.appearance.oled_on": {
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Active state pill for OLED mode toggle on Desktop",
-    "protected_terms": ["OLED"]
+    "protected_terms": [
+      "OLED"
+    ]
   },
   "settings.audio.replaygain_label": {
     "slot": "setting_label",
     "max_chars": 32,
     "context": "Setting label for ReplayGain loudness normalization",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.audio.replaygain_aria": {
     "slot": "aria_label",
     "max_chars": 24,
     "context": "Accessible label for ReplayGain mode segmented control",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.audio.preamp_description": {
     "slot": "setting_description",
     "max_chars": 90,
     "context": "Helper text for ReplayGain preamp slider",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.audio.preamp_aria": {
     "slot": "aria_label",
     "max_chars": 44,
     "context": "Accessible label for ReplayGain preamp range input",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.notifications.status_ios": {
     "slot": "setting_description",
     "max_chars": 96,
     "context": "Helper text telling iOS users to add Soulbeet to Home Screen",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.notifications.status_ready": {
     "slot": "setting_description",
     "max_chars": 120,
     "context": "Helper text explaining browser shared music push alerts",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.desktop.engine_description": {
     "slot": "setting_description",
     "max_chars": 100,
     "context": "Subtitle describing Desktop audio playback engine capabilities",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.desktop.volume_leveling_label": {
     "slot": "setting_label",
     "max_chars": 40,
     "context": "Desktop ReplayGain setting label",
-    "protected_terms": ["ReplayGain"]
+    "protected_terms": [
+      "ReplayGain"
+    ]
   },
   "settings.desktop.shares_connect_hint": {
     "slot": "setting_description",
     "max_chars": 96,
     "context": "Hint shown when no Soulbeet server is connected for Track Sharing",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.desktop.password_desc": {
     "slot": "setting_description",
     "max_chars": 100,
     "context": "Description for Desktop account password update form",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.desktop.soulbeet_server_label": {
     "slot": "setting_label",
     "max_chars": 24,
     "context": "Definition list label for Soulbeet server URL",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "settings.desktop.not_set_direct_navidrome": {
     "slot": "setting_value",
     "max_chars": 40,
     "context": "Fallback label when connecting directly to Navidrome",
-    "protected_terms": ["Navidrome"]
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "settings.apps.title": {
+    "slot": "section_title",
+    "max_chars": 40,
+    "context": "Section title for connected MCP applications",
+    "protected_terms": [
+      "MCP"
+    ]
+  },
+  "settings.slskd.title": {
+    "slot": "section_title",
+    "max_chars": 24,
+    "context": "Section title for slskd connection settings",
+    "protected_terms": [
+      "Soulseek",
+      "slskd"
+    ]
+  },
+  "settings.quality.flac_title": {
+    "slot": "setting_label",
+    "max_chars": 44,
+    "context": "Setting label for automatic FLAC upgrades",
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "settings.quality.flac_badge": {
+    "slot": "compact_pill",
+    "max_chars": 16,
+    "context": "Lossless badge next to Automatic FLAC Upgrades",
+    "protected_terms": [
+      "Lossless"
+    ]
+  },
+  "settings.folder_admin.overlap_fix_hint": {
+    "slot": "setting_description",
+    "max_chars": 320,
+    "context": "Rich-text hint with inline code snippet for isolating Navidrome default folder",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "settings.oauth.connect_title": {
+    "slot": "page_title",
+    "max_chars": 48,
+    "context": "OAuth consent page title and heading",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "settings.link_device.qr_alt": {
+    "slot": "aria_label",
+    "max_chars": 48,
+    "context": "Alt text for the device pairing QR code image",
+    "protected_terms": [
+      "QR"
+    ]
   }
 }

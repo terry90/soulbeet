@@ -11,6 +11,7 @@ use api::{
     NavidromeAdminSettingsUpdate, NavidromeLibrarySyncReportDto, NavidromeLibraryWarningDto,
 };
 use dioxus::prelude::*;
+use soulbeet_i18n::RichSegment;
 
 use super::panel::{
     BadgeTone, ListRow, LoadError, Loading, Messages, Panel, SecretInput, SectionTitle,
@@ -19,25 +20,21 @@ use super::panel::{
     REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
 };
 use crate::auth::{use_auth, Auth};
-use crate::{friendly_error, submitted_text, ConfirmModal, FieldLook, TextInput};
+use crate::components::error_display::current_translator;
+use crate::{friendly_error, submitted_text, use_i18n, ConfirmModal, FieldLook, TextInput};
 
 fn folder_label(label: &FolderLabel) -> String {
-    format!("{}'s folder {}", label.owner, label.name)
+    current_translator().settings_folder_admin_folder_label(&label.owner, &label.name)
 }
 
 /// What the Delete button asks before it removes another user's folder entry.
 fn delete_prompt(label: &FolderLabel) -> String {
-    format!(
-        "Delete {}? This removes only the folder entry, not its files.",
-        folder_label(label)
-    )
+    current_translator().settings_folder_admin_delete_confirm(folder_label(label))
 }
 
 /// What the Migrate to Hardlinks button asks before deleting legacy source files.
 fn migrate_remove_source_prompt(path: &str) -> String {
-    format!(
-        "Migrate {path} and remove the original legacy source files after verifying copies? This deletes the source files once hardlinks or copies are verified."
-    )
+    current_translator().settings_folder_admin_migrate_remove_confirm(path)
 }
 
 /// A folder the admin asked to delete, waiting for confirmation.
@@ -49,15 +46,22 @@ struct PendingDelete {
 
 /// One line describing a conflict, naming the folders and their owners.
 pub fn conflict_text(conflict: &FolderConflict<FolderLabel>) -> String {
+    let t = current_translator();
     let folder = folder_label(&conflict.folder);
     match &conflict.kind {
         ConflictKind::SameAsOther(other) => {
-            format!("{folder} has the same path as {}", folder_label(other))
+            t.settings_folder_admin_conflict_same(folder, folder_label(other))
         }
-        ConflictKind::ContainsOther(other) => format!("{folder} contains {}", folder_label(other)),
-        ConflictKind::InsideOther(other) => format!("{folder} is inside {}", folder_label(other)),
-        ConflictKind::OutsideApprovedRoots => format!("{folder} is not inside an approved root"),
-        ConflictKind::Unresolvable { error } => format!("{folder} cannot be resolved: {error}"),
+        ConflictKind::ContainsOther(other) => {
+            t.settings_folder_admin_conflict_contains(folder, folder_label(other))
+        }
+        ConflictKind::InsideOther(other) => {
+            t.settings_folder_admin_conflict_inside(folder, folder_label(other))
+        }
+        ConflictKind::OutsideApprovedRoots => t.settings_folder_admin_conflict_outside(folder),
+        ConflictKind::Unresolvable { error } => {
+            t.settings_folder_admin_conflict_unresolvable(folder, error)
+        }
     }
 }
 
@@ -92,7 +96,8 @@ async fn poll_legacy_migration(
             }
             Ok(LegacyMigrationStatusDto::Idle) => {
                 legacy_error.set(
-                    "Migration status is no longer available (the server may have restarted). Refresh to check whether it completed."
+                    current_translator()
+                        .settings_folder_admin_migration_status_lost()
                         .to_string(),
                 );
                 legacy_resource.restart();
@@ -123,6 +128,7 @@ async fn poll_legacy_migration(
 #[component]
 pub fn FolderAdminPanel() -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut view = use_resource(move || async move { auth.call(get_folder_admin()).await });
     let mut warning_resource =
         use_resource(move || async move { auth.call(get_navidrome_library_warning()).await });
@@ -270,7 +276,7 @@ pub fn FolderAdminPanel() -> Element {
         .unwrap_or_default();
 
     rsx! {
-        Panel { title: "Folder Administration",
+        Panel { title: t.settings_folder_admin_title(),
             Messages { error: error() }
             match &*view.read() {
                 None => rsx! { Loading {} },
@@ -278,12 +284,12 @@ pub fn FolderAdminPanel() -> Element {
                     LoadError { message: friendly_error(e), on_retry: move |_| view.restart() }
                 },
                 Some(Ok(data)) => rsx! {
-                    SectionTitle { title: "Approved Folder Roots" }
+                    SectionTitle { title: t.settings_folder_admin_roots_title() }
                     p { class: "text-[13px] text-beet-text-secondary mb-3 leading-[1.4]",
-                        "Users who are not admins can set their music library folder inside these roots."
+                        "{t.settings_folder_admin_roots_desc()}"
                     }
                     if data.roots.is_empty() {
-                        p { class: "text-[13px] text-beet-text-tertiary mb-4", "No approved roots yet." }
+                        p { class: "text-[13px] text-beet-text-tertiary mb-4", "{t.settings_folder_admin_roots_empty()}" }
                     } else {
                         ul { class: "space-y-2 mb-4",
                             for root in data.roots.clone() {
@@ -297,7 +303,7 @@ pub fn FolderAdminPanel() -> Element {
                                                 let root = root.clone();
                                                 async move { finish(auth.call(remove_folder_root(root)).await) }
                                             },
-                                            "Remove"
+                                            "{t.settings_common_remove()}"
                                         }
                                     }
                                 }
@@ -308,7 +314,7 @@ pub fn FolderAdminPanel() -> Element {
                         div { class: "flex-1",
                             TextInput {
                                 id: "approved-folder-root",
-                                aria_label: "Approved folder root path",
+                                aria_label: t.settings_folder_admin_root_path_aria(),
                                 look: FieldLook::Form,
                                 value: new_root(),
                                 oninput: move |v| new_root.set(v),
@@ -324,7 +330,7 @@ pub fn FolderAdminPanel() -> Element {
                                 let raw_root = new_root();
                                 let trimmed = raw_root.trim().to_string();
                                 if trimmed.is_empty() {
-                                    error.set("Folder path cannot be empty.".to_string());
+                                    error.set(t.settings_folder_admin_path_empty_error().to_string());
                                     return;
                                 }
                                 let result = auth.call(add_folder_root(trimmed)).await;
@@ -333,13 +339,13 @@ pub fn FolderAdminPanel() -> Element {
                                 }
                                 finish(result);
                             },
-                            "Add Root"
+                            "{t.settings_folder_admin_add_root_btn()}"
                         }
                     }
 
-                    SectionTitle { title: "User Library Folders" }
+                    SectionTitle { title: t.settings_folder_admin_user_folders_title() }
                     if data.folders.is_empty() {
-                        p { class: "text-[13px] text-beet-text-tertiary mb-6", "No user folders yet." }
+                        p { class: "text-[13px] text-beet-text-tertiary mb-6", "{t.settings_folder_admin_user_folders_empty()}" }
                     } else {
                         ul { class: "space-y-2 mb-6",
                             for entry in data.folders.clone() {
@@ -348,7 +354,7 @@ pub fn FolderAdminPanel() -> Element {
                                         div { class: "min-w-0",
                                             span { class: "font-medium text-beet-text-primary block font-display text-[15px]", "{entry.folder.name}" }
                                             span { class: "text-beet-text-tertiary text-[12px] tabular-nums-mono block break-all", "{entry.folder.path}" }
-                                            span { class: "text-beet-text-secondary text-[13px]", "Owner: {entry.owner}" }
+                                            span { class: "text-beet-text-secondary text-[13px]", "{t.settings_folder_admin_owner_label(&entry.owner)}" }
                                         }
                                         div { class: "flex items-center gap-3 shrink-0",
                                             button {
@@ -364,7 +370,7 @@ pub fn FolderAdminPanel() -> Element {
                                                     };
                                                     move |_| pending_delete.set(Some(pending.clone()))
                                                 },
-                                                "Delete"
+                                                "{t.settings_common_delete()}"
                                             }
                                         }
                                     }
@@ -373,9 +379,9 @@ pub fn FolderAdminPanel() -> Element {
                         }
                     }
 
-                    SectionTitle { title: "Folder Conflicts" }
+                    SectionTitle { title: t.settings_folder_admin_conflicts_title() }
                     if data.conflicts.is_empty() {
-                        p { class: "text-[13px] text-beet-text-secondary mb-6", "No folder conflicts." }
+                        p { class: "text-[13px] text-beet-text-secondary mb-6", "{t.settings_folder_admin_conflicts_empty()}" }
                     } else {
                         ul { class: "list-disc pl-4 space-y-2 text-[13px] text-beet-gold mb-3",
                             for conflict in data.conflicts.iter() {
@@ -383,35 +389,41 @@ pub fn FolderAdminPanel() -> Element {
                             }
                         }
                         p { class: "text-[13px] text-beet-text-tertiary leading-[1.4] mb-6",
-                            "Delete the conflicting folder entry above or have its owner move it to another path. Deleting removes only the folder entry, not its files."
+                            "{t.settings_folder_admin_conflicts_hint()}"
                         }
                     }
 
                     // Navidrome Library Isolation
-                    SectionTitle { title: "Navidrome Library Isolation" }
+                    SectionTitle { title: t.settings_folder_admin_isolation_title() }
                     div { class: "space-y-3 mb-6",
                         p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
-                            "Soulbeet maps each user's personal folder to a dedicated Navidrome library so household libraries stay isolated and tracks can be shared safely with hardlinks."
+                            "{t.settings_folder_admin_isolation_desc()}"
                         }
 
                         if let Some(warn) = active_warning {
                             div { class: "p-4 rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold space-y-2 text-[13px]",
-                                p { class: "font-semibold", "Navidrome default library overlaps user folders" }
+                                p { class: "font-semibold", "{t.settings_folder_admin_overlap_heading()}" }
                                 p { class: "leading-[1.4]", "{warn.message}" }
                                 p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
-                                    "Default Library 1 path: {warn.default_library_path}"
+                                    "{t.settings_folder_admin_overlap_default_path(&warn.default_library_path)}"
                                 }
                                 if !warn.overlapping_user_paths.is_empty() {
                                     p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
-                                        "Overlapping user folders: {warn.overlapping_user_paths.join(\", \")}"
+                                        "{t.settings_folder_admin_overlap_user_paths(warn.overlapping_user_paths.join(\", \"))}"
                                     }
                                 }
                                 p { class: "text-[12px] leading-[1.4] pt-1",
-                                    "To isolate users completely, point Navidrome's default root at an empty directory by setting "
-                                    code { class: "px-1 py-0.5 rounded-[6px] bg-beet-surface-low text-beet-text-primary tabular-nums-mono",
-                                        "ND_MUSICFOLDER=/music/_default"
+                                    for seg in t.settings_folder_admin_overlap_fix_hint() {
+                                        match seg {
+                                            RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
+                                            RichSegment::Strong(text) => rsx! { strong { "{text}" } },
+                                            RichSegment::Code(text) => rsx! {
+                                                code { class: "px-1 py-0.5 rounded-[6px] bg-beet-surface-low text-beet-text-primary tabular-nums-mono",
+                                                    "{text}"
+                                                }
+                                            },
+                                        }
                                     }
-                                    " in your Navidrome environment and re-running Sync Navidrome Libraries."
                                 }
                             }
                         }
@@ -440,9 +452,9 @@ pub fn FolderAdminPanel() -> Element {
                                     syncing_libraries.set(false);
                                 },
                                 if syncing_libraries() {
-                                    "Syncing Libraries..."
+                                    "{t.settings_folder_admin_syncing_libraries()}"
                                 } else {
-                                    "Sync Navidrome Libraries"
+                                    "{t.settings_folder_admin_sync_libraries_btn()}"
                                 }
                             }
                         }
@@ -451,21 +463,21 @@ pub fn FolderAdminPanel() -> Element {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                                 if !report.has_admin {
                                     p { class: "p-4 text-[13px] text-beet-gold",
-                                        "No Navidrome admin credentials are configured. Configure the Navidrome Admin Service account in Settings > Connections & Backends (or connect a Navidrome admin user) so Soulbeet can create and assign per-user libraries."
+                                        "{t.settings_folder_admin_no_admin_creds()}"
                                     }
                                 } else if report.entries.is_empty() {
                                     p { class: "p-4 text-[13px] text-beet-text-tertiary",
-                                        "No user library folders to sync yet."
+                                        "{t.settings_folder_admin_no_folders_to_sync()}"
                                     }
                                 } else {
                                     div { class: "overflow-x-auto",
                                         table { class: "w-full text-left text-[13px]",
                                             thead { class: "bg-beet-surface-low border-b border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold",
                                                 tr {
-                                                    th { class: "px-3 py-2 font-semibold", "User" }
-                                                    th { class: "px-3 py-2 font-semibold", "Folder Path" }
-                                                    th { class: "px-3 py-2 font-semibold", "Library ID" }
-                                                    th { class: "px-3 py-2 font-semibold", "Status" }
+                                                    th { class: "px-3 py-2 font-semibold", "{t.settings_folder_admin_col_user()}" }
+                                                    th { class: "px-3 py-2 font-semibold", "{t.settings_folder_admin_col_folder_path()}" }
+                                                    th { class: "px-3 py-2 font-semibold", "{t.settings_folder_admin_col_library_id()}" }
+                                                    th { class: "px-3 py-2 font-semibold", "{t.settings_folder_admin_col_status()}" }
                                                 }
                                             }
                                             tbody { class: "divide-y divide-beet-border-subtle",
@@ -480,7 +492,7 @@ pub fn FolderAdminPanel() -> Element {
                                                         td { class: "px-3 py-2 text-[12px] tabular-nums-mono text-beet-text-tertiary whitespace-nowrap",
                                                             match entry.navidrome_library_id {
                                                                 Some(id) => format!("#{id}"),
-                                                                None => "None".to_string(),
+                                                                None => t.settings_common_none().to_string(),
                                                             }
                                                         }
                                                         td { class: "px-3 py-2 text-beet-text-secondary",
@@ -498,13 +510,13 @@ pub fn FolderAdminPanel() -> Element {
 
                     // Legacy Folder Migration (shown when unmigrated legacy folders exist)
                     if !legacy_groups.is_empty() || !legacy_reports.read().is_empty() {
-                        SectionTitle { title: "Legacy Folder Migration" }
+                        SectionTitle { title: t.settings_folder_admin_legacy_title() }
                         div { class: "space-y-3",
                             p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
-                                "These folders were previously shared or configured as extra folders before single-folder isolation. Migrate them to hardlink audio files into each user's personal library without duplicating disk space."
+                                "{t.settings_folder_admin_legacy_desc()}"
                             }
                             p { class: "text-[11px] text-beet-text-tertiary leading-relaxed",
-                                "Song and album ratings, stars, and static playlist order are restored automatically (and source removal is refused if any snapshot or restore fails). Play counts, play history, and file-synced (.m3u) playlists cannot be transferred via Navidrome's HTTP API."
+                                "{t.settings_folder_admin_legacy_caveat()}"
                             }
                             if !legacy_error().is_empty() {
                                 div { class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
@@ -535,9 +547,9 @@ pub fn FolderAdminPanel() -> Element {
                                         || !running_paths.read().is_empty();
                                     let report_opt = legacy_reports.read().get(&group_path).cloned();
                                     let (badge_tone, badge_text) = if group.was_shared {
-                                        (BadgeTone::Accent, "Shared")
+                                        (BadgeTone::Accent, t.settings_folder_admin_badge_shared())
                                     } else {
-                                        (BadgeTone::Muted, "Extra")
+                                        (BadgeTone::Muted, t.settings_folder_admin_badge_extra())
                                     };
 
                                     rsx! {
@@ -578,7 +590,7 @@ pub fn FolderAdminPanel() -> Element {
                                                             .insert(path_for_check.clone(), e.checked());
                                                     },
                                                 }
-                                                "Remove legacy source files after verifying copies"
+                                                "{t.settings_folder_admin_remove_source_label()}"
                                             }
 
                                             div { class: "flex flex-wrap items-center gap-2",
@@ -608,7 +620,7 @@ pub fn FolderAdminPanel() -> Element {
                                                             busy_path.set(None);
                                                         }
                                                     },
-                                                    if is_busy { "Working..." } else { "Preview Migration" }
+                                                    if is_busy { "{t.settings_folder_admin_working()}" } else { "{t.settings_folder_admin_preview_migration_btn()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -623,7 +635,7 @@ pub fn FolderAdminPanel() -> Element {
                                                             run_migration(p, false);
                                                         }
                                                     },
-                                                    if is_busy { "Migrating..." } else { "Migrate to Hardlinks" }
+                                                    if is_busy { "{t.settings_folder_admin_migrating()}" } else { "{t.settings_folder_admin_migrate_hardlinks_btn()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -651,13 +663,13 @@ pub fn FolderAdminPanel() -> Element {
                                                             busy_path.set(None);
                                                         }
                                                     },
-                                                    "Dismiss"
+                                                    "{t.settings_common_dismiss()}"
                                                 }
                                             }
 
                                             if is_running {
                                                 p { class: "text-[13px] text-beet-accent-text",
-                                                    "Migration is running in the background. You can safely leave this page and check back later."
+                                                    "{t.settings_folder_admin_migration_background()}"
                                                 }
                                             }
 
@@ -676,7 +688,7 @@ pub fn FolderAdminPanel() -> Element {
                                         key: "legacy-done-{path}",
                                         class: "p-4 rounded-[12px] bg-beet-surface border border-beet-leaf-solid/30 space-y-2",
                                         p { class: "text-[12px] font-semibold text-beet-leaf-text tabular-nums-mono break-all",
-                                            "Migrated: {path}"
+                                            "{t.settings_folder_admin_migrated_path(path)}"
                                         }
                                         LegacyMigrationReportCard { report: report.clone() }
                                     }
@@ -690,7 +702,7 @@ pub fn FolderAdminPanel() -> Element {
         if let Some(pending) = pending_delete() {
             ConfirmModal {
                 message: delete_prompt(&pending.label),
-                confirm_label: "Delete",
+                confirm_label: t.settings_common_delete(),
                 danger: true,
                 on_confirm: move |_| {
                     let id = pending.id.clone();
@@ -703,7 +715,7 @@ pub fn FolderAdminPanel() -> Element {
         if let Some(path) = pending_migrate_delete() {
             ConfirmModal {
                 message: migrate_remove_source_prompt(&path),
-                confirm_label: "Migrate & Remove Sources",
+                confirm_label: t.settings_folder_admin_migrate_remove_btn(),
                 danger: true,
                 on_confirm: move |_| {
                     let p = path.clone();
@@ -718,10 +730,11 @@ pub fn FolderAdminPanel() -> Element {
 
 #[component]
 fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
+    let t = use_i18n();
     let heading = if report.dry_run {
-        "Migration Preview (no files changed)"
+        t.settings_folder_admin_report_preview()
     } else {
-        "Migration Complete"
+        t.settings_folder_admin_report_complete()
     };
     let border_cls = if report.failed_count > 0 {
         "border-beet-gold/35 bg-beet-gold-surface/50"
@@ -735,26 +748,26 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
         div { class: "p-3 rounded-[8px] border text-[13px] space-y-2 {border_cls}",
             p { class: "font-semibold text-beet-text-primary", "{heading}" }
             div { class: "flex flex-wrap gap-x-3 gap-y-1 tabular-nums-mono text-[12px] text-beet-text-secondary",
-                span { "{report.total_audio_files} audio files" }
-                span { "{report.linked_count} linked" }
-                span { "{report.already_present_count} already present" }
+                span { "{t.settings_folder_admin_stat_audio_files(report.total_audio_files as u64)}" }
+                span { "{t.settings_folder_admin_stat_linked(report.linked_count)}" }
+                span { "{t.settings_folder_admin_stat_already_present(report.already_present_count)}" }
                 if report.failed_count > 0 {
-                    span { class: "text-beet-crimson-text font-semibold", "{report.failed_count} failed" }
+                    span { class: "text-beet-crimson-text font-semibold", "{t.settings_folder_admin_stat_failed(report.failed_count)}" }
                 }
                 if report.hardlink_count > 0 {
-                    span { "{report.hardlink_count} hardlink" }
+                    span { "{t.settings_folder_admin_stat_hardlink(report.hardlink_count)}" }
                 }
                 if report.reflink_count > 0 {
-                    span { "{report.reflink_count} reflink" }
+                    span { "{t.settings_folder_admin_stat_reflink(report.reflink_count)}" }
                 }
                 if report.copy_count > 0 {
-                    span { "{report.copy_count} copy" }
+                    span { "{t.settings_folder_admin_stat_copy(report.copy_count)}" }
                 }
                 if report.annotations_restored > 0 {
-                    span { "{report.annotations_restored} ratings/stars restored" }
+                    span { "{t.settings_folder_admin_stat_annotations(report.annotations_restored)}" }
                 }
                 if report.removed_source_count > 0 {
-                    span { "{report.removed_source_count} source files removed" }
+                    span { "{t.settings_folder_admin_stat_removed_sources(report.removed_source_count)}" }
                 }
             }
             if !report.warnings.is_empty() {
@@ -786,6 +799,7 @@ pub fn NavidromeAdminServicePanel() -> Element {
 #[component]
 fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut stored =
         use_resource(move || async move { auth.call(get_navidrome_admin_settings()).await });
 
@@ -800,14 +814,14 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     let settings = match &*stored.read() {
         None => {
             return rsx! {
-                SettingsSection { title: "Navidrome Admin Service",
+                SettingsSection { title: t.settings_nd_admin_title(),
                     SettingList { SettingRow { Loading {} } }
                 }
             };
         }
         Some(Err(e)) => {
             return rsx! {
-                SettingsSection { title: "Navidrome Admin Service",
+                SettingsSection { title: t.settings_nd_admin_title(),
                     SettingList {
                         SettingRow { stack: true,
                             LoadError { message: friendly_error(e), on_retry: move |_| stored.restart() }
@@ -821,9 +835,9 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
 
     let configured = !settings.username.is_empty() && settings.has_password;
     let password_hint = if settings.has_password {
-        "Stored. Enter a new password to change it"
+        t.settings_nd_admin_password_stored()
     } else {
-        "Navidrome admin password"
+        t.settings_nd_admin_password_placeholder()
     };
 
     let submit = move |e: Event<FormData>| {
@@ -852,15 +866,11 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                     stored.restart();
                     saves += 1;
                     if username.is_empty() {
-                        success.set("Navidrome admin service account cleared.".to_string());
+                        success.set(t.settings_nd_admin_cleared().to_string());
                     } else if has_password {
-                        success.set(format!(
-                            "Saved Navidrome admin service account '{username}' and triggered library sync."
-                        ));
+                        success.set(t.settings_nd_admin_saved_and_synced(&username));
                     } else {
-                        success.set(format!(
-                            "Saved username '{username}'. Enter a password to activate the service account."
-                        ));
+                        success.set(t.settings_nd_admin_saved_needs_password(&username));
                     }
                     on_saved.call(());
                 }
@@ -887,7 +897,7 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                 Ok(_) => {
                     stored.restart();
                     saves += 1;
-                    success.set("Navidrome admin service account cleared.".to_string());
+                    success.set(t.settings_nd_admin_cleared().to_string());
                     on_saved.call(());
                 }
                 Err(e) => error.set(friendly_error(&e)),
@@ -916,44 +926,44 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     };
 
     let status_badge = if configured {
-        rsx! { SettingBadge { label: "Configured", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_status_configured(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Optional", tone: BadgeTone::Muted } }
+        rsx! { SettingBadge { label: t.settings_status_optional(), tone: BadgeTone::Muted } }
     };
 
     rsx! {
         SettingsSection {
-            title: "Navidrome Admin Service",
+            title: t.settings_nd_admin_title(),
             header_right: Some(status_badge),
             Messages { error: error(), success: success() }
             SettingList {
                 SettingRow { stack: true,
                     p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
-                        "Optional dedicated Navidrome admin account used for scans, per-user library isolation, and safe deletion checks. Household listeners can remain non-admins in Navidrome."
+                        "{t.settings_nd_admin_desc()}"
                     }
 
                     for count in [saves()] {
                         form { key: "nd-admin-{count}", method: "post", class: "space-y-4", onsubmit: submit,
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                                 div {
-                                    label { r#for: "navidrome-admin-username", class: LABEL_CLASS, "Navidrome Admin Username" }
+                                    label { r#for: "navidrome-admin-username", class: LABEL_CLASS, "{t.settings_nd_admin_username_label()}" }
                                     TextInput {
                                         id: "navidrome-admin-username",
                                         name: NAVIDROME_ADMIN_USER_FIELD,
                                         value: settings.username.clone(),
                                         placeholder: "navidrome-admin",
-                                        aria_label: "Navidrome Admin Username",
+                                        aria_label: t.settings_nd_admin_username_label(),
                                         no_autocorrect: true,
                                         class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
                                     }
                                 }
                                 div {
-                                    label { r#for: "navidrome-admin-password", class: LABEL_CLASS, "Navidrome Admin Password" }
+                                    label { r#for: "navidrome-admin-password", class: LABEL_CLASS, "{t.settings_nd_admin_password_label()}" }
                                     SecretInput {
                                         id: "navidrome-admin-password",
                                         name: NAVIDROME_ADMIN_PASS_FIELD,
                                         placeholder: password_hint,
-                                        aria_label: "Navidrome Admin Password",
+                                        aria_label: t.settings_nd_admin_password_label(),
                                         autocomplete: "new-password",
                                     }
                                 }
@@ -963,14 +973,14 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                                     r#type: "submit",
                                     disabled: saving(),
                                     class: PRIMARY_BUTTON_CLASS,
-                                    if saving() { "Saving..." } else { "Save Service Account" }
+                                    if saving() { "{t.settings_common_saving()}" } else { "{t.settings_nd_admin_save_btn()}" }
                                 }
                                 button {
                                     r#type: "button",
                                     disabled: checking() || !configured,
                                     class: FORM_SECONDARY_BUTTON_CLASS,
                                     onclick: run_check,
-                                    if checking() { "Testing..." } else { "Test Admin Account" }
+                                    if checking() { "{t.settings_nd_admin_testing()}" } else { "{t.settings_nd_admin_test_btn()}" }
                                 }
                                 if configured || !settings.username.is_empty() {
                                     button {
@@ -978,7 +988,7 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                                         disabled: saving(),
                                         class: FORM_REMOVE_BUTTON_CLASS,
                                         onclick: clear_account,
-                                        "Clear"
+                                        "{t.settings_common_clear()}"
                                     }
                                 }
                             }

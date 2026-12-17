@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
+use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 
 use crate::{IconShieldAlert, IconTrash2, Modal};
 
@@ -40,14 +41,22 @@ pub fn classify_guard_mode(preview: &DeleteGuardPreview) -> GuardModalMode {
 
 /// Human-readable short badge for a [`ListenerProtectionKind`].
 pub fn protection_kind_label(kind: ListenerProtectionKind) -> &'static str {
+    protection_kind_label_localized(kind, Translator(Locale::En))
+}
+
+/// Locale-aware short badge for a [`ListenerProtectionKind`].
+pub fn protection_kind_label_localized(
+    kind: ListenerProtectionKind,
+    t: Translator,
+) -> &'static str {
     match kind {
-        ListenerProtectionKind::OtherListenerMark => "Listener favorite",
-        ListenerProtectionKind::OtherListenerPlaylist => "Shared playlist",
-        ListenerProtectionKind::UnreadableListener => "Protected account",
-        ListenerProtectionKind::OutsideLibrary => "Outside library",
-        ListenerProtectionKind::PathUnresolved => "Path unresolved",
-        ListenerProtectionKind::InUse => "In active use",
-        ListenerProtectionKind::Other => "Protected",
+        ListenerProtectionKind::OtherListenerMark => t.guard_kind_favorite(),
+        ListenerProtectionKind::OtherListenerPlaylist => t.guard_kind_shared_playlist(),
+        ListenerProtectionKind::UnreadableListener => t.guard_kind_protected_account(),
+        ListenerProtectionKind::OutsideLibrary => t.guard_kind_outside_library(),
+        ListenerProtectionKind::PathUnresolved => t.guard_kind_path_unresolved(),
+        ListenerProtectionKind::InUse => t.guard_kind_active_use(),
+        ListenerProtectionKind::Other => t.guard_kind_protected(),
     }
 }
 
@@ -67,6 +76,7 @@ pub fn MultiListenerGuardModal(
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mode = classify_guard_mode(&preview);
 
     let track_label = match track_artist.as_deref().filter(|a| !a.trim().is_empty()) {
@@ -75,10 +85,10 @@ pub fn MultiListenerGuardModal(
     };
 
     let heading = match mode {
-        GuardModalMode::PendingDiscovery => "Drop from discovery?",
-        GuardModalMode::PermanentDelete => "Delete permanently?",
-        GuardModalMode::ListenerProtected => "Protected by other listeners",
-        GuardModalMode::HardBlocked => "Deletion unavailable",
+        GuardModalMode::PendingDiscovery => t.guard_drop_title(),
+        GuardModalMode::PermanentDelete => t.guard_delete_title(),
+        GuardModalMode::ListenerProtected => t.guard_protected_title(),
+        GuardModalMode::HardBlocked => t.guard_unavailable_title(),
     };
 
     let is_destructive = matches!(
@@ -87,12 +97,12 @@ pub fn MultiListenerGuardModal(
     );
 
     let confirm_label = if busy {
-        "Applying…"
+        t.modal_applying()
     } else {
         match mode {
-            GuardModalMode::PendingDiscovery => "Drop Track",
-            GuardModalMode::PermanentDelete => "Delete Permanently",
-            GuardModalMode::ListenerProtected => "Unstar & Hide From My Mixes",
+            GuardModalMode::PendingDiscovery => t.guard_drop_btn(),
+            GuardModalMode::PermanentDelete => t.guard_delete_btn(),
+            GuardModalMode::ListenerProtected => t.guard_unstar_hide_btn(),
             GuardModalMode::HardBlocked => "",
         }
     };
@@ -142,7 +152,7 @@ pub fn MultiListenerGuardModal(
                             disabled: busy,
                             class: "h-9 px-4 rounded-[8px] bg-beet-surface-highest border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none text-[13px] font-semibold transition-colors duration-150 cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            "Close"
+                            "{t.modal_close()}"
                         }
                     } else {
                         button {
@@ -150,7 +160,7 @@ pub fn MultiListenerGuardModal(
                             disabled: busy,
                             class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors duration-150 cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            "Cancel"
+                            "{t.modal_cancel()}"
                         }
                         button {
                             r#type: "button",
@@ -168,17 +178,17 @@ pub fn MultiListenerGuardModal(
                 match mode {
                     GuardModalMode::PendingDiscovery => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "This discovery pick will be removed from your discovery queue and marked as skipped so it won't be recommended again. Your permanent library will not be touched."
+                            "{t.guard_drop_body()}"
                         }
                     },
                     GuardModalMode::PermanentDelete => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently remove the audio file from your library and storage. This cannot be undone."
+                            "{t.guard_delete_body()}"
                         }
                         if !preview.own_playlists.is_empty() {
                             div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
                                 p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                    "Also in your playlists"
+                                    "{t.guard_also_in_playlists()}"
                                 }
                                 ul { class: "space-y-1 text-[13px] text-beet-text-primary",
                                     for playlist in preview.own_playlists.iter() {
@@ -190,11 +200,11 @@ pub fn MultiListenerGuardModal(
                     },
                     GuardModalMode::ListenerProtected => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "This file is shared with other listeners in your library and will be kept intact on disk. You can safely unstar it and hide it from your personal mixes."
+                            "{t.guard_protected_body()}"
                         }
                         ul {
                             class: "space-y-2",
-                            aria_label: "Listeners protecting this track",
+                            aria_label: t.guard_listeners_aria(),
                             for (idx, item) in preview.other_listeners.iter().enumerate() {
                                 li {
                                     key: "{idx}-{item.summary}",
@@ -203,7 +213,7 @@ pub fn MultiListenerGuardModal(
                                         "{item.summary}"
                                     }
                                     span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                        "{protection_kind_label(item.kind)}"
+                                        "{protection_kind_label_localized(item.kind, t)}"
                                     }
                                 }
                             }
@@ -211,7 +221,7 @@ pub fn MultiListenerGuardModal(
                     },
                     GuardModalMode::HardBlocked => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "This track cannot be deleted right now. The audio file remains untouched on disk."
+                            "{t.guard_unavailable_body()}"
                         }
                         if let Some(reason) = preview.block_reason.as_deref().filter(|r| !r.trim().is_empty()) {
                             div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
@@ -221,7 +231,7 @@ pub fn MultiListenerGuardModal(
                         if !preview.other_listeners.is_empty() {
                             ul {
                                 class: "space-y-2",
-                                aria_label: "Deletion guard reasons",
+                                aria_label: t.guard_reasons_aria(),
                                 for (idx, item) in preview.other_listeners.iter().enumerate() {
                                     li {
                                         key: "{idx}-{item.summary}",
@@ -230,7 +240,7 @@ pub fn MultiListenerGuardModal(
                                             "{item.summary}"
                                         }
                                         span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                            "{protection_kind_label(item.kind)}"
+                                            "{protection_kind_label_localized(item.kind, t)}"
                                         }
                                     }
                                 }
@@ -272,22 +282,6 @@ pub fn classify_album_guard_mode(preview: &AlbumDeleteGuardPreview) -> AlbumGuar
     }
 }
 
-fn format_guard_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 /// Accessible multi-listener deletion guard dialog for deleting an entire album from disk
 /// and Beets, powered by [`AlbumDeleteGuardPreview`].
 #[component]
@@ -297,6 +291,7 @@ pub fn AlbumDeleteGuardModal(
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mode = classify_album_guard_mode(&preview);
     let removable = preview.deletable_tracks + preview.pending_discovery_tracks;
 
@@ -307,10 +302,10 @@ pub fn AlbumDeleteGuardModal(
     };
 
     let heading = match mode {
-        AlbumGuardModalMode::DeleteAll => "Delete album permanently?",
-        AlbumGuardModalMode::PartialDelete => "Delete album tracks?",
-        AlbumGuardModalMode::ProtectAll => "Album protected by other listeners",
-        AlbumGuardModalMode::HardBlocked => "Deletion unavailable",
+        AlbumGuardModalMode::DeleteAll => t.guard_album_delete_all_title(),
+        AlbumGuardModalMode::PartialDelete => t.guard_album_delete_partial_title(),
+        AlbumGuardModalMode::ProtectAll => t.guard_album_protected_title(),
+        AlbumGuardModalMode::HardBlocked => t.guard_unavailable_title(),
     };
 
     let is_destructive = matches!(
@@ -319,15 +314,12 @@ pub fn AlbumDeleteGuardModal(
     );
 
     let confirm_label = if busy {
-        "Deleting…".to_string()
+        t.modal_deleting().to_string()
     } else {
         match mode {
-            AlbumGuardModalMode::DeleteAll => "Delete Album".to_string(),
-            AlbumGuardModalMode::PartialDelete => {
-                let noun = if removable == 1 { "Track" } else { "Tracks" };
-                format!("Delete {removable} {noun}")
-            }
-            AlbumGuardModalMode::ProtectAll => "Unstar & Hide From My Mixes".to_string(),
+            AlbumGuardModalMode::DeleteAll => t.guard_delete_album_btn().to_string(),
+            AlbumGuardModalMode::PartialDelete => t.guard_delete_n_tracks_btn(removable as u64),
+            AlbumGuardModalMode::ProtectAll => t.guard_unstar_hide_btn().to_string(),
             AlbumGuardModalMode::HardBlocked => String::new(),
         }
     };
@@ -339,7 +331,7 @@ pub fn AlbumDeleteGuardModal(
     };
 
     let size_suffix = if preview.deletable_bytes > 0 {
-        format!(" ({})", format_guard_bytes(preview.deletable_bytes))
+        format!(" ({})", i18n_format::format_bytes(t.0, preview.deletable_bytes))
     } else {
         String::new()
     };
@@ -383,7 +375,7 @@ pub fn AlbumDeleteGuardModal(
                             disabled: busy,
                             class: "h-9 px-4 rounded-[8px] bg-beet-surface-highest border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none text-[13px] font-semibold transition-colors duration-150 cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            "Close"
+                            "{t.modal_close()}"
                         }
                     } else {
                         button {
@@ -391,7 +383,7 @@ pub fn AlbumDeleteGuardModal(
                             disabled: busy,
                             class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors duration-150 cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            "Cancel"
+                            "{t.modal_cancel()}"
                         }
                         button {
                             r#type: "button",
@@ -408,22 +400,22 @@ pub fn AlbumDeleteGuardModal(
                 match mode {
                     AlbumGuardModalMode::DeleteAll => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from your library and storage. This cannot be undone."
+                            "{t.guard_album_delete_all_body(preview.total_tracks as u64, removable, &size_suffix)}"
                         }
                     },
                     AlbumGuardModalMode::PartialDelete => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Confirming will permanently delete {removable} of {preview.total_tracks} track(s){size_suffix} from your library and storage. Any protected or unavailable tracks will remain untouched."
+                            "{t.guard_album_delete_partial_body(preview.total_tracks as u64, removable, &size_suffix)}"
                         }
                     },
                     AlbumGuardModalMode::ProtectAll => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "Every track on this album is shared with other listeners in your library and will remain on disk. You can unstar and hide all {preview.protected_tracks} track(s) from your personal mixes."
+                            "{t.guard_album_protected_body(preview.protected_tracks as u64)}"
                         }
                     },
                     AlbumGuardModalMode::HardBlocked => rsx! {
                         p { class: "text-beet-text-secondary",
-                            "This album cannot be deleted right now. All files remain untouched on disk."
+                            "{t.guard_album_unavailable_body()}"
                         }
                     },
                 }
@@ -432,7 +424,7 @@ pub fn AlbumDeleteGuardModal(
                 div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5 text-[13px]",
                     if preview.deletable_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-crimson-text",
-                            span { "Permanent removal from library & storage" }
+                            span { "{t.guard_album_row_permanent()}" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.deletable_tracks}{size_suffix}"
                             }
@@ -440,7 +432,7 @@ pub fn AlbumDeleteGuardModal(
                     }
                     if preview.pending_discovery_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-text-primary",
-                            span { "Remove from Discovery picks" }
+                            span { "{t.guard_album_row_discovery()}" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.pending_discovery_tracks}"
                             }
@@ -448,7 +440,7 @@ pub fn AlbumDeleteGuardModal(
                     }
                     if preview.protected_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-gold",
-                            span { "Kept on disk (other listeners) · unstar & hide" }
+                            span { "{t.guard_album_row_protected()}" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.protected_tracks}"
                             }
@@ -456,7 +448,7 @@ pub fn AlbumDeleteGuardModal(
                     }
                     if preview.hard_blocked_tracks > 0 {
                         div { class: "flex items-center justify-between gap-2 text-beet-text-secondary",
-                            span { "Unavailable to delete (skipped)" }
+                            span { "{t.guard_album_row_unavailable()}" }
                             span { class: "tabular-nums-mono font-semibold",
                                 "{preview.hard_blocked_tracks}"
                             }
@@ -467,7 +459,7 @@ pub fn AlbumDeleteGuardModal(
                 if !preview.own_playlists.is_empty() {
                     div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
                         p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Also in your playlists"
+                            "{t.guard_also_in_playlists()}"
                         }
                         ul { class: "space-y-1 text-[13px] text-beet-text-primary",
                             for playlist in preview.own_playlists.iter() {
@@ -480,7 +472,7 @@ pub fn AlbumDeleteGuardModal(
                 if !preview.other_listeners.is_empty() {
                     ul {
                         class: "space-y-2",
-                        aria_label: "Listeners protecting tracks in this album",
+                        aria_label: t.guard_album_listeners_aria(),
                         for (idx, item) in preview.other_listeners.iter().enumerate() {
                             li {
                                 key: "{idx}-{item.summary}",
@@ -489,7 +481,7 @@ pub fn AlbumDeleteGuardModal(
                                     "{item.summary}"
                                 }
                                 span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                    "{protection_kind_label(item.kind)}"
+                                    "{protection_kind_label_localized(item.kind, t)}"
                                 }
                             }
                         }

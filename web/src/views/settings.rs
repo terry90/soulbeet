@@ -1365,20 +1365,21 @@ fn EndlessPlaybackPanel() -> Element {
     }
 }
 
-fn sonic_state_badge(state: SonicIndexerState) -> (&'static str, BadgeTone) {
+fn sonic_state_badge(state: SonicIndexerState, t: ui::Translator) -> (&'static str, BadgeTone) {
     match state {
-        SonicIndexerState::Idle => ("Idle", BadgeTone::Leaf),
-        SonicIndexerState::Indexing => ("Analyzing", BadgeTone::Accent),
-        SonicIndexerState::Yielding => ("Waiting", BadgeTone::Gold),
-        SonicIndexerState::Paused => ("Paused", BadgeTone::Muted),
-        SonicIndexerState::Disabled => ("Off", BadgeTone::Muted),
-        SonicIndexerState::Unavailable => ("Unavailable", BadgeTone::Muted),
+        SonicIndexerState::Idle => (t.settings_sonic_state_idle(), BadgeTone::Leaf),
+        SonicIndexerState::Indexing => (t.settings_sonic_state_indexing(), BadgeTone::Accent),
+        SonicIndexerState::Yielding => (t.settings_sonic_state_yielding(), BadgeTone::Gold),
+        SonicIndexerState::Paused => (t.settings_sonic_state_paused(), BadgeTone::Muted),
+        SonicIndexerState::Disabled => (t.settings_status_off(), BadgeTone::Muted),
+        SonicIndexerState::Unavailable => (t.settings_sonic_state_unavailable(), BadgeTone::Muted),
     }
 }
 
 /// Audio Analysis status & admin controls panel under Settings > System & Health.
 #[component]
 fn AudioAnalysisPanel() -> Element {
+    let t = ui::use_i18n();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
 
@@ -1443,18 +1444,18 @@ fn AudioAnalysisPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Audio Analysis",
+            title: t.settings_sonic_title(),
             header_right: Some(rsx! {
                 button {
                     r#type: "button",
-                    aria_label: "Refresh audio analysis status",
+                    aria_label: "{t.settings_sonic_refresh_aria()}",
                     class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                     onclick: move |_| {
                         let next = poll_tick.peek().wrapping_add(1);
                         poll_tick.set(next);
                     },
                     IconRefreshCw { size: 12 }
-                    span { "Refresh" }
+                    span { "{t.settings_common_refresh()}" }
                 }
             }),
             SettingList {
@@ -1468,24 +1469,24 @@ fn AudioAnalysisPanel() -> Element {
                             div { class: "flex items-center gap-2 flex-wrap",
                                 p { class: "text-[14px] font-medium text-beet-text-primary",
                                     if status.state == SonicIndexerState::Disabled {
-                                        "Audio analysis is turned off on this server"
+                                        "{t.settings_sonic_disabled_title()}"
                                     } else {
-                                        "Audio analysis is unavailable on this server"
+                                        "{t.settings_sonic_unavailable_title()}"
                                     }
                                 }
-                                SettingBadge { label: sonic_state_badge(status.state).0, tone: BadgeTone::Muted, mono: true }
+                                SettingBadge { label: sonic_state_badge(status.state, t).0, tone: BadgeTone::Muted, mono: true }
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                 if status.state == SonicIndexerState::Disabled {
-                                    "Soulbeet skips audio analysis and leaves saved results unused. Endless Playback still uses your library, genres, and related artists."
+                                    "{t.settings_sonic_disabled_desc()}"
                                 } else {
-                                    "The full edition can match songs by how they sound. Endless Playback still works using your library, genres, and related artists."
+                                    "{t.settings_sonic_unavailable_desc()}"
                                 }
                             }
                         }
                     } else {
                         {
-                            let (pill_label, pill_tone) = sonic_state_badge(status.state);
+                            let (pill_label, pill_tone) = sonic_state_badge(status.state, t);
                             let pct: u64 = status
                                 .analyzed_tracks
                                 .saturating_mul(100)
@@ -1508,9 +1509,9 @@ fn AudioAnalysisPanel() -> Element {
                                     if is_paused {
                                         p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                             if is_admin {
-                                                "Saved matches still work. Analysis stays paused after a restart until you resume or analyze the library again."
+                                                "{t.settings_sonic_paused_admin()}"
                                             } else {
-                                                "Saved matches still work. Analysis stays paused until an admin resumes it."
+                                                "{t.settings_sonic_paused_user()}"
                                             }
                                         }
                                     }
@@ -1518,14 +1519,14 @@ fn AudioAnalysisPanel() -> Element {
                                     div { class: "space-y-2",
                                         div { class: "flex flex-wrap items-center justify-between gap-2 text-[12.5px]",
                                             span { class: "tabular-nums-mono font-medium text-beet-text-primary",
-                                                "{status.analyzed_tracks} / {status.total_tracks} tracks analyzed ({pct}%)"
+                                                "{t.settings_sonic_progress(status.analyzed_tracks, status.total_tracks, pct)}"
                                             }
                                             div { class: "flex items-center gap-3 tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                 if status.pending_tracks > 0 {
-                                                    span { "{status.pending_tracks} pending" }
+                                                    span { "{t.settings_sonic_pending(status.pending_tracks)}" }
                                                 }
                                                 if status.failed_tracks > 0 {
-                                                    span { class: "text-beet-crimson-text", "{status.failed_tracks} failed" }
+                                                    span { class: "text-beet-crimson-text", "{t.settings_folder_admin_stat_failed(status.failed_tracks)}" }
                                                 }
                                             }
                                         }
@@ -1539,10 +1540,10 @@ fn AudioAnalysisPanel() -> Element {
 
                                     if let Some(ref err) = status.last_error {
                                         if is_admin {
-                                            p { class: "text-[12.5px] text-beet-crimson-text", "Last error: {err}" }
+                                            p { class: "text-[12.5px] text-beet-crimson-text", "{t.settings_sonic_last_error(err)}" }
                                         } else {
                                             p { class: "text-[12.5px] text-beet-text-secondary",
-                                                "Audio analysis hit an issue on a recent track. Your library and playback are unaffected."
+                                                "{t.settings_sonic_error_user_notice()}"
                                             }
                                         }
                                     }
@@ -1566,21 +1567,21 @@ fn AudioAnalysisPanel() -> Element {
                                                             SonicControlAction::Pause
                                                         });
                                                     },
-                                                    if is_paused { "Resume" } else { "Pause" }
+                                                    if is_paused { "{t.settings_sonic_resume()}" } else { "{t.settings_sonic_pause()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     disabled: control_busy(),
                                                     class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                                     onclick: move |_| send_control.call(SonicControlAction::Rescan),
-                                                    "Analyze Library Again"
+                                                    "{t.settings_sonic_rescan_btn()}"
                                                 }
                                             }
 
                                             div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
-                                                span { class: "text-[12.5px] font-medium text-beet-text-secondary whitespace-nowrap", "Tracks at a time" }
+                                                span { class: "text-[12.5px] font-medium text-beet-text-secondary whitespace-nowrap", "{t.settings_sonic_workers_label()}" }
                                                 SegmentedControl {
-                                                    aria_label: "Tracks to analyze at a time",
+                                                    aria_label: t.settings_sonic_workers_aria(),
                                                     value: status.workers.to_string(),
                                                     disabled: control_busy(),
                                                     options: (1u8..=4u8)
@@ -1605,7 +1606,7 @@ fn AudioAnalysisPanel() -> Element {
                     SettingRow {
                         div { class: "flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                             IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
-                            span { "Checking audio analysis status..." }
+                            span { "{t.settings_sonic_checking_status()}" }
                         }
                     }
                 }
@@ -1624,17 +1625,23 @@ fn StorageHealthPanel() -> Element {
     }
 }
 
+#[cfg(test)]
 fn severity_pill(level: HealthLevel) -> (&'static str, BadgeTone) {
+    severity_pill_in(level, ui::Translator(ui::Locale::En))
+}
+
+fn severity_pill_in(level: HealthLevel, t: ui::Translator) -> (&'static str, BadgeTone) {
     match level {
-        HealthLevel::Broken => ("Broken", BadgeTone::Crimson),
-        HealthLevel::Degraded => ("Warning", BadgeTone::Gold),
-        HealthLevel::Ready => ("Ready", BadgeTone::Leaf),
-        HealthLevel::Checking => ("Checking", BadgeTone::Muted),
+        HealthLevel::Broken => (t.settings_status_broken(), BadgeTone::Crimson),
+        HealthLevel::Degraded => (t.settings_status_warning(), BadgeTone::Gold),
+        HealthLevel::Ready => (t.settings_status_ready(), BadgeTone::Leaf),
+        HealthLevel::Checking => (t.settings_status_checking(), BadgeTone::Muted),
     }
 }
 
 #[component]
 pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
+    let t = ui::use_i18n();
     let auto_open = matches!(storage.level, HealthLevel::Degraded | HealthLevel::Broken);
     let mut open = use_signal(|| auto_open);
     let mut last_auto_open = use_signal(|| auto_open);
@@ -1649,16 +1656,16 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
     }));
 
     let (summary, summary_tone) = match storage.level {
-        HealthLevel::Checking => ("Checking...", BadgeTone::Muted),
-        HealthLevel::Ready => ("Healthy", BadgeTone::Leaf),
-        HealthLevel::Degraded => ("Warnings detected", BadgeTone::Gold),
-        HealthLevel::Broken => ("Storage error", BadgeTone::Crimson),
+        HealthLevel::Checking => (t.settings_status_checking_dots(), BadgeTone::Muted),
+        HealthLevel::Ready => (t.settings_storage_healthy(), BadgeTone::Leaf),
+        HealthLevel::Degraded => (t.settings_storage_warnings(), BadgeTone::Gold),
+        HealthLevel::Broken => (t.settings_storage_error(), BadgeTone::Crimson),
     };
     let has_details = !storage.issues.is_empty() || !storage.facts.is_empty();
 
     rsx! {
         SettingsSection {
-            title: "Storage & Mount Health",
+            title: t.settings_storage_title(),
             header_right: Some(rsx! {
                 SettingBadge { label: summary, tone: summary_tone, dot: true }
             }),
@@ -1667,10 +1674,10 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                     div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium text-beet-text-primary",
-                                "Data & Downloads Volumes"
+                                "{t.settings_storage_volumes_title()}"
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]",
-                                "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
+                                "{t.settings_storage_volumes_desc()}"
                             }
                         }
                         if has_details {
@@ -1679,7 +1686,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                 class: "inline-flex items-center justify-center h-9 min-h-[36px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12.5px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer shrink-0 self-start sm:self-center",
                                 aria_expanded: if open() { "true" } else { "false" },
                                 onclick: move |_| open.toggle(),
-                                if open() { "Hide details" } else { "Show details" }
+                                if open() { "{t.settings_common_hide_details()}" } else { "{t.settings_common_show_details()}" }
                             }
                         }
                     }
@@ -1690,7 +1697,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                 ul { class: "space-y-2.5",
                                     for issue in storage.issues.iter() {
                                         {
-                                            let (sev_label, sev_tone) = severity_pill(issue.severity);
+                                            let (sev_label, sev_tone) = severity_pill_in(issue.severity, t);
                                             rsx! {
                                                 li { class: "space-y-1",
                                                     div { class: "flex items-center gap-2 flex-wrap",

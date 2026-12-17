@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,6 +49,7 @@ fn modal_open_script(id: &str) -> String {
 /// longer rendering it; focus then returns to where it was before opening.
 #[component]
 pub fn Modal(props: Props) -> Element {
+    let t = use_i18n();
     let id = use_hook(|| format!("modal-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
     // Set once the browser shows the dialog, which never happens on the server.
     let shown = use_hook(|| Rc::new(Cell::new(false)));
@@ -108,7 +110,7 @@ pub fn Modal(props: Props) -> Element {
               button {
                 r#type: "button",
                 class: "min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] w-[44px] h-[44px] sm:w-[36px] sm:h-[36px] shrink-0 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
-                aria_label: "Close",
+                aria_label: t.modal_close(),
                 onclick: move |_| props.on_close.call(()),
                 IconX { size: 18 }
               }

@@ -1,9 +1,11 @@
 use dioxus::prelude::*;
 use shared::backends::{BackendMeta, Delivery};
+use soulbeet_i18n::use_i18n;
 
 /// `LOSSY · {NAME}` for a backend that delivers lossy files only; nothing for any other.
 #[component]
 pub fn LossyChip(meta: &'static BackendMeta) -> Element {
+    let t = use_i18n();
     if meta.delivery != Delivery::LossyOnly {
         return rsx! {};
     }
@@ -11,8 +13,8 @@ pub fn LossyChip(meta: &'static BackendMeta) -> Element {
     rsx! {
         span {
             class: "text-[11px] tabular-nums-mono px-1.5 py-0.5 rounded-[6px] border bg-beet-gold-surface text-beet-gold border-beet-gold/35 uppercase shrink-0",
-            title: "Lossy files only",
-            "LOSSY · {name}"
+            title: t.modal_lossy_only_title(),
+            "{t.modal_lossy_chip(&name)}"
         }
     }
 }

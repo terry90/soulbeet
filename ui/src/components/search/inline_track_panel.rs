@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::Track;
+use soulbeet_i18n::use_i18n;
 use std::collections::HashMap;
 
 use super::download_icon::DownloadRowState;
@@ -18,6 +19,7 @@ pub struct Props {
 
 #[component]
 pub fn InlineTrackPanel(props: Props) -> Element {
+    let t = use_i18n();
     let has_folder = props.has_folder;
 
     rsx! {
@@ -42,7 +44,7 @@ pub fn InlineTrackPanel(props: Props) -> Element {
                 Some(tracks) if tracks.is_empty() => rsx! {
                     p {
                         class: "text-[13px] text-beet-text-tertiary text-center py-4",
-                        "No tracks found for this album."
+                        "{t.search_no_tracks_album()}"
                     }
                 },
                 Some(tracks) => {

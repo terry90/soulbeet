@@ -11,11 +11,12 @@ use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::header::RETRY_AFTER;
-use axum::http::{StatusCode, Uri};
+use axum::http::header::{ACCEPT_LANGUAGE, RETRY_AFTER};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Extension;
 use shared::oauth::{login_return_location, AUTHORIZE_PATH};
+use soulbeet_i18n::{Locale, Translator};
 use tower_cookies::Cookies;
 use url::Url;
 
@@ -23,7 +24,7 @@ use super::cimd::{client_id_url, CimdError};
 use super::clients::{find_in, is_loopback_uri, redirect_matches, ClientKind, KnownClient};
 use super::codes::{answer_in, store_request_in, Answered, PendingRequest, Refused, SessionCheck};
 use super::consent::{consent_page, error_page, ConsentView};
-use super::limits::{retry_after_seconds, try_again_in};
+use super::limits::retry_after_seconds;
 use super::metadata::mcp_url;
 use super::secrets::new_secret;
 use super::{now_unix, resource_matches, Params, OFFLINE_ACCESS, SCOPE};
@@ -44,26 +45,48 @@ const AUTHORIZE_PARAMS: &[&str] = &[
 ];
 const ANSWER_PARAMS: &[&str] = &["request", "decision"];
 
-const UNKNOWN_APP: &str =
-    "Soulbeet does not know this app. Start the connection again from the app.";
-const UNREGISTERED_REDIRECT: &str = "This app asked to return to an address it did not register.";
-const SESSION_ENDED: &str = "Your Soulbeet session ended. Start the connection again from the app.";
-const REQUEST_GONE: &str =
-    "This sign-in request expired or was already used. Start the connection again from the app.";
-const NOT_UNDERSTOOD: &str =
-    "Soulbeet did not understand the answer. Start the connection again from the app.";
-const DATABASE_UNAVAILABLE: &str =
-    "Soulbeet's database is unavailable. Start the connection again from the app.";
+/// Resolves the effective OAuth HTML locale using precedence:
+/// `user_settings.locale -> Accept-Language -> Locale::En`.
+pub(crate) fn resolve_oauth_locale(
+    user_locale: Option<&str>,
+    accept_language: Option<&str>,
+) -> Locale {
+    if let Some(tag) = user_locale {
+        if let Some(loc) = Locale::from_bcp47(tag) {
+            if !loc.is_pseudo() {
+                return loc;
+            }
+        }
+    }
+    if let Some(header) = accept_language {
+        return Locale::from_accept_language(header);
+    }
+    Locale::En
+}
+
+fn accept_language_header(headers: &HeaderMap) -> Option<&str> {
+    headers.get(ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok())
+}
+
+async fn load_user_locale(db: &sqlx::SqlitePool, user_id: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT locale FROM user_settings WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+}
 
 /// The parameters of `raw` named in `names`, or the page refusing a request
 /// that sent one twice.
-fn read_params(raw: &[u8], names: &[&'static str]) -> Result<Params, Response> {
+fn read_params(raw: &[u8], names: &[&'static str], locale: Locale) -> Result<Params, Response> {
+    let t = Translator(locale);
     Params::read(raw, names).map_err(|name| {
         error_page(
             StatusCode::BAD_REQUEST,
-            &format!(
-                "This app sent {name} more than once. Start the connection again from the app."
-            ),
+            &t.errors_oauth_duplicate_param(name),
+            locale,
         )
     })
 }
@@ -96,23 +119,35 @@ async fn session(state: &ConnectionState, cookies: &Cookies) -> Session {
     }
 }
 
-fn database_unavailable() -> Response {
-    error_page(StatusCode::INTERNAL_SERVER_ERROR, DATABASE_UNAVAILABLE)
+fn database_unavailable(locale: Locale) -> Response {
+    let t = Translator(locale);
+    error_page(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        t.errors_oauth_database_unavailable(),
+        locale,
+    )
 }
 
 pub(crate) async fn show(
     State(state): State<Arc<ConnectionState>>,
     Extension(RequestBase(base)): Extension<RequestBase>,
+    headers: HeaderMap,
     cookies: Cookies,
     uri: Uri,
 ) -> Response {
-    let params = match read_params(uri.query().unwrap_or("").as_bytes(), AUTHORIZE_PARAMS) {
+    let accept_lang = accept_language_header(&headers);
+    let initial_locale = resolve_oauth_locale(None, accept_lang);
+    let params = match read_params(
+        uri.query().unwrap_or("").as_bytes(),
+        AUTHORIZE_PARAMS,
+        initial_locale,
+    ) {
         Ok(params) => params,
         Err(refused) => return refused,
     };
     let (user, check) = match session(&state, &cookies).await {
         Session::SignedIn(user, check) => (user, check),
-        Session::Unavailable => return database_unavailable(),
+        Session::Unavailable => return database_unavailable(initial_locale),
         Session::SignedOut => {
             let back = match uri.query() {
                 Some(query) => format!("{AUTHORIZE_PATH}?{query}"),
@@ -121,23 +156,28 @@ pub(crate) async fn show(
             return Redirect::to(&login_return_location(&back)).into_response();
         }
     };
+    let user_locale = load_user_locale(&state.db, &user.user_id).await;
+    let locale = resolve_oauth_locale(user_locale.as_deref(), accept_lang);
+    let t = Translator(locale);
     let Some(client_id) = params.get("client_id") else {
-        return error_page(StatusCode::BAD_REQUEST, UNKNOWN_APP);
+        return error_page(StatusCode::BAD_REQUEST, t.errors_oauth_unknown_app(), locale);
     };
     // A CIMD client is known by its URL's host, a registered one by its
     // redirect's host (D8).
     let (client, client_id_host) = if client_id.starts_with("https://") {
-        match document_client(&state, &user, client_id).await {
+        match document_client(&state, &user, client_id, locale).await {
             Ok((client, host)) => (client, Some(host)),
             Err(refused) => return refused,
         }
     } else {
         match find_in(&state.db, client_id).await {
             Ok(Some(client)) => (client, None),
-            Ok(None) => return error_page(StatusCode::BAD_REQUEST, UNKNOWN_APP),
+            Ok(None) => {
+                return error_page(StatusCode::BAD_REQUEST, t.errors_oauth_unknown_app(), locale)
+            }
             Err(e) => {
                 tracing::error!("Could not read an OAuth client: {e}");
-                return database_unavailable();
+                return database_unavailable(locale);
             }
         }
     };
@@ -151,17 +191,19 @@ pub(crate) async fn show(
         })
         .and_then(|sent| Some((sent, Url::parse(sent).ok()?.host_str()?.to_string())));
     let Some((redirect_uri, redirect_host)) = redirect else {
-        return error_page(StatusCode::BAD_REQUEST, UNREGISTERED_REDIRECT);
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            t.errors_oauth_unregistered_redirect(),
+            locale,
+        );
     };
     let (scope, code_challenge) = match validate(&params, &base) {
         Ok(granted) => granted,
         Err((error, description)) => {
             return error_page(
                 StatusCode::BAD_REQUEST,
-                &format!(
-                    "This app sent a request Soulbeet cannot accept ({error}: {description}). \
-                     Start the connection again from the app."
-                ),
+                &t.errors_oauth_invalid_request(error, &description),
+                locale,
             )
         }
     };
@@ -178,21 +220,30 @@ pub(crate) async fn show(
     match store_request_in(&state.db, &check, &request_id, &pending, now_unix()).await {
         Ok(()) => {}
         // Signed out or credentials changed while the document was fetched.
-        Err(Refused::SessionEnded) => return error_page(StatusCode::UNAUTHORIZED, SESSION_ENDED),
+        Err(Refused::SessionEnded) => {
+            return error_page(
+                StatusCode::UNAUTHORIZED,
+                t.errors_oauth_session_ended(),
+                locale,
+            )
+        }
         Err(Refused::Database(e)) => {
             tracing::error!("Could not store an OAuth authorize request: {e}");
-            return database_unavailable();
+            return database_unavailable(locale);
         }
     }
-    consent_page(&ConsentView {
-        app_host: client_id_host.as_deref().unwrap_or(&redirect_host),
-        client_name: pending.client.client_name.as_deref(),
-        redirect_host: &redirect_host,
-        returns_to_loopback: is_loopback_uri(redirect_uri),
-        username: &user.username,
-        is_admin: user.role.is_admin(),
-        request_id: &request_id,
-    })
+    consent_page(
+        &ConsentView {
+            app_host: client_id_host.as_deref().unwrap_or(&redirect_host),
+            client_name: pending.client.client_name.as_deref(),
+            redirect_host: &redirect_host,
+            returns_to_loopback: is_loopback_uri(redirect_uri),
+            username: &user.username,
+            is_admin: user.role.is_admin(),
+            request_id: &request_id,
+        },
+        locale,
+    )
 }
 
 /// The client a client id URL names, from its document fetched now, and the
@@ -201,14 +252,17 @@ async fn document_client(
     state: &ConnectionState,
     user: &UserCtx,
     client_id: &str,
+    locale: Locale,
 ) -> Result<(KnownClient, String), Response> {
+    let t = Translator(locale);
     let unusable = |e: CimdError| {
         if let CimdError::Fetch(causes) = &e {
             tracing::warn!("Could not fetch the client metadata at {client_id}: {causes}");
         }
         error_page(
             StatusCode::BAD_REQUEST,
-            &format!("Soulbeet could not use this app's client metadata at {client_id}: {e}"),
+            &t.errors_oauth_unusable_metadata(client_id, &e),
+            locale,
         )
     };
     let url = client_id_url(client_id).map_err(unusable)?;
@@ -216,10 +270,8 @@ async fn document_client(
         let seconds = retry_after_seconds(wait);
         let mut refused = error_page(
             StatusCode::TOO_MANY_REQUESTS,
-            &format!(
-                "Too many app sign-ins in a minute. {}",
-                try_again_in(seconds)
-            ),
+            &t.errors_oauth_rate_limited(u64::from(seconds)),
+            locale,
         );
         refused.headers_mut().insert(RETRY_AFTER, seconds.into());
         return Err(refused);
@@ -302,18 +354,30 @@ fn is_s256_challenge(challenge: &str) -> bool {
 pub(crate) async fn answer(
     State(state): State<Arc<ConnectionState>>,
     Extension(RequestBase(base)): Extension<RequestBase>,
+    headers: HeaderMap,
     cookies: Cookies,
     body: Bytes,
 ) -> Response {
-    let params = match read_params(&body, ANSWER_PARAMS) {
+    let accept_lang = accept_language_header(&headers);
+    let initial_locale = resolve_oauth_locale(None, accept_lang);
+    let params = match read_params(&body, ANSWER_PARAMS, initial_locale) {
         Ok(params) => params,
         Err(refused) => return refused,
     };
     let (user, check) = match session(&state, &cookies).await {
         Session::SignedIn(user, check) => (user, check),
-        Session::Unavailable => return database_unavailable(),
-        Session::SignedOut => return error_page(StatusCode::UNAUTHORIZED, SESSION_ENDED),
+        Session::Unavailable => return database_unavailable(initial_locale),
+        Session::SignedOut => {
+            return error_page(
+                StatusCode::UNAUTHORIZED,
+                Translator(initial_locale).errors_oauth_session_ended(),
+                initial_locale,
+            )
+        }
     };
+    let user_locale = load_user_locale(&state.db, &user.user_id).await;
+    let locale = resolve_oauth_locale(user_locale.as_deref(), accept_lang);
+    let t = Translator(locale);
     let (Some(request_id), Some(allow)) = (
         params.get("request"),
         match params.get("decision") {
@@ -322,7 +386,11 @@ pub(crate) async fn answer(
             _ => None,
         },
     ) else {
-        return error_page(StatusCode::BAD_REQUEST, NOT_UNDERSTOOD);
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            t.errors_oauth_not_understood(),
+            locale,
+        );
     };
     match answer_in(
         &state.db,
@@ -335,7 +403,9 @@ pub(crate) async fn answer(
     )
     .await
     {
-        Ok(Answered::Gone) => error_page(StatusCode::BAD_REQUEST, REQUEST_GONE),
+        Ok(Answered::Gone) => {
+            error_page(StatusCode::BAD_REQUEST, t.errors_oauth_request_gone(), locale)
+        }
         Ok(Answered::Denied(pending)) => back_to_app(
             &pending,
             &base,
@@ -343,22 +413,34 @@ pub(crate) async fn answer(
                 ("error", "access_denied"),
                 ("error_description", "The user did not allow the connection"),
             ],
+            locale,
         ),
-        Ok(Answered::Allowed(pending, code)) => back_to_app(&pending, &base, &[("code", &code)]),
-        Err(Refused::SessionEnded) => error_page(StatusCode::UNAUTHORIZED, SESSION_ENDED),
+        Ok(Answered::Allowed(pending, code)) => {
+            back_to_app(&pending, &base, &[("code", &code)], locale)
+        }
+        Err(Refused::SessionEnded) => error_page(
+            StatusCode::UNAUTHORIZED,
+            t.errors_oauth_session_ended(),
+            locale,
+        ),
         Err(Refused::Database(e)) => {
             tracing::error!("Could not answer an OAuth authorize request: {e}");
-            database_unavailable()
+            database_unavailable(locale)
         }
     }
 }
 
 /// A 303 to the request's redirect URI with `first`, then `state` when the
 /// app sent one and `iss` (RFC 9207), added to its query.
-fn back_to_app(pending: &PendingRequest, base: &BaseUrl, first: &[(&str, &str)]) -> Response {
+fn back_to_app(
+    pending: &PendingRequest,
+    base: &BaseUrl,
+    first: &[(&str, &str)],
+    locale: Locale,
+) -> Response {
     let Ok(mut to) = Url::parse(&pending.redirect_uri) else {
         tracing::error!("A stored OAuth redirect URI does not parse");
-        return database_unavailable();
+        return database_unavailable(locale);
     };
     {
         let mut query = to.query_pairs_mut();
@@ -1302,5 +1384,70 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn consent_and_error_pages_use_user_locale_then_accept_language() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let (db, app) = app().await;
+        let cookie = signed_in(&db, "u1", "alice").await;
+
+        // 1. User preference in user_settings.locale overrides Accept-Language (fr over de).
+        sqlx::query("INSERT INTO user_settings (user_id, locale) VALUES ('u1', 'fr')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let req = Request::builder()
+            .uri(format!("/oauth/authorize?{}", query()))
+            .header("host", "music.example.com")
+            .header("cookie", &cookie)
+            .header("accept-language", "de-DE,de;q=0.9")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let page = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(page.contains("<html lang=\"fr\" dir=\"ltr\">"), "{page}");
+        assert!(page.contains("Connecter claude.ai à Soulbeet"), "{page}");
+        assert!(page.contains(">Autoriser</button>"), "{page}");
+
+        // 2. When user_settings.locale is NULL, Accept-Language selects Russian for error & consent HTML.
+        sqlx::query("UPDATE user_settings SET locale = NULL WHERE user_id = 'u1'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let req_ru_err = Request::builder()
+            .uri(format!(
+                "/oauth/authorize?{}",
+                query_with(&[("client_id", Some("dcr_unknown"))])
+            ))
+            .header("host", "music.example.com")
+            .header("cookie", &cookie)
+            .header("accept-language", "ru-RU,ru;q=0.9,en;q=0.5")
+            .body(Body::empty())
+            .unwrap();
+        let resp_ru = app.oneshot(req_ru_err).await.unwrap();
+        assert_eq!(resp_ru.status(), StatusCode::BAD_REQUEST);
+        let page_ru = String::from_utf8(
+            axum::body::to_bytes(resp_ru.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(page_ru.contains("<html lang=\"ru\" dir=\"ltr\">"), "{page_ru}");
+        assert!(
+            page_ru.contains("Soulbeet не знает это приложение."),
+            "{page_ru}"
+        );
     }
 }

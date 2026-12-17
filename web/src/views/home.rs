@@ -3,11 +3,12 @@
 
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
+use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_player,
-    use_system_health, ArtFallbackKind, CoverImage, IconArrowRight, IconCheck, IconCompass,
-    IconLibrary, IconPlay, IconShieldAlert, IconSparkles, IconX, LibraryImportModal,
-    PlaylistArtwork, PlaylistCategory, TrackRow, TrackRowState,
+    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
+    use_player, use_system_health, ArtFallbackKind, CoverImage, IconArrowRight, IconCheck,
+    IconCompass, IconLibrary, IconPlay, IconShieldAlert, IconSparkles, IconX, LibraryImportModal,
+    Locale, PlaylistArtwork, PlaylistCategory, TrackRow, TrackRowState, Translator,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -16,6 +17,10 @@ use crate::navidrome_web::{fetch_album_tracks, fetch_playlist_tracks};
 use crate::views::SettingsTab;
 use crate::web_player::use_studio;
 use crate::Route;
+
+fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
+    Translator(locale.map(|s| *s.peek()).unwrap_or(Locale::En))
+}
 
 #[cfg(feature = "web")]
 const CHECKLIST_DISMISSED_KEY: &str = "soulbeet_admin_setup_checklist_dismissed";
@@ -143,28 +148,29 @@ fn is_navidrome_unconfigured(health: &SystemHealth) -> bool {
         || failure.message.contains("NAVIDROME_URL")
 }
 
-pub(crate) fn compute_setup_checklist(
+pub(crate) fn compute_setup_checklist_localized(
     navidrome_status: NavidromeStatus,
     health: &SystemHealth,
+    t: Translator,
 ) -> SetupChecklist {
     let navidrome_item = if health.navidrome_online {
         SetupChecklistItem {
             id: "navidrome",
-            label: "Navidrome linked",
+            label: t.home_checklist_navidrome_label(),
             state: ChecklistState::Ready,
-            summary: "Connected for library streaming, ratings, and scans.".to_string(),
+            summary: t.home_checklist_navidrome_ready().to_string(),
             detail: None,
-            cta_label: "Account & Apps",
+            cta_label: t.home_checklist_cta_account_apps(),
             target_tab: SettingsTab::Account,
         }
     } else if is_navidrome_unconfigured(health) {
         SetupChecklistItem {
             id: "navidrome",
-            label: "Navidrome linked",
+            label: t.home_checklist_navidrome_label(),
             state: ChecklistState::Optional,
-            summary: "Optional on local-only installs. Set NAVIDROME_URL to enable library streaming, ratings, and scans.".to_string(),
+            summary: t.home_checklist_navidrome_optional().to_string(),
             detail: None,
-            cta_label: "Open Connections",
+            cta_label: t.home_checklist_cta_open_connections(),
             target_tab: SettingsTab::Connections,
         }
     } else if health.navidrome_failure.is_none()
@@ -173,42 +179,38 @@ pub(crate) fn compute_setup_checklist(
     {
         SetupChecklistItem {
             id: "navidrome",
-            label: "Navidrome linked",
+            label: t.home_checklist_navidrome_label(),
             state: ChecklistState::Checking,
-            summary: "Checking Navidrome connection...".to_string(),
+            summary: t.home_checklist_navidrome_checking().to_string(),
             detail: None,
-            cta_label: "Open Account",
+            cta_label: t.home_checklist_cta_open_account(),
             target_tab: SettingsTab::Account,
         }
     } else {
         let summary = match navidrome_status {
-            NavidromeStatus::NotLinked => {
-                "Link your Navidrome account in Settings > Account & Apps.".to_string()
-            }
+            NavidromeStatus::NotLinked => t.home_checklist_navidrome_not_linked().to_string(),
             NavidromeStatus::InvalidCredentials => {
-                "Create a matching user in Navidrome or re-link your password.".to_string()
+                t.home_checklist_navidrome_invalid_creds().to_string()
             }
             NavidromeStatus::Offline => health
                 .navidrome_failure
                 .as_ref()
                 .map(|f| f.message.clone())
-                .unwrap_or_else(|| "Navidrome server is unreachable.".to_string()),
-            NavidromeStatus::Unknown => {
-                "Connect Navidrome so Soulbeet can stream and index your library.".to_string()
-            }
+                .unwrap_or_else(|| t.home_checklist_navidrome_unreachable().to_string()),
+            NavidromeStatus::Unknown => t.home_checklist_navidrome_unknown().to_string(),
             NavidromeStatus::Connected => health
                 .navidrome_failure
                 .as_ref()
                 .map(|f| f.message.clone())
-                .unwrap_or_else(|| "Navidrome did not answer health check.".to_string()),
+                .unwrap_or_else(|| t.home_checklist_navidrome_no_health().to_string()),
         };
         SetupChecklistItem {
             id: "navidrome",
-            label: "Navidrome linked",
+            label: t.home_checklist_navidrome_label(),
             state: ChecklistState::Attention,
             summary,
             detail: None,
-            cta_label: "Open Account",
+            cta_label: t.home_checklist_cta_open_account(),
             target_tab: SettingsTab::Account,
         }
     };
@@ -227,11 +229,11 @@ pub(crate) fn compute_setup_checklist(
         };
         SetupChecklistItem {
             id: "downloader",
-            label: "Download backend online",
+            label: t.home_checklist_downloader_label(),
             state: ChecklistState::Ready,
-            summary: format!("Online: {names}"),
+            summary: t.home_checklist_downloader_online(&names),
             detail: None,
-            cta_label: "Open Connections",
+            cta_label: t.home_checklist_cta_open_connections(),
             target_tab: SettingsTab::Connections,
         }
     } else if health.downloaders.is_empty()
@@ -240,11 +242,11 @@ pub(crate) fn compute_setup_checklist(
     {
         SetupChecklistItem {
             id: "downloader",
-            label: "Download backend online",
+            label: t.home_checklist_downloader_label(),
             state: ChecklistState::Checking,
-            summary: "Checking configured download sources...".to_string(),
+            summary: t.home_checklist_downloader_checking().to_string(),
             detail: None,
-            cta_label: "Open Connections",
+            cta_label: t.home_checklist_cta_open_connections(),
             target_tab: SettingsTab::Connections,
         }
     } else {
@@ -253,17 +255,14 @@ pub(crate) fn compute_setup_checklist(
             .iter()
             .find_map(|d| d.failure.as_ref().map(|f| f.message.clone()))
             .or_else(|| health.downloader_failure.as_ref().map(|f| f.message.clone()))
-            .unwrap_or_else(|| {
-                "Add your slskd URL and API key, or turn on Internet Archive / Direct Connect."
-                    .to_string()
-            });
+            .unwrap_or_else(|| t.home_checklist_downloader_fallback().to_string());
         SetupChecklistItem {
             id: "downloader",
-            label: "Download backend online",
+            label: t.home_checklist_downloader_label(),
             state: ChecklistState::Attention,
             summary: reason,
             detail: None,
-            cta_label: "Configure Backends",
+            cta_label: t.home_checklist_cta_configure_backends(),
             target_tab: SettingsTab::Connections,
         }
     };
@@ -271,35 +270,35 @@ pub(crate) fn compute_setup_checklist(
     let beets_item = match health.importer.level {
         HealthLevel::Ready => SetupChecklistItem {
             id: "beets",
-            label: "Library tagging & import ready",
+            label: t.home_checklist_beets_label(),
             state: ChecklistState::Ready,
-            summary: "Ready to tag and organize imported music.".to_string(),
+            summary: t.home_checklist_beets_ready().to_string(),
             detail: None,
-            cta_label: "Inspect Importer",
+            cta_label: t.home_checklist_cta_inspect_importer(),
             target_tab: SettingsTab::System,
         },
         HealthLevel::Checking => SetupChecklistItem {
             id: "beets",
-            label: "Library tagging & import ready",
+            label: t.home_checklist_beets_label(),
             state: ChecklistState::Checking,
-            summary: "Checking library importer setup...".to_string(),
+            summary: t.home_checklist_beets_checking().to_string(),
             detail: None,
-            cta_label: "Inspect Importer",
+            cta_label: t.home_checklist_cta_inspect_importer(),
             target_tab: SettingsTab::System,
         },
         HealthLevel::Degraded => {
             let first = health.importer.issues.first();
             SetupChecklistItem {
                 id: "beets",
-                label: "Library tagging & import ready",
+                label: t.home_checklist_beets_label(),
                 state: ChecklistState::Attention,
                 summary: first
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Library importer reported configuration warnings.".to_string()),
+                    .unwrap_or_else(|| t.home_checklist_beets_degraded().to_string()),
                 detail: first
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Inspect Importer",
+                cta_label: t.home_checklist_cta_inspect_importer(),
                 target_tab: SettingsTab::System,
             }
         }
@@ -310,15 +309,15 @@ pub(crate) fn compute_setup_checklist(
                 .or_else(|| health.importer.issues.first());
             SetupChecklistItem {
                 id: "beets",
-                label: "Library tagging & import ready",
+                label: t.home_checklist_beets_label(),
                 state: ChecklistState::Broken,
                 summary: blocking
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Library importer needs attention.".to_string()),
+                    .unwrap_or_else(|| t.home_checklist_beets_broken().to_string()),
                 detail: blocking
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Fix Importer",
+                cta_label: t.home_checklist_cta_fix_importer(),
                 target_tab: SettingsTab::System,
             }
         }
@@ -327,35 +326,35 @@ pub(crate) fn compute_setup_checklist(
     let storage_item = match health.storage.level {
         HealthLevel::Ready => SetupChecklistItem {
             id: "storage",
-            label: "Storage paths healthy",
+            label: t.home_checklist_storage_label(),
             state: ChecklistState::Ready,
-            summary: "Library and download folders are writable and ready.".to_string(),
+            summary: t.home_checklist_storage_ready().to_string(),
             detail: None,
-            cta_label: "Inspect Storage",
+            cta_label: t.home_checklist_cta_inspect_storage(),
             target_tab: SettingsTab::System,
         },
         HealthLevel::Checking => SetupChecklistItem {
             id: "storage",
-            label: "Storage paths healthy",
+            label: t.home_checklist_storage_label(),
             state: ChecklistState::Checking,
-            summary: "Checking library and download storage folders...".to_string(),
+            summary: t.home_checklist_storage_checking().to_string(),
             detail: None,
-            cta_label: "Inspect Storage",
+            cta_label: t.home_checklist_cta_inspect_storage(),
             target_tab: SettingsTab::System,
         },
         HealthLevel::Degraded => {
             let first = health.storage.issues.first();
             SetupChecklistItem {
                 id: "storage",
-                label: "Storage paths healthy",
+                label: t.home_checklist_storage_label(),
                 state: ChecklistState::Attention,
                 summary: first
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Storage folder warning detected.".to_string()),
+                    .unwrap_or_else(|| t.home_checklist_storage_degraded().to_string()),
                 detail: first
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Inspect Storage",
+                cta_label: t.home_checklist_cta_inspect_storage(),
                 target_tab: SettingsTab::System,
             }
         }
@@ -366,15 +365,15 @@ pub(crate) fn compute_setup_checklist(
                 .or_else(|| health.storage.issues.first());
             SetupChecklistItem {
                 id: "storage",
-                label: "Storage paths healthy",
+                label: t.home_checklist_storage_label(),
                 state: ChecklistState::Broken,
                 summary: blocking
                     .map(|i| i.title.clone())
-                    .unwrap_or_else(|| "Download folder is unreachable or unwritable.".to_string()),
+                    .unwrap_or_else(|| t.home_checklist_storage_broken().to_string()),
                 detail: blocking
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
-                cta_label: "Fix Storage",
+                cta_label: t.home_checklist_cta_fix_storage(),
                 target_tab: SettingsTab::System,
             }
         }
@@ -385,6 +384,14 @@ pub(crate) fn compute_setup_checklist(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn compute_setup_checklist(
+    navidrome_status: NavidromeStatus,
+    health: &SystemHealth,
+) -> SetupChecklist {
+    compute_setup_checklist_localized(navidrome_status, health, Translator(Locale::En))
+}
+
 #[component]
 pub(crate) fn AdminSetupChecklistCard(
     checklist: SetupChecklist,
@@ -392,35 +399,36 @@ pub(crate) fn AdminSetupChecklistCard(
     on_import_library: EventHandler<()>,
     on_dismiss: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let ready = checklist.ready_count();
     let total = checklist.items.len();
 
     rsx! {
         section {
-            aria_label: "Admin Setup Checklist",
+            aria_label: "{t.home_checklist_title()}",
             class: "rounded-[12px] bg-beet-surface-low border border-beet-border-default p-4 sm:p-5 space-y-4",
             div { class: "flex flex-wrap items-start justify-between gap-3",
                 div { class: "space-y-1 min-w-0",
                     div { class: "flex flex-wrap items-center gap-2",
                         IconShieldAlert { size: 17, class: "text-beet-gold".to_string() }
                         h2 { class: "text-[16px] font-semibold tracking-tight text-beet-text-primary",
-                            "Admin Setup Checklist"
+                            "{t.home_checklist_title()}"
                         }
                         span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-border-default text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                            "{ready} OF {total} READY"
+                            "{t.home_checklist_ready_badge(ready, total)}"
                         }
                     }
                     p { class: "text-[12px] text-beet-text-secondary",
-                        "Finish wiring your stack so downloads, tagging, and library streaming work smoothly."
+                        "{t.home_checklist_subtitle()}"
                     }
                 }
                 button {
                     r#type: "button",
-                    aria_label: "Dismiss setup checklist",
+                    aria_label: "{t.home_checklist_dismiss_aria()}",
                     class: "inline-flex items-center gap-1 px-2.5 h-9 rounded-[8px] text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface transition-colors cursor-pointer shrink-0",
                     onclick: move |_| on_dismiss.call(()),
                     IconX { size: 14 }
-                    span { "Dismiss" }
+                    span { "{t.home_checklist_dismiss()}" }
                 }
             }
 
@@ -456,11 +464,11 @@ pub(crate) fn AdminSetupChecklistCard(
                             ),
                         };
                         let status_text = match item.state {
-                            ChecklistState::Ready => "READY",
-                            ChecklistState::Optional => "OPTIONAL",
-                            ChecklistState::Checking => "CHECKING",
-                            ChecklistState::Attention => "ACTION NEEDED",
-                            ChecklistState::Broken => "BLOCKED",
+                            ChecklistState::Ready => t.home_checklist_status_ready(),
+                            ChecklistState::Optional => t.home_checklist_status_optional(),
+                            ChecklistState::Checking => t.home_checklist_status_checking(),
+                            ChecklistState::Attention => t.home_checklist_status_attention(),
+                            ChecklistState::Broken => t.home_checklist_status_broken(),
                         };
                         rsx! {
                             li {
@@ -512,14 +520,14 @@ pub(crate) fn AdminSetupChecklistCard(
 
             div { class: "flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-beet-border-subtle",
                 p { class: "text-[12px] text-beet-text-tertiary",
-                    "Already have MP3 or FLAC files under /music? Import them into your library anytime."
+                    "{t.home_checklist_import_hint()}"
                 }
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1.5 px-3 h-9 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                     onclick: move |_| on_import_library.call(()),
                     IconLibrary { size: 14 }
-                    span { "Import Existing Library" }
+                    span { "{t.home_import_existing_library()}" }
                 }
             }
         }
@@ -528,10 +536,11 @@ pub(crate) fn AdminSetupChecklistCard(
 
 #[component]
 fn HomeLoadingSkeleton() -> Element {
+    let t = use_i18n();
     rsx! {
         div {
             aria_busy: "true",
-            aria_label: "Loading Studio Home",
+            aria_label: "{t.home_loading_aria()}",
             class: "space-y-8",
 
             // 1. Quick-Resume Bento Grid Skeleton
@@ -618,6 +627,8 @@ fn HomeLoadingSkeleton() -> Element {
 
 #[component]
 pub fn HomePage() -> Element {
+    let t = use_i18n();
+    let locale = use_locale_signal();
     let auth = use_auth();
     let health = use_system_health();
     let player = use_player();
@@ -626,7 +637,8 @@ pub fn HomePage() -> Element {
     let mut import_modal_open = use_signal(|| false);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
 
-    let setup_checklist = compute_setup_checklist(auth.navidrome_status(), &health.get());
+    let setup_checklist =
+        compute_setup_checklist_localized(auth.navidrome_status(), &health.get(), t);
     let show_admin_checklist = should_show_admin_checklist(
         auth.is_admin(),
         health.is_loaded(),
@@ -666,8 +678,9 @@ pub fn HomePage() -> Element {
         .collect();
 
     let play_album = use_callback(move |(album_id, album_name): (String, String)| {
+        let t_cb = peek_translator(locale);
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: album streaming is unavailable.");
+            studio.show_toast(t_cb.home_offline_album_toast());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -683,15 +696,16 @@ pub fn HomePage() -> Element {
                     player.set_album_source(Some(album_id));
                 }
                 _ => {
-                    studio.show_toast(format!("No playable tracks found in {album_name}"));
+                    studio.show_toast(t_cb.home_no_playable_album_toast(&album_name));
                 }
             }
         });
     });
 
     let play_playlist = use_callback(move |(playlist_id, name): (String, String)| {
+        let t_cb = peek_translator(locale);
         if player.offline_only() {
-            studio.show_toast("Offline Only mode is active: playlist streaming is unavailable.");
+            studio.show_toast(t_cb.home_offline_playlist_toast());
             return;
         }
         let Some(info) = studio.navidrome_info() else {
@@ -702,7 +716,7 @@ pub fn HomePage() -> Element {
                 Ok(mut tracks) => {
                     studio.sync_playlist_count(&playlist_id, tracks.len() as u32);
                     if tracks.is_empty() {
-                        studio.show_toast(format!("Playlist \"{name}\" has no playable tracks yet"));
+                        studio.show_toast(t_cb.home_no_playable_playlist_toast(&name));
                     } else {
                         for t in &mut tracks {
                             studio.apply_curation_overrides(t);
@@ -731,7 +745,7 @@ pub fn HomePage() -> Element {
                     }
                 }
                 Err(_) => {
-                    studio.show_toast(format!("Playlist \"{name}\" has no playable tracks yet"));
+                    studio.show_toast(t_cb.home_no_playable_playlist_toast(&name));
                 }
             }
         });
@@ -802,12 +816,12 @@ pub fn HomePage() -> Element {
                 section { class: "space-y-3",
                     div { class: "flex items-center justify-between",
                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "Jump Back In"
+                            "{t.home_jump_back_in()}"
                         }
                         Link {
                             to: Route::LibraryPage { tab: None },
                             class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
-                            span { "Open Library" }
+                            span { "{t.home_open_library()}" }
                             IconArrowRight { size: 13 }
                         }
                     }
@@ -841,8 +855,8 @@ pub fn HomePage() -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            aria_label: format!("Play {}", alb.name),
-                                            title: format!("Play {}", alb.name),
+                                            aria_label: t.mix_card_play_aria(&alb.name),
+                                            title: t.mix_card_play_aria(&alb.name),
                                             class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                                             onclick: move |_| {
                                                 play_album.call((aid_play.clone(), aname.clone()));
@@ -859,7 +873,7 @@ pub fn HomePage() -> Element {
                                 let pid_play = pl.id.clone();
                                 let pname = pl.name.clone();
                                 let category = pl.category;
-                                let track_word = if pl.song_count == 1 { "TRACK" } else { "TRACKS" };
+                                let tracks_upper_label = t.mix_card_tracks_upper(u64::from(pl.song_count));
                                 let matched_mix_slug = mixes
                                     .iter()
                                     .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
@@ -898,7 +912,7 @@ pub fn HomePage() -> Element {
                                             }
                                             div { class: "flex items-center gap-1.5 mt-0.5",
                                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                    "{pl.song_count} {track_word}"
+                                                    "{tracks_upper_label}"
                                                 }
                                                 if let Some(tag) = category.badge_label() {
                                                     span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold tracking-wider text-beet-text-tertiary",
@@ -909,8 +923,8 @@ pub fn HomePage() -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            aria_label: format!("Play {}", pl.name),
-                                            title: format!("Play {}", pl.name),
+                                            aria_label: t.mix_card_play_aria(&pl.name),
+                                            title: t.mix_card_play_aria(&pl.name),
                                             class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                                             onclick: move |_| {
                                                 play_playlist.call((pid_play.clone(), pname.clone()));
@@ -929,24 +943,31 @@ pub fn HomePage() -> Element {
             if !visible_triage.is_empty() {
                 {
                     let count = visible_triage.len();
-                    let noun = if count == 1 { "track" } else { "tracks" };
+                    let segments = t.home_pending_discovery_banner(count as u64);
                     rsx! {
                         section {
-                            aria_label: "Pending discovery tracks",
+                            aria_label: "{t.home_pending_discovery_aria()}",
                             class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-3 min-w-0",
                             div { class: "flex items-center gap-2.5 min-w-0 flex-1",
                                 span { class: "w-7 h-7 rounded-full bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
                                     IconSparkles { size: 14 }
                                 }
                                 p { class: "text-[13px] font-medium text-beet-text-primary leading-snug",
-                                    span { class: "tabular-nums-mono font-semibold text-beet-accent-text", "{count} " }
-                                    "fresh discovery {noun} ready to review"
+                                    for seg in segments {
+                                        match seg {
+                                            RichSegment::Text(text) => rsx! { "{text}" },
+                                            RichSegment::Strong(text) => rsx! {
+                                                span { class: "tabular-nums-mono font-semibold text-beet-accent-text", "{text}" }
+                                            },
+                                            RichSegment::Code(text) | RichSegment::Link(text) => rsx! { "{text}" },
+                                        }
+                                    }
                                 }
                             }
                             Link {
                                 to: Route::DiscoverPage { panel: None },
                                 class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-[12px] font-semibold text-beet-accent-text hover:brightness-110 transition-[filter] shrink-0",
-                                span { "Review" }
+                                span { "{t.home_review_btn()}" }
                                 IconArrowRight { size: 13 }
                             }
                         }
@@ -972,12 +993,12 @@ pub fn HomePage() -> Element {
                         section { class: "space-y-3.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
                                 h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                    "Right Now"
+                                    "{t.discover_section_right_now()}"
                                 }
                                 Link {
                                     to: Route::DiscoverPage { panel: None },
                                     class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
-                                    span { "Explore Discover" }
+                                    span { "{t.home_explore_discover()}" }
                                     IconArrowRight { size: 13 }
                                 }
                             }
@@ -1033,12 +1054,12 @@ pub fn HomePage() -> Element {
                         section { class: "space-y-3.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
                                 h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                    "Daily Mixes"
+                                    "{t.discover_daily_mixes()}"
                                 }
                                 Link {
                                     to: Route::DiscoverPage { panel: None },
                                     class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
-                                    span { "See all" }
+                                    span { "{t.home_see_all()}" }
                                     IconArrowRight { size: 13 }
                                 }
                             }
@@ -1066,9 +1087,9 @@ pub fn HomePage() -> Element {
             if !starred.is_empty() {
                 section { class: "space-y-3",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Starred Favorites"
+                        "{t.home_starred_favorites()}"
                     }
-                    div { class: "space-y-1", role: "list", aria_label: "Starred tracks",
+                    div { class: "space-y-1", role: "list", aria_label: "{t.home_starred_tracks_aria()}",
                         for (idx, track) in starred.iter().take(10).enumerate() {
                             {
                                 let all_tracks = starred.clone();
@@ -1102,11 +1123,17 @@ pub fn HomePage() -> Element {
                                         on_play: move |_| player.play_queue(all_tracks.clone(), idx),
                                         on_play_next: move |_| {
                                             player.enqueue_next(t_next.clone());
-                                            studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                            studio.show_toast(
+                                                peek_translator(locale)
+                                                    .mix_detail_playing_next_toast(&t_next.title),
+                                            );
                                         },
                                         on_add_to_queue: move |_| {
                                             player.enqueue_last(t_queue.clone());
-                                            studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                            studio.show_toast(
+                                                peek_translator(locale)
+                                                    .mix_detail_added_queue_toast(&t_queue.title),
+                                            );
                                         },
                                         on_add_to_playlist: move |_| {
                                             studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -1132,10 +1159,10 @@ pub fn HomePage() -> Element {
                         }
                         div { class: "space-y-1.5 max-w-md mx-auto",
                             h2 { class: "text-[20px] font-bold text-beet-text-primary",
-                                "Welcome to Soulbeet Studio"
+                                "{t.home_onboarding_title()}"
                             }
                             p { class: "text-[14px] text-beet-text-secondary",
-                                "Connect Navidrome in Settings to stream your library, or jump straight into Search to Acquire & Play any track from the catalog."
+                                "{t.home_onboarding_body()}"
                             }
                         }
                         div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
@@ -1144,7 +1171,7 @@ pub fn HomePage() -> Element {
                                     query: crate::views::SearchRouteQuery::default(),
                                 },
                                 class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105",
-                                "Search & Acquire"
+                                "{t.home_search_and_acquire()}"
                             }
                             if !show_admin_checklist {
                                 button {
@@ -1152,7 +1179,7 @@ pub fn HomePage() -> Element {
                                     class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
                                     onclick: move |_| import_modal_open.set(true),
                                     IconLibrary { size: 16 }
-                                    span { "Import Existing Library" }
+                                    span { "{t.home_import_existing_library()}" }
                                 }
                             }
                             Link {
@@ -1160,7 +1187,7 @@ pub fn HomePage() -> Element {
                                     panel: Some("taste".to_string()),
                                 },
                                 class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium",
-                                "Configure Taste & Weather"
+                                "{t.home_configure_taste_weather()}"
                             }
                         }
                     }

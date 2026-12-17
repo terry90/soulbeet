@@ -46,6 +46,7 @@ use shared::download::{
 use shared::metadata::{
     asks_no_title, Album, AlbumWithTracks, ArtistSummary, Discography, SearchResult, Track,
 };
+use soulbeet_i18n::{use_i18n, Translator};
 use std::collections::{HashMap, HashSet};
 
 use crate::settings_context::use_settings;
@@ -175,6 +176,7 @@ pub async fn run_multi_backend_source_search(
     gen_signal: Signal<u64>,
     expected_gen: u64,
 ) {
+    let t = crate::i18n::active_translator();
     source_searching.set(true);
     download_error.set(String::new());
 
@@ -218,9 +220,7 @@ pub async fn run_multi_backend_source_search(
             search_id: String::new(),
             search_ids_by_backend: HashMap::new(),
             groups: vec![],
-            unanswered_note: Some(
-                "No enabled download source supports direct search.".to_string(),
-            ),
+            unanswered_note: Some(t.search_no_direct_source().to_string()),
             backend_statuses: vec![],
         }));
         source_searching.set(false);
@@ -232,9 +232,7 @@ pub async fn run_multi_backend_source_search(
             search_id: String::new(),
             search_ids_by_backend: HashMap::new(),
             groups: vec![],
-            unanswered_note: Some(
-                "Lossy-only sources are hidden by your Settings > Library preference.".to_string(),
-            ),
+            unanswered_note: Some(t.search_lossy_hidden_note().to_string()),
             backend_statuses: vec![],
         }));
         source_searching.set(false);
@@ -398,28 +396,34 @@ impl DownloadSubmissionOutcome {
             && !self.failed_backends.is_empty()
     }
 
-    /// Human-readable confirmation summary for queued tracks.
-    pub fn confirmation_message(&self, single_album_title: Option<&str>) -> String {
+    /// Localized human-readable confirmation summary for queued tracks.
+    pub fn confirmation_message_localized(
+        &self,
+        single_album_title: Option<&str>,
+        t: Translator,
+    ) -> String {
         if self.queued_count == 0 && self.already_running_count > 0 {
-            if self.already_running_count == 1 {
-                return "Track is already downloading".to_string();
-            }
-            return format!("{} tracks are already downloading", self.already_running_count);
+            return t.search_already_downloading(self.already_running_count as u64);
         }
         if self.queued_count == 1 {
-            return "Queued 1 track for download".to_string();
+            return t.search_queued_n_download(1);
         }
         if let Some(title) = single_album_title.map(str::trim).filter(|t| !t.is_empty()) {
-            return format!(
-                "Queued \"{title}\" ({} tracks) for download",
-                self.queued_count
-            );
+            return t.search_queued_album_download(self.queued_count as u64, title);
         }
-        format!("Queued {} tracks for download", self.queued_count)
+        t.search_queued_n_download(self.queued_count as u64)
     }
 
-    /// Inline error summary covering total or partial submission failures.
-    pub fn error_summary(&self) -> Option<String> {
+    /// Human-readable confirmation summary for queued tracks.
+    pub fn confirmation_message(&self, single_album_title: Option<&str>) -> String {
+        self.confirmation_message_localized(
+            single_album_title,
+            crate::i18n::active_translator(),
+        )
+    }
+
+    /// Localized inline error summary covering total or partial submission failures.
+    pub fn error_summary_localized(&self, t: Translator) -> Option<String> {
         if self.failed_backends.is_empty() {
             return None;
         }
@@ -435,30 +439,20 @@ impl DownloadSubmissionOutcome {
             })
             .collect();
         if self.queued_count > 0 {
-            let word = if self.queued_count == 1 {
-                "track"
-            } else {
-                "tracks"
-            };
-            Some(format!(
-                "Queued {} {word}, but failed on {}",
-                self.queued_count,
-                failures.join("; ")
-            ))
+            Some(t.search_queued_partial_fail(self.queued_count as u64, failures.join("; ")))
         } else if self.already_running_count > 0 {
-            let word = if self.already_running_count == 1 {
-                "track"
-            } else {
-                "tracks"
-            };
-            Some(format!(
-                "{} {word} already downloading, but failed on {}",
-                self.already_running_count,
-                failures.join("; ")
+            Some(t.search_running_partial_fail(
+                self.already_running_count as u64,
+                failures.join("; "),
             ))
         } else {
             Some(failures.join(" · "))
         }
+    }
+
+    /// Inline error summary covering total or partial submission failures.
+    pub fn error_summary(&self) -> Option<String> {
+        self.error_summary_localized(crate::i18n::active_translator())
     }
 }
 
@@ -482,11 +476,12 @@ fn push_unique_string(target: &mut Vec<String>, value: String) {
 
 /// Folds one backend's `api::download` response into `outcome`, counting only items whose
 /// `EnqueueStatus` succeeded and recording per-item failures and succeeded selection keys.
-pub fn record_backend_outcome(
+pub fn record_backend_outcome_localized(
     outcome: &mut DownloadSubmissionOutcome,
     display_name: String,
     batch: &[DownloadableItem],
     result: Result<Vec<QueuedDownload>, String>,
+    t: Translator,
 ) {
     match result {
         Err(err_msg) => {
@@ -497,10 +492,9 @@ pub fn record_backend_outcome(
                 return;
             }
             if queued_items.is_empty() {
-                outcome.failed_backends.push((
-                    display_name,
-                    "No tracks were queued for download".to_string(),
-                ));
+                outcome
+                    .failed_backends
+                    .push((display_name, t.search_no_tracks_queued().to_string()));
                 return;
             }
 
@@ -568,7 +562,7 @@ pub fn record_backend_outcome(
                     }
                     EnqueueStatus::AlreadyInFlight(cause) => {
                         let msg = if cause.raw.trim().is_empty() {
-                            "Transfer is already in flight on the download backend".to_string()
+                            t.search_transfer_in_flight().to_string()
                         } else {
                             cause.raw.trim().to_string()
                         };
@@ -576,7 +570,7 @@ pub fn record_backend_outcome(
                     }
                     EnqueueStatus::Failed(failure) => {
                         let msg = if failure.message.trim().is_empty() {
-                            "Download enqueue failed".to_string()
+                            t.search_enqueue_failed().to_string()
                         } else {
                             failure.message.trim().to_string()
                         };
@@ -587,8 +581,7 @@ pub fn record_backend_outcome(
 
             let unanswered = batch_matched.iter().filter(|&&matched| !matched).count();
             if unanswered > 0 {
-                let word = if unanswered == 1 { "track" } else { "tracks" };
-                record_err(format!("Backend did not confirm enqueue for {unanswered} {word}"));
+                record_err(t.search_backend_unanswered(unanswered as u64));
             }
 
             if batch_enqueued > 0 && !display_name.is_empty() {
@@ -600,7 +593,7 @@ pub fn record_backend_outcome(
                     .into_iter()
                     .map(|(msg, count)| {
                         if count > 1 {
-                            format!("{msg} ({count} tracks)")
+                            t.search_msg_n_tracks(count as u64, msg)
                         } else {
                             msg
                         }
@@ -612,6 +605,23 @@ pub fn record_backend_outcome(
             }
         }
     }
+}
+
+/// Folds one backend's `api::download` response into `outcome`, counting only items whose
+/// `EnqueueStatus` succeeded and recording per-item failures and succeeded selection keys.
+pub fn record_backend_outcome(
+    outcome: &mut DownloadSubmissionOutcome,
+    display_name: String,
+    batch: &[DownloadableItem],
+    result: Result<Vec<QueuedDownload>, String>,
+) {
+    record_backend_outcome_localized(
+        outcome,
+        display_name,
+        batch,
+        result,
+        crate::i18n::active_translator(),
+    );
 }
 
 /// Submits hand-picked `items` to `api::download`, partitioning by `item.backend` so
@@ -626,6 +636,7 @@ pub async fn submit_multi_backend_download(
     choices: &SourceChoices,
     items: Vec<DownloadableItem>,
 ) -> DownloadSubmissionOutcome {
+    let t = crate::i18n::active_translator();
     let by_backend = partition_items_by_backend(items);
     let tasks = by_backend.into_iter().map(|(backend_id, batch)| {
         let search_id = choices.search_id_for_backend(&backend_id);
@@ -656,11 +667,23 @@ pub async fn submit_multi_backend_download(
                     backend_id,
                     queued_items.len()
                 );
-                record_backend_outcome(&mut outcome, display_name, &batch, Ok(queued_items));
+                record_backend_outcome_localized(
+                    &mut outcome,
+                    display_name,
+                    &batch,
+                    Ok(queued_items),
+                    t,
+                );
             }
             Err(e) => {
                 warn!("Failed to start downloads on {}: {:?}", backend_id, e);
-                record_backend_outcome(&mut outcome, display_name, &batch, Err(friendly_error(&e)));
+                record_backend_outcome_localized(
+                    &mut outcome,
+                    display_name,
+                    &batch,
+                    Err(friendly_error(&e)),
+                    t,
+                );
             }
         }
     }
@@ -716,24 +739,27 @@ pub fn listed_from(name: String, found: Option<Discography>) -> (Listed, Vec<Sea
     (listed, rows)
 }
 
-/// What a search that found nothing says.
-pub fn empty_message(listed: Option<&Listed>) -> String {
+/// What a search that found nothing says (localized).
+pub fn empty_message_localized(listed: Option<&Listed>, t: Translator) -> String {
     match listed {
         Some(Listed {
             artist: Some(artist),
             ..
-        }) => format!(
-            "No albums, EPs or singles by {} on MusicBrainz.",
-            artist.name
-        ),
-        Some(Listed { name, .. }) => format!("No artist named “{name}” on MusicBrainz."),
-        None => "No signals found in the ether.".to_string(),
+        }) => t.search_no_releases_mb(&artist.name),
+        Some(Listed { name, .. }) => t.search_no_artist_mb(name),
+        None => t.search_no_signals().to_string(),
     }
+}
+
+/// What a search that found nothing says.
+pub fn empty_message(listed: Option<&Listed>) -> String {
+    empty_message_localized(listed, crate::i18n::active_translator())
 }
 
 /// Standalone Studio multi-backend search component (reusable outside the web shell).
 #[component]
 pub fn Search() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut settings = use_settings();
     let mut search_results = use_signal::<Option<Vec<SearchResult>>>(|| None);
@@ -1039,7 +1065,7 @@ pub fn Search() -> Element {
                     .first()
                     .map(|t| format!("{} - {}", t.artist, t.title))
             })
-            .unwrap_or_else(|| "Unknown".to_string());
+            .unwrap_or_else(|| t.modal_unknown().to_string());
 
         spawn(async move {
             let result = auth
@@ -1206,7 +1232,7 @@ pub fn Search() -> Element {
                     download_error.set(String::new());
                     let outcome = submit_multi_backend_download(auth, &choices_c, items).await;
                     is_downloading.set(false);
-                    if let Some(err) = outcome.error_summary() {
+                    if let Some(err) = outcome.error_summary_localized(t) {
                         if !outcome.succeeded_item_keys.is_empty() {
                             deselect_keys.set(outcome.succeeded_item_keys.clone());
                         }
@@ -1279,11 +1305,11 @@ pub fn Search() -> Element {
                         }
                       } else {
                         h5 { class: "text-[17px] font-display font-semibold mb-4 border-b border-beet-border-subtle pb-2.5 text-beet-text-primary",
-                          "Search Results"
+                          "{t.search_results_heading()}"
                         }
                       }
                       if data.is_empty() {
-                        p { class: "text-center text-beet-text-tertiary py-8 text-[13px]", "{empty_message(listing.as_ref())}" }
+                        p { class: "text-center text-beet-text-tertiary py-8 text-[13px]", "{empty_message_localized(listing.as_ref(), t)}" }
                       } else {
                         ul { class: "list-none p-0 space-y-2.5",
                           for item in data.iter() {
@@ -1376,7 +1402,7 @@ pub fn Search() -> Element {
                 },
                 (Some(_), listing) => rsx! {
                   div { class: "text-center text-beet-text-tertiary py-10 text-[13px]",
-                    p { "{empty_message(listing.as_ref())}" }
+                    p { "{empty_message_localized(listing.as_ref(), t)}" }
                     if search_type() == SearchType::Track && !search().trim().is_empty() && listing.is_none() {
                       DirectSearchEscape {
                         query: search(),

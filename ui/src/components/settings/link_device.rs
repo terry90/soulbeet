@@ -8,15 +8,17 @@ use api::{create_pairing_code, get_pairing_status, revoke_pairing_code};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::handoff::{format_manual_code, CreatePairingResponse, PairingState};
+use soulbeet_i18n::RichSegment;
 
 use super::panel::{
     BadgeTone, SettingBadge, SettingList, SettingRow, SettingsSection, PRIMARY_BUTTON_CLASS,
     SECONDARY_BUTTON_CLASS,
 };
 use crate::auth::use_auth;
+use crate::components::error_display::current_translator;
 use crate::{
-    friendly_error, sleep_ms, IconAlertTriangle, IconCheck, IconCopy, IconLoader, IconQrCode,
-    IconRefreshCw, Modal,
+    friendly_error, sleep_ms, use_i18n, IconAlertTriangle, IconCheck, IconCopy, IconLoader,
+    IconQrCode, IconRefreshCw, Modal,
 };
 
 const POLL_INTERVAL_MS: u32 = 2_000;
@@ -42,7 +44,7 @@ enum PairingModalPhase {
 fn format_countdown(secs: u64) -> String {
     let mins = secs / 60;
     let rem = secs % 60;
-    format!("{mins:02}:{rem:02} remaining")
+    current_translator().settings_link_device_countdown_remaining(format!("{mins:02}:{rem:02}"))
 }
 
 fn countdown_stroke_offset(remaining_secs: u64, ttl_secs: u64) -> f64 {
@@ -97,24 +99,24 @@ fn encode_svg_data_uri(svg: &str) -> String {
 #[component]
 pub fn LinkDevicePanel() -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut modal_open = use_signal(|| false);
-    let username = auth.username().unwrap_or_else(|| "your account".to_string());
+    let username = auth
+        .username()
+        .unwrap_or_else(|| t.settings_session_your_account().to_string());
 
     rsx! {
         SettingsSection {
-            title: "Link a Device",
-            subtitle: Some(
-                "Pair a phone or desktop computer in seconds without typing server addresses or passwords."
-                    .to_string(),
-            ),
+            title: t.settings_link_device_title(),
+            subtitle: Some(t.settings_link_device_subtitle().to_string()),
             SettingList {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Pair a Phone or Desktop App"
+                            "{t.settings_link_device_row_title()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[56ch]",
-                            "Show a temporary, single-use QR code and 8-character code to sign in as {username} on another device."
+                            "{t.settings_link_device_row_desc(&username)}"
                         }
                     }
                     button {
@@ -122,7 +124,7 @@ pub fn LinkDevicePanel() -> Element {
                         class: PRIMARY_BUTTON_CLASS,
                         onclick: move |_| modal_open.set(true),
                         IconQrCode { size: 16 }
-                        span { "Link a Device" }
+                        span { "{t.settings_link_device_title()}" }
                     }
                 }
             }
@@ -140,6 +142,7 @@ pub fn LinkDevicePanel() -> Element {
 #[component]
 fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut phase = use_signal(|| PairingModalPhase::Loading);
     let mut active_pending_id = use_signal(|| None::<String>);
     let mut session_gen = use_signal(|| 0u64);
@@ -295,14 +298,18 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
         div { class: "space-y-1 min-w-0",
             div { class: "flex items-center gap-2 flex-wrap",
                 h2 { class: "text-[18px] font-bold tracking-[-0.02em] text-beet-text-primary font-display",
-                    "Link a Device"
+                    "{t.settings_link_device_title()}"
                 }
-                SettingBadge { label: "Single-Use", tone: BadgeTone::Leaf, mono: true }
+                SettingBadge { label: t.settings_link_device_badge_single_use(), tone: BadgeTone::Leaf, mono: true }
             }
             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary",
-                "Open Soulbeet on your phone or computer and scan this code to sign in as "
-                span { class: "font-semibold text-beet-text-primary", "{username}" }
-                "."
+                for seg in t.settings_link_device_modal_subtitle(&username) {
+                    match seg {
+                        RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
+                        RichSegment::Strong(text) => rsx! { span { class: "font-semibold text-beet-text-primary", "{text}" } },
+                        RichSegment::Code(text) => rsx! { code { "{text}" } },
+                    }
+                }
             }
         }
     };
@@ -315,13 +322,13 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
                     class: SECONDARY_BUTTON_CLASS,
                     onclick: move |_| start_pairing(),
                     IconRefreshCw { size: 15 }
-                    span { "Link Another Device" }
+                    span { "{t.settings_link_device_link_another()}" }
                 }
                 button {
                     r#type: "button",
                     class: PRIMARY_BUTTON_CLASS,
                     onclick: move |_| handle_close(),
-                    "Done"
+                    "{t.settings_common_done()}"
                 }
             }
         }
@@ -334,13 +341,13 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
                     class: SECONDARY_BUTTON_CLASS,
                     onclick: move |_| start_pairing(),
                     IconRefreshCw { size: 15 }
-                    span { "Generate New Code" }
+                    span { "{t.settings_link_device_generate_new()}" }
                 }
                 button {
                     r#type: "button",
                     class: SECONDARY_BUTTON_CLASS,
                     onclick: move |_| handle_close(),
-                    "Cancel"
+                    "{t.settings_cancel()}"
                 }
             }
         }
@@ -385,6 +392,7 @@ fn LinkDeviceModalBody(
     on_copy: EventHandler<String>,
     on_regenerate: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     match phase {
         PairingModalPhase::Loading => rsx! {
             div {
@@ -392,7 +400,7 @@ fn LinkDeviceModalBody(
                 aria_live: "polite",
                 class: "py-12 flex flex-col items-center justify-center gap-3 text-center text-beet-text-secondary",
                 IconLoader { size: 22, class: "text-beet-leaf-text".to_string() }
-                p { class: "text-[13.5px]", "Generating a single-use pairing code..." }
+                p { class: "text-[13.5px]", "{t.settings_link_device_generating()}" }
             }
         },
         PairingModalPhase::Active {
@@ -414,7 +422,7 @@ fn LinkDeviceModalBody(
                             class: "flex items-start gap-2.5 p-3 rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 text-beet-gold text-[12.5px] leading-[1.45]",
                             IconAlertTriangle { size: 17, class: "mt-0.5 shrink-0".to_string() }
                             span {
-                                "Your server address uses an unencrypted HTTP connection. Only pair devices on a trusted home network, or enable HTTPS for remote access."
+                                "{t.settings_link_device_http_warning()}"
                             }
                         }
                     }
@@ -425,12 +433,12 @@ fn LinkDeviceModalBody(
                             if let Some(src) = qr_img_src {
                                 img {
                                     src: "{src}",
-                                    alt: "Device pairing QR code",
+                                    alt: t.settings_link_device_qr_alt(),
                                     class: "w-[144px] h-[144px] sm:w-[180px] sm:h-[180px] block rounded-[4px]",
                                 }
                             } else {
                                 span { class: "text-[12px] text-[#0F0518] text-center px-2",
-                                    "Use the 8-character code instead."
+                                    "{t.settings_link_device_qr_fallback()}"
                                 }
                             }
                         }
@@ -472,7 +480,7 @@ fn LinkDeviceModalBody(
                                         "{countdown_text}"
                                     }
                                     div { class: "text-[12px] text-beet-text-tertiary",
-                                        "Waiting for device scan"
+                                        "{t.settings_link_device_waiting_scan()}"
                                     }
                                 }
                             }
@@ -480,7 +488,7 @@ fn LinkDeviceModalBody(
                             // 8-character manual fallback code with 1-tap Copy
                             div { class: "space-y-1.5",
                                 p { class: "text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "No camera? Type this 8-character code instead"
+                                    "{t.settings_link_device_manual_code_hint()}"
                                 }
                                 div { class: "flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] bg-beet-sunken border border-beet-border-default min-w-0",
                                     span { class: "tabular-nums-mono text-[19px] sm:text-[20px] font-bold tracking-[0.14em] text-beet-text-primary select-all truncate",
@@ -492,10 +500,10 @@ fn LinkDeviceModalBody(
                                         onclick: move |_| on_copy.call(copy_code.clone()),
                                         if copied {
                                             IconCheck { size: 14, class: "text-beet-leaf-text".to_string() }
-                                            span { class: "text-beet-leaf-text", "Copied" }
+                                            span { class: "text-beet-leaf-text", "{t.settings_common_copied()}" }
                                         } else {
                                             IconCopy { size: 14 }
-                                            span { "Copy" }
+                                            span { "{t.settings_common_copy()}" }
                                         }
                                     }
                                 }
@@ -503,7 +511,7 @@ fn LinkDeviceModalBody(
 
                             // Server address line
                             div { class: "flex items-center gap-1.5 text-[12px] text-beet-text-tertiary min-w-0",
-                                span { class: "shrink-0", "Server:" }
+                                span { class: "shrink-0", "{t.settings_link_device_server_label()}" }
                                 span { class: "tabular-nums-mono text-beet-text-secondary truncate",
                                     "{data.server_url}"
                                 }
@@ -518,8 +526,8 @@ fn LinkDeviceModalBody(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|name| format!("Connected to {name}"))
-                .unwrap_or_else(|| "Connected to your new device".to_string());
+                .map(|name| t.settings_link_device_connected_to(name))
+                .unwrap_or_else(|| t.settings_link_device_connected_generic().to_string());
             rsx! {
                 div {
                     role: "status",
@@ -533,7 +541,7 @@ fn LinkDeviceModalBody(
                             "{connected_label}"
                         }
                         p { class: "text-[13px] text-beet-text-secondary leading-[1.45] max-w-[42ch]",
-                            "{username}'s library, playlists, and mixes are syncing now. This pairing code has been retired."
+                            "{t.settings_link_device_redeemed_desc(&username)}"
                         }
                     }
                 }
@@ -542,34 +550,34 @@ fn LinkDeviceModalBody(
         PairingModalPhase::Expired => rsx! {
             div { class: "py-6 px-5 rounded-[14px] bg-beet-sunken border border-beet-border-subtle flex flex-col items-center text-center gap-3",
                 p { class: "text-[16px] font-semibold text-beet-text-primary font-display",
-                    "Pairing code expired"
+                    "{t.settings_link_device_expired_title()}"
                 }
                 p { class: "text-[13px] text-beet-text-secondary max-w-[40ch]",
-                    "For your security, pairing codes only last 90 seconds. Generate a fresh code to continue."
+                    "{t.settings_link_device_expired_desc()}"
                 }
                 button {
                     r#type: "button",
                     class: PRIMARY_BUTTON_CLASS,
                     onclick: move |_| on_regenerate.call(()),
                     IconRefreshCw { size: 15 }
-                    span { "Generate New Code" }
+                    span { "{t.settings_link_device_generate_new()}" }
                 }
             }
         },
         PairingModalPhase::Revoked => rsx! {
             div { class: "py-6 px-5 rounded-[14px] bg-beet-sunken border border-beet-border-subtle flex flex-col items-center text-center gap-3",
                 p { class: "text-[16px] font-semibold text-beet-text-primary font-display",
-                    "Pairing code cancelled"
+                    "{t.settings_link_device_revoked_title()}"
                 }
                 p { class: "text-[13px] text-beet-text-secondary max-w-[40ch]",
-                    "This pairing code is no longer active. Generate a fresh code whenever you are ready."
+                    "{t.settings_link_device_revoked_desc()}"
                 }
                 button {
                     r#type: "button",
                     class: PRIMARY_BUTTON_CLASS,
                     onclick: move |_| on_regenerate.call(()),
                     IconRefreshCw { size: 15 }
-                    span { "Generate New Code" }
+                    span { "{t.settings_link_device_generate_new()}" }
                 }
             }
         },
@@ -583,7 +591,7 @@ fn LinkDeviceModalBody(
                     class: SECONDARY_BUTTON_CLASS,
                     onclick: move |_| on_regenerate.call(()),
                     IconRefreshCw { size: 15 }
-                    span { "Try Again" }
+                    span { "{t.settings_common_try_again()}" }
                 }
             }
         },

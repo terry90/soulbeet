@@ -6,6 +6,7 @@ use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, CommitPlaylistImportTrack,
     ImportMatchStatus, ImportPreviewTrack, PlaylistImportPreview, PlaylistImportTarget,
 };
+use soulbeet_i18n::use_i18n;
 
 use crate::{
     friendly_error, use_auth, IconActivity, IconCheck, IconChevronRight, IconInfo, IconListPlus,
@@ -75,6 +76,7 @@ pub struct PlaylistImportModalProps {
 #[component]
 pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
 
     let mut step = use_signal(|| ImportStep::UrlInput);
     let mut url_input = use_signal(String::new);
@@ -141,13 +143,13 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
         };
         let name = playlist_name.read().trim().to_string();
         if name.is_empty() {
-            error.set(Some("Enter a name for the playlist.".into()));
+            error.set(Some(t.playlists_enter_name().to_string()));
             return;
         }
         if user_folder.read().is_none() {
             let msg = match folder_error.read().clone() {
-                Some(err) => format!("Could not load library folder: {err}"),
-                None => "Set your music library folder in Settings before importing playlists.".into(),
+                Some(err) => t.playlists_folder_load_err(&err),
+                None => t.playlists_folder_missing_import().to_string(),
             };
             error.set(Some(msg));
             return;
@@ -166,7 +168,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
             })
             .collect();
         if tracks.is_empty() {
-            error.set(Some("Select at least one track to import.".into()));
+            error.set(Some(t.playlists_select_one_track().to_string()));
             return;
         }
 
@@ -203,13 +205,11 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     let current = step.read().clone();
     let header_subtitle = match &current {
-        ImportStep::UrlInput => "Paste a link to bring a playlist into your library".to_string(),
-        ImportStep::Preview(p) => format!(
-            "{} · {} tracks found",
-            p.platform.display_name(),
-            p.tracks.len()
-        ),
-        ImportStep::Done(_) => "Playlist import started".to_string(),
+        ImportStep::UrlInput => t.playlists_import_subtitle_url().to_string(),
+        ImportStep::Preview(p) => {
+            t.playlists_import_subtitle_preview(p.tracks.len() as u64, p.platform.display_name())
+        }
+        ImportStep::Done(_) => t.playlists_import_started().to_string(),
     };
 
     let primary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed";
@@ -225,7 +225,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         disabled: busy(),
                         class: "{secondary_btn_cls}",
                         onclick: move |_| close_modal(),
-                        "Cancel"
+                        "{t.modal_cancel()}"
                     }
                     button {
                         r#type: "button",
@@ -234,9 +234,9 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         onclick: move |_| run_preview.call(()),
                         if busy() {
                             IconLoader { size: 14 }
-                            span { "Checking library..." }
+                            span { "{t.playlists_checking_library()}" }
                         } else {
-                            span { "Preview" }
+                            span { "{t.playlists_preview_btn()}" }
                         }
                     }
                 }
@@ -260,7 +260,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 step.set(ImportStep::UrlInput);
                             }
                         },
-                        "Back"
+                        "{t.modal_back()}"
                     }
                     button {
                         r#type: "button",
@@ -269,10 +269,10 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         onclick: move |_| run_commit.call(()),
                         if busy() {
                             IconLoader { size: 14 }
-                            span { "Importing..." }
+                            span { "{t.playlists_importing()}" }
                         } else {
                             IconListPlus { size: 15 }
-                            span { "Import Playlist ({selected_count})" }
+                            span { "{t.playlists_import_n_btn(selected_count)}" }
                         }
                     }
                 }
@@ -291,7 +291,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         r#type: "button",
                         class: "{done_cls}",
                         onclick: move |_| close_modal(),
-                        "Done"
+                        "{t.modal_done()}"
                     }
                     if let Some(on_view) = on_view {
                         button {
@@ -299,7 +299,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                             class: "{primary_btn_cls}",
                             onclick: move |_| on_view.call(()),
                             IconActivity { size: 14 }
-                            span { "View Activity" }
+                            span { "{t.playlists_view_activity()}" }
                         }
                     }
                 }
@@ -313,7 +313,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
             header: rsx! {
                 div { class: "space-y-1",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                        "Import Playlist"
+                        "{t.playlists_import_title()}"
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary", "{header_subtitle}" }
                 }
@@ -336,7 +336,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         };
                         rsx! {
                             nav {
-                                aria_label: "Playlist import steps",
+                                aria_label: "{t.playlists_steps_aria()}",
                                 class: "flex flex-wrap items-center gap-1.5",
                                 span {
                                     aria_current: if !on_review { Some("step") } else { None },
@@ -344,13 +344,13 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     if on_review {
                                         IconCheck { size: 12 }
                                     }
-                                    "1. Playlist link"
+                                    "{t.playlists_step_1()}"
                                 }
                                 IconChevronRight { size: 13, class: "text-beet-text-disabled".to_string() }
                                 span {
                                     aria_current: if on_review { Some("step") } else { None },
                                     class: "{step2_cls}",
-                                    "2. Review tracks"
+                                    "{t.playlists_step_2()}"
                                 }
                             }
                         }
@@ -371,12 +371,12 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                             label {
                                 r#for: "playlist-import-url",
                                 class: "block text-[12px] font-medium text-beet-text-secondary",
-                                "Playlist URL"
+                                "{t.playlists_url_label()}"
                             }
                             TextInput {
                                 id: "playlist-import-url",
                                 class: "text-[13px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                                placeholder: "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz playlist link",
+                                placeholder: t.playlists_url_placeholder(),
                                 no_autocorrect: true,
                                 value: url_input(),
                                 oninput: move |val: String| {
@@ -397,7 +397,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 }
                             }
                             p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                "Public playlists only. Tracks already in your library are added right away and missing tracks are queued automatically."
+                                "{t.playlists_public_only_hint()}"
                             }
                         }
                     },
@@ -416,12 +416,12 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     label {
                                         r#for: "playlist-import-name",
                                         class: "block text-[12px] font-medium text-beet-text-secondary",
-                                        "Playlist Name"
+                                        "{t.playlists_name_label()}"
                                     }
                                     TextInput {
                                         id: "playlist-import-name",
                                         class: "text-[13px] rounded-[8px] text-beet-text-primary",
-                                        placeholder: "My Playlist",
+                                        placeholder: t.playlists_name_placeholder(),
                                         value: playlist_name(),
                                         oninput: move |v: String| playlist_name.set(v),
                                     }
@@ -430,13 +430,13 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     div {
                                         role: "alert",
                                         class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text break-words",
-                                        "Could not load library folder: {err}"
+                                        "{t.playlists_folder_load_err(&err)}"
                                     }
                                 } else if !folder_loading() && configured_folder.is_none() {
                                     div {
                                         role: "alert",
                                         class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text",
-                                        "No music library folder configured. Set one in Settings > Library before importing."
+                                        "{t.playlists_folder_missing_banner()}"
                                     }
                                 }
 
@@ -444,19 +444,15 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 div { class: "space-y-2",
                                     div { class: "flex flex-wrap items-center gap-2",
                                         span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                            "{counts.in_library} already in library"
+                                            "{t.playlists_already_in_lib_count(counts.in_library)}"
                                         }
                                         span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[11px] font-medium tabular-nums-mono",
-                                            "{counts.to_download} to download"
+                                            "{t.playlists_to_download_count(counts.to_download)}"
                                         }
                                     }
                                     if counts.fuzzy_included > 0 {
                                         {
-                                            let fuzzy_note = if counts.fuzzy_included == 1 {
-                                                "1 fuzzy match included in download".to_string()
-                                            } else {
-                                                format!("{} fuzzy matches included in download", counts.fuzzy_included)
-                                            };
+                                            let fuzzy_note = t.playlists_fuzzy_included(counts.fuzzy_included as u64);
                                             rsx! {
                                                 p { class: "text-[11px] text-beet-gold flex items-center gap-1.5",
                                                     IconInfo { size: 13, class: "shrink-0".to_string() }
@@ -478,7 +474,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 // Selection controls
                                 div { class: "flex items-center justify-between gap-2 text-[12px] text-beet-text-tertiary border-b border-beet-border-subtle pb-2",
                                     span { class: "tabular-nums-mono",
-                                        "{chosen.len()} of {total_tracks} selected"
+                                        "{t.playlists_selected_of_total(chosen.len(), total_tracks)}"
                                     }
                                     button {
                                         r#type: "button",
@@ -491,7 +487,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                                 selected_indices.set(all_indices.iter().copied().collect());
                                             }
                                         },
-                                        if all_selected { "Deselect All" } else { "Select All" }
+                                        if all_selected { "{t.modal_deselect_all()}" } else { "{t.modal_select_all()}" }
                                     }
                                 }
 
@@ -504,15 +500,15 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                             let (pill_cls, pill_text) = match track.match_status {
                                                 ImportMatchStatus::InLibrary => (
                                                     "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-                                                    "In Library",
+                                                    t.playlists_badge_in_library(),
                                                 ),
                                                 ImportMatchStatus::Fuzzy => (
                                                     "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
-                                                    "Fuzzy",
+                                                    t.playlists_badge_fuzzy(),
                                                 ),
                                                 ImportMatchStatus::Missing => (
                                                     "bg-beet-accent-surface border-beet-accent/30 text-beet-accent-text",
-                                                    "Download",
+                                                    t.playlists_badge_download(),
                                                 ),
                                             };
                                             rsx! {
@@ -548,7 +544,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                                         if track.match_status == ImportMatchStatus::Fuzzy {
                                                             if let Some(label) = track.matched_label.as_deref() {
                                                                 p { class: "text-[10px] text-beet-gold truncate",
-                                                                    "Closest in library: {label}"
+                                                                    "{t.playlists_closest_in_lib(label)}"
                                                                 }
                                                             }
                                                         }
@@ -575,27 +571,27 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                         "{resp.playlist_name}"
                                     }
                                     p { class: "text-[12px] text-beet-text-secondary",
-                                        "Created and syncing tracks in order."
+                                        "{t.playlists_created_syncing()}"
                                     }
                                 }
                             }
                             div { class: "flex flex-wrap items-center gap-2",
                                 span { class: "px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                    "{resp.already_in_library} added from library"
+                                    "{t.playlists_added_from_lib(resp.already_in_library)}"
                                 }
                                 if resp.queued_for_download > 0 {
                                     span { class: "px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[11px] font-medium tabular-nums-mono",
-                                        "{resp.queued_for_download} queued to download"
+                                        "{t.playlists_queued_download(resp.queued_for_download)}"
                                     }
                                 }
                                 if resp.already_running > 0 {
                                     span { class: "px-2.5 py-1 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                        "{resp.already_running} already downloading"
+                                        "{t.playlists_already_downloading(resp.already_running)}"
                                     }
                                 }
                                 if resp.refused > 0 {
                                     span { class: "px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                        "{resp.refused} could not be queued"
+                                        "{t.playlists_could_not_queue(resp.refused)}"
                                     }
                                 }
                             }
@@ -603,12 +599,12 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 p {
                                     role: "alert",
                                     class: "text-[12px] text-beet-crimson-text leading-relaxed",
-                                    "Some tracks could not be queued (for example, because you reached the active download limit or a library lookup failed). Wait for active jobs to finish and try again to add the rest."
+                                    "{t.playlists_refused_hint()}"
                                 }
                             }
                             if resp.queued_for_download > 0 || resp.already_running > 0 {
                                 p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                    "Missing tracks will appear in your playlist automatically as each download finishes. Follow progress on the Activity page."
+                                    "{t.playlists_follow_activity_hint()}"
                                 }
                             }
                         }

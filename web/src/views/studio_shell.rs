@@ -6,6 +6,7 @@ use shared::changelog::{changelog, running_version};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
     AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
@@ -27,50 +28,58 @@ use crate::web_player::{
 };
 use crate::Route;
 
-/// Converts tracked `AcquireTrackState` entries into unified `AcquireTransferRow` cards
+fn active_translator() -> Translator {
+    dioxus::core::Runtime::try_current()
+        .and_then(|_| try_use_context::<Signal<Locale>>())
+        .map(|sig| Translator(sig()))
+        .unwrap_or(Translator(Locale::En))
+}
+
+/// Converts tracked `AcquireTrackState` entries into localized unified `AcquireTransferRow` cards
 /// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
-pub(crate) fn build_acquire_transfer_rows(
+pub(crate) fn build_acquire_transfer_rows_localized(
     states: &std::collections::HashMap<String, AcquireTrackState>,
+    t: Translator,
 ) -> Vec<AcquireTransferRow> {
     states
         .iter()
         .map(|(key, item)| {
             let (stage_label, needs_attention, is_failed, status_detail) = match &item.badge {
                 AcquireStageBadge::Acquiring { label } => (
-                    "Downloading".to_string(),
+                    t.downloads_state_downloading().to_string(),
                     false,
                     false,
                     label
                         .clone()
                         .filter(|l| !l.trim().is_empty())
-                        .or_else(|| Some("Finding and downloading the best available copy.".to_string())),
+                        .or_else(|| Some(t.library_acquire_downloading_body().to_string())),
                 ),
                 AcquireStageBadge::Importing => (
-                    "Organizing".to_string(),
+                    t.downloads_state_organizing().to_string(),
                     false,
                     false,
-                    Some("Checking tags and adding to your library.".to_string()),
+                    Some(t.library_acquire_organizing_body().to_string()),
                 ),
                 AcquireStageBadge::Indexing => (
-                    "Adding to library".to_string(),
+                    t.downloads_adding_to_library().to_string(),
                     false,
                     false,
-                    Some("Waiting for your music library to pick up the new track.".to_string()),
+                    Some(t.library_acquire_indexing_body().to_string()),
                 ),
                 AcquireStageBadge::NeedsManualChoice { .. } => (
-                    "Choose a version".to_string(),
+                    t.share_capture_choose_version().to_string(),
                     true,
                     false,
-                    Some("Choose the version you want to download.".to_string()),
+                    Some(t.library_acquire_choose_body().to_string()),
                 ),
                 AcquireStageBadge::Failed { message } => (
-                    "Failed".to_string(),
+                    t.downloads_state_failed().to_string(),
                     false,
                     true,
                     message
                         .clone()
                         .filter(|m| !m.trim().is_empty())
-                        .or_else(|| Some("Could not download this track automatically.".to_string())),
+                        .or_else(|| Some(t.library_acquire_failed_body().to_string())),
                 ),
             };
             AcquireTransferRow {
@@ -85,6 +94,14 @@ pub(crate) fn build_acquire_transfer_rows(
             }
         })
         .collect()
+}
+
+/// Converts tracked `AcquireTrackState` entries into unified `AcquireTransferRow` cards
+/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
+pub(crate) fn build_acquire_transfer_rows(
+    states: &std::collections::HashMap<String, AcquireTrackState>,
+) -> Vec<AcquireTransferRow> {
+    build_acquire_transfer_rows_localized(states, active_translator())
 }
 
 /// In-app navigation stack provided by `StudioShellContent` so detail views can use
@@ -196,6 +213,7 @@ pub fn StudioShell() -> Element {
 
 #[component]
 fn StudioShellContent() -> Element {
+    let t = use_i18n();
     let mut auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -352,12 +370,7 @@ fn StudioShellContent() -> Element {
                 crate::push_bridge::unsubscribe_local_best_effort();
                 clear_persisted_web_session();
             }
-            logout_error.set(failed.map(|e| {
-                format!(
-                    "Sign-out failed, you are still signed in. {}",
-                    friendly_error(&e)
-                )
-            }));
+            logout_error.set(failed.map(|e| t.library_sign_out_failed(friendly_error(&e))));
         });
     };
 
@@ -365,7 +378,8 @@ fn StudioShellContent() -> Element {
     let offline_only = player.offline_only();
     let active_transfers = studio.active_transfers_count();
     let needs_attention = studio.needs_attention_count();
-    let acquire_transfer_rows = build_acquire_transfer_rows(&studio.acquire_states.read());
+    let acquire_transfer_rows =
+        build_acquire_transfer_rows_localized(&studio.acquire_states.read(), t);
     let acquiring_in_flight = studio.has_active_acquisitions();
 
     let overlaid_mixes = {
@@ -445,12 +459,12 @@ fn StudioShellContent() -> Element {
         let prof = studio.culture_profile.read();
         prof.effective_country().map(|cc| {
             let pct = (prof.local_culture_ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
-            format!("{} · {pct}% LOCAL", cc.to_ascii_uppercase())
+            t.library_culture_local_pct(cc.to_ascii_uppercase(), pct)
         })
     };
 
     // Build dynamic Command Palette items
-    let palette_commands = build_palette_commands(&studio, &player);
+    let palette_commands = build_palette_commands(&studio, &player, t);
 
     let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
@@ -464,7 +478,7 @@ fn StudioShellContent() -> Element {
     let current_toast = studio.toast_notice.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
     let hide_topbar_search = matches!(route, Route::SearchPage { .. });
-    let page_title = route_page_title(&route);
+    let page_title = route_page_title_localized(&route, t);
 
     rsx! {
         document::Title { "{page_title}" }
@@ -544,7 +558,7 @@ fn StudioShellContent() -> Element {
                         active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention,
                         culture_badge,
-                        culture_tooltip: Some("Open Taste & Weather".to_string()),
+                        culture_tooltip: Some(t.nav_open_taste_weather().to_string()),
                         on_open_culture: Some(EventHandler::new(move |_| {
                             nav.push(Route::DiscoverPage {
                                 panel: Some("taste".to_string()),
@@ -558,10 +572,10 @@ fn StudioShellContent() -> Element {
                         if (studio.outdated)() {
                             StatusBanner {
                                 dot_class: "bg-beet-accent-solid",
-                                label: "UPDATE",
-                                message: "Soulbeet was updated. Reload this page.".to_string(),
+                                label: t.library_banner_update_label(),
+                                message: t.library_banner_update_msg().to_string(),
                                 StatusAction {
-                                    label: "Reload",
+                                    label: t.library_banner_reload(),
                                     onclick: |_| {
                                         #[cfg(feature = "web")]
                                         if let Some(window) = web_sys::window() {
@@ -576,10 +590,10 @@ fn StudioShellContent() -> Element {
                         if let Some(message) = logout_error() {
                             StatusBanner {
                                 dot_class: "bg-beet-gold",
-                                label: "SIGN-OUT",
+                                label: t.library_banner_signout_label(),
                                 message,
                                 StatusAction {
-                                    label: "Try Again",
+                                    label: t.modal_try_again(),
                                     onclick: move |_| do_logout(),
                                 }
                             }
@@ -628,9 +642,9 @@ fn StudioShellContent() -> Element {
                             .filter(|id| !id.trim().is_empty())
                             .collect();
                         if ids.is_empty() {
-                            studio.show_toast("No playable library tracks in queue to save.");
+                            studio.show_toast(t.playlists_no_playable_queue());
                         } else {
-                            studio.open_create_playlist("Queue Playlist", ids);
+                            studio.open_create_playlist(t.playlists_queue_playlist_default(), ids);
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
@@ -640,13 +654,13 @@ fn StudioShellContent() -> Element {
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
                         let title = track.title.clone();
                         player.enqueue_next(track);
-                        studio.show_toast(format!("Playing \"{title}\" next"));
+                        studio.show_toast(t.library_playing_next_toast(&title));
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
                             let title = track.title.clone();
                             player.enqueue_last(track);
-                            studio.show_toast(format!("Added \"{title}\" to queue"));
+                            studio.show_toast(t.library_added_queue_toast(&title));
                         },
                     )),
                     on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {
@@ -673,7 +687,7 @@ fn StudioShellContent() -> Element {
                         let pt = studio.player_track_from_similar(&sim);
                         let title = pt.title.clone();
                         player.enqueue_next(pt);
-                        studio.show_toast(format!("Playing \"{title}\" next"));
+                        studio.show_toast(t.library_playing_next_toast(&title));
                     })),
                     on_drift_from_here: Some(EventHandler::new(move |(track, similar)| {
                         studio.drift_from_track(auth, player, track, similar);
@@ -766,7 +780,7 @@ fn StudioShellContent() -> Element {
                                     div { class: "pointer-events-auto",
                                         UndoSnackbar {
                                             message: drop_item.snackbar_message(),
-                                            action_label: "Undo".to_string(),
+                                            action_label: t.modal_undo().to_string(),
                                             duration_ms: 5000,
                                             key_id: Some(drop_key.clone()),
                                             on_undo: move |_| studio.undo_pending_drop(player),
@@ -789,7 +803,7 @@ fn StudioShellContent() -> Element {
                                 span { class: "truncate", "{msg}" }
                                 button {
                                     r#type: "button",
-                                    aria_label: "Dismiss notification",
+                                    aria_label: t.modal_dismiss_notification(),
                                     class: "pointer-events-auto w-9 h-9 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
                                     onclick: move |_| studio.dismiss_toast(),
                                     IconX { size: 13 }
@@ -807,7 +821,7 @@ fn StudioShellContent() -> Element {
                     header: rsx! {
                         div { class: "min-w-0",
                             h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "Checking library file..."
+                                "{t.guard_checking_file()}"
                             }
                             p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                                 "{loading_track.title} · {loading_track.artist}"
@@ -820,13 +834,13 @@ fn StudioShellContent() -> Element {
                                 r#type: "button",
                                 class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                 onclick: move |_| studio.guard_modal_loading.set(None),
-                                "Cancel"
+                                "{t.modal_cancel()}"
                             }
                         }
                     },
                     div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
                         IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "Verifying file status and playlists..." }
+                        span { "{t.guard_checking_file_body()}" }
                     }
                 }
             }
@@ -850,7 +864,7 @@ fn StudioShellContent() -> Element {
                     header: rsx! {
                         div { class: "min-w-0",
                             h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "Checking album files..."
+                                "{t.guard_checking_album()}"
                             }
                             p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                                 "{loading_album.album_name} · {loading_album.artist}"
@@ -863,13 +877,13 @@ fn StudioShellContent() -> Element {
                                 r#type: "button",
                                 class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                 onclick: move |_| studio.album_guard_modal_loading.set(None),
-                                "Cancel"
+                                "{t.modal_cancel()}"
                             }
                         }
                     },
                     div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
                         IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "Verifying tracks on disk and in playlists..." }
+                        span { "{t.guard_checking_album_body()}" }
                     }
                 }
             }
@@ -897,7 +911,7 @@ fn StudioShellContent() -> Element {
                             on_saved: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(format!("Created playlist \"{}\"", saved.name));
+                                studio.show_toast(t.library_created_playlist_toast(&saved.name));
                                 nav.push(Route::PlaylistDetailPage { id: saved.id });
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
@@ -917,7 +931,7 @@ fn StudioShellContent() -> Element {
                             on_saved: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(format!("Updated playlist \"{}\"", saved.name));
+                                studio.show_toast(t.library_updated_playlist_toast(&saved.name));
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
@@ -933,7 +947,7 @@ fn StudioShellContent() -> Element {
                             on_added: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(format!("Added to \"{}\"", saved.name));
+                                studio.show_toast(t.library_added_to_playlist_toast(&saved.name));
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
@@ -1019,7 +1033,7 @@ fn StudioShellContent() -> Element {
                     on_saved: Some(EventHandler::new(move |_| {
                         let next_rev = studio.library_rev.peek().wrapping_add(1);
                         studio.library_rev.set(next_rev);
-                        studio.show_toast("Track details updated");
+                        studio.show_toast(t.care_retag_updated_short());
                     })),
                 }
             }
@@ -1074,22 +1088,29 @@ fn StudioShellContent() -> Element {
     }
 }
 
-fn route_page_title(route: &Route) -> &'static str {
+fn route_page_title_localized(route: &Route, t: Translator) -> &'static str {
     match route {
-        Route::HomePage {} => "Home · Soulbeet",
-        Route::DiscoverPage { .. } => "Discover · Soulbeet",
-        Route::SearchPage { .. } => "Search · Soulbeet",
-        Route::LibraryPage { .. } | Route::DashboardPage {} => "Library · Soulbeet",
-        Route::MixDetailPage { .. } => "Mix · Soulbeet",
-        Route::PlaylistDetailPage { .. } => "Playlist · Soulbeet",
-        Route::AlbumDetailPage { .. } => "Album · Soulbeet",
-        Route::ArtistDetailPage { .. } => "Artist · Soulbeet",
-        Route::ActivityPage { .. } => "Activity · Soulbeet",
-        Route::SettingsPage { .. } | Route::SsoLinkResultPage { .. } => "Settings · Soulbeet",
-        Route::SharedBatchPage { .. } => "Shared · Soulbeet",
-        Route::NotFoundPage { .. } => "Not Found · Soulbeet",
+        Route::HomePage {} => t.library_page_title_home(),
+        Route::DiscoverPage { .. } => t.library_page_title_discover(),
+        Route::SearchPage { .. } => t.library_page_title_search(),
+        Route::LibraryPage { .. } | Route::DashboardPage {} => t.library_page_title_library(),
+        Route::MixDetailPage { .. } => t.library_page_title_mix(),
+        Route::PlaylistDetailPage { .. } => t.library_page_title_playlist(),
+        Route::AlbumDetailPage { .. } => t.library_page_title_album(),
+        Route::ArtistDetailPage { .. } => t.library_page_title_artist(),
+        Route::ActivityPage { .. } => t.library_page_title_activity(),
+        Route::SettingsPage { .. } | Route::SsoLinkResultPage { .. } => {
+            t.library_page_title_settings()
+        }
+        Route::SharedBatchPage { .. } => t.library_page_title_shared(),
+        Route::NotFoundPage { .. } => t.not_found_page_title(),
         _ => "Soulbeet",
     }
+}
+
+#[cfg(test)]
+fn route_page_title(route: &Route) -> &'static str {
+    route_page_title_localized(route, active_translator())
 }
 
 fn route_to_section(route: &Route) -> StudioNavSection {
@@ -1136,28 +1157,34 @@ fn navigate_to_section(nav: Navigator, section: StudioNavSection) {
 fn build_palette_commands(
     studio: &crate::web_player::WebStudioContext,
     player: &ui::PlayerContext,
+    t: Translator,
 ) -> Vec<PaletteCommand> {
     let mut cmds = vec![
         PaletteCommand {
             id: "nav.home".into(),
-            label: "Go to Home".into(),
-            subtitle: Some("Quick resume, seasonal hero & mixes".into()),
+            label: t.palette_go_home().into(),
+            subtitle: Some(t.palette_go_home_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["dashboard".into(), "start".into()],
+            keywords: vec!["dashboard".into(), "start".into(), "home".into()],
         },
         PaletteCommand {
             id: "nav.discover".into(),
-            label: "Go to Discover".into(),
-            subtitle: Some("New picks, seasonal mixes & your taste".into()),
+            label: t.palette_go_discover().into(),
+            subtitle: Some(t.palette_go_discover_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["triage".into(), "radar".into(), "seasonal".into()],
+            keywords: vec![
+                "discover".into(),
+                "triage".into(),
+                "radar".into(),
+                "seasonal".into(),
+            ],
         },
         PaletteCommand {
             id: "discover.mood".into(),
-            label: "Play a Mood".into(),
-            subtitle: Some("Shape a live mood mix from your library".into()),
+            label: t.palette_play_mood().into(),
+            subtitle: Some(t.palette_play_mood_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
@@ -1170,8 +1197,8 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "discover.living_mixes".into(),
-            label: "Living Mixes Studio".into(),
-            subtitle: Some("Schedule, mute, edit & duplicate living mixes".into()),
+            label: t.palette_living_mixes().into(),
+            subtitle: Some(t.palette_living_mixes_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
@@ -1184,11 +1211,12 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "discover.your_sound".into(),
-            label: "Your Sound".into(),
-            subtitle: Some("Listening style, rising artists, favorite eras & sounds".into()),
+            label: t.palette_your_sound().into(),
+            subtitle: Some(t.palette_your_sound_sub().into()),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![
+                "sound".into(),
                 "portrait".into(),
                 "taste".into(),
                 "eras".into(),
@@ -1198,24 +1226,34 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "nav.search".into(),
-            label: "Go to Search".into(),
-            subtitle: Some("Unified library + catalog Acquire & Play".into()),
+            label: t.palette_go_search().into(),
+            subtitle: Some(t.palette_go_search_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: Some("/".into()),
-            keywords: vec!["find".into(), "acquire".into(), "catalog".into()],
+            keywords: vec![
+                "search".into(),
+                "find".into(),
+                "acquire".into(),
+                "catalog".into(),
+            ],
         },
         PaletteCommand {
             id: "nav.library".into(),
-            label: "Go to Library".into(),
-            subtitle: Some("Playlists, albums, starred, care & stats".into()),
+            label: t.palette_go_library().into(),
+            subtitle: Some(t.palette_go_library_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["playlists".into(), "albums".into(), "starred".into()],
+            keywords: vec![
+                "library".into(),
+                "playlists".into(),
+                "albums".into(),
+                "starred".into(),
+            ],
         },
         PaletteCommand {
             id: "nav.library_care".into(),
-            label: "Go to Library Care".into(),
-            subtitle: Some("Cover art, lyrics, duplicates, lossless upgrades & tags".into()),
+            label: t.palette_go_care().into(),
+            subtitle: Some(t.palette_go_care_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec![
@@ -1228,91 +1266,111 @@ fn build_palette_commands(
         },
         PaletteCommand {
             id: "nav.activity".into(),
-            label: "Go to Activity".into(),
-            subtitle: Some("Transfers, imports & lossless upgrades".into()),
+            label: t.palette_go_activity().into(),
+            subtitle: Some(t.palette_go_activity_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["downloads".into(), "flac".into(), "upgrades".into()],
+            keywords: vec![
+                "activity".into(),
+                "downloads".into(),
+                "flac".into(),
+                "upgrades".into(),
+            ],
         },
         PaletteCommand {
             id: "nav.settings".into(),
-            label: "Go to Settings".into(),
-            subtitle: Some("Playback, library quality, discovery & connections".into()),
+            label: t.palette_go_settings().into(),
+            subtitle: Some(t.palette_go_settings_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["config".into(), "readiness".into()],
+            keywords: vec!["settings".into(), "config".into(), "readiness".into()],
         },
         PaletteCommand {
             id: "ui.shortcuts".into(),
-            label: "Show keyboard shortcuts".into(),
-            subtitle: Some("Playback, navigation, curation & panels".into()),
+            label: t.palette_show_shortcuts().into(),
+            subtitle: Some(t.palette_show_shortcuts_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: Some("?".into()),
-            keywords: vec!["keys".into(), "help".into(), "hotkeys".into()],
+            keywords: vec![
+                "shortcuts".into(),
+                "keys".into(),
+                "help".into(),
+                "hotkeys".into(),
+            ],
         },
         PaletteCommand {
             id: "auth.logout".into(),
-            label: "Sign Out".into(),
-            subtitle: Some("Save your changes and sign out".into()),
+            label: t.palette_sign_out().into(),
+            subtitle: Some(t.palette_sign_out_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["logout".into(), "account".into(), "exit".into()],
         },
         PaletteCommand {
             id: "play.toggle".into(),
-            label: "Play / Pause".into(),
+            label: t.palette_play_pause().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Space".into()),
-            keywords: vec!["resume".into(), "stop".into()],
+            keywords: vec![
+                "play".into(),
+                "pause".into(),
+                "resume".into(),
+                "stop".into(),
+            ],
         },
         PaletteCommand {
             id: "play.next".into(),
-            label: "Next Track".into(),
+            label: t.palette_next_track().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Shift+→".into()),
-            keywords: vec!["skip".into()],
+            keywords: vec!["next".into(), "skip".into()],
         },
         PaletteCommand {
             id: "play.prev".into(),
-            label: "Previous Track".into(),
+            label: t.palette_prev_track().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Shift+←".into()),
-            keywords: vec!["back".into()],
+            keywords: vec!["previous".into(), "back".into()],
         },
         PaletteCommand {
             id: "play.mute".into(),
-            label: "Toggle Mute".into(),
+            label: t.palette_toggle_mute().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("M".into()),
-            keywords: vec!["volume".into(), "silence".into()],
+            keywords: vec!["mute".into(), "volume".into(), "silence".into()],
         },
         PaletteCommand {
             id: "drawer.lyrics".into(),
-            label: "Toggle Synced Lyrics".into(),
+            label: t.palette_toggle_lyrics().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("L".into()),
-            keywords: vec!["karaoke".into(), "words".into()],
+            keywords: vec!["lyrics".into(), "karaoke".into(), "words".into()],
         },
         PaletteCommand {
             id: "drawer.queue".into(),
-            label: "Toggle Up Next Queue".into(),
+            label: t.palette_toggle_queue().into(),
             subtitle: None,
             category: PaletteCategory::Playback,
             shortcut: Some("Q".into()),
-            keywords: vec!["playlist".into()],
+            keywords: vec!["queue".into(), "playlist".into()],
         },
         PaletteCommand {
             id: "drawer.inspector".into(),
-            label: "Toggle Track Inspector".into(),
-            subtitle: Some("Audio quality, why it was picked & track actions".into()),
+            label: t.palette_toggle_inspector().into(),
+            subtitle: Some(t.palette_toggle_inspector_sub().into()),
             category: PaletteCategory::Playback,
             shortcut: Some("I".into()),
-            keywords: vec!["info".into(), "guard".into(), "codec".into()],
+            keywords: vec![
+                "inspector".into(),
+                "info".into(),
+                "guard".into(),
+                "codec".into(),
+            ],
         },
     ];
 
@@ -1327,8 +1385,8 @@ fn build_palette_commands(
         if remote_active {
             cmds.push(PaletteCommand {
                 id: "connect.claim".into(),
-                label: "Connect: Play on this device".into(),
-                subtitle: Some("Pull active playback to this browser tab".into()),
+                label: t.palette_connect_play_here().into(),
+                subtitle: Some(t.palette_connect_play_here_web_sub().into()),
                 category: PaletteCategory::Playback,
                 shortcut: None,
                 keywords: vec![
@@ -1343,8 +1401,8 @@ fn build_palette_commands(
         if controlled_id.is_some() {
             cmds.push(PaletteCommand {
                 id: "connect.local".into(),
-                label: "Connect: Return to local control".into(),
-                subtitle: Some("Control this tab without interrupting remote playback".into()),
+                label: t.palette_connect_return_local().into(),
+                subtitle: Some(t.palette_connect_return_local_web_sub().into()),
                 category: PaletteCategory::Playback,
                 shortcut: None,
                 keywords: vec![
@@ -1373,8 +1431,8 @@ fn build_palette_commands(
             let name_kw = dev.name.to_ascii_lowercase();
             cmds.push(PaletteCommand {
                 id: format!("connect.control.{}", dev.device_id),
-                label: format!("Connect: Control {}", dev.name),
-                subtitle: track_sub.or_else(|| Some("Remote control this device".into())),
+                label: t.palette_connect_control_device(&dev.name),
+                subtitle: track_sub.or_else(|| Some(t.palette_connect_control_sub().into())),
                 category: PaletteCategory::Playback,
                 shortcut: None,
                 keywords: vec![
@@ -1387,8 +1445,8 @@ fn build_palette_commands(
             });
             cmds.push(PaletteCommand {
                 id: format!("connect.transfer.{}", dev.device_id),
-                label: format!("Connect: Transfer playback to {}", dev.name),
-                subtitle: Some("Hand off current queue and playback".into()),
+                label: t.palette_connect_transfer_device(&dev.name),
+                subtitle: Some(t.palette_connect_transfer_sub().into()),
                 category: PaletteCategory::Playback,
                 shortcut: None,
                 keywords: vec![
@@ -1407,51 +1465,61 @@ fn build_palette_commands(
         if cur.is_discovery {
             cmds.push(PaletteCommand {
                 id: "curate.keep".into(),
-                label: format!("Keep “{}” in Permanent Library", cur.title),
+                label: t.palette_keep_track(&cur.title),
                 subtitle: Some(cur.artist.clone()),
                 category: PaletteCategory::Curation,
                 shortcut: Some("P".into()),
-                keywords: vec!["promote".into(), "save".into(), "discovery".into()],
+                keywords: vec![
+                    "keep".into(),
+                    "promote".into(),
+                    "save".into(),
+                    "discovery".into(),
+                ],
             });
         }
         cmds.push(PaletteCommand {
             id: "curate.star".into(),
             label: if cur.starred {
-                format!("Unstar “{}”", cur.title)
+                t.palette_unstar_track(&cur.title)
             } else {
-                format!("Star “{}”", cur.title)
+                t.palette_star_track(&cur.title)
             },
             subtitle: Some(cur.artist.clone()),
             category: PaletteCategory::Curation,
             shortcut: Some("S".into()),
-            keywords: vec!["favorite".into(), "love".into()],
+            keywords: vec!["star".into(), "favorite".into(), "love".into()],
         });
         cmds.push(PaletteCommand {
             id: "curate.drop".into(),
             label: if cur.is_discovery {
-                format!("Drop “{}” from Discovery", cur.title)
+                t.palette_drop_track(&cur.title)
             } else {
-                format!("Remove “{}” (Guard Check)", cur.title)
+                t.palette_remove_track_guard(&cur.title)
             },
             subtitle: Some(cur.artist.clone()),
             category: PaletteCategory::Curation,
             shortcut: Some("X".into()),
-            keywords: vec!["delete".into(), "remove".into(), "skip".into()],
+            keywords: vec![
+                "drop".into(),
+                "delete".into(),
+                "remove".into(),
+                "skip".into(),
+            ],
         });
         cmds.push(PaletteCommand {
             id: "curate.radio".into(),
-            label: format!("Start Radio from “{}”", cur.title),
+            label: t.palette_start_radio_track(&cur.title),
             subtitle: Some(cur.artist),
             category: PaletteCategory::Mixes,
             shortcut: Some("R".into()),
-            keywords: vec!["seed".into(), "similar".into()],
+            keywords: vec!["radio".into(), "seed".into(), "similar".into()],
         });
     }
 
     cmds.push(PaletteCommand {
         id: "playlist.new".into(),
-        label: "Create New Playlist".into(),
-        subtitle: Some("Start a fresh personal playlist".into()),
+        label: t.palette_create_playlist().into(),
+        subtitle: Some(t.palette_create_playlist_sub().into()),
         category: PaletteCategory::Navigation,
         shortcut: None,
         keywords: vec!["playlist".into(), "create".into(), "new".into()],
@@ -1466,7 +1534,7 @@ fn build_palette_commands(
         cmds.push(PaletteCommand {
             id: format!("pl.{}", pl.id),
             label: pl.name.clone(),
-            subtitle: Some(format!("Playlist · {} tracks", pl.song_count)),
+            subtitle: Some(t.palette_playlist_sub(pl.song_count as u64)),
             category: PaletteCategory::Navigation,
             shortcut: None,
             keywords: vec!["playlist".into(), pl.name.to_ascii_lowercase()],
@@ -1481,8 +1549,8 @@ fn build_palette_commands(
     {
         cmds.push(PaletteCommand {
             id: format!("mix.{}", mix.slug),
-            label: format!("Open {}", format_mix_title(mix)),
-            subtitle: Some(format!("{} tracks", mix.track_count)),
+            label: t.palette_open_mix(format_mix_title(mix)),
+            subtitle: Some(t.player_track_count(mix.track_count as u64)),
             category: PaletteCategory::Mixes,
             shortcut: None,
             keywords: vec![mix.slug.clone(), "mix".into(), "seasonal".into()],
@@ -1582,6 +1650,7 @@ fn ManualSourceChoiceModal(
     state: ManualChoiceModalState,
     on_close: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut studio = use_studio();
     let mut queueing = use_signal(|| false);
@@ -1605,7 +1674,7 @@ fn ManualSourceChoiceModal(
             match auth.call(api::download(req)).await {
                 Ok(_) => {
                     studio.acquire_states.write().remove(&acq_key);
-                    studio.show_toast(format!("Queued \"{}\" for download", item.title));
+                    studio.show_toast(t.search_queued_item_download(&item.title));
                     studio.manual_choice_modal.set(None);
                     studio.open_downloads_drawer();
                 }
@@ -1623,10 +1692,10 @@ fn ManualSourceChoiceModal(
             header: rsx! {
                 div {
                     h2 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "Choose a version of “{state.title}”"
+                        "{t.library_acquire_choose_title(&state.title)}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{state.artist} · Pick the copy you want to add to your library."
+                        "{t.library_acquire_choose_sub(&state.artist)}"
                     }
                 }
             },
@@ -1638,7 +1707,7 @@ fn ManualSourceChoiceModal(
                 }
                 if state.groups.is_empty() {
                     p { class: "text-[13px] text-beet-text-secondary py-4 text-center",
-                        "No copies are available right now. Try searching for this track again."
+                        "{t.library_acquire_no_copies()}"
                     }
                 } else {
                     for group in state.groups.iter() {
@@ -1661,9 +1730,9 @@ fn ManualSourceChoiceModal(
                                         let item_c = item.clone();
                                         let sid = state.search_id.clone();
                                         let match_label = if item.match_score >= 0.92 {
-                                            Some("Exact match")
+                                            Some(t.care_retag_exact_match())
                                         } else if item.match_score >= 0.80 {
-                                            Some("Close match")
+                                            Some(t.care_retag_close_match())
                                         } else {
                                             None
                                         };
@@ -1693,7 +1762,7 @@ fn ManualSourceChoiceModal(
                                                     } else {
                                                         IconDownload { size: 13 }
                                                     }
-                                                    span { "Download" }
+                                                    span { "{t.search_download_aria()}" }
                                                 }
                                             }
                                         }
@@ -1711,6 +1780,7 @@ fn ManualSourceChoiceModal(
 /// Preserved from legacy `web/src/main.rs`: shown while beets cannot import.
 #[component]
 fn ImporterBanner() -> Element {
+    let t = use_i18n();
     let health = ui::use_system_health();
 
     let importer = health.importer();
@@ -1721,44 +1791,52 @@ fn ImporterBanner() -> Element {
     rsx! {
         StatusBanner {
             dot_class: ui::importer_chip(importer.level).0,
-            label: "IMPORTER",
+            label: t.library_banner_importer_label(),
             message: issue.title.clone(),
             Link {
                 class: ui::STATUS_ACTION_CLASS,
                 to: Route::SettingsPage {
                     tab: Some("system".to_string()),
                 },
-                "Fix in System"
+                "{t.library_banner_fix_system()}"
             }
         }
     }
 }
 
-/// Preserved Navidrome status banner helper (also tested in `web/src/main.rs`).
-pub(crate) fn navidrome_banner(status: NavidromeStatus) -> Option<(&'static str, &'static str, bool)> {
+fn navidrome_banner_localized(
+    status: NavidromeStatus,
+    t: Translator,
+) -> Option<(&'static str, &'static str, bool)> {
     match status {
         NavidromeStatus::InvalidCredentials => Some((
             "bg-beet-gold",
-            "Navidrome refused your password. Enter your current Navidrome password under \
-             Connect Navidrome.",
+            t.library_banner_nav_password(),
             true,
         )),
         NavidromeStatus::NotLinked => Some((
             "bg-beet-accent-solid",
-            "Not connected. Connect Navidrome to use discovery and rating sync.",
+            t.library_banner_nav_not_connected(),
             true,
         )),
         NavidromeStatus::Offline => Some((
             "bg-beet-text-tertiary",
-            "Unreachable. Discovery and rating sync paused.",
+            t.library_banner_nav_unreachable(),
             false,
         )),
         NavidromeStatus::Connected | NavidromeStatus::Unknown => None,
     }
 }
 
+/// Preserved Navidrome status banner helper (also tested in `web/src/main.rs`).
+#[allow(dead_code)]
+pub(crate) fn navidrome_banner(status: NavidromeStatus) -> Option<(&'static str, &'static str, bool)> {
+    navidrome_banner_localized(status, active_translator())
+}
+
 #[component]
 fn NavidromeBanner() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut settings = ui::use_settings();
     let health = ui::use_system_health();
@@ -1778,7 +1856,7 @@ fn NavidromeBanner() -> Element {
         return rsx! {};
     }
 
-    let Some((dot_color, message, connect)) = navidrome_banner(status) else {
+    let Some((dot_color, message, connect)) = navidrome_banner_localized(status, t) else {
         return rsx! {};
     };
 
@@ -1804,12 +1882,12 @@ fn NavidromeBanner() -> Element {
                     to: Route::SettingsPage {
                         tab: Some("account".to_string()),
                     },
-                    "Connect"
+                    "{t.library_banner_connect()}"
                 }
             }
             button {
                 r#type: "button",
-                aria_label: "Dismiss Navidrome banner",
+                aria_label: t.library_banner_dismiss_nav(),
                 class: "shrink-0 w-9 h-9 inline-flex items-center justify-center rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                 onclick: dismiss,
                 ui::IconX { size: 14 }

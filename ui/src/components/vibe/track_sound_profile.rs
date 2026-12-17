@@ -4,6 +4,7 @@
 
 use dioxus::prelude::*;
 use shared::vibe::{AudioAnalysisTier, SimilarLibraryTrack, TrackSoundProfile};
+use soulbeet_i18n::use_i18n;
 
 use crate::{
     ArtFallbackKind, CoverImage, IconListPlus, IconPlay, IconRadio, IconRefreshCw, IconWifiOff,
@@ -27,6 +28,7 @@ pub fn TrackSoundProfileSection(
     #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
     #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     // Pending discovery previews are excluded from library sound profiles.
     if track.is_discovery || track.id.trim().is_empty() {
         return rsx! {};
@@ -39,7 +41,7 @@ pub fn TrackSoundProfileSection(
         return rsx! {
             div {
                 role: "status",
-                aria_label: "Loading sound profile",
+                aria_label: "{t.vibe_profile_loading_aria()}",
                 class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3 animate-pulse motion-reduce:animate-none",
                 div { class: "flex items-center justify-between gap-2",
                     div { class: "h-3 w-24 rounded bg-beet-surface-high" }
@@ -68,16 +70,16 @@ pub fn TrackSoundProfileSection(
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2.5",
                     div { class: "flex items-center justify-between gap-2",
                         p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Sound Profile"
+                            "{t.vibe_profile_sound_profile()}"
                         }
                         if let Some(retry_cb) = on_retry {
                             button {
                                 r#type: "button",
-                                aria_label: "Retry loading sound profile",
+                                aria_label: "{t.vibe_profile_retry_aria()}",
                                 class: "inline-flex items-center gap-1 h-7 px-2 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-[11px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors shrink-0",
                                 onclick: move |_| retry_cb.call(retry_id.clone()),
                                 IconRefreshCw { size: 12 }
-                                span { "Retry" }
+                                span { "{t.errors_retry()}" }
                             }
                         }
                     }
@@ -96,14 +98,14 @@ pub fn TrackSoundProfileSection(
     let is_library_only =
         prof.tier == AudioAnalysisTier::LibraryOnly && !prof.has_audio_profile;
     let heading_label = if is_library_only {
-        "Library Details"
+        t.vibe_profile_library_details()
     } else {
-        "Sound Profile"
+        t.vibe_profile_sound_profile()
     };
     let similar_heading = if is_library_only {
-        "Similar in your library"
+        t.vibe_profile_similar_library()
     } else {
-        "Sounds Like This"
+        t.vibe_profile_sounds_like_this()
     };
     let energy_level = prof.energy_level.map(|lvl| lvl.clamp(1, 5));
     let show_metrics_grid = energy_level.is_some() || prof.pace_bpm.is_some();
@@ -131,7 +133,7 @@ pub fn TrackSoundProfileSection(
                         }
                     } else if prof.tier == AudioAnalysisTier::BasicAudio {
                         span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 tabular-nums-mono text-[10px] font-semibold text-beet-gold shrink-0",
-                            "Partial Scan"
+                            "{t.vibe_profile_partial_scan()}"
                         }
                     }
                 }
@@ -141,15 +143,15 @@ pub fn TrackSoundProfileSection(
                         if let Some(level) = energy_level {
                             div { class: "rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-2.5 py-2 space-y-1.5 min-w-0",
                                 span { class: "block text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                    "Energy"
+                                    "{t.vibe_mood_energy()}"
                                 }
                                 div { class: "flex items-center justify-between gap-1.5 min-w-0",
                                     span { class: "text-[12px] font-semibold text-beet-text-primary truncate min-w-0",
-                                        {prof.energy_label.as_deref().unwrap_or("Warm")}
+                                        {prof.energy_label.as_deref().unwrap_or_else(|| t.vibe_energy_warm())}
                                     }
                                     div {
                                         class: "flex items-center gap-[3px] shrink-0",
-                                        aria_label: "Energy level {level} of 5",
+                                        aria_label: "{t.vibe_profile_energy_level_aria(level)}",
                                         for bar in 1u8..=5u8 {
                                             span {
                                                 key: "ebar-{bar}",
@@ -168,14 +170,14 @@ pub fn TrackSoundProfileSection(
                             div { class: "rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-2.5 py-2 space-y-1.5 min-w-0",
                                 div { class: "flex items-center justify-between gap-1.5 min-w-0",
                                     span { class: "text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
-                                        "Pace"
+                                        "{t.vibe_mood_pace()}"
                                     }
                                     span { class: "tabular-nums-mono text-[10.5px] font-medium text-beet-text-tertiary shrink-0",
-                                        "{bpm} BPM"
+                                        "{t.vibe_profile_bpm_value(bpm)}"
                                     }
                                 }
                                 p { class: "text-[12px] font-semibold text-beet-text-primary truncate min-w-0",
-                                    {prof.pace_label.as_deref().unwrap_or("Steady")}
+                                    {prof.pace_label.as_deref().unwrap_or_else(|| t.vibe_pace_steady())}
                                 }
                             }
                         }
@@ -204,7 +206,7 @@ pub fn TrackSoundProfileSection(
                                         button {
                                             key: "st-{style_label}",
                                             r#type: "button",
-                                            title: "Open Play a Mood with {style_label}",
+                                            title: "{t.vibe_profile_jump_to_style(style_label)}",
                                             class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-[11px] font-medium text-beet-accent-text hover:brightness-110 cursor-pointer transition-[filter] max-w-full truncate",
                                             onclick: move |_| jump_cb.call(st.clone()),
                                             "{style_label}"
@@ -225,11 +227,11 @@ pub fn TrackSoundProfileSection(
                 if offline_mode {
                     div { class: "flex items-center gap-1.5 text-[11px] text-beet-text-tertiary leading-snug",
                         IconWifiOff { size: 12, class: "shrink-0 text-beet-gold".to_string() }
-                        span { "Using synced library sound details offline." }
+                        span { "{t.vibe_profile_offline_note()}" }
                     }
                 } else if is_library_only {
                     p { class: "text-[11px] text-beet-text-tertiary leading-snug",
-                        "Matching using your library genres, era, and tags."
+                        "{t.vibe_profile_library_only_note()}"
                     }
                 }
             }
@@ -239,11 +241,11 @@ pub fn TrackSoundProfileSection(
                 button {
                     r#type: "button",
                     disabled: drift_disabled,
-                    title: "Start a continuous session drifting from this track",
+                    title: "{t.vibe_profile_drift_title()}",
                     class: "w-full inline-flex items-center justify-center gap-2 min-h-[38px] px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12.5px] font-bold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-[filter]",
                     onclick: move |_| drift_cb.call((drift_track.clone(), drift_similar.clone())),
                     IconRadio { size: 14 }
-                    span { "Drift From Here" }
+                    span { "{t.vibe_profile_drift_cta()}" }
                 }
             }
 
@@ -254,16 +256,16 @@ pub fn TrackSoundProfileSection(
                         "{similar_heading}"
                     }
                     span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
-                        "{prof.similar_tracks.len()} IN LIBRARY"
+                        "{t.vibe_profile_in_library_count(prof.similar_tracks.len())}"
                     }
                 }
 
                 if prof.similar_tracks.is_empty() {
                     p { class: "text-[12px] text-beet-text-tertiary py-1 leading-relaxed",
                         if offline_mode {
-                            "No cached similar tracks found for this song while offline."
+                            "{t.vibe_profile_no_similar_offline()}"
                         } else {
-                            "No similar tracks found in your library yet."
+                            "{t.vibe_profile_no_similar()}"
                         }
                     }
                 } else {
@@ -283,7 +285,7 @@ pub fn TrackSoundProfileSection(
                                         div { class: "w-9 h-9 rounded-[6px] overflow-hidden shrink-0",
                                             CoverImage {
                                                 src: art_url,
-                                                alt: "{sim.title} cover",
+                                                alt: t.vibe_mood_cover_alt(&sim.title),
                                                 kind: ArtFallbackKind::Track,
                                                 icon_size: 14,
                                             }
@@ -309,8 +311,8 @@ pub fn TrackSoundProfileSection(
                                             if let Some(play_cb) = on_play_similar {
                                                 button {
                                                     r#type: "button",
-                                                    title: "Play now",
-                                                    aria_label: "Play {sim.title}",
+                                                    title: "{t.vibe_profile_play_now_title()}",
+                                                    aria_label: "{t.mix_card_play_aria(&sim.title)}",
                                                     class: "w-9 h-9 md:w-7 md:h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-beet-leaf-solid cursor-pointer transition-colors",
                                                     onclick: move |_| play_cb.call(sim_play.clone()),
                                                     IconPlay { size: 11, filled: true }
@@ -319,8 +321,8 @@ pub fn TrackSoundProfileSection(
                                             if let Some(next_cb) = on_play_next_similar {
                                                 button {
                                                     r#type: "button",
-                                                    title: "Play Next",
-                                                    aria_label: "Play {sim.title} next",
+                                                    title: "{t.vibe_profile_play_next_title()}",
+                                                    aria_label: "{t.vibe_profile_play_next_aria(&sim.title)}",
                                                     class: "w-9 h-9 md:w-7 md:h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong cursor-pointer transition-colors",
                                                     onclick: move |_| next_cb.call(sim_next.clone()),
                                                     IconListPlus { size: 12 }

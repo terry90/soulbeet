@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::{Album, Track};
+use soulbeet_i18n::use_i18n;
 use std::collections::HashMap;
 
 use super::download_icon::{DownloadIcon, DownloadRowState};
@@ -35,6 +36,7 @@ pub struct Props {
 
 #[component]
 pub fn AlbumResult(props: Props) -> Element {
+    let t = use_i18n();
     let album = &props.album;
 
     rsx! {
@@ -58,7 +60,7 @@ pub fn AlbumResult(props: Props) -> Element {
                                 format!("https://coverartarchive.org/release/{mbid}/front-250")
                             })
                         }),
-                        alt: format!("Cover for {}", album.title),
+                        alt: t.modal_cover_for(&album.title),
                         kind: ArtFallbackKind::Album,
                         icon_size: 28,
                     }
@@ -100,8 +102,8 @@ pub fn AlbumResult(props: Props) -> Element {
                     button {
                         r#type: "button",
                         class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                        aria_label: "Search sources",
-                        title: "Search sources",
+                        aria_label: t.search_sources_btn(),
+                        title: t.search_sources_btn(),
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             props.on_search_sources.call(());

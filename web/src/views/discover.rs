@@ -7,11 +7,16 @@ use dioxus::prelude::*;
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::UpdateCultureProfileRequest;
 use shared::system::NavidromeStatus;
+use ui::i18n::{
+    format_profile_phase_short_localized, format_relative_timestamp_localized,
+    format_rolling_profile_label_localized,
+};
+use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    format_rolling_profile_label, friendly_error, normalize_mix_slug, partition_discover_mixes,
-    use_player, ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight,
-    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal,
-    IconSparkles, IconThumbsDown, Modal, TasteDnaBar,
+    friendly_error, normalize_mix_slug, partition_discover_mixes, use_i18n, use_player,
+    ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight, IconLoader,
+    IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal, IconSparkles,
+    IconThumbsDown, Locale, Modal, TasteDnaBar, Translator,
 };
 
 use super::discover_cards::{
@@ -26,6 +31,10 @@ use crate::web_player::{
 };
 use crate::Route;
 
+fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
+    Translator(locale.map(|s| *s.peek()).unwrap_or(Locale::En))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DailyMixTab {
     Core,
@@ -39,32 +48,12 @@ enum ActiveDiscoverModal {
     TimeCapsules,
 }
 
-fn format_relative_time(ts: &str) -> String {
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts).or_else(|_| {
-        chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S")
-            .map(|naive| naive.and_utc().fixed_offset())
-    }) else {
-        return ts.to_string();
-    };
-    let delta = chrono::Utc::now().signed_duration_since(parsed);
-    let mins = delta.num_minutes();
-    if mins < 1 {
-        return "just now".to_string();
-    }
-    if mins < 60 {
-        return format!("{mins}m ago");
-    }
-    let hours = delta.num_hours();
-    if hours < 24 {
-        return format!("{hours}h ago");
-    }
-    let days = delta.num_days();
-    format!("{days}d ago")
-}
-
-fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u32) {
+fn discovery_progress_summary_localized(
+    progress: &DiscoveryProgress,
+    t: Translator,
+) -> (String, u32) {
     if progress.profiles.is_empty() {
-        return ("Preparing recommendations...".to_string(), 8);
+        return (t.discover_preparing_recs().to_string(), 8);
     }
     let total_profiles = progress.profiles.len() as f64;
     let mut completed_units = 0.0f64;
@@ -87,9 +76,9 @@ fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u32) {
                     let display_profile = if pp.profile.starts_with("Seasonal:") {
                         pp.profile.as_str()
                     } else {
-                        format_rolling_profile_label(&pp.profile)
+                        format_rolling_profile_label_localized(&pp.profile, t)
                     };
-                    let phase_label = pp.phase.short_label();
+                    let phase_label = format_profile_phase_short_localized(pp.phase, t);
                     if pp.total > 0 {
                         active_label = Some(format!(
                             "{}: {} ({}/{})",
@@ -106,8 +95,13 @@ fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u32) {
     let pct = ((completed_units / total_profiles) * 100.0)
         .round()
         .clamp(6.0, 98.0) as u32;
-    let label = active_label.unwrap_or_else(|| "Generating fresh discovery tracks...".to_string());
+    let label = active_label.unwrap_or_else(|| t.discover_generating_fresh().to_string());
     (label, pct)
+}
+
+#[cfg(test)]
+fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u32) {
+    discovery_progress_summary_localized(progress, Translator(Locale::En))
 }
 
 /// Returns true when `progress` is a terminal snapshot belonging to a newly triggered run
@@ -136,11 +130,11 @@ fn is_refresh_discovery_disabled(
     is_generating || !cfg_loaded || discovery_disabled || nav_unlinked
 }
 
-fn render_triage_strip_skeleton() -> Element {
+fn render_triage_strip_skeleton(t: Translator) -> Element {
     rsx! {
         div {
             role: "status",
-            aria_label: "Loading fresh discovery track",
+            aria_label: "{t.discover_loading_triage_aria()}",
             class: "rounded-[15px] bg-beet-surface border border-beet-border-subtle p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pulse motion-reduce:animate-none",
             div { class: "flex items-center gap-3 min-w-0 flex-1",
                 div { class: "w-12 h-12 rounded-[10px] bg-beet-surface-high shrink-0" }
@@ -158,11 +152,11 @@ fn render_triage_strip_skeleton() -> Element {
     }
 }
 
-fn render_discover_loading_skeleton() -> Element {
+fn render_discover_loading_skeleton(t: Translator) -> Element {
     rsx! {
         div {
             role: "status",
-            aria_label: "Loading discovery feed",
+            aria_label: "{t.discover_loading_feed_aria()}",
             class: "space-y-8 animate-pulse motion-reduce:animate-none",
             section { class: "space-y-3.5",
                 div { class: "h-5 w-32 rounded bg-beet-surface-high" }
@@ -178,7 +172,7 @@ fn render_discover_loading_skeleton() -> Element {
             }
             section { class: "space-y-3.5",
                 div { class: "h-5 w-36 rounded bg-beet-surface-high" }
-                {render_triage_strip_skeleton()}
+                {render_triage_strip_skeleton(t)}
                 div { class: "grid grid-cols-1 md:grid-cols-3 gap-2.5",
                     for i in 0..3 {
                         div {
@@ -194,6 +188,8 @@ fn render_discover_loading_skeleton() -> Element {
 
 #[component]
 pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
+    let t = use_i18n();
+    let locale = use_locale_signal();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -321,8 +317,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     if let Ok(refreshed_mixes) = mixes_res {
                         studio.apply_contextual_mixes_if_current(gen, refreshed_mixes);
                     }
-                    let noun = if total_new == 1 { "track" } else { "tracks" };
-                    studio.show_toast(format!("Discovery refreshed: {total_new} new {noun}"));
+                    let t_toast = peek_translator(locale);
+                    studio.show_toast(t_toast.discover_refreshed_toast(u64::from(total_new)));
                 });
             }
             Some(GenerationStatus::Error) if fresh_terminal => {
@@ -333,7 +329,11 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     .as_ref()
                     .and_then(|p| p.failure.as_ref())
                     .map(|f| f.message.clone())
-                    .unwrap_or_else(|| "Discovery generation failed".to_string());
+                    .unwrap_or_else(|| {
+                        peek_translator(locale)
+                            .discover_generation_failed()
+                            .to_string()
+                    });
                 refresh_error.set(Some(msg));
             }
             _ => {}
@@ -370,7 +370,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
     let last_updated_label = cfg_info
         .as_ref()
         .and_then(|c| c.last_generated_at.as_deref())
-        .map(|ts| format!("Updated {}", format_relative_time(ts)));
+        .map(|ts| t.discover_updated_ago(format_relative_timestamp_localized(ts, t)));
 
     let handle_refresh_discovery = move |_| {
         if refresh_disabled {
@@ -414,8 +414,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
     let culture = studio.culture_profile.read().clone();
     let local_code = culture
         .effective_country()
-        .unwrap_or("LOCAL")
-        .to_ascii_uppercase();
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or_else(|| t.discover_culture_local_short().to_string());
     let local_ratio_display =
         (culture.local_culture_ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
 
@@ -472,7 +472,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     studio.culture_profile.set(updated);
                     active_modal.set(None);
                     nav.replace(Route::DiscoverPage { panel: None });
-                    studio.show_toast("Taste & Weather settings saved");
+                    studio.show_toast(peek_translator(locale).discover_taste_weather_saved());
                     let gen = studio.next_contextual_mixes_gen();
                     let live_location = *studio.live_weather_location.peek();
                     let (mixes_res, perm_denied) =
@@ -485,10 +485,10 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     }
                 }
                 Err(e) => {
-                    studio.show_toast(format!(
-                        "Could not save Taste & Weather settings: {}",
-                        friendly_error(&e)
-                    ));
+                    studio.show_toast(
+                        peek_translator(locale)
+                            .discover_taste_weather_save_error(friendly_error(&e)),
+                    );
                 }
             }
             saving_culture.set(false);
@@ -514,14 +514,15 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                         {
                             studio.apply_contextual_mixes_if_current(gen, refreshed);
                         }
-                        studio.show_toast("Live approximate weather enabled");
+                        studio.show_toast(peek_translator(locale).discover_live_weather_enabled());
                     }
                     crate::web_player::BrowserGeoResult::PermissionDenied
                     | crate::web_player::BrowserGeoResult::Unavailable => {
                         studio.set_live_weather_location(false);
                         live_loc_reset_gen += 1;
-                        studio
-                            .show_toast("Location unavailable; using saved city or IP weather");
+                        studio.show_toast(
+                            peek_translator(locale).discover_live_weather_unavailable(),
+                        );
                     }
                 }
             } else {
@@ -584,7 +585,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                 div { class: "flex flex-wrap items-center justify-between gap-2.5 min-w-0",
                     div { class: "min-w-0",
                         h1 { class: "text-[22px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight text-beet-text-primary",
-                            "Discover"
+                            "{t.discover_title()}"
                         }
                         if let Some(ref updated) = last_updated_label {
                             p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
@@ -596,19 +597,19 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     div { class: "flex items-center gap-2 shrink-0 max-w-full",
                         button {
                             r#type: "button",
-                            title: "Open Taste & Weather settings",
+                            title: "{t.discover_taste_weather_btn_title()}",
                             class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 sm:px-3.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text hover:bg-beet-accent-surface/80 hover:border-beet-accent/50 text-[12px] font-medium transition-colors cursor-pointer max-w-[240px] sm:max-w-none",
                             onclick: open_taste_modal,
                             IconSlidersHorizontal { size: 14 }
                             span { class: "truncate",
-                                "Taste & Weather · {local_code} {local_ratio_display}%"
+                                "{t.discover_taste_weather_pill(&local_code, local_ratio_display)}"
                             }
                         }
                         button {
                             r#type: "button",
                             disabled: refresh_disabled,
-                            aria_label: if is_generating { "Refreshing discovery" } else { "Refresh discovery" },
-                            title: "Refresh discovery",
+                            aria_label: if is_generating { t.discover_refreshing_aria() } else { t.discover_refresh_aria() },
+                            title: "{t.discover_refresh_aria()}",
                             class: "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] sm:px-3.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong text-[12px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors shrink-0",
                             onclick: handle_refresh_discovery,
                             IconRefreshCw {
@@ -616,7 +617,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                 class: if is_generating { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                             }
                             span { class: "hidden sm:inline",
-                                if is_generating { "Refreshing..." } else { "Refresh" }
+                                if is_generating { "{t.discover_refreshing()}" } else { "{t.discover_refresh()}" }
                             }
                         }
                     }
@@ -624,7 +625,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
 
                 // Sub-navigation strip synced via `/discover?panel=...`
                 nav {
-                    aria_label: "Discover sections",
+                    aria_label: "{t.discover_sections_aria()}",
                     class: "flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5",
                     for tab in DiscoverSubPanel::ALL.iter().copied() {
                         {
@@ -645,7 +646,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                             panel: tab.query_value().map(str::to_string),
                                         });
                                     },
-                                    "{tab.label()}"
+                                    "{tab.label_localized(t)}"
                                 }
                             }
                         }
@@ -655,24 +656,24 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                 // Setup prompts when Navidrome is unlinked or Discovery is disabled
                 if nav_unlinked {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-accent-surface border border-beet-accent-solid/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
-                        span { "Connect your Navidrome account to refresh Discovery playlists and sync your library." }
+                        span { "{t.discover_connect_nav_banner()}" }
                         Link {
                             to: Route::SettingsPage {
                                 tab: Some("account".to_string()),
                             },
                             class: "font-semibold underline underline-offset-2 hover:brightness-110 shrink-0",
-                            "Open Account Settings"
+                            "{t.discover_open_account_settings()}"
                         }
                     }
                 } else if discovery_disabled {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2.5 text-[12px] text-beet-text-secondary",
-                        span { "Discovery generation is currently turned off in your Discovery settings." }
+                        span { "{t.discover_disabled_short_banner()}" }
                         Link {
                             to: Route::SettingsPage {
                                 tab: Some("discovery".to_string()),
                             },
                             class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
-                            "Enable in Settings"
+                            "{t.discover_enable_in_settings()}"
                         }
                     }
                 }
@@ -683,8 +684,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                         let (status_label, pct) = current_progress
                             .as_ref()
                             .filter(|p| p.status == GenerationStatus::Running)
-                            .map(discovery_progress_summary)
-                            .unwrap_or_else(|| ("Starting discovery refresh...".to_string(), 8));
+                            .map(|p| discovery_progress_summary_localized(p, t))
+                            .unwrap_or_else(|| (t.discover_starting_refresh().to_string(), 8));
                         rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-accent/30 px-4 py-3 space-y-2",
                                 div { class: "flex items-center justify-between gap-3 text-[12px]",
@@ -721,7 +722,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
             } else if active_panel == DiscoverSubPanel::YourSound {
                 WebYourSoundView {}
             } else if awaiting_initial_mixes {
-                {render_discover_loading_skeleton()}
+                {render_discover_loading_skeleton(t)}
             } else {
                 div { class: "space-y-8 min-w-0",
                     // Section 1: Right Now
@@ -733,7 +734,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                         "01"
                                     }
                                     h2 { class: "text-[17px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
-                                        "Right Now"
+                                        "{t.discover_section_right_now()}"
                                     }
                                 }
                                 if !groups.all_moments.is_empty() {
@@ -741,7 +742,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                         r#type: "button",
                                         class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-beet-surface-low border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors shrink-0 cursor-pointer",
                                         onclick: move |_| active_modal.set(Some(ActiveDiscoverModal::AllMoments)),
-                                        span { "All Moments ({groups.all_moments.len()})" }
+                                        span { "{t.discover_all_moments_count(groups.all_moments.len())}" }
                                         IconChevronRight { size: 13 }
                                     }
                                 }
@@ -786,7 +787,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     "02"
                                 }
                                 h2 { class: "text-[17px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
-                                    "Your Sound"
+                                    "{t.vibe_panel_your_sound()}"
                                 }
                             }
                         }
@@ -796,12 +797,12 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             div { class: "space-y-3 min-w-0",
                                 div { class: "flex items-center justify-between gap-2 min-w-0",
                                     h3 { class: "text-[13px] font-semibold tracking-[-0.01em] text-beet-text-secondary truncate",
-                                        "Daily Mixes"
+                                        "{t.discover_daily_mixes()}"
                                     }
                                     if has_core_daily && has_specialty_daily {
                                         div {
                                             role: "tablist",
-                                            aria_label: "Daily Mix categories",
+                                            aria_label: "{t.discover_daily_categories_aria()}",
                                             class: "inline-flex items-center p-0.5 rounded-full bg-beet-surface-low border border-beet-border-default shrink-0",
                                             button {
                                                 r#type: "button",
@@ -813,7 +814,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                     "min-h-[44px] sm:min-h-[30px] px-3 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[11.5px] font-medium transition-colors cursor-pointer"
                                                 },
                                                 onclick: move |_| daily_tab.set(DailyMixTab::Core),
-                                                "Core"
+                                                "{t.discover_daily_tab_core()}"
                                             }
                                             button {
                                                 r#type: "button",
@@ -825,7 +826,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                     "min-h-[44px] sm:min-h-[30px] px-3 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[11.5px] font-medium transition-colors cursor-pointer"
                                                 },
                                                 onclick: move |_| daily_tab.set(DailyMixTab::Specialty),
-                                                "Specialty ({groups.specialty_daily_mixes.len()})"
+                                                "{t.discover_daily_tab_specialty_count(groups.specialty_daily_mixes.len())}"
                                             }
                                         }
                                     }
@@ -854,7 +855,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             div { class: "flex items-center justify-between gap-2 min-w-0 pt-1",
                                 div { class: "flex items-center gap-2 min-w-0",
                                     h3 { class: "text-[13px] font-semibold tracking-[-0.01em] text-beet-text-secondary truncate",
-                                        "Fresh Discovery"
+                                        "{t.discover_fresh_discovery()}"
                                     }
                                     if triage_loading {
                                         span {
@@ -863,7 +864,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                         }
                                     } else {
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] shrink-0",
-                                            "{visible_triage.len()} pending"
+                                            "{t.discover_pending_pill(visible_triage.len())}"
                                         }
                                     }
                                 }
@@ -871,7 +872,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
 
                             // Compact Triage Strip
                             if triage_loading {
-                                {render_triage_strip_skeleton()}
+                                {render_triage_strip_skeleton(t)}
                             } else if visible_triage.is_empty() {
                                 div { class: "rounded-[15px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3.5 flex items-center gap-3 min-w-0",
                                     span { class: "w-9 h-9 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary flex items-center justify-center shrink-0",
@@ -879,10 +880,10 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     }
                                     div { class: "min-w-0 flex-1",
                                         p { class: "text-[13.5px] font-semibold text-beet-text-primary truncate",
-                                            "All caught up"
+                                            "{t.discover_all_caught_up()}"
                                         }
                                         p { class: "text-[12px] text-beet-text-secondary truncate",
-                                            "Every pending discovery track has been reviewed."
+                                            "{t.discover_all_reviewed()}"
                                         }
                                     }
                                 }
@@ -899,7 +900,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     let t_keep = track.clone();
                                     let t_drop = track.clone();
                                     let expiring_soon = track.days_remaining.is_some_and(|d| d <= 1);
-                                    let friendly_profile = format_rolling_profile_label(&active_dt.profile);
+                                    let friendly_profile = format_rolling_profile_label_localized(&active_dt.profile, t);
                                     let sub_line = match track.album.as_deref().map(str::trim).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&track.title)) {
                                         Some(alb) => format!("{} · {alb}", track.artist),
                                         None => track.artist.clone(),
@@ -920,9 +921,9 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     aria_label: if is_playing {
-                                                        format!("Pause {}", track.title)
+                                                        t.mix_card_pause_aria(&track.title)
                                                     } else {
-                                                        format!("Play {}", track.title)
+                                                        t.mix_card_play_aria(&track.title)
                                                     },
                                                     class: "relative w-12 h-12 rounded-[10px] overflow-hidden bg-beet-surface-low border border-beet-border-default hover:border-beet-accent/50 shrink-0 flex items-center justify-center group cursor-pointer transition-colors",
                                                     onclick: move |_| {
@@ -959,11 +960,11 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                     div { class: "flex items-center gap-1.5 min-w-0 overflow-hidden",
                                                         if expiring_soon {
                                                             span { class: "px-2 py-0.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.05em] shrink-0",
-                                                                "Expiring soon"
+                                                                "{t.discover_expiring_soon()}"
                                                             }
                                                         } else {
                                                             span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.05em] shrink-0",
-                                                                "Picked for you"
+                                                                "{t.discover_picked_for_you()}"
                                                             }
                                                         }
                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.04em] truncate",
@@ -987,18 +988,18 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                             div { class: "{actions_grid}",
                                                 button {
                                                     r#type: "button",
-                                                    title: "Drop track (5s undo)",
+                                                    title: "{t.discover_drop_undo_title()}",
                                                     class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
                                                     onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
                                                     IconThumbsDown { size: 13 }
-                                                    span { class: "truncate", "Drop" }
+                                                    span { class: "truncate", "{t.discover_drop()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                                     onclick: move |_| studio.keep_track(auth, player, t_keep.clone()),
                                                     IconCheck { size: 13 }
-                                                    span { class: "truncate", "Keep" }
+                                                    span { class: "truncate", "{t.discover_keep()}" }
                                                 }
                                                 if deck_len > 1 {
                                                     button {
@@ -1020,7 +1021,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                             }
                                                         },
                                                         IconSkipForward { size: 13 }
-                                                        span { class: "truncate", "Skip" }
+                                                        span { class: "truncate", "{t.discover_triage_skip()}" }
                                                     }
                                                 }
                                             }
@@ -1059,7 +1060,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                         "03"
                                     }
                                     h2 { class: "text-[17px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
-                                        "From Your Vault"
+                                        "{t.discover_section_vault()}"
                                     }
                                 }
                             }
@@ -1117,10 +1118,10 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     header: rsx! {
                         div { class: "min-w-0",
                             h2 { class: "text-[17px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                                "Taste & Weather"
+                                "{t.discover_taste_weather_title()}"
                             }
                             p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                                "Tune your local music balance, origins, and live weather mood."
+                                "{t.discover_taste_modal_subtitle()}"
                             }
                         }
                     },
@@ -1133,7 +1134,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     active_modal.set(None);
                                     nav.replace(Route::DiscoverPage { panel: None });
                                 },
-                                "Cancel"
+                                "{t.settings_cancel()}"
                             }
                             button {
                                 r#type: "button",
@@ -1142,9 +1143,9 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                 onclick: save_culture,
                                 if saving_culture() {
                                     IconLoader { size: 14 }
-                                    span { "Saving..." }
+                                    span { "{t.vibe_modal_saving()}" }
                                 } else {
-                                    span { "Save Changes" }
+                                    span { "{t.vibe_modal_save_changes()}" }
                                 }
                             }
                         }
@@ -1160,10 +1161,10 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             div { class: "space-y-1.5",
                                 div { class: "flex items-center justify-between gap-2 text-[12.5px]",
                                     span { class: "font-semibold text-beet-text-primary",
-                                        "Local Music Balance"
+                                        "{t.discover_local_music_balance()}"
                                     }
                                     span { class: "tabular-nums-mono font-semibold text-beet-accent-text",
-                                        "{ratio_pct}% LOCAL · {100u8.saturating_sub(ratio_pct())}% INTL"
+                                        "{t.discover_culture_split(ratio_pct(), t.discover_culture_local_short(), 100u8.saturating_sub(ratio_pct()), t.discover_culture_intl_short())}"
                                     }
                                 }
                                 input {
@@ -1183,12 +1184,12 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
                                 label { class: "space-y-1 block",
                                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
-                                        "Home Country (ISO-2)"
+                                        "{t.discover_home_country_label()}"
                                     }
                                     input {
                                         r#type: "text",
                                         maxlength: "2",
-                                        placeholder: "FR, US, JP...",
+                                        placeholder: "{t.discover_home_country_placeholder()}",
                                         value: "{country_input}",
                                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary uppercase",
                                         oninput: move |evt| country_input.set(evt.value()),
@@ -1196,11 +1197,11 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                 }
                                 label { class: "space-y-1 block",
                                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
-                                        "Preferred Languages"
+                                        "{t.discover_preferred_languages_label()}"
                                     }
                                     input {
                                         r#type: "text",
-                                        placeholder: "fr, en",
+                                        placeholder: "{t.discover_preferred_languages_placeholder()}",
                                         value: "{langs_input}",
                                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
                                         oninput: move |evt| langs_input.set(evt.value()),
@@ -1210,18 +1211,18 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
 
                             label { class: "space-y-1 block",
                                 span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
-                                    "Weather City (optional)"
+                                    "{t.discover_weather_city_label()}"
                                 }
                                 input {
                                     r#type: "text",
                                     maxlength: "100",
-                                    placeholder: "Auto (by IP) or city, e.g. Lyon",
+                                    placeholder: "{t.discover_weather_city_placeholder()}",
                                     value: "{weather_city_input}",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
                                     oninput: move |evt| weather_city_input.set(evt.value()),
                                 }
                                 p { class: "text-[11px] text-beet-text-tertiary",
-                                    "Used for Rainy, Snow, Storm, and Sunny mixes. Leave blank for automatic IP weather."
+                                    "{t.discover_weather_city_hint()}"
                                 }
                             }
 
@@ -1236,10 +1237,10 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                 }
                                 div { class: "space-y-0.5",
                                     span { class: "block text-[13px] font-medium text-beet-text-primary",
-                                        "Live approximate location"
+                                        "{t.discover_live_location_label()}"
                                     }
                                     p { class: "text-[11px] text-beet-text-tertiary",
-                                        "Follows your local weather as you travel (~11 km city accuracy, never stores exact GPS)"
+                                        "{t.discover_live_location_hint()}"
                                     }
                                 }
                             }
@@ -1251,8 +1252,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
             // Modal 2: All Moments (with track preview right below inside the same modal)
             if active_modal() == Some(ActiveDiscoverModal::AllMoments) && !groups.all_moments.is_empty() {
                 MixSheetPreviewModal {
-                    title: format!("All Moments ({})", groups.all_moments.len()),
-                    subtitle: "Select any moment to preview its tracks below, or press Play right away.".to_string(),
+                    title: t.discover_all_moments_count(groups.all_moments.len()),
+                    subtitle: t.discover_all_moments_subtitle().to_string(),
                     mixes: groups.all_moments.clone(),
                     pinned_slugs: pinned_moment_slugs,
                     is_decade_mode: false,
@@ -1264,8 +1265,8 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
             // Modal 3: Time Capsules (qualifying decades >= 10 tracks with track preview right below)
             if active_modal() == Some(ActiveDiscoverModal::TimeCapsules) && !groups.qualifying_decades.is_empty() {
                 MixSheetPreviewModal {
-                    title: "Time Capsules".to_string(),
-                    subtitle: "Your strongest eras from the library. Select a decade to preview tracks below.".to_string(),
+                    title: t.discover_time_capsules().to_string(),
+                    subtitle: t.discover_time_capsules_subtitle().to_string(),
                     mixes: groups.qualifying_decades.clone(),
                     is_decade_mode: true,
                     on_play: move |slug| studio.play_contextual_mix(auth, player, slug),

@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::Track;
+use soulbeet_i18n::use_i18n;
 
 use super::download_icon::{DownloadIcon, DownloadRowState};
 use crate::{AcquireStageBadge, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSlidersHorizontal};
@@ -25,6 +26,7 @@ pub struct Props {
 
 #[component]
 pub fn TrackResult(props: Props) -> Element {
+    let t = use_i18n();
     let track = props.track.clone();
     let mut cover_error = use_signal(|| false);
 
@@ -73,9 +75,9 @@ pub fn TrackResult(props: Props) -> Element {
           r#type: "button",
           class: "relative w-11 h-11 flex-shrink-0 bg-beet-surface-low border border-beet-border-subtle rounded-[6px] flex items-center justify-center overflow-hidden cursor-pointer disabled:cursor-default",
           aria_label: if can_acquire {
-            format!("Acquire and play {}", track.title)
+            t.track_row_acquire_play_track_aria(&track.title)
           } else {
-            format!("Inspect album for {}", track.title)
+            t.search_inspect_album_for(&track.title)
           },
           disabled: in_flight,
           onclick: on_art_click,
@@ -122,15 +124,29 @@ pub fn TrackResult(props: Props) -> Element {
         div { class: "flex items-center gap-1 shrink-0",
           if let Some(on_acquire) = props.on_acquire_and_play {
             match &props.acquiring_stage {
-              Some(stage) if stage.is_in_flight() => rsx! {
-                span {
-                  class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
-                  IconLoader { size: 12 }
-                  span { "{stage.badge_label()}" }
+              Some(stage) if stage.is_in_flight() => {
+                let stage_label = match stage {
+                  AcquireStageBadge::Acquiring { label: Some(text) } if !text.trim().is_empty() => {
+                    t.track_row_acquiring_detail(text.trim())
+                  }
+                  AcquireStageBadge::Acquiring { .. } => t.track_row_acquiring().to_string(),
+                  AcquireStageBadge::Importing => t.track_row_importing().to_string(),
+                  AcquireStageBadge::Indexing => t.track_row_indexing().to_string(),
+                  AcquireStageBadge::NeedsManualChoice { .. } => {
+                    t.track_row_pick_source_upper().to_string()
+                  }
+                  AcquireStageBadge::Failed { .. } => t.track_row_retry_upper().to_string(),
+                };
+                rsx! {
+                  span {
+                    class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
+                    IconLoader { size: 12 }
+                    span { "{stage_label}" }
+                  }
                 }
-              },
+              }
               Some(AcquireStageBadge::NeedsManualChoice { message }) => {
-                let tip = message.clone().unwrap_or_else(|| "Pick a source".to_string());
+                let tip = message.clone().unwrap_or_else(|| t.search_pick_a_source().to_string());
                 let on_pick = props.on_pick_acquire_source;
                 rsx! {
                   button {
@@ -144,12 +160,12 @@ pub fn TrackResult(props: Props) -> Element {
                       }
                     },
                     IconSlidersHorizontal { size: 12 }
-                    span { "Pick source" }
+                    span { "{t.downloads_pick_source()}" }
                   }
                 }
               }
               Some(AcquireStageBadge::Failed { message }) => {
-                let tip = message.clone().unwrap_or_else(|| "Retry Acquire & Play".to_string());
+                let tip = message.clone().unwrap_or_else(|| t.search_retry_acquire_play().to_string());
                 rsx! {
                   button {
                     r#type: "button",
@@ -160,22 +176,22 @@ pub fn TrackResult(props: Props) -> Element {
                       on_acquire.call(());
                     },
                     IconRefreshCw { size: 12 }
-                    span { "Retry" }
+                    span { "{t.modal_retry()}" }
                   }
                 }
               }
               _ => rsx! {
                 button {
                   r#type: "button",
-                  aria_label: "Acquire and play",
-                  title: "Acquire & Play",
+                  aria_label: t.track_row_acquire_and_play_lower(),
+                  title: t.track_row_acquire_and_play(),
                   class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                   onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     on_acquire.call(());
                   },
                   IconPlay { size: 11, filled: true }
-                  span { class: "hidden sm:inline", "Play" }
+                  span { class: "hidden sm:inline", "{t.player_play()}" }
                 }
               },
             }
@@ -185,8 +201,8 @@ pub fn TrackResult(props: Props) -> Element {
           button {
             r#type: "button",
             class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-            aria_label: "Search sources",
-            title: "Search sources",
+            aria_label: t.search_sources_btn(),
+            title: t.search_sources_btn(),
             onclick: move |evt: MouseEvent| {
               evt.stop_propagation();
               props.on_search_sources.call(());

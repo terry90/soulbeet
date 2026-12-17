@@ -43,5 +43,455 @@
     "slot": "input_placeholder",
     "max_chars": 48,
     "context": "Placeholder text inside the library search field"
+  },
+  "modal.confirm": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.cancel": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.close": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.done": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.retry": {
+    "slot": "button",
+    "max_chars": 24
+  },
+  "modal.try_again": {
+    "slot": "button",
+    "max_chars": 24
+  },
+  "modal.refresh": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.back": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.save": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.dismiss": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "modal.undo": {
+    "slot": "button",
+    "max_chars": 18
+  },
+  "modal.ok": {
+    "slot": "button",
+    "max_chars": 10
+  },
+  "modal.offline_only": {
+    "slot": "compact_pill",
+    "max_chars": 24
+  },
+  "modal.online": {
+    "slot": "compact_pill",
+    "max_chars": 16
+  },
+  "whats_new.title": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "whats_new.got_it": {
+    "slot": "button",
+    "max_chars": 20
+  },
+  "not_found.page_title": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "status.not_linked_hint": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "status.navidrome_user_missing": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "status.navidrome_creds_missing": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "status.navidrome_chip": {
+    "protected_terms": [
+      "NAVIDROME"
+    ]
+  },
+  "share.navidrome_scan": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "share.desktop_connect_hint": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "share.capture_title": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "share.capture_input_label": {
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "share.capture_search_soulbeet": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "playlists.url_placeholder": {
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "playlists.public_desc": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "playlists.connect_edit_hint": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "playlists.connect_save_hint": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.title": {
+    "slot": "page_title",
+    "max_chars": 24
+  },
+  "care.tab_short": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "care.low_bitrate_desc": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "care.upgrade_to_flac": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "care.upgrade_toast_queued": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "care.upgrade_toast_unavailable": {
+    "protected_terms": [
+      "Lossless"
+    ]
+  },
+  "care.retag_shared_cow": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.retag_mb_hint": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "dashboard.empty_body": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "downloads.picker_mb_recording": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "downloads.picker_mb_release": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "downloads.picker_album_stamp_tags": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "downloads.picker_track_stamp_tags": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.no_releases_mb": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.no_artist_mb": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.deeper_mb_active": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.deeper_mb_btn": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.no_editions_body": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.desktop_niche_btn": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "activity.subtitle": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "activity.tab_transfers": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "activity.tab_imports": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "activity.tab_upgrades": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "activity.tab_history": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "activity.reason_no_mb_match": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "activity.reason_invalid_mb": {
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "activity.no_playlist_imports": {
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "activity.archival_title": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "activity.no_upgrades": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "activity.already_lossless": {
+    "protected_terms": [
+      "Lossless"
+    ]
+  },
+  "activity.toast_upgrade_queued": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "activity.toast_upgrade_disabled": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "library.tab_starred": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "library.tab_discovery": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "library.tab_stats": {
+    "slot": "filter_tab",
+    "max_chars": 16
+  },
+  "library.empty_tracks_offline": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.empty_tracks_connect": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.empty_tracks_none": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.empty_albums_offline": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.empty_albums_connect": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.empty_albums_none": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.no_playlists_connect": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.err_load_albums": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.connect_view_playlists": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.connect_view_albums": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.connect_view_artists": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.banner_update_msg": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.banner_nav_password": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.banner_nav_not_connected": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.banner_dismiss_nav": {
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "library.page_title_home": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_discover": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_search": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_library": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_mix": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_playlist": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_album": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_artist": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_activity": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_settings": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.page_title_shared": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.desktop_connect_create_pl": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "library.desktop_connect_share_alb": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
   }
 }

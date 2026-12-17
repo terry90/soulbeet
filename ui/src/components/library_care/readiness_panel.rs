@@ -2,29 +2,30 @@
 
 use dioxus::prelude::*;
 use shared::system::{ReadinessSeverity, SystemReadiness};
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     friendly_error, use_auth, IconArrowRight, IconCheck, IconChevronDown, IconChevronUp,
     IconLoader, IconRefreshCw, IconShieldAlert, IconShieldCheck, IconSparkles,
 };
 
-fn severity_badge(severity: ReadinessSeverity) -> (&'static str, &'static str) {
+fn severity_badge(t: Translator, severity: ReadinessSeverity) -> (&'static str, &'static str) {
     match severity {
         ReadinessSeverity::Ready => (
             "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-            "Ready",
+            t.care_readiness_ready(),
         ),
         ReadinessSeverity::Optional => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Optional",
+            t.care_readiness_optional(),
         ),
         ReadinessSeverity::Attention => (
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            "Attention",
+            t.care_readiness_attention(),
         ),
         ReadinessSeverity::ActionNeeded => (
             "bg-beet-crimson-surface border-beet-crimson-text/35 text-beet-crimson-text",
-            "Action needed",
+            t.care_readiness_action(),
         ),
     }
 }
@@ -37,6 +38,7 @@ pub fn SystemReadinessPanel(
     #[props(default)] on_navigate_route: Option<EventHandler<String>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut readiness = use_signal(|| None::<SystemReadiness>);
     let mut loading = use_signal(|| true);
     let mut error = use_signal(|| None::<String>);
@@ -73,23 +75,23 @@ pub fn SystemReadinessPanel(
     let (overall_pill_cls, overall_title, overall_desc) = match current.as_ref().map(|r| r.overall) {
         Some(ReadinessSeverity::Ready) | Some(ReadinessSeverity::Optional) => (
             "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-            "Everything looks good",
-            "Core listening, downloads, and library tools are ready.",
+            t.care_readiness_good_title(),
+            t.care_readiness_good_body(),
         ),
         Some(ReadinessSeverity::Attention) => (
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            "A few details need attention",
-            "Listening still works, though some background features are limited until resolved.",
+            t.care_readiness_warn_title(),
+            t.care_readiness_warn_body(),
         ),
         Some(ReadinessSeverity::ActionNeeded) => (
             "bg-beet-crimson-surface border-beet-crimson-text/35 text-beet-crimson-text",
-            "Action needed",
-            "One or more core connections need attention before all features work smoothly.",
+            t.care_readiness_action(),
+            t.care_readiness_action_body(),
         ),
         None => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Checking system readiness...",
-            "Verifying your library, scanner, downloads, and household protection.",
+            t.care_readiness_checking_title(),
+            t.care_readiness_checking_body(),
         ),
     };
 
@@ -104,7 +106,7 @@ pub fn SystemReadinessPanel(
                 div { class: "min-w-0 space-y-1",
                     div { class: "flex flex-wrap items-center gap-2",
                         h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "System Readiness"
+                            "{t.care_readiness_title()}"
                         }
                         span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold {overall_pill_cls}",
                             match current.as_ref().map(|r| r.overall) {
@@ -129,7 +131,7 @@ pub fn SystemReadinessPanel(
                     } else {
                         IconRefreshCw { size: 13 }
                     }
-                    span { "Re-check" }
+                    span { "{t.care_readiness_recheck()}" }
                 }
             }
 
@@ -150,7 +152,7 @@ pub fn SystemReadinessPanel(
                 div { class: "space-y-2.5",
                     for item in report.checks.iter() {
                         {
-                            let (badge_cls, badge_text) = severity_badge(item.severity);
+                            let (badge_cls, badge_text) = severity_badge(t, item.severity);
                             let action_route = item.action_route.clone();
                             let show_action = item.action_label.is_some()
                                 && action_route.is_some()
@@ -221,10 +223,10 @@ pub fn SystemReadinessPanel(
                             onclick: move |_| show_tech.toggle(),
                             if show_tech() {
                                 IconChevronUp { size: 14 }
-                                span { "Hide admin technical details" }
+                                span { "{t.care_readiness_hide_admin()}" }
                             } else {
                                 IconChevronDown { size: 14 }
-                                span { "Show admin technical details" }
+                                span { "{t.care_readiness_show_admin()}" }
                             }
                         }
                         if show_tech() {

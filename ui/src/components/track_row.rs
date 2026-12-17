@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
     restore_focus_to_trigger, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
@@ -27,6 +28,11 @@ impl AcquireStageBadge {
     /// Maps a backend WebSocket [`AcquireAndPlayStage`] event into a row badge.
     /// Returns `None` once the track reaches `Ready` (the row should transition to `Owned`).
     pub fn from_stage(stage: &AcquireAndPlayStage) -> Option<Self> {
+        Self::from_stage_localized(stage, Translator(Locale::En))
+    }
+
+    /// Locale-aware variant of [`AcquireStageBadge::from_stage`].
+    pub fn from_stage_localized(stage: &AcquireAndPlayStage, t: Translator) -> Option<Self> {
         match stage {
             AcquireAndPlayStage::Acquiring {
                 backend_name,
@@ -43,7 +49,7 @@ impl AcquireStageBadge {
             AcquireAndPlayStage::Importing => Some(Self::Importing),
             AcquireAndPlayStage::Indexing => Some(Self::Indexing),
             AcquireAndPlayStage::NeedsManualChoice { .. } => Some(Self::NeedsManualChoice {
-                message: Some("Best match was ambiguous: pick a source".to_string()),
+                message: Some(t.track_row_ambiguous_match().to_string()),
             }),
             AcquireAndPlayStage::Failed { failure } => Some(Self::Failed {
                 message: Some(failure.message.clone()),
@@ -69,6 +75,19 @@ impl AcquireStageBadge {
             Self::Indexing => "INDEXING…".to_string(),
             Self::NeedsManualChoice { .. } => "PICK SOURCE".to_string(),
             Self::Failed { .. } => "RETRY".to_string(),
+        }
+    }
+
+    pub fn badge_label_localized(&self, t: Translator) -> String {
+        match self {
+            Self::Acquiring { label: Some(text) } if !text.trim().is_empty() => {
+                t.track_row_acquiring_detail(text.trim())
+            }
+            Self::Acquiring { .. } => t.track_row_acquiring().to_string(),
+            Self::Importing => t.track_row_importing().to_string(),
+            Self::Indexing => t.track_row_indexing().to_string(),
+            Self::NeedsManualChoice { .. } => t.track_row_pick_source_upper().to_string(),
+            Self::Failed { .. } => t.track_row_retry_upper().to_string(),
         }
     }
 }
@@ -144,9 +163,17 @@ pub const URGENT_DISCOVERY_EXPIRY_DAYS: u32 = 3;
 /// Returns a human-readable urgent expiry label (`"Expires today"` or `"{d}d left"`)
 /// only when a discovery track has `<= URGENT_DISCOVERY_EXPIRY_DAYS` remaining.
 pub fn format_urgent_discovery_expiry(days_remaining: Option<u32>) -> Option<String> {
+    format_urgent_discovery_expiry_localized(days_remaining, Translator(Locale::En))
+}
+
+/// Locale-aware variant of [`format_urgent_discovery_expiry`].
+pub fn format_urgent_discovery_expiry_localized(
+    days_remaining: Option<u32>,
+    t: Translator,
+) -> Option<String> {
     match days_remaining {
-        Some(0) => Some("Expires today".to_string()),
-        Some(days) if days <= URGENT_DISCOVERY_EXPIRY_DAYS => Some(format!("{days}d left")),
+        Some(0) => Some(t.player_expires_today().to_string()),
+        Some(days) if days <= URGENT_DISCOVERY_EXPIRY_DAYS => Some(t.player_days_left_short(days)),
         _ => None,
     }
 }
@@ -154,9 +181,14 @@ pub fn format_urgent_discovery_expiry(days_remaining: Option<u32>) -> Option<Str
 /// Formats the discovery provenance badge (`"Discovery · 2d left"` when urgent,
 /// otherwise calm `"Discovery"`).
 pub fn format_discovery_badge(days_remaining: Option<u32>) -> String {
-    match format_urgent_discovery_expiry(days_remaining) {
-        Some(urgent) => format!("Discovery · {urgent}"),
-        None => "Discovery".to_string(),
+    format_discovery_badge_localized(days_remaining, Translator(Locale::En))
+}
+
+/// Locale-aware variant of [`format_discovery_badge`].
+pub fn format_discovery_badge_localized(days_remaining: Option<u32>, t: Translator) -> String {
+    match format_urgent_discovery_expiry_localized(days_remaining, t) {
+        Some(urgent) => t.player_discovery_badge_urgent(urgent),
+        None => t.player_discovery_badge().to_string(),
     }
 }
 
@@ -259,6 +291,7 @@ pub fn TrackRow(
     #[props(default)] open_upward: bool,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
     let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
@@ -380,17 +413,15 @@ pub fn TrackRow(
         || on_rate.is_some();
 
     let play_aria_label = match &state {
-        TrackRowState::OfflineUnavailable => {
-            format!("{title} by {artist} is not cached offline")
-        }
+        TrackRowState::OfflineUnavailable => t.track_row_play_not_cached_aria(&title, &artist),
         TrackRowState::UnownedCatalog {
             acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { .. }),
-        } => format!("Pick source for {title} by {artist}"),
+        } => t.track_row_pick_source_aria(&title, &artist),
         TrackRowState::UnownedCatalog { .. } => {
-            format!("Acquire and play {title} by {artist}")
+            t.track_row_acquire_play_artist_aria(&title, &artist)
         }
-        _ if is_playing => format!("Now playing {title} by {artist}"),
-        _ => format!("Play {title} by {artist}"),
+        _ if is_playing => t.track_row_now_playing_aria(&title, &artist),
+        _ => t.track_row_play_by_artist_aria(&title, &artist),
     };
 
     let state_for_art = state.clone();
@@ -438,7 +469,7 @@ pub fn TrackRow(
         div {
             role: "listitem",
             aria_disabled: if is_offline_unavailable { "true" } else { "false" },
-            title: is_offline_unavailable.then_some("Not cached offline"),
+            title: is_offline_unavailable.then_some(t.track_row_not_cached_offline()),
             class: "group relative flex items-center gap-2.5 sm:gap-3 px-2.5 sm:px-3 py-2 min-h-[56px] rounded-[8px] border transition-[background-color,border-color,opacity] duration-150 {row_surface} {class}",
 
             // Optional track number column
@@ -527,15 +558,17 @@ pub fn TrackRow(
                     if matches!(state, TrackRowState::Owned { is_offline_cached: true, .. }) {
                         span {
                             class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0",
-                            title: "Available offline",
-                            aria_label: "Available offline",
+                            title: t.player_available_offline(),
+                            aria_label: t.player_available_offline(),
                         }
                     }
                     // Urgent expiry pill only (<= 3 days left) so normal list rows stay calm and uncramped.
                     if let TrackRowState::PendingDiscovery { days_remaining, .. } = &state {
-                        if let Some(urgent) = format_urgent_discovery_expiry(*days_remaining) {
+                        if let Some(urgent) =
+                            format_urgent_discovery_expiry_localized(*days_remaining, t)
+                        {
                             span {
-                                title: format!("Temporary discovery track ({urgent})"),
+                                title: t.track_row_temp_discovery_tooltip(&urgent),
                                 class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
                                 IconClock { size: 10 }
                                 "{urgent}"
@@ -587,9 +620,11 @@ pub fn TrackRow(
                         ..
                     } = &state
                     {
-                        if let Some(urgent) = format_urgent_discovery_expiry(*days_remaining) {
+                        if let Some(urgent) =
+                            format_urgent_discovery_expiry_localized(*days_remaining, t)
+                        {
                             span {
-                                title: format!("Temporary discovery track ({urgent})"),
+                                title: t.track_row_temp_discovery_tooltip(&urgent),
                                 class: "sm:hidden inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
                                 IconClock { size: 10 }
                                 "{urgent}"
@@ -617,7 +652,7 @@ pub fn TrackRow(
                 if current_rating > 0 {
                     span {
                         class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
-                        title: format!("Rated {current_rating} out of 5 stars"),
+                        title: t.track_row_rated_stars_title(current_rating),
                         IconStar { size: 10, filled: true }
                         span { "{current_rating}" }
                     }
@@ -633,11 +668,11 @@ pub fn TrackRow(
                                     r#type: "button",
                                     aria_pressed: if is_starred { "true" } else { "false" },
                                     aria_label: if is_starred {
-                                        format!("Remove {title} from favorites")
+                                        t.track_row_unfavorite_track_aria(&title)
                                     } else {
-                                        format!("Favorite {title}")
+                                        t.track_row_favorite_track_aria(&title)
                                     },
-                                    title: if is_starred { "Remove from favorites" } else { "Favorite track" },
+                                    title: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
                                     class: if is_starred {
                                         "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
@@ -658,29 +693,29 @@ pub fn TrackRow(
                                 if let Some(drop_cb) = on_drop {
                                     button {
                                         r#type: "button",
-                                        aria_label: format!("Drop {title} from discovery"),
-                                        title: "Drop from discovery",
+                                        aria_label: t.track_row_drop_track_aria(&title),
+                                        title: t.player_drop_from_discovery(),
                                         class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
                                         onclick: move |evt| {
                                             evt.stop_propagation();
                                             drop_cb.call(());
                                         },
                                         IconThumbsDown { size: 14 }
-                                        span { class: "hidden sm:inline", "Drop" }
+                                        span { class: "hidden sm:inline", "{t.player_drop()}" }
                                     }
                                 }
                                 if let Some(keep_cb) = on_keep {
                                     button {
                                         r#type: "button",
-                                        aria_label: format!("Keep {title} in library"),
-                                        title: "Keep in permanent library",
+                                        aria_label: t.track_row_keep_track_aria(&title),
+                                        title: t.track_row_keep_permanent_title(),
                                         class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
                                         onclick: move |evt| {
                                             evt.stop_propagation();
                                             keep_cb.call(());
                                         },
                                         IconCheck { size: 14 }
-                                        span { class: "hidden sm:inline", "Keep" }
+                                        span { class: "hidden sm:inline", "{t.player_keep()}" }
                                     }
                                 }
                             }
@@ -689,7 +724,7 @@ pub fn TrackRow(
                     TrackRowState::UnownedCatalog { acquiring_stage } => {
                         match acquiring_stage {
                             Some(stage) if stage.is_in_flight() => {
-                                let label = stage.badge_label();
+                                let label = stage.badge_label_localized(t);
                                 rsx! {
                                     span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                         IconLoader { size: 13 }
@@ -700,27 +735,27 @@ pub fn TrackRow(
                             Some(AcquireStageBadge::NeedsManualChoice { message }) => {
                                 let tip = message
                                     .as_deref()
-                                    .unwrap_or("Pick a source manually");
+                                    .unwrap_or_else(|| t.track_row_pick_source_manual());
                                 rsx! {
                                     if let Some(pick_cb) = on_pick_source {
                                         button {
                                             r#type: "button",
                                             title: "{tip}",
-                                            aria_label: format!("Pick source for {title}"),
+                                            aria_label: t.track_row_pick_source_track_aria(&title),
                                             class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 pick_cb.call(());
                                             },
                                             IconSlidersHorizontal { size: 13 }
-                                            span { class: "truncate", "PICK SOURCE" }
+                                            span { class: "truncate", "{t.track_row_pick_source_upper()}" }
                                         }
                                     } else {
                                         span {
                                             title: "{tip}",
                                             class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                             IconSlidersHorizontal { size: 13 }
-                                            span { class: "truncate", "PICK SOURCE" }
+                                            span { class: "truncate", "{t.track_row_pick_source_upper()}" }
                                         }
                                     }
                                 }
@@ -728,26 +763,26 @@ pub fn TrackRow(
                             Some(AcquireStageBadge::Failed { message }) => {
                                 let tip = message
                                     .as_deref()
-                                    .unwrap_or("Acquisition failed: click to retry");
+                                    .unwrap_or_else(|| t.track_row_acquire_failed_retry());
                                 rsx! {
                                     if let Some(acquire_cb) = on_acquire {
                                         button {
                                             r#type: "button",
                                             title: "{tip}",
-                                            aria_label: format!("Retry acquiring {title}"),
+                                            aria_label: t.track_row_retry_acquiring_aria(&title),
                                             class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
                                             },
                                             IconRefreshCw { size: 13 }
-                                            span { class: "truncate", "RETRY" }
+                                            span { class: "truncate", "{t.track_row_retry_upper()}" }
                                         }
                                     } else {
                                         span {
                                             title: "{tip}",
                                             class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
-                                            span { class: "truncate", "FAILED" }
+                                            span { class: "truncate", "{t.track_row_failed_upper()}" }
                                         }
                                     }
                                 }
@@ -757,16 +792,16 @@ pub fn TrackRow(
                                     if let Some(acquire_cb) = on_acquire {
                                         button {
                                             r#type: "button",
-                                            aria_label: format!("Acquire and play {title}"),
-                                            title: "Acquire and play",
+                                            aria_label: t.track_row_acquire_play_track_aria(&title),
+                                            title: t.track_row_acquire_and_play_lower(),
                                             class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
                                             },
                                             IconPlus { size: 14 }
-                                            span { class: "hidden sm:inline truncate", "Acquire & Play" }
-                                            span { class: "sm:hidden truncate", "Play" }
+                                            span { class: "hidden sm:inline truncate", "{t.track_row_acquire_and_play()}" }
+                                            span { class: "sm:hidden truncate", "{t.player_play()}" }
                                         }
                                     }
                                 }
@@ -777,7 +812,7 @@ pub fn TrackRow(
                         rsx! {
                             span { class: "inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-text-disabled",
                                 IconWifiOff { size: 13 }
-                                span { class: "hidden sm:inline", "Not cached" }
+                                span { class: "hidden sm:inline", "{t.track_row_not_cached_short()}" }
                             }
                         }
                     }
@@ -799,8 +834,8 @@ pub fn TrackRow(
                             r#type: "button",
                             aria_haspopup: "menu",
                             aria_expanded: if menu_open() { "true" } else { "false" },
-                            aria_label: format!("More actions for {title}"),
-                            title: "More actions",
+                            aria_label: t.track_row_more_actions_for(&title),
+                            title: t.track_row_more_actions(),
                             class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                             onmounted: move |evt| {
                                 trigger_el.set(Some(MenuTriggerRef(evt.data())));
@@ -836,7 +871,7 @@ pub fn TrackRow(
                                     "top-full mt-1"
                                 };
                                 let rating_header = on_rate.map(|rate_cb| {
-                                    let rate_label = format!("Rate {title}");
+                                    let rate_label = t.player_rate_track(&title);
                                     let strip_label = rate_label.clone();
                                     rsx! {
                                         div {
@@ -844,7 +879,7 @@ pub fn TrackRow(
                                             aria_label: "{rate_label}",
                                             class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
                                             span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                "Rate"
+                                                "{t.track_row_rate_short()}"
                                             }
                                             StarStrip {
                                                 rating: current_rating,
@@ -860,7 +895,7 @@ pub fn TrackRow(
                                 });
                                 rsx! {
                                     StudioMenu {
-                                        aria_label: format!("Actions for {title}"),
+                                        aria_label: t.track_row_actions_for(&title),
                                         popover_class: format!(
                                             "absolute right-0 {menu_pos} z-50 w-56 max-h-[70vh] overflow-y-auto studio-scrollbar"
                                         ),
@@ -878,7 +913,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Play Next" }
+                                                span { "{t.player_play_next()}" }
                                             }
                                         }
 
@@ -892,7 +927,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Add to Queue" }
+                                                span { "{t.player_add_to_queue()}" }
                                             }
                                         }
 
@@ -906,7 +941,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Add to Playlist" }
+                                                span { "{t.track_row_add_to_playlist()}" }
                                             }
                                         }
 
@@ -921,7 +956,7 @@ pub fn TrackRow(
                                                         close_menu();
                                                     },
                                                     IconShare2 { size: 14, class: "text-beet-leaf-text".to_string() }
-                                                    span { "Share with User" }
+                                                    span { "{t.track_row_share_with_user()}" }
                                                 }
                                             }
                                         }
@@ -936,7 +971,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconUser { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Go to Artist" }
+                                                span { "{t.track_row_go_to_artist()}" }
                                             }
                                         }
 
@@ -950,7 +985,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconDisc3 { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Go to Album" }
+                                                span { "{t.track_row_go_to_album()}" }
                                             }
                                         }
 
@@ -964,7 +999,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconInfo { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Track Inspector" }
+                                                span { "{t.player_track_inspector()}" }
                                             }
                                         }
 
@@ -986,7 +1021,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconChevronUp { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Move Up" }
+                                                span { "{t.track_row_move_up()}" }
                                             }
                                         }
 
@@ -1000,7 +1035,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconChevronDown { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Move Down" }
+                                                span { "{t.track_row_move_down()}" }
                                             }
                                         }
 
@@ -1014,7 +1049,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconTrash2 { size: 14 }
-                                                span { "Remove from Playlist" }
+                                                span { "{t.track_row_remove_from_playlist()}" }
                                             }
                                         }
 
@@ -1029,7 +1064,7 @@ pub fn TrackRow(
                                                         close_menu();
                                                     },
                                                     IconTrash2 { size: 14 }
-                                                    span { "Delete from Library" }
+                                                    span { "{t.player_delete_from_library()}" }
                                                 }
                                             }
                                         }
@@ -1041,8 +1076,8 @@ pub fn TrackRow(
                 } else if let Some(inspect_cb) = on_inspect {
                     button {
                         r#type: "button",
-                        aria_label: format!("Inspect {title}"),
-                        title: "Track inspector",
+                        aria_label: t.track_row_inspect_track_aria(&title),
+                        title: t.track_row_track_inspector_lower(),
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                         onclick: move |evt| {
                             evt.stop_propagation();

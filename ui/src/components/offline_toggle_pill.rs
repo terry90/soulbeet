@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::IconWifiOff;
 
@@ -8,13 +9,28 @@ pub fn format_offline_telemetry(
     cache_size_label: Option<&str>,
     compact: bool,
 ) -> Option<String> {
+    format_offline_telemetry_localized(
+        cached_tracks,
+        cache_size_label,
+        compact,
+        Translator(Locale::En),
+    )
+}
+
+/// Locale-aware variant of [`format_offline_telemetry`].
+pub fn format_offline_telemetry_localized(
+    cached_tracks: Option<u32>,
+    cache_size_label: Option<&str>,
+    compact: bool,
+    t: Translator,
+) -> Option<String> {
     if compact {
         return None;
     }
     let clean_size = cache_size_label.map(str::trim).filter(|s| !s.is_empty());
     match (cached_tracks, clean_size) {
         (Some(count), Some(size)) => Some(format!("{count} · {size}")),
-        (Some(count), None) => Some(format!("{count} cached")),
+        (Some(count), None) => Some(t.modal_offline_cached_count(count)),
         (None, Some(size)) => Some(size.to_string()),
         (None, None) => None,
     }
@@ -35,6 +51,7 @@ pub fn OfflineTogglePill(
     #[props(default)] height_class: Option<String>,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
     let surface_class = if offline_only {
         "bg-beet-gold-surface border-beet-gold/45 text-beet-gold hover:brightness-110"
     } else {
@@ -42,12 +59,13 @@ pub fn OfflineTogglePill(
     };
 
     let height_cls = height_class.as_deref().unwrap_or("min-h-[36px] h-[36px]");
-    let telemetry = format_offline_telemetry(cached_tracks, cache_size_label.as_deref(), compact);
+    let telemetry =
+        format_offline_telemetry_localized(cached_tracks, cache_size_label.as_deref(), compact, t);
 
     let tooltip = if offline_only {
-        "Offline Only mode active - click to go back Online"
+        t.modal_offline_active_aria()
     } else {
-        "Online mode - click to switch to Offline Only"
+        t.modal_offline_online_aria()
     };
 
     rsx! {
@@ -61,10 +79,10 @@ pub fn OfflineTogglePill(
             onclick: move |_| on_toggle.call(!offline_only),
             if offline_only {
                 IconWifiOff { size: 15 }
-                span { "Offline Only" }
+                span { "{t.modal_offline_only()}" }
             } else {
                 span { class: "w-2 h-2 rounded-full shrink-0 bg-beet-leaf-glow", aria_hidden: "true" }
-                span { "Online" }
+                span { "{t.modal_online()}" }
             }
             if let Some(meta) = telemetry {
                 span { class: "tabular-nums-mono text-[11px] font-semibold tracking-wider opacity-80 pl-1 border-l border-current/20",

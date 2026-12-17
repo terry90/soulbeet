@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::IconStar;
 
@@ -60,9 +61,13 @@ pub fn StarStrip(
     #[props(default = true)] allow_clear: bool,
     #[props(default)] size: StarStripSize,
     #[props(default)] disabled: bool,
-    #[props(default = "Track rating".to_string())] aria_label: String,
+    #[props(into, default)] aria_label: Option<String>,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
+    let aria_label = aria_label
+        .as_deref()
+        .unwrap_or_else(|| t.modal_track_rating_aria());
     let mut hover_rating = use_signal(|| None::<u8>);
     let mut star_refs = use_signal(|| -> [Option<Rc<MountedData>>; 5] { [None, None, None, None, None] });
     let clamped = rating.min(5);
@@ -112,11 +117,9 @@ pub fn StarStrip(
                         "0"
                     };
                     let label = if allow_clear && is_selected {
-                        format!("Clear {star}-star rating")
-                    } else if star == 1 {
-                        "Rate 1 out of 5 stars".to_string()
+                        t.modal_clear_star_rating(star)
                     } else {
-                        format!("Rate {star} out of 5 stars")
+                        t.modal_rate_out_of_five(u64::from(star))
                     };
                     let color_class = if is_filled {
                         "text-beet-gold"
