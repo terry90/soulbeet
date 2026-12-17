@@ -1198,7 +1198,7 @@ impl SoulseekClient {
     ) -> bool {
         let time_left = || {
             context.timeout - (Utc::now() - context.start_time)
-                >= Duration::milliseconds(SEARCH_INACTIVITY_MS.into())
+                >= Duration::milliseconds(search_inactivity_ms().into())
         };
         if !time_left() {
             return false;
@@ -2232,12 +2232,54 @@ impl crate::DownloadBackend for SoulseekClient {
     }
 }
 
+/// The default of `SLSKD_SEARCH_INACTIVITY_SECS`: a search ends this many
+/// seconds after the last response.
+const DEFAULT_SEARCH_INACTIVITY_SECS: u32 = 15;
+/// The values `SLSKD_SEARCH_INACTIVITY_SECS` may take. The longest still leaves
+/// room for a retry text inside the 120 s a slskd search may run.
+const SEARCH_INACTIVITY_SECS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
+
 /// slskd's search inactivity timeout, in milliseconds although slskd's DTO
 /// comment says seconds: `SearchRequest.cs:114` passes it unconverted to
 /// Soulseek.NET's `SearchOptions.SearchTimeout`, which is a millisecond count
 /// (`src/Options/SearchOptions.cs:36,53`). The search ends this long after
-/// the last response.
-const SEARCH_INACTIVITY_MS: u32 = 15_000;
+/// the last response. Read once from `SLSKD_SEARCH_INACTIVITY_SECS`.
+fn search_inactivity_ms() -> u32 {
+    static MS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let value = std::env::var("SLSKD_SEARCH_INACTIVITY_SECS").ok();
+        parse_search_inactivity_secs(value.as_deref()) * 1_000
+    })
+}
+
+/// Reads `SLSKD_SEARCH_INACTIVITY_SECS`: unset or empty is the default, a value
+/// outside the range is clamped to it, and one that is not a whole number warns
+/// and falls back to the default.
+fn parse_search_inactivity_secs(value: Option<&str>) -> u32 {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return DEFAULT_SEARCH_INACTIVITY_SECS;
+    };
+    let (min, max) = (
+        *SEARCH_INACTIVITY_SECS_RANGE.start(),
+        *SEARCH_INACTIVITY_SECS_RANGE.end(),
+    );
+    match raw.parse::<u32>() {
+        Ok(secs) if SEARCH_INACTIVITY_SECS_RANGE.contains(&secs) => secs,
+        Ok(secs) => {
+            let clamped = secs.clamp(min, max);
+            warn!(
+                "SLSKD_SEARCH_INACTIVITY_SECS value '{raw}' is outside {min} to {max}, using {clamped}"
+            );
+            clamped
+        }
+        Err(_) => {
+            warn!(
+                "Invalid SLSKD_SEARCH_INACTIVITY_SECS value '{raw}' (expected whole seconds, {min} to {max}), using default: {DEFAULT_SEARCH_INACTIVITY_SECS}"
+            );
+            DEFAULT_SEARCH_INACTIVITY_SECS
+        }
+    }
+}
 
 /// Returns true when a parenthetical, bracketed, or trailing dash qualifier is an album
 /// edition/remaster suffix (e.g. `2009 Remastered Edition`, `Deluxe Edition`, `50th Anniversary`,
@@ -2389,7 +2431,7 @@ impl<'a> SearchRequest<'a> {
     fn new(search_text: &'a str) -> Self {
         Self {
             search_text,
-            search_timeout: SEARCH_INACTIVITY_MS,
+            search_timeout: search_inactivity_ms(),
             filter_responses: true,
             minimum_peer_upload_speed: 10,
         }
@@ -3719,7 +3761,7 @@ mod tests {
     /// The wait for the rate limit used up the time a retry text needed.
     #[tokio::test]
     async fn a_retry_text_the_rate_limit_held_past_its_time_is_not_sent() {
-        let deadline = Duration::milliseconds(i64::from(SEARCH_INACTIVITY_MS) + 1_000);
+        let deadline = Duration::milliseconds(i64::from(search_inactivity_ms()) + 1_000);
         let (client, seen) =
             searching_limited(vec![status(true, 0), empty(), no_content()], deadline, 1, 2).await;
         let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
@@ -3731,6 +3773,36 @@ mod tests {
         assert_eq!(texts_sent(&seen).len(), 1);
         // The permit the retry waited for was not spent: the next search does not wait.
         assert_eq!(client.search_pacer.total_recorded(), 1);
+    }
+
+    #[test]
+    fn search_inactivity_defaults_to_15_seconds() {
+        assert_eq!(parse_search_inactivity_secs(None), 15);
+        assert_eq!(parse_search_inactivity_secs(Some("")), 15);
+        assert_eq!(parse_search_inactivity_secs(Some("  ")), 15);
+    }
+
+    #[test]
+    fn search_inactivity_takes_whole_seconds_in_range() {
+        assert_eq!(parse_search_inactivity_secs(Some("30")), 30);
+        assert_eq!(parse_search_inactivity_secs(Some(" 45 ")), 45);
+        assert_eq!(parse_search_inactivity_secs(Some("5")), 5);
+        assert_eq!(parse_search_inactivity_secs(Some("60")), 60);
+    }
+
+    #[test]
+    fn search_inactivity_clamps_values_out_of_range() {
+        assert_eq!(parse_search_inactivity_secs(Some("0")), 5);
+        assert_eq!(parse_search_inactivity_secs(Some("1")), 5);
+        assert_eq!(parse_search_inactivity_secs(Some("61")), 60);
+        assert_eq!(parse_search_inactivity_secs(Some("3600")), 60);
+    }
+
+    #[test]
+    fn search_inactivity_falls_back_on_values_that_are_not_whole_seconds() {
+        for bad in ["fifteen", "15s", "15.5", "-10", "15000ms"] {
+            assert_eq!(parse_search_inactivity_secs(Some(bad)), 15, "{bad}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
