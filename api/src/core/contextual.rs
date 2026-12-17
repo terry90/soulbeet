@@ -818,24 +818,29 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
             continue;
         }
         let _rating = crate::core::ratings::lock_rating(&track.id).await;
-        let written = sqlx::query(
-            "UPDATE discovery_tracks SET song_id = ? \
-             WHERE id = ? AND folder_id = ? AND status = 'Pending' AND path = ? \
-             AND (song_id IS ? OR song_id IS ?)",
+        // A marker belongs to the rated song, not whichever ID a scan
+        // assigns to the same path next. Restore it even after a gap or
+        // when two live IDs trade places in the same scan.
+        let (rating,) = sqlx::query_as::<_, (Option<i64>,)>(
+            "UPDATE discovery_tracks SET song_id = ?1, \
+                 rating = (SELECT o.rating FROM discovery_rating_origins o \
+                           WHERE o.folder_id = discovery_tracks.folder_id AND o.song_id = ?1), \
+                 rating_unconfirmed = COALESCE((SELECT o.unconfirmed FROM discovery_rating_origins o \
+                           WHERE o.folder_id = discovery_tracks.folder_id AND o.song_id = ?1), 0) \
+             WHERE id = ?2 AND folder_id = ?3 AND status = 'Pending' AND path = ?4 \
+             AND (song_id IS ?5 OR song_id IS ?1) RETURNING rating",
         )
         .bind(matched)
         .bind(&track.id)
         .bind(&track.folder_id)
         .bind(&track.path)
         .bind(track.song_id.as_deref())
-        .bind(matched)
-        .execute(db)
+        .fetch_optional(db)
         .await
-        .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
-        if written.rows_affected() != 1 {
-            return Err(crate::core::discovery::track_not_pending());
-        }
+        .map_err(|e| database_failure(Stage::LibraryCheck, e))?
+        .ok_or_else(crate::core::discovery::track_not_pending)?;
         track.song_id = matched.map(str::to_owned);
+        track.rating = rating.map(|r| r as u8);
         if matched.is_some() {
             reconciled += 1;
         }

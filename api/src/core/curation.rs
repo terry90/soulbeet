@@ -176,31 +176,70 @@ async fn find_user_discovery_by_id(
     Ok(row.map(Into::into))
 }
 
-/// Persists the pure quality rating written directly inside Soulbeet on `discovery_tracks.rating`
-/// so rating sync does not treat it as an external-client promote/drop trigger.
+pub(crate) enum RatingWrite {
+    Attempt,
+    Confirmed,
+    /// The earlier value is still visible. The timed-out request may yet commit.
+    AwaitingLate(Option<u8>),
+}
+
+/// Keep the track's marker and its Navidrome identity in one transaction. A
+/// verified song can be rated before the next scan fills in the staged ID.
 pub(crate) async fn record_discovery_rating(
     db: &sqlx::SqlitePool,
     user_id: &str,
     track_id: &str,
+    song_id: &str,
     rating: Option<u8>,
-    unconfirmed: bool,
+    write: RatingWrite,
 ) -> Result<(), Failure> {
-    let written = sqlx::query(
-        "UPDATE discovery_tracks SET rating = ?, rating_unconfirmed = ? \
-         WHERE id = ? AND status = 'Pending' \
+    let failed = |e| database_failure(Stage::LibraryCheck, e);
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
+    let (folder_id, previous) = sqlx::query_as::<_, (String, Option<i64>)>(
+        "SELECT folder_id, rating FROM discovery_tracks \
+         WHERE id = ? AND status = 'Pending' AND (NULLIF(song_id, '') IS NULL OR song_id = ?) \
          AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
     )
+    .bind(track_id)
+    .bind(song_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(failed)?
+    .ok_or_else(track_not_pending)?;
+    let unconfirmed = matches!(write, RatingWrite::Attempt);
+    let alternate = match write {
+        RatingWrite::Attempt => previous,
+        RatingWrite::AwaitingLate(late) => late.map(i64::from),
+        RatingWrite::Confirmed => None,
+    };
+    sqlx::query(
+        "INSERT INTO discovery_rating_origins \
+            (folder_id, song_id, rating, unconfirmed, alternate_rating) VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT(folder_id, song_id) DO UPDATE SET rating = excluded.rating, \
+            unconfirmed = excluded.unconfirmed, alternate_rating = CASE \
+                WHEN excluded.unconfirmed AND discovery_rating_origins.unconfirmed \
+                THEN discovery_rating_origins.alternate_rating ELSE excluded.alternate_rating END",
+    )
+    .bind(folder_id)
+    .bind(song_id)
+    .bind(rating.map(i64::from))
+    .bind(unconfirmed)
+    .bind(alternate)
+    .execute(&mut *tx)
+    .await
+    .map_err(failed)?;
+    sqlx::query(
+        "UPDATE discovery_tracks SET song_id = ?, rating = ?, rating_unconfirmed = ? WHERE id = ?",
+    )
+    .bind(song_id)
     .bind(rating.map(i64::from))
     .bind(unconfirmed)
     .bind(track_id)
-    .bind(user_id)
-    .execute(db)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
-    if written.rows_affected() != 1 {
-        return Err(track_not_pending());
-    }
-    Ok(())
+    .map_err(failed)?;
+    tx.commit().await.map_err(failed)
 }
 
 /// Resolves whether `song_id` (or explicit `discovery_track_id`) corresponds to a Pending or
@@ -788,7 +827,15 @@ pub(crate) async fn rate_track_in(
     if let Some(track) = &pending_track {
         // Keep the intent durable until Navidrome acknowledges it. A timeout
         // does not tell us whether the server already applied the write.
-        record_discovery_rating(guard.db, &ctx.user_id, &track.id, requested, true).await?;
+        record_discovery_rating(
+            guard.db,
+            &ctx.user_id,
+            &track.id,
+            &effective_id,
+            requested,
+            RatingWrite::Attempt,
+        )
+        .await?;
         if let Err(err) = navi.set_rating(ctx, &effective_id, req.rating).await {
             match navi.get_song(ctx, &effective_id).await {
                 Ok(Some(observed)) if observed.user_rating.unwrap_or(0) == req.rating => {}
@@ -797,7 +844,15 @@ pub(crate) async fn rate_track_in(
                 _ => return Err(err),
             }
         }
-        record_discovery_rating(guard.db, &ctx.user_id, &track.id, requested, false).await?;
+        record_discovery_rating(
+            guard.db,
+            &ctx.user_id,
+            &track.id,
+            &effective_id,
+            requested,
+            RatingWrite::Confirmed,
+        )
+        .await?;
     } else {
         navi.set_rating(ctx, &effective_id, req.rating).await?;
     }
@@ -2594,6 +2649,20 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(track.rating, Some(4));
+        // The delayed write is also ours. The final live check consumes
+        // it instead of authorizing deletion from the earlier listing.
+        assert_eq!(
+            crate::core::ratings::confirmed_rating(&guard, &alice.id(), &track, "s1")
+                .await
+                .unwrap(),
+            None
+        );
+        let track = DiscoveryTrackRow::get_by_id_in(&lib.db, "dt-order")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(track.rating, Some(1));
         let song = navi.get_song(&alice, "s1").await.unwrap().unwrap();
         assert!(crate::core::ratings::pending_action(
             &song,

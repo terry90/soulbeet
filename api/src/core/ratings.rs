@@ -15,6 +15,7 @@ use sqlx::SqlitePool;
 use tracing::{debug, info, warn};
 
 use crate::auth::{UserCtx, UserId};
+use crate::core::curation::{record_discovery_rating, RatingWrite};
 use crate::core::delete_guard::paths::NO_LIBRARY_ROOT;
 use crate::core::delete_guard::staging::{remove_staged_with_mbid_in, StagedOutcome};
 use crate::core::delete_guard::{paths, pending_track_of, song_not_found};
@@ -497,10 +498,12 @@ pub(crate) async fn confirmed_rating(
     track: &DiscoveryTrack,
     song_id: &str,
 ) -> Result<Option<u8>, Failure> {
-    let identity = sqlx::query_as::<_, (Option<i64>, bool, Option<String>, String)>(
-        "SELECT rating, rating_unconfirmed, song_id, path FROM discovery_tracks \
-         WHERE id = ? AND folder_id = ? AND status = 'Pending' \
-         AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
+    let identity = sqlx::query_as::<_, (Option<i64>, bool, Option<String>, String, Option<i64>)>(
+        "SELECT t.rating, t.rating_unconfirmed, t.song_id, t.path, o.alternate_rating \
+         FROM discovery_tracks t LEFT JOIN discovery_rating_origins o \
+         ON o.folder_id = t.folder_id AND o.song_id = t.song_id \
+         WHERE t.id = ? AND t.folder_id = ? AND t.status = 'Pending' \
+         AND t.folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
     )
     .bind(&track.id)
     .bind(&track.folder_id)
@@ -508,7 +511,7 @@ pub(crate) async fn confirmed_rating(
     .fetch_optional(guard.db)
     .await
     .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
-    let (marker, unconfirmed, stored_id, path) =
+    let (marker, unconfirmed, stored_id, path, alternate) =
         identity.ok_or_else(crate::core::discovery::track_not_pending)?;
     if marker != track.rating.map(i64::from)
         || path != track.path
@@ -535,22 +538,27 @@ pub(crate) async fn confirmed_rating(
     {
         return Ok(None);
     }
-    if unconfirmed {
-        // Keep the attempted quality rating, even if a timed-out request
-        // has not landed yet. Copying a different high rating here would
-        // disguise an external favorite as local and allow expiry. A live
-        // one-star value of uncertain origin must never authorize removal.
-        let protected = if native.rating == 1 {
-            Some(1)
+    let matches_alternate = alternate == Some(i64::from(native.rating));
+    if unconfirmed || matches_alternate {
+        // A timeout may leave either our last acknowledged rating or the
+        // attempted one visible. Remember a possible delayed write until it
+        // lands. Never adopt an unrelated high rating as a local marker:
+        // that would let expiry delete an external favorite.
+        let live = (native.rating != 0).then_some(native.rating);
+        let (protected, write) = if !unconfirmed || live == track.rating {
+            (live, RatingWrite::Confirmed)
+        } else if matches_alternate || native.rating == 1 {
+            (live, RatingWrite::AwaitingLate(track.rating))
         } else {
-            track.rating
+            (track.rating, RatingWrite::Confirmed)
         };
-        crate::core::curation::record_discovery_rating(
+        record_discovery_rating(
             guard.db,
             actor.as_str(),
             &track.id,
+            song_id,
             protected,
-            false,
+            write,
         )
         .await?;
         return Ok(None);
@@ -1793,6 +1801,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_repaired_song_id_cannot_inherit_a_quality_marker_or_expire_a_favorite() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/repaired.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("favorite", rel, b"audio");
+        lib.fake.rates("alice", "favorite", 5);
+        let mut tracks = vec![lib
+            .pending_track("repaired", "alice-music", "Explore", &staged, Some("old"))
+            .await];
+        record_discovery_rating(
+            &lib.db,
+            "alice",
+            "repaired",
+            "old",
+            Some(5),
+            RatingWrite::Confirmed,
+        )
+        .await
+        .unwrap();
+        tracks[0].rating = Some(5);
+        let song = |id| SubsonicSong {
+            path: Some(rel.to_string()),
+            native_library: Some(soulbeet::navidrome::models::NativeSongLibrary {
+                id: 1,
+                path: lib.record("favorite").library_path.into(),
+            }),
+            ..subsonic_song(id, "Repaired", Some(5))
+        };
+        let guard = lib.guard();
+        let songs = [song("favorite")];
+        let pending = pending_songs(&guard, &lib.alice(), &songs, &mut tracks, 4)
+            .await
+            .unwrap();
+        assert_eq!(pending.found["favorite"].rating, None);
+        assert!(matches!(
+            pending_action(&songs[0], &pending.found, 4),
+            Some(PendingAction::Promote(_))
+        ));
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music")
+            .await
+            .unwrap()
+            .unwrap();
+        let expired = crate::core::discovery::expire_checked_in(
+            &lib.db,
+            &queue(),
+            &folder,
+            &HashMap::new(),
+            chrono::Utc::now() + chrono::Duration::days(8),
+            &HashSet::from(["repaired".to_owned()]),
+            Some((&guard, 4)),
+        )
+        .await;
+        assert_eq!(expired, Ok(0));
+        assert!(staged.exists());
+
+        // A temporary gap followed by the same ID restores the original marker.
+        pending_songs(&guard, &lib.alice(), &[], &mut tracks, 4)
+            .await
+            .unwrap();
+        let original = [song("old")];
+        let pending = pending_songs(&guard, &lib.alice(), &original, &mut tracks, 4)
+            .await
+            .unwrap();
+        assert_eq!(pending.found["old"].rating, Some(5));
+        assert!(pending_action(&original[0], &pending.found, 4).is_none());
+    }
+
+    #[tokio::test]
     async fn pending_songs_tells_tracks_by_their_file_as_the_guard_does() {
         let lib = Library::new().await;
         lib.song("s5", "alice/Discovery/Explore/03.flac", b"audio");
@@ -2143,12 +2219,13 @@ mod tests {
                 _ = &mut removal => panic!("sync must wait for the in-flight write"),
                 _ = tokio::task::yield_now() => {}
             }
-            crate::core::curation::record_discovery_rating(
+            record_discovery_rating(
                 &lib.db,
                 "alice",
                 &track.id,
+                "held-song",
                 Some(5),
-                false,
+                RatingWrite::Confirmed,
             )
             .await
             .unwrap();
@@ -2176,9 +2253,16 @@ mod tests {
         // A crash before receiving the rating response leaves the baseline
         // uncertain. Reconcile it once without deleting the pending file.
         lib.fake.rates("alice", "held-song", 1);
-        crate::core::curation::record_discovery_rating(&lib.db, "alice", &track.id, Some(5), true)
-            .await
-            .unwrap();
+        record_discovery_rating(
+            &lib.db,
+            "alice",
+            &track.id,
+            "held-song",
+            Some(5),
+            RatingWrite::Attempt,
+        )
+        .await
+        .unwrap();
         assert!(remove_disliked_pending_in(
             &guard,
             &user,
@@ -2826,12 +2910,13 @@ mod tests {
             Some("interrupted"),
         )
         .await;
-        crate::core::curation::record_discovery_rating(
+        record_discovery_rating(
             &lib.db,
             "alice",
             "interrupted",
+            "interrupted",
             Some(1),
-            true,
+            RatingWrite::Attempt,
         )
         .await
         .unwrap();
@@ -2872,6 +2957,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_uncommitted_edit_cannot_turn_an_earlier_quality_rating_into_a_keep() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/quality.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("quality", rel, b"audio");
+        lib.fake.rates("alice", "quality", 5);
+        lib.pending_track("quality", "alice-music", "Explore", &staged, Some("quality"))
+            .await;
+        for (rating, write) in [(5, RatingWrite::Confirmed), (2, RatingWrite::Attempt)] {
+            record_discovery_rating(&lib.db, "alice", "quality", "quality", Some(rating), write)
+                .await
+                .unwrap();
+        }
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                discovery_promote_threshold: Some(4),
+                ..Default::default()
+            },
+        )
+        .await;
+        let stub = NavidromeStub::start();
+        stub.answer("/rest/search3", &[&search3_body(&[("quality", "Song", 5)])]);
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(stub.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        for pass in 0..2 {
+            let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+                .await
+                .unwrap();
+            assert!(report.tracks.is_empty());
+            assert_eq!(report.expirable.contains("quality"), pass == 1);
+            assert_eq!(lib.track_status("quality").await, "Pending");
+            assert!(staged.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn a_favorite_after_a_lost_one_star_write_survives_two_syncs_and_expiry() {
         let lib = Library::new().await;
         let rel = "alice/Discovery/Explore/favorite.flac";
@@ -2885,9 +3014,16 @@ mod tests {
             Some("favorite"),
         )
         .await;
-        crate::core::curation::record_discovery_rating(&lib.db, "alice", "favorite", Some(1), true)
-            .await
-            .unwrap();
+        record_discovery_rating(
+            &lib.db,
+            "alice",
+            "favorite",
+            "favorite",
+            Some(1),
+            RatingWrite::Attempt,
+        )
+        .await
+        .unwrap();
         lib.fake.rates("alice", "favorite", 5);
         set(
             &lib.db,
