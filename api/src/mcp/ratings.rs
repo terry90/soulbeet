@@ -118,7 +118,7 @@ async fn set_star(
     let call = args.as_value();
     let (db, caller_user) = (state.db.clone(), caller.ctx.id());
     let work = async move {
-        match ratings::star(&navi, &target, starred).await {
+        match ratings::star(&navi, &caller_user, &target, starred).await {
             Ok(a) => {
                 if matches!(target, Target::Song(_)) {
                     crate::core::listenbrainz_feedback::spawn_publish_transition(

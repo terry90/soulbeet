@@ -44,6 +44,13 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    async fn annotation_lock(&self, user: &UserId) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        match self {
+            Target::Song(id) => Some(crate::core::curation::lock_song_annotations(user, id).await),
+            Target::Album(_) => None,
+        }
+    }
+
     pub(crate) fn id(&self) -> &str {
         match self {
             Target::Song(id) | Target::Album(id) => id,
@@ -150,6 +157,7 @@ pub(crate) async fn rate(
     target: &Target,
     rating: u8,
 ) -> Result<Annotated, NotSet> {
+    let _guard = target.annotation_lock(user).await;
     let (annotated, song) = read(navi, target).await.map_err(NotSet::Refused)?;
     if let Some(ref song) = song {
         if rating > 0 {
@@ -193,9 +201,11 @@ pub(crate) async fn rate(
 /// Stars or unstars `target` after reading it as `rate` does.
 pub(crate) async fn star(
     navi: &NavidromeClient,
+    user: &UserId,
     target: &Target,
     starred: bool,
 ) -> Result<Annotated, NotSet> {
+    let _guard = target.annotation_lock(user).await;
     let (annotated, _) = read(navi, target).await.map_err(NotSet::Refused)?;
     let star_target = match target {
         Target::Song(id) => StarTarget::Song(id),
@@ -1631,11 +1641,21 @@ mod tests {
             &[&song_body(HOLY.0, HOLY.1, Some(2), true)],
         );
         navi.answer("/rest/getAlbum", &[&album_body(WINTER, "Winter Songs", 5)]);
-        let a = star(&navi.client(), &Target::Song(HOLY.0.into()), true)
-            .await
-            .unwrap();
+        let alice = UserId::new("alice");
+        let client = navi.client();
+        let song = Target::Song(HOLY.0.into());
+        let restore = crate::core::curation::lock_song_annotations(&alice, HOLY.0).await;
+        let mut write = Box::pin(star(&client, &alice, &song, true));
+        tokio::select! {
+            biased;
+            _ = &mut write => panic!("a star raced the pending restore"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(navi.asked().is_empty());
+        drop(restore);
+        let a = write.await.unwrap();
         assert_eq!((a.previous_rating, a.previously_starred), (Some(2), true));
-        let a = star(&navi.client(), &Target::Album(WINTER.into()), false)
+        let a = star(&client, &alice, &Target::Album(WINTER.into()), false)
             .await
             .unwrap();
         assert_eq!(
@@ -1667,7 +1687,7 @@ mod tests {
             Err(NotSet::Refused(song_not_found()))
         );
         assert_eq!(
-            star(&navi.client(), &Target::Album("gone".into()), true).await,
+            star(&navi.client(), &alice, &Target::Album("gone".into()), true).await,
             Err(NotSet::Refused(album_not_found("gone")))
         );
         assert!(!navi

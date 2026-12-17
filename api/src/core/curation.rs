@@ -31,6 +31,15 @@ use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
 
+/// Serialize live annotation writes with a delayed import restore. Discovery
+/// locks use a different ID and don't cover songs in the permanent library.
+pub(crate) async fn lock_song_annotations(
+    user: &crate::auth::UserId,
+    song_id: &str,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::core::playlists::lock(&format!("song-annotations:{user}:{song_id}")).await
+}
+
 /// Navidrome annotation operations used by curation, abstracted for unit tests.
 #[async_trait]
 pub(crate) trait CurationNavidrome: Send + Sync {
@@ -69,6 +78,7 @@ impl CurationNavidrome for LiveCurationNavidrome {
 
     async fn set_star(&self, ctx: &UserCtx, song_id: &str, starred: bool) -> Result<(), Failure> {
         let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
+        let _guard = lock_song_annotations(&ctx.id(), song_id).await;
         navi.set_star(StarTarget::Song(song_id), starred)
             .await
             .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))
@@ -76,6 +86,7 @@ impl CurationNavidrome for LiveCurationNavidrome {
 
     async fn set_rating(&self, ctx: &UserCtx, song_id: &str, rating: u8) -> Result<(), Failure> {
         let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
+        let _guard = lock_song_annotations(&ctx.id(), song_id).await;
         navi.set_rating(song_id, rating)
             .await
             .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))
