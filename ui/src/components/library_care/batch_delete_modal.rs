@@ -1,7 +1,7 @@
 //! Multi-Listener Household Delete Protection batch preview & confirm modal for Duplicate Cleanup.
 
 use dioxus::prelude::*;
-use shared::library_care::BatchDeletePreview;
+use shared::library_care::{BatchDeleteConfirmation, BatchDeletePreview};
 
 use crate::{
     classify_guard_mode, protection_kind_label, GuardModalMode, IconLoader, IconShieldAlert,
@@ -17,10 +17,20 @@ pub fn BatchDeleteGuardModal(
     preview: BatchDeletePreview,
     #[props(default)] busy: bool,
     #[props(default)] error: Option<String>,
-    on_confirm: EventHandler<()>,
+    on_confirm: EventHandler<BatchDeleteConfirmation>,
     on_cancel: EventHandler<()>,
 ) -> Element {
-    let can_confirm = preview.deletable_count > 0 && !busy;
+    // Send only the exact rows marked "Will remove" in this rendered review.
+    let confirmation = preview.confirmation.as_ref().filter(|confirmation| {
+        confirmation.song_ids.len() == preview.deletable_count
+            && preview
+                .entries
+                .iter()
+                .filter(|entry| classify_guard_mode(&entry.guard) == GuardModalMode::PermanentDelete)
+                .map(|entry| &entry.song_id)
+                .eq(&confirmation.song_ids)
+    }).cloned();
+    let can_confirm = preview.deletable_count > 0 && confirmation.is_some() && error.is_none();
 
     rsx! {
         Modal {
@@ -49,7 +59,11 @@ pub fn BatchDeleteGuardModal(
                             "Review Duplicate Removal"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Household Delete Protection checked every selected copy."
+                            if preview.deletable_count > 0 {
+                                "Only copies marked “Will remove” will be permanently deleted."
+                            } else {
+                                "All the copies you selected will stay in your library."
+                            }
                         }
                     }
                 }
@@ -57,8 +71,10 @@ pub fn BatchDeleteGuardModal(
             footer: rsx! {
                 div { class: "flex flex-wrap items-center justify-between gap-3 w-full",
                     p { class: "tabular-nums-mono text-[12px] text-beet-text-secondary",
-                        if preview.deletable_count > 0 {
+                        if can_confirm {
                             "Reclaims ~{format_bytes(preview.reclaimable_bytes)}"
+                        } else if preview.deletable_count > 0 {
+                            "Review these copies again before removing them."
                         } else {
                             "No copies can be removed"
                         }
@@ -69,14 +85,18 @@ pub fn BatchDeleteGuardModal(
                             disabled: busy,
                             class: "min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer",
                             onclick: move |_| on_cancel.call(()),
-                            "Cancel"
+                            if can_confirm { "Cancel" } else { "Back to Copies" }
                         }
-                        if preview.deletable_count > 0 {
+                        if can_confirm {
                             button {
                                 r#type: "button",
-                                disabled: !can_confirm,
+                                disabled: busy,
                                 class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-crimson-solid text-beet-text-primary hover:brightness-110 disabled:opacity-50 text-[13px] font-semibold transition-[filter] cursor-pointer",
-                                onclick: move |_| on_confirm.call(()),
+                                onclick: move |_| {
+                                    if let Some(review) = &confirmation {
+                                        on_confirm.call(review.clone());
+                                    }
+                                },
                                 if busy {
                                     IconLoader { size: 14 }
                                     span { "Removing..." }
@@ -129,7 +149,7 @@ pub fn BatchDeleteGuardModal(
                     div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 p-3 flex items-start gap-2.5 text-[12px] text-beet-gold",
                         IconShieldAlert { size: 16, class: "shrink-0 mt-0.5".to_string() }
                         p { class: "leading-relaxed",
-                            "Protected copies are used by another household listener or cannot be deleted right now. They will stay untouched."
+                            "Protected copies will stay in your library. We’ll check the others once more before removing them."
                         }
                     }
                 }

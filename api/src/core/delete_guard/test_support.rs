@@ -339,6 +339,7 @@ impl Listeners for FakeNavidrome {
                 year: None,
                 track: None,
                 path: Some(song.path),
+                native_library: None,
                 replay_gain: None,
             }))
         })
@@ -388,6 +389,7 @@ impl Listeners for FakeNavidrome {
                     year: Some(song.year),
                     track: Some(song.track_number),
                     path: Some(song.path.clone()),
+                    native_library: None,
                     replay_gain: None,
                 })
                 .collect();

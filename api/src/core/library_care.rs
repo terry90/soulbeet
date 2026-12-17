@@ -5,16 +5,18 @@
 //! `delete_guard`, `health`, `scan`, and `sonic`) into listener-safe, strictly scoped DTOs
 //! with zero technical jargon or host path leakage for regular users.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use shared::client::{DeleteGuardPreview, ListenerProtection, ListenerProtectionKind};
 use shared::download::{is_lossless_format, is_lossy_format, ArchivalUpgradeJob};
 use shared::events::StateDomain;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::library_care::{
-    AuditedFolderSummary, BatchDeleteItemResult, BatchDeleteOutcomeKind, BatchDeletePreview,
-    BatchDeletePreviewItem, BatchDeleteResult, DuplicateCopyView, DuplicateGroupView,
+    AuditedFolderSummary, BatchDeleteConfirmation, BatchDeleteItemResult, BatchDeleteOutcomeKind,
+    BatchDeletePreview, BatchDeletePreviewItem, BatchDeleteResult, DuplicateCopyView, DuplicateGroupView,
     DuplicatesReport, LibraryAuditReport, LibraryAuditSummary, LowBitrateQuery, LowBitrateReport,
     LowBitrateTrackItem, MissingCoverArtItem, MissingLyricsItem, MissingMatchItem,
     MissingTrackItem, SplitAlbumItem, TrackInspectView, TrackRetagEntryResult, TrackRetagMode,
@@ -29,10 +31,12 @@ use soulbeet::navidrome::NavidromeClient;
 use soulbeet::{DriverChoice, TagEdits};
 use sqlx::SqlitePool;
 
-use crate::auth::UserCtx;
+use crate::auth::{UserCtx, UserId};
 use crate::core::archival;
 use crate::core::browse::{self, BrowseItems, BrowseKind, BrowseQuery, BrowseSort};
-use crate::core::delete_guard::{ForgetVia, Guard, Listeners, NotRemoved, Origin, Verdict};
+use crate::core::delete_guard::{
+    ForgetVia, Guard, Listeners, NotRemoved, Origin, PreviewedFile, Verdict,
+};
 use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library::{self, FolderResolver, SongGroup};
@@ -273,14 +277,17 @@ fn map_duplicate_group(group: SongGroup) -> DuplicateGroupView {
         })
         .collect();
 
-    // Sort best quality first so the recommended copy always sits at the top.
+    // Rank by quality, but never recommend relying on another listener's file.
     copies.sort_by(|a, b| {
         copy_keep_rank(b)
             .cmp(&copy_keep_rank(a))
             .then_with(|| a.song_id.cmp(&b.song_id))
     });
 
-    let recommended_keep_song_id = copies.first().map(|c| c.song_id.clone());
+    let recommended_keep_song_id = copies
+        .iter()
+        .find(|c| group.same_recording == Some(true) && c.is_own_folder)
+        .map(|c| c.song_id.clone());
 
     DuplicateGroupView {
         group_key,
@@ -312,17 +319,12 @@ pub(crate) async fn list_duplicates_in(
     let mut groups = Vec::new();
     let mut total_extra_copies = 0usize;
 
-    for raw in raw_groups {
-        let mut mapped = map_duplicate_group(raw);
-        if !recently_deleted.is_empty() {
-            mapped
-                .copies
-                .retain(|c| !recently_deleted.contains(&c.song_id));
-            if mapped.copies.len() < 2 {
-                continue;
-            }
-            mapped.recommended_keep_song_id = mapped.copies.first().map(|c| c.song_id.clone());
+    for mut raw in raw_groups {
+        raw.songs.retain(|c| !recently_deleted.contains(&c.song_id));
+        if raw.songs.len() < 2 {
+            continue;
         }
+        let mapped = map_duplicate_group(raw);
         let matches_scope = match folder_id {
             Some(fid) => mapped
                 .copies
@@ -450,6 +452,63 @@ fn blocked_preview(song_id: &str, failure: &Failure) -> DeleteGuardPreview {
     }
 }
 
+// Keep file identities and paths on the server. An expired, evicted or already
+// used review always requires a fresh preview, including after a server restart.
+struct DuplicateReview {
+    id: String,
+    user: UserId,
+    files: Vec<PreviewedFile>,
+    created: Instant,
+}
+
+const REVIEW_LIFETIME: Duration = Duration::from_secs(10 * 60);
+const MAX_PENDING_REVIEWS: usize = 256;
+static DUPLICATE_REVIEWS: LazyLock<Mutex<VecDeque<DuplicateReview>>> =
+    LazyLock::new(Default::default);
+
+fn store_review(user: UserId, files: Vec<PreviewedFile>) -> BatchDeleteConfirmation {
+    let confirmation = BatchDeleteConfirmation {
+        review_id: uuid::Uuid::new_v4().to_string(),
+        song_ids: files.iter().map(|file| file.song_id.clone()).collect(),
+    };
+    let mut reviews = DUPLICATE_REVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    reviews.retain(|review| review.created.elapsed() < REVIEW_LIFETIME);
+    if reviews.len() >= MAX_PENDING_REVIEWS {
+        reviews.pop_front();
+    }
+    reviews.push_back(DuplicateReview {
+        id: confirmation.review_id.clone(),
+        user,
+        files,
+        created: Instant::now(),
+    });
+    confirmation
+}
+
+fn take_review(
+    user: &UserId,
+    confirmation: &BatchDeleteConfirmation,
+) -> Result<Vec<PreviewedFile>, Failure> {
+    let mut reviews = DUPLICATE_REVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let index = reviews.iter().position(|review| {
+        review.id == confirmation.review_id
+            && &review.user == user
+            && review.created.elapsed() < REVIEW_LIFETIME
+            && review.files.iter().map(|f| &f.song_id).eq(&confirmation.song_ids)
+    });
+    index
+        .and_then(|i| reviews.remove(i))
+        .map(|review| review.files)
+        .ok_or_else(|| {
+            Failure::new(
+                FailureCode::DeleteChangedSincePreview,
+                Stage::Delete,
+                RetryAdvice::NotRetryable,
+                "This review is no longer valid. Review your selection again before removing copies.",
+            )
+        })
+}
+
 /// Runs Soulbeet's full 6-rule Multi-Listener Delete Guard preview across up to 50 selected
 /// duplicate tracks without mutating disk or library state.
 pub(crate) async fn preview_duplicate_delete_in(
@@ -461,6 +520,7 @@ pub(crate) async fn preview_duplicate_delete_in(
     let user = ctx.id();
 
     let mut preview = BatchDeletePreview::default();
+    let mut files = Vec::new();
 
     for song_id in ids {
         let Some(song) = guard.read_song(&user, &song_id).await? else {
@@ -498,6 +558,7 @@ pub(crate) async fn preview_duplicate_delete_in(
 
         let guard_view = match guard.check_record(&user, song).await {
             Ok(Verdict::Library(checked)) => {
+                files.push(checked.previewed());
                 preview.deletable_count += 1;
                 preview.reclaimable_bytes = preview
                     .reclaimable_bytes
@@ -557,6 +618,9 @@ pub(crate) async fn preview_duplicate_delete_in(
         });
     }
 
+    if !files.is_empty() {
+        preview.confirmation = Some(store_review(user, files));
+    }
     Ok(preview)
 }
 
@@ -568,14 +632,15 @@ pub(crate) async fn execute_duplicate_delete_in(
     guard: &Guard<'_>,
     queue: &ImportQueue,
     ctx: &UserCtx,
-    song_ids: &[String],
+    confirmation: &BatchDeleteConfirmation,
 ) -> Result<(BatchDeleteResult, bool), Failure> {
-    let ids = dedup_song_ids(song_ids)?;
     let user = ctx.id();
+    let files = take_review(&user, confirmation)?;
 
     let mut result = BatchDeleteResult::default();
 
-    for song_id in ids {
+    for file in files {
+        let song_id = file.song_id.clone();
         let Some(song) = guard.read_song(&user, &song_id).await? else {
             result.blocked_count += 1;
             result.entries.push(BatchDeleteItemResult {
@@ -589,6 +654,15 @@ pub(crate) async fn execute_duplicate_delete_in(
         let size_bytes = song.size;
         match guard.check_record(&user, song).await {
             Ok(Verdict::Library(checked)) => {
+                if checked.previewed() != file {
+                    result.blocked_count += 1;
+                    result.entries.push(BatchDeleteItemResult {
+                        song_id,
+                        outcome: BatchDeleteOutcomeKind::Blocked,
+                        message: "This copy changed since your review, so we kept it.".into(),
+                    });
+                    continue;
+                }
                 match guard
                     .carry_out(
                         &user,
@@ -1992,6 +2066,28 @@ mod tests {
         assert_eq!(report.groups[0].copies[0].song_id, "s-flac");
         assert!(report.groups[0].copies[0].is_lossless);
         assert!(report.groups[0].copies[0].is_own_folder);
+        let group = &report.groups[0];
+        assert_eq!(
+            group.lower_quality_copies().map(|c| c.song_id.as_str()).collect::<Vec<_>>(),
+            ["s-mp3"]
+        );
+
+        let mut uncertain = group.clone();
+        uncertain.same_recording = None;
+        assert!(uncertain.lower_quality_copies().next().is_none());
+        let mut missing_keeper = group.clone();
+        missing_keeper.recommended_keep_song_id = Some("gone".into());
+        assert!(missing_keeper.lower_quality_copies().next().is_none());
+        let mut foreign_keeper = group.clone();
+        foreign_keeper.copies[0].is_own_folder = false;
+        assert!(foreign_keeper.lower_quality_copies().next().is_none());
+        let mut tied = group.clone();
+        tied.copies[0].format = Some("mp3".into());
+        tied.copies[0].is_lossless = false;
+        tied.copies[0].bitrate_kbps = Some(192);
+        assert!(tied.lower_quality_copies().next().is_none());
+        tied.copies[0].bitrate_kbps = Some(320);
+        assert_eq!(tied.lower_quality_copies().count(), 1);
 
         let err = list_duplicates_in(
             &lib.db,
@@ -2006,14 +2102,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn different_recordings_with_matching_titles_are_left_for_individual_review() {
+        let lib = Library::new().await;
+        let music_root = lib.root.join("music").to_string_lossy().into_owned();
+        lib.write("alice/Choir/live.mp3", b"live");
+        lib.write("alice/Choir/studio.flac", b"studio");
+        let songs = json!([
+            native_song_json(
+                "a", "alice/Choir/live.mp3", "Silent Night", "Marrow Choir", "Live",
+                &music_root, "mp3", 192, 4_000_000, Some("6a09041b-0f79-3278-88d9-0552dd28d37f"),
+            ),
+            native_song_json(
+                "b", "alice/Choir/studio.flac", "Silent Night", "Marrow Choir", "Winter Songs",
+                &music_root, "flac", 942, 32_000_000, Some("0a2f7e4b-6c1d-4e8a-9b3f-5d7c1e2a4b6c"),
+            ),
+        ]);
+        let stub = NavidromeStub::start();
+        stub.answer("/api/song", &[&songs.to_string()]);
+        stub.header("/api/song", "X-Total-Count", "2");
+        let report = list_duplicates_in(&lib.db, &stub.client(), None, &test_ctx("alice"), None)
+            .await
+            .unwrap();
+        let group = &report.groups[0];
+        assert_eq!(group.same_recording, Some(false));
+        assert_eq!(group.copies.len(), 2);
+        assert!(group.recommended_keep_song_id.is_none());
+        assert!(group.lower_quality_copies().next().is_none());
+    }
+
+    #[tokio::test]
     async fn duplicate_delete_guard_preview_and_execute_enforce_live_multi_listener_veto_and_toctou() {
         let lib = Library::new().await;
         lib.song("s-unshared", "alice/Dups/unshared.mp3", b"1234567890");
         lib.song("s-shared", "alice/Dups/shared.mp3", b"1234567890");
         lib.song("s-raced", "alice/Dups/raced.mp3", b"1234567890");
 
-        // Bob stars s-shared BEFORE preview.
-        lib.fake.stars("bob", "s-shared");
+        lib.fake.rates("bob", "s-shared", 5);
 
         let guard = lib.guard();
         let alice = test_ctx("alice");
@@ -2049,21 +2173,35 @@ mod tests {
             "guard preview must never leak another listener's username"
         );
 
-        // 2. TOCTOU race: Bob stars s-raced AFTER preview and BEFORE execute!
+        let confirmed = preview.confirmation.unwrap();
+        assert_eq!(confirmed.song_ids, ["s-unshared", "s-raced"]);
+
+        // Bob changes both songs between review and execution. A fresh review
+        // would now allow the previously protected song, but this one must not.
+        lib.fake.rates("bob", "s-shared", 0);
         lib.fake.stars("bob", "s-raced");
+        let fresh = preview_duplicate_delete_in(&guard, &alice, &batch).await.unwrap();
+        assert_eq!(fresh.confirmation.unwrap().song_ids, ["s-unshared", "s-shared"]);
 
         let (acq, _) = Acquire::for_test(lib.db.clone());
-        let (exec, should_scan) = execute_duplicate_delete_in(&guard, &acq.queue, &alice, &batch)
+        let mut expanded = confirmed.clone();
+        expanded.song_ids = batch;
+        assert!(execute_duplicate_delete_in(&guard, &acq.queue, &alice, &expanded).await.is_err());
+        assert!(take_review(&test_ctx("bob").id(), &confirmed).is_err());
+        let (exec, should_scan) = execute_duplicate_delete_in(&guard, &acq.queue, &alice, &confirmed)
             .await
             .unwrap();
 
         assert!(should_scan);
         assert_eq!(exec.deleted_count, 1);
-        assert_eq!(exec.protected_count, 2);
+        assert_eq!(exec.protected_count, 1);
+        assert_eq!(exec.entries.len(), 2);
+        assert!(!exec.entries.iter().any(|e| e.song_id == "s-shared"));
+        assert!(take_review(&alice.id(), &confirmed).is_err(), "single use");
         assert_eq!(exec.blocked_count, 0);
         assert_eq!(exec.reclaimed_bytes, 10);
 
-        // Unshared copy was unlinked; both Bob-protected copies remain untouched on disk!
+        // Both the initially protected and newly protected copies remain.
         assert!(!lib.root.join("music/alice/Dups/unshared.mp3").exists());
         assert!(lib.root.join("music/alice/Dups/shared.mp3").exists());
         assert!(lib.root.join("music/alice/Dups/raced.mp3").exists());
@@ -2074,6 +2212,30 @@ mod tests {
             .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].song_id, "s-unshared");
+    }
+
+    #[tokio::test]
+    async fn duplicate_review_rejects_replaced_files_and_has_no_action_for_blocked_only() {
+        let lib = Library::new().await;
+        lib.song("reviewed", "alice/Dups/first.mp3", b"first");
+        let guard = lib.guard();
+        let alice = test_ctx("alice");
+        let batch = ["reviewed".into()];
+        let preview = preview_duplicate_delete_in(&guard, &alice, &batch).await.unwrap();
+        let confirmed = preview.confirmation.unwrap();
+        lib.song("reviewed", "alice/Dups/other.mp3", b"other");
+        let (acq, _) = Acquire::for_test(lib.db.clone());
+        let (result, scan) = execute_duplicate_delete_in(&guard, &acq.queue, &alice, &confirmed)
+            .await
+            .unwrap();
+        assert!(!scan);
+        assert_eq!(result.blocked_count, 1);
+        assert!(lib.root.join("music/alice/Dups/other.mp3").exists());
+        assert!(lib.root.join("music/alice/Dups/first.mp3").exists());
+
+        lib.fake.stars("bob", "reviewed");
+        let blocked = preview_duplicate_delete_in(&guard, &alice, &batch).await.unwrap();
+        assert!(blocked.confirmation.is_none());
     }
 
     #[tokio::test]

@@ -186,9 +186,8 @@ enum FileOf<'p> {
     Library(PathBuf, unlink::FileId),
 }
 
-/// What `song`, `actor`'s native record, is (D12): the track of `pending` with its song id,
-/// before any path is resolved; else the file local_file_learning gives, which is the staged file
-/// of the track whose stored path canonicalizes to it, or a library file.
+/// A stored ID can refer to a different library after a rescan. Resolve the native file
+/// before classifying it as staged or allowing a library deletion.
 async fn file_of<'p>(
     db: &SqlitePool,
     music_path: Option<&Path>,
@@ -196,27 +195,49 @@ async fn file_of<'p>(
     song: &NativeSong,
     pending: &'p [DiscoveryTrack],
 ) -> Result<FileOf<'p>, Failure> {
-    if let Some(track) = pending
+    let claimed = pending
         .iter()
-        .find(|t| t.song_id.as_deref() == Some(song.id.as_str()))
-    {
-        return Ok(FileOf::Staged(track));
-    }
-    let (path, id) = paths::local_file_learning(db, song, music_path, actor).await?;
+        .any(|t| t.song_id.as_deref() == Some(song.id.as_str()));
+    // A copy in another library can have the same relative path, size and timestamp.
+    // Never use that staged copy as evidence to learn an unknown library's root.
+    let same_tail = pending
+        .iter()
+        .any(|t| Path::new(&t.path).ends_with(&song.path));
+    let (path, id) = if claimed || same_tail {
+        paths::local_file_in(db, song, music_path).await?
+    } else {
+        paths::local_file_learning(db, song, music_path, actor).await?
+    };
+    let mut matched = None;
     for track in pending {
-        if tokio::fs::canonicalize(&track.path)
-            .await
-            .is_ok_and(|staged| staged == path)
-        {
+        let staged = tokio::fs::canonicalize(&track.path).await;
+        if !staged.is_ok_and(|staged| staged == path) {
+            continue;
+        }
+        if matched.replace(track).is_some() {
+            return Err(path_unresolved(
+                "More than one discovery track names this file",
+            ));
+        }
+    }
+    if let Some(track) = matched {
+        let stored = track.song_id.as_deref().filter(|id| !id.is_empty());
+        if stored == Some(song.id.as_str()) || (!claimed && stored.is_none()) {
             return Ok(FileOf::Staged(track));
         }
+        return Err(path_unresolved(
+            "This discovery file is linked to a different song",
+        ));
+    }
+    if claimed {
+        return Err(path_unresolved(
+            "This song no longer matches its discovery file",
+        ));
     }
     Ok(FileOf::Library(path, id))
 }
 
-/// The track of `pending` that `song`, `actor`'s native record, is, told as the guard tells it
-/// (check_record, D12); None for a library file. Err when no track has its song id and its file
-/// cannot be found on this machine, so it cannot be told.
+/// The pending track whose staged file matches this native song, or None for a library file.
 pub(crate) async fn pending_track_of<'p>(
     db: &SqlitePool,
     music_path: Option<&Path>,
@@ -267,9 +288,8 @@ impl Guard<'_> {
             .map_err(|e| e.failure(Stage::Delete, e.to_string()))
     }
 
-    /// Checks `song`, `actor`'s native record (read_song): hands back a pending discovery track
-    /// of `actor` by song id before any path is resolved, then by its stored path canonicalized
-    /// equal to the song's file (D12), and checks a library file with check_resolved (D5).
+    /// Hands back the pending discovery track of `actor` whose staged file matches `song`,
+    /// and checks a library file with check_resolved (D5).
     pub async fn check_record(&self, actor: &UserId, song: NativeSong) -> Result<Verdict, Failure> {
         let pending = DiscoveryTrackRow::pending_for_user_in(self.db, &actor.to_string())
             .await
@@ -1978,7 +1998,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pending_discovery_track_is_handed_back_by_song_id_or_exact_path() {
+    async fn a_pending_discovery_track_requires_the_same_file_even_with_a_stored_id() {
         let lib = Library::new().await;
         lib.song(
             "s5",
@@ -2005,10 +2025,11 @@ mod tests {
             Some("s1"),
         )
         .await;
-        assert!(
-            matches!(lib.guard().check_song(&lib.alice(), "s1").await, Ok(Verdict::Discovery { track, rating: 1 }) if track.id == "t2")
+        assert_eq!(
+            refusal(lib.guard().check_song(&lib.alice(), "s1").await).0,
+            FailureCode::DeletePathUnresolved,
         );
-        // By song id before any path: Navidrome's size for s6 does not match the file on disk.
+        // The stored ID must not bypass a size mismatch either.
         lib.song("s6", "alice/Discovery/Explore/06.flac", b"audio");
         lib.fake.file(
             NativeSong {
@@ -2025,8 +2046,9 @@ mod tests {
             Some("s6"),
         )
         .await;
-        assert!(
-            matches!(lib.guard().check_song(&lib.alice(), "s6").await, Ok(Verdict::Discovery { track, .. }) if track.id == "t3")
+        assert_eq!(
+            refusal(lib.guard().check_song(&lib.alice(), "s6").await).0,
+            FailureCode::DeletePathUnresolved,
         );
         // Handing a track back neither removes nor marks it.
         for id in ["t1", "t2", "t3"] {
@@ -2036,6 +2058,27 @@ mod tests {
             );
         }
         assert_eq!(lib.fake.ratings_set(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn another_library_cannot_learn_its_root_from_a_matching_staged_copy() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/03.flac";
+        lib.song("staged", rel, b"audio");
+        let file = lib.root.join("music").join(rel);
+        lib.pending_track("t1", "alice-music", "Explore", &file, Some("staged"))
+            .await;
+        let other = NativeSong {
+            id: "foreign".into(),
+            library_id: 2,
+            library_path: lib.root.join("other").to_string_lossy().into_owned(),
+            ..lib.record("staged")
+        };
+        assert_eq!(
+            refusal(lib.guard().check_record(&lib.alice(), other).await).0,
+            FailureCode::DeletePathUnresolved,
+        );
+        assert!(file.exists());
     }
 
     #[tokio::test]

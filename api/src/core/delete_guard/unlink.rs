@@ -20,7 +20,7 @@ pub struct FileId {
 
 impl FileId {
     /// The identity in `meta`, as `std::fs::symlink_metadata` read it.
-    pub(super) fn of(meta: &std::fs::Metadata) -> FileId {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> FileId {
         FileId {
             dev: meta.dev(),
             ino: meta.ino(),

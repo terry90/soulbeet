@@ -344,20 +344,32 @@ pub(crate) async fn root_in(
     song: &NativeSong,
     music_path: Option<&Path>,
 ) -> Result<PathBuf, Failure> {
-    if let Some(row) = NavidromeLibraryRow::get_in(db, song.library_id)
+    let learned = NavidromeLibraryRow::get_in(db, song.library_id)
         .await
-        .map_err(|e| database_failure(Stage::Delete, e))?
-    {
-        if row.navidrome_path == song.library_path {
-            return Ok(PathBuf::from(row.local_path));
-        }
+        .map_err(|e| database_failure(Stage::Delete, e))?;
+    Ok(library_root(
+        song.library_id,
+        &song.library_path,
+        learned.as_ref(),
+        music_path,
+    )
+    .to_path_buf())
+}
+
+/// Resolve catalog entries and single native song reads with the same library identity.
+pub(crate) fn library_root<'a>(
+    id: i64,
+    path: &'a str,
+    learned: Option<&'a NavidromeLibraryRow>,
+    music_path: Option<&'a Path>,
+) -> &'a Path {
+    if let Some(row) = learned.filter(|row| row.library_id == id && row.navidrome_path == path) {
+        return Path::new(&row.local_path);
     }
-    if let Some(root) = music_path {
-        if song.library_id == DEFAULT_LIBRARY_ID {
-            return Ok(root.to_path_buf());
-        }
+    if let Some(root) = music_path.filter(|_| id == DEFAULT_LIBRARY_ID) {
+        return root;
     }
-    Ok(PathBuf::from(&song.library_path))
+    Path::new(path)
 }
 
 /// Learns where Navidrome's libraries live from `local`, the absolute path beets gave a file

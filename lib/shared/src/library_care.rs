@@ -277,6 +277,29 @@ pub struct DuplicateGroupView {
     pub copies: Vec<DuplicateCopyView>,
 }
 
+impl DuplicateGroupView {
+    /// Only automate clear quality differences. File size, stars and play count
+    /// can break ranking ties, but do not make a recording lower quality.
+    pub fn lower_quality_copies(&self) -> impl Iterator<Item = &DuplicateCopyView> {
+        let keeper = self.copies.iter().find(|copy| {
+            self.same_recording == Some(true)
+                && copy.is_own_folder
+                && self.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str())
+        });
+        self.copies.iter().filter(move |copy| {
+            let Some(best) = keeper else { return false };
+            let Some(format) = copy.format.as_deref() else { return false };
+            copy.is_own_folder
+                && copy.song_id != best.song_id
+                && crate::download::is_lossy_format(format)
+                && (best.is_lossless
+                    || (best.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(format))
+                        && matches!((copy.bitrate_kbps, best.bitrate_kbps),
+                            (Some(rate), Some(top)) if rate > 0 && rate < top)))
+        })
+    }
+}
+
 /// Duplicate scan report returned by `GET /api/library-care/duplicates`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuplicatesReport {
@@ -300,10 +323,19 @@ pub struct BatchDeletePreviewItem {
     pub guard: DeleteGuardPreview,
 }
 
+/// The exact set marked for removal, bound to one listener's review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchDeleteConfirmation {
+    pub review_id: String,
+    pub song_ids: Vec<String>,
+}
+
 /// Multi-Listener Delete Guard preview across a batch of selected duplicates.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchDeletePreview {
     pub entries: Vec<BatchDeletePreviewItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<BatchDeleteConfirmation>,
     pub deletable_count: usize,
     pub protected_count: usize,
     pub blocked_count: usize,
