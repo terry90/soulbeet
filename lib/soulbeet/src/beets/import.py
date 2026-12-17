@@ -103,7 +103,7 @@ PLACEMENTS = ("default", "copy", "move", "in-place")
 USAGE = (
     f"usage: import.py REPORT ({' | '.join(DUPLICATES)})"
     " (auto | asis | register | pick SOURCE ID)"
-    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] -- BEET_ARGS"
+    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] [--files-only] -- BEET_ARGS"
 )
 
 report = {
@@ -153,13 +153,16 @@ def _norm_meta(value):
 
 
 def _matching_album_items(task, lib):
-    """Finds existing album items (`album_id IS NOT NULL`) that match a
-    SingletonImportTask's chosen metadata (by recording MBID, or normalized
-    artist + title with matching/empty album). beets' Item.duplicates_query
-    restricts to `album_id IS NULL`, missing album tracks entirely."""
+    """Include album tracks missed by beets' singleton-only duplicate query.
+    A recording can belong to several releases, so never ignore a conflicting
+    album or recording ID even when artist, title and track number match."""
     info = task.chosen_info()
     task_path = task.item.path
-    wanted_mbid = (info.get("mb_trackid") or info.get("track_id") or "").strip()
+    wanted_mbid = (
+        info.get("mb_trackid") or info.get("track_id")
+        or getattr(task.item, "mb_trackid", None) or ""
+    ).strip()
+    release = (info.get("mb_albumid") or getattr(task.item, "mb_albumid", None) or "").strip()
     artist_k = _norm_meta(info.get("artist") or task.item.artist)
     title_k = _norm_meta(info.get("title") or task.item.title)
     album_k = _norm_meta(info.get("album") or task.item.album)
@@ -168,26 +171,22 @@ def _matching_album_items(task, lib):
     for existing in lib.items():
         if existing.album_id is None or existing.path == task_path:
             continue
-        existing_mbid = (existing.mb_trackid or "").strip()
-        if wanted_mbid and existing_mbid and existing_mbid == wanted_mbid:
-            matches.append(existing)
-            continue
-        if not artist_k or not title_k:
-            continue
-        if (
-            _norm_meta(existing.artist) != artist_k
-            or _norm_meta(existing.title) != title_k
-        ):
-            continue
         existing_album = _norm_meta(existing.album)
-        if (
-            wanted_mbid
-            and existing_mbid
-            and existing_mbid != wanted_mbid
-            and not (album_k and existing_album and album_k == existing_album)
-        ):
+        if album_k and existing_album and album_k != existing_album:
             continue
-        if not album_k or not existing_album or album_k == existing_album:
+        existing_release = (getattr(existing, "mb_albumid", None) or "").strip()
+        if release and existing_release and release != existing_release:
+            continue
+        existing_mbid = (existing.mb_trackid or "").strip()
+        if wanted_mbid and existing_mbid:
+            if existing_mbid == wanted_mbid:
+                matches.append(existing)
+            continue
+        if (
+            artist_k and title_k
+            and _norm_meta(existing.artist) == artist_k
+            and _norm_meta(existing.title) == title_k
+        ):
             matches.append(existing)
     return matches
 
@@ -356,6 +355,9 @@ class Recorder(BeetsPlugin):
         paths = [path_text(i.path) for i in items if getattr(i, "path", None)]
         if paths:
             task.soulbeet_source_paths = paths
+            task.soulbeet_sources_by_item = {
+                id(i): path_text(i.path) for i in items if getattr(i, "path", None)
+            }
             self._tasks.append(task)
 
     def imported(self, session, task):
@@ -368,9 +370,20 @@ class Recorder(BeetsPlugin):
         ):
             _dedupe_same_path_items(session.lib, items)
         report["items"].extend(item_record(i, task.match) for i in items)
-        src_paths = _task_source_paths(task)
-        if src_paths:
-            report["imported_source_paths"].extend(src_paths)
+        # AlbumMatch may reorder the items and leave some unmatched. Record
+        # only the imported items, in exactly the order used in report["items"].
+        # As-is imports can bypass import_task_start. beets captures old_paths
+        # from imported_items() immediately before moving their files.
+        originals = getattr(task, "soulbeet_sources_by_item", {})
+        if all(id(i) in originals for i in items):
+            src_paths = [originals[id(i)] for i in items]
+        else:
+            src_paths = [path_text(p) for p in getattr(task, "old_paths", ())]
+        report["imported_source_paths"].extend(src_paths)
+        imported = set(src_paths)
+        report["skipped_source_paths"].extend(
+            p for p in getattr(task, "soulbeet_source_paths", ()) if p not in imported
+        )
         task.soulbeet_imported = True
         removal = getattr(task, "soulbeet_removal", None)
         if removal is not None:
@@ -549,12 +562,26 @@ _ORIG_FACTORY_PATHS = ImportTaskFactory.paths
 _ORIG_FACTORY_READ_ITEM = ImportTaskFactory.read_item
 
 
+def _check_manifest_file(path):
+    if not os.path.isfile(path) or os.path.realpath(path) != os.path.abspath(path):
+        raise beets.ui.UserError(
+            f"soulbeet: file changed before import: {path_text(path)}"
+        )
+
+
 def _guarded_factory_paths(self):
     toppath = getattr(self, "toppath", None)
     if toppath is not None and os.path.islink(os.fsencode(toppath)):
         raise beets.ui.UserError(
             f"soulbeet: refusing to import symlinked path: {path_text(toppath)}"
         )
+    if getattr(self.session, "files_only", False):
+        # Keep all discs together, without asking beets to walk the folder.
+        files = getattr(self.session, "soulbeet_album_files", None) or [toppath]
+        for path in files:
+            _check_manifest_file(path)
+        yield [toppath], files
+        return
     for dirs, paths in _ORIG_FACTORY_PATHS(self):
         for d in dirs:
             if _has_symlink_component(d, toppath):
@@ -570,6 +597,8 @@ def _guarded_factory_paths(self):
 
 
 def _guarded_factory_read_item(self, path):
+    if getattr(self.session, "files_only", False):
+        _check_manifest_file(path)
     toppath = getattr(self, "toppath", None)
     if _has_symlink_component(path, toppath):
         raise beets.ui.UserError(
@@ -717,11 +746,20 @@ class Reporting(Session):
     duplicates = "as-configured"
     placement = "default"
     dry_run = False
+    files_only = False
     # Whether this run turned the configured action into keep, so each keep
     # is a wanted removal.
     kept_for_removal = False
 
     def _apply_driver_config(self):
+        # Existing-library imports supply an explicit file list for one
+        # album. The normal factory makes one separate album per file.
+        if self.files_only and not getattr(self, "soulbeet_album_files", None):
+            for path in self.paths:
+                _check_manifest_file(path)
+            if self.paths and not config["import"]["singletons"].get(bool):
+                self.soulbeet_album_files = list(self.paths)
+                self.paths = [os.path.commonpath([os.path.dirname(p) for p in self.paths])]
         if self.dry_run:
             _apply_placement("in-place")
             config["import"]["write"] = False
@@ -1049,6 +1087,8 @@ def parse(argv):
             placement = value
         elif token == "--dry-run":
             dry_run = True
+        elif token == "--files-only":
+            Reporting.files_only = True
         else:
             choice.append(token)
     Reporting.duplicates = duplicates

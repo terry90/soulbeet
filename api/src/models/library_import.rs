@@ -1,5 +1,6 @@
 //! SQLite persistence for 1-Click Existing Library Import batches and items.
 
+use crate::core::delete_guard::unlink::FileId;
 use crate::db::DB;
 use shared::download::MatchChoices;
 use shared::failure::Failure;
@@ -8,6 +9,7 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportOrigin,
 };
 use sqlx::{FromRow, SqlitePool};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct NewLibraryImportBatch {
@@ -31,7 +33,7 @@ pub struct NewLibraryImportItem {
     pub source_path: String,
     pub display_name: String,
     pub is_album_dir: bool,
-    pub file_count: u64,
+    pub audio_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, FromRow)]
@@ -150,12 +152,37 @@ const ITEM_SELECT: &str = "SELECT id, batch_id, seq, source_path, display_name, 
     is_album_dir, file_count, status, skip_kind, failure_json, choices_json, updated_at \
     FROM library_import_items";
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ManifestFile {
+    pub path: PathBuf,
+    pub identity: FileId,
+}
+
+async fn manifest_json(files: &[PathBuf]) -> Result<String, String> {
+    let mut entries = Vec::with_capacity(files.len());
+    for path in files {
+        let metadata = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        entries.push(ManifestFile {
+            path: path.clone(),
+            identity: FileId::of(&metadata),
+        });
+    }
+    serde_json::to_string(&entries).map_err(|e| e.to_string())
+}
+
 /// Creates a library import batch and all its initial items atomically in one transaction.
 pub async fn create_batch_with_items_in(
     db: &SqlitePool,
     batch: &NewLibraryImportBatch,
     items: &[NewLibraryImportItem],
 ) -> Result<LibraryImportBatch, String> {
+    // Take the file identities at scan time, before holding a SQLite write lock.
+    let mut manifests = Vec::with_capacity(items.len());
+    for item in items {
+        manifests.push(manifest_json(&item.audio_files).await?);
+    }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     let finished_at_sql = if batch.status.is_terminal() {
         "datetime('now')"
@@ -184,11 +211,11 @@ pub async fn create_batch_with_items_in(
         .await
         .map_err(|e| e.to_string())?;
 
-    for item in items {
+    for (item, manifest) in items.iter().zip(manifests) {
         sqlx::query(
             "INSERT INTO library_import_items ( \
-                id, batch_id, seq, source_path, display_name, is_album_dir, file_count, status \
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
+                id, batch_id, seq, source_path, display_name, is_album_dir, file_count, audio_files_json, status \
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
         )
         .bind(&item.id)
         .bind(&batch.id)
@@ -196,7 +223,8 @@ pub async fn create_batch_with_items_in(
         .bind(&item.source_path)
         .bind(&item.display_name)
         .bind(if item.is_album_dir { 1i64 } else { 0i64 })
-        .bind(item.file_count as i64)
+        .bind(item.audio_files.len() as i64)
+        .bind(manifest)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -444,13 +472,71 @@ pub async fn get_item_for_user_in(
     Ok(Some((batch, item)))
 }
 
+pub(crate) async fn item_audio_files_in(
+    db: &SqlitePool,
+    item: &LibraryImportItem,
+) -> Result<Option<Vec<ManifestFile>>, String> {
+    let json: Option<String> = sqlx::query_scalar(
+        "SELECT audio_files_json FROM library_import_items WHERE id = ? AND batch_id = ?",
+    )
+    .bind(&item.id)
+    .bind(&item.batch_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    match json {
+        Some(json) => serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        None if !item.is_album_dir => {
+            let path = PathBuf::from(&item.source_path);
+            let meta = tokio::fs::symlink_metadata(&path)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(Some(vec![ManifestFile {
+                path,
+                identity: FileId::of(&meta),
+            }]))
+        }
+        None => Ok(None),
+    }
+}
+
+pub async fn pending_audio_files_in(
+    db: &SqlitePool,
+    batch_id: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let rows: Vec<(Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT audio_files_json, source_path, is_album_dir FROM library_import_items \
+         WHERE batch_id = ? AND status = 'pending'",
+    )
+    .bind(batch_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (json, source, album) in rows {
+        if let Some(json) = json {
+            let entries: Vec<ManifestFile> =
+                serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            files.extend(entries.into_iter().map(|file| file.path));
+        } else if !album {
+            files.push(PathBuf::from(source));
+        }
+    }
+    Ok(files)
+}
+
 pub async fn next_pending_items_in(
     db: &SqlitePool,
     batch_id: &str,
     limit: u32,
 ) -> Result<Vec<LibraryImportItem>, String> {
     let query = format!(
-        "{ITEM_SELECT} WHERE batch_id = ? AND status = 'pending' ORDER BY seq ASC LIMIT ?"
+        "{ITEM_SELECT} WHERE batch_id = ? AND status = 'pending' AND EXISTS ( \
+            SELECT 1 FROM library_import_batches b \
+            WHERE b.id = library_import_items.batch_id AND b.status = 'running' \
+         ) ORDER BY seq ASC LIMIT ?"
     );
     let rows = sqlx::query_as::<_, ItemRow>(&query)
         .bind(batch_id)
@@ -461,24 +547,33 @@ pub async fn next_pending_items_in(
     rows.into_iter().map(LibraryImportItem::try_from).collect()
 }
 
-pub async fn mark_items_importing_in(db: &SqlitePool, item_ids: &[String]) -> Result<(), String> {
+/// Claim a chunk all at once. A concurrent pause, cancellation, or change to
+/// even one item invalidates the entire selection.
+pub async fn mark_items_importing_in(db: &SqlitePool, item_ids: &[String]) -> Result<bool, String> {
     if item_ids.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     for id in item_ids {
-        sqlx::query(
+        let claim = sqlx::query(
             "UPDATE library_import_items \
              SET status = 'importing', updated_at = datetime('now') \
-             WHERE id = ?",
+             WHERE id = ? AND status = 'pending' AND EXISTS ( \
+                 SELECT 1 FROM library_import_batches b \
+                 WHERE b.id = library_import_items.batch_id AND b.status = 'running' \
+             )",
         )
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        if claim.rows_affected() != 1 {
+            tx.rollback().await.map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(true)
 }
 
 /// Atomically claims a `needs_decision` or `failed` item for resolution by transitioning
@@ -643,6 +738,25 @@ pub async fn update_item_result_in(
     failure: Option<&Failure>,
     choices: Option<&MatchChoices>,
 ) -> Result<(LibraryImportBatch, LibraryImportItem), String> {
+    update_item_result_with_remaining_in(
+        db, batch_id, item_id, status, skip_kind, failure, choices, None,
+    )
+    .await
+}
+
+/// A partial import must never offer the files already imported on a retry.
+/// Persist the remaining selection in the same transaction as the outcome.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_item_result_with_remaining_in(
+    db: &SqlitePool,
+    batch_id: &str,
+    item_id: &str,
+    status: LibraryImportItemStatus,
+    skip_kind: Option<&str>,
+    failure: Option<&Failure>,
+    choices: Option<&MatchChoices>,
+    remaining: Option<&[ManifestFile]>,
+) -> Result<(LibraryImportBatch, LibraryImportItem), String> {
     let failure_json = failure
         .map(serde_json::to_string)
         .transpose()
@@ -669,6 +783,36 @@ pub async fn update_item_result_in(
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
+
+    if let Some(files) = remaining {
+        let single_path = match files {
+            [] => return Err("Cannot retry an empty import".into()),
+            [file] => Some(file.path.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let single_name = match files {
+            [file] => file
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE library_import_items SET audio_files_json = ?, file_count = ?, \
+             source_path = COALESCE(?, source_path), display_name = CASE WHEN is_album_dir THEN COALESCE(?, display_name) ELSE display_name END, \
+             is_album_dir = ? WHERE id = ? AND batch_id = ?",
+        )
+        .bind(serde_json::to_string(files).map_err(|e| e.to_string())?)
+        .bind(files.len() as i64)
+        .bind(single_path)
+        .bind(single_name)
+        .bind(files.len() > 1)
+        .bind(item_id)
+        .bind(batch_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     recalc_batch_counters_tx(&mut tx, batch_id).await?;
 

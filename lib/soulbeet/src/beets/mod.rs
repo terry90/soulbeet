@@ -313,8 +313,11 @@ impl BeetsImporter {
             report_file.0.clone().into(),
             dup_arg.into(),
             "register".into(),
-            "--".into(),
         ];
+        if matches!(duplicates, RegisterDuplicates::Skip) {
+            args.push("--files-only".into());
+        }
+        args.push("--".into());
         args.extend(beet_args);
         let spec = RunSpec {
             program: python,
@@ -494,6 +497,11 @@ impl BeetsImporter {
             }
         }
         args.push("--placement=in-place".into());
+        // A whole-folder rematch is still supported. Individual audio
+        // paths must never be expanded into directories on the Python side.
+        if sources.iter().all(|p| crate::audio::is_audio_path(p)) {
+            args.push("--files-only".into());
+        }
         if pretend {
             args.push("--dry-run".into());
         }
@@ -622,6 +630,9 @@ fn driver_args(
         ImportPlacement::CopyOnly => args.push("--placement=copy".into()),
         ImportPlacement::MoveInPlace => args.push("--placement=move".into()),
         ImportPlacement::InPlaceNoMove => args.push("--placement=in-place".into()),
+    }
+    if placement != ImportPlacement::Default {
+        args.push("--files-only".into());
     }
     args.push("--".into());
     args.extend(beet_args);
@@ -1908,6 +1919,7 @@ mod tests {
                 .await;
             let args = driver_args_seen(d);
             let sep = args.iter().position(|a| a == "--").expect("missing --");
+            assert!(args[..sep].iter().any(|a| a == "--files-only"));
             assert!(
                 args[..sep].iter().any(|a| a == expected_flag),
                 "expected {expected_flag} before -- in {args:?}"

@@ -1008,6 +1008,41 @@ def test_auto_records_per_task_skipped_flag_in_multi_task_run(beets_env):
     assert sorted(by_path[str(a2)]["source_paths"]) == a2_files
 
 
+def test_singleton_upgrade_does_not_target_the_same_recording_on_another_album(
+    beets_env,
+):
+    from mediafile import MediaFile
+
+    def track(path, album):
+        song = beets_env.mp3(
+            path,
+            artist="Zzqx Artist",
+            albumartist="Zzqx Artist",
+            album=album,
+            title="Same Song",
+            tracknumber="1/1",
+        )
+        tags = MediaFile(song)
+        tags.mb_trackid = "11111111-1111-1111-1111-111111111111"
+        tags.save()
+        return song
+
+    for album in ("Original", "Anthology"):
+        folder = beets_env.src / album
+        track(folder / "01 - Same Song.mp3", album)
+        first = beets_env.driver("asis", sources=[folder])
+        assert first.code == 0, first
+
+    incoming = track(beets_env.src / "new.mp3", "Original")
+    run = beets_env.driver(
+        "asis", sources=[incoming], singleton=True, duplicates="replace"
+    )
+    assert run.code == 0, run
+    [wanted] = run.report["duplicates"]
+    assert wanted["action"] == "removal_wanted"
+    assert [item["album"] for item in wanted["existing"]] == ["Original"]
+
+
 def test_distinct_non_empty_mb_trackids_do_not_false_match_across_album_and_singleton(
     beets_env,
 ):
@@ -1071,6 +1106,52 @@ def _set_import_cfg(beets_env, **updates):
     cfg = yaml.safe_load(beets_env.config.read_text())
     cfg.setdefault("import", {}).update(updates)
     beets_env.config.write_text(yaml.safe_dump(cfg))
+
+
+def test_explicit_album_manifest_groups_discs_and_ignores_neighbors(beets_env):
+    from mutagen.easyid3 import EasyID3
+
+    first, second = beets_env.album(beets_env.src)
+    disc = beets_env.src / "CD2"
+    disc.mkdir()
+    second = second.rename(disc / second.name)
+    # Matching can change titles and track order. Leave an independent
+    # marker on each actual file to check the source/destination pair.
+    for source in (first, second):
+        tags = EasyID3(source)
+        tags["copyright"] = source.name
+        tags.save()
+    hidden = beets_env.mp3(beets_env.src / ".backup" / "old.mp3")
+    late = beets_env.mp3(beets_env.src / "new.mp3")
+
+    run = beets_env.driver(
+        "auto", "--placement=move", "--files-only",
+        sources=[second, first], env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code == 0, run
+    assert len(run.report["tasks"]) == 1
+    assert len(run.report["items"]) == 2
+    for source, item in zip(run.report["imported_source_paths"], run.report["items"], strict=True):
+        assert beets_env.tags(item["path"])["copyright"] == Path(source).name
+    assert sorted(run.report["imported_source_paths"]) == sorted(map(str, (first, second)))
+    assert not first.exists() and not second.exists()
+    assert hidden.exists() and late.exists()
+
+
+@pytest.mark.parametrize("singleton", [False, True])
+def test_explicit_file_replaced_by_directory_is_refused(beets_env, singleton):
+    substituted = beets_env.src / "one.mp3"
+    originals = beets_env.album(substituted)
+
+    run = beets_env.driver(
+        "auto", "--placement=copy", "--files-only", sources=[substituted],
+        singleton=singleton, env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code != 0, run
+    assert not beets_env.music_files()
+    assert all(f.exists() for f in originals)
 
 
 def test_placement_copy_overrides_config_move_and_preserves_sources(beets_env):

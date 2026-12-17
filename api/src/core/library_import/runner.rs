@@ -8,7 +8,7 @@ use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::scan::{
     resolve_and_validate_source_path_in, scan_all_library_units, scan_preview_units,
-    scan_unimported_units, validate_unit_before_beets,
+    scan_unimported_units, validated_unit_files_in,
 };
 use crate::core::scan::{start_scan_for, SCAN_ROLES};
 use crate::core::tracks::{trigger_and_wait_scan, wait_for_idle_scan, ScanWaitOutcome};
@@ -18,9 +18,10 @@ use crate::import_queue::{import_failure, Duplicates, ImportJob, ImportQueue, IM
 use crate::models::library_import::{
     cancel_batch_cas_in, create_batch_with_items_in, get_active_batch_for_user_in, get_batch_in,
     get_latest_batch_for_user_in, list_batches_for_user_in, list_items_for_batch_in,
-    mark_items_importing_in, next_pending_items_in, recover_interrupted_in,
+    mark_items_importing_in, next_pending_items_in, pending_audio_files_in, recover_interrupted_in,
     reset_importing_items_for_batch_in, reset_items_to_pending_in, transition_batch_status_in,
-    update_batch_status_in, update_item_result_in, NewLibraryImportBatch, NewLibraryImportItem,
+    update_item_result_in, update_item_result_with_remaining_in, NewLibraryImportBatch,
+    NewLibraryImportItem,
 };
 use crate::models::user::User;
 use shared::download::{DownloadEvent, MatchChoices, MatchKind};
@@ -30,13 +31,12 @@ use shared::library_import::{
     LibraryImportItem, LibraryImportItemStatus, LibraryImportMode, LibraryImportOrigin,
     LibraryScanPreview,
 };
-use soulbeet::audio::collect_audio_files;
 use soulbeet::matching::path::is_disc_folder;
 use soulbeet::navidrome::models::NativeSong;
 use soulbeet::navidrome::StarTarget;
 use soulbeet::{
     DriverChoice, DuplicateRun, FailKind, ImportMode, ImportOutcome, ImportPlacement, ImportResult,
-    ImportedItem, RegisterDuplicates, SkipReason,
+    RegisterDuplicates, SkipReason,
 };
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
@@ -393,7 +393,7 @@ pub(crate) async fn start_batch_in(
             source_path: u.source_path.to_string_lossy().into_owned(),
             display_name: u.display_name.clone(),
             is_album_dir: u.is_album_dir,
-            file_count: u.file_count,
+            audio_files: u.audio_files.clone(),
         })
         .collect();
 
@@ -428,7 +428,10 @@ pub(crate) async fn start_batch_in(
         mode,
         status: LibraryImportBatchStatus::Running,
         total_units: new_items.len() as u64,
-        total_files: scanned.total_files,
+        total_files: new_items
+            .iter()
+            .map(|item| item.audio_files.len() as u64)
+            .sum(),
         already_indexed_files: scanned.already_indexed_files,
         origin,
     };
@@ -478,12 +481,40 @@ pub(crate) fn is_source_in_place(source_path: &str, target_path: &str) -> bool {
     src == dst || src.starts_with(&dst)
 }
 
+/// A staged copy has a different path from its source. Staging preserves the
+/// manifest order, so only map back by index after checking the exact path.
+pub(crate) fn remaining_files(
+    result: &ImportResult,
+    originals: &[PathBuf],
+    submitted: &[PathBuf],
+) -> Vec<PathBuf> {
+    if !matches!(result.outcome, ImportOutcome::Imported { .. }) {
+        return Vec::new();
+    }
+    let imported: HashSet<_> = result.imported_source_paths.iter().collect();
+    let skipped: HashSet<_> = result.skipped_source_paths.iter().collect();
+    if imported.is_empty() && skipped.is_empty() && result.tasks.total > result.tasks.imported {
+        // No confirmation of which files succeeded. Do not silently drop
+        // skipped tracks or keep edits to unconfirmed originals.
+        return originals.to_vec();
+    }
+    originals
+        .iter()
+        .zip(submitted)
+        .filter(|(_, file)| {
+            skipped.contains(file) || (!imported.is_empty() && !imported.contains(file))
+        })
+        .map(|(original, _)| original.clone())
+        .collect()
+}
+
 /// Maps a beets `ImportResult` into a library import item status, optional skip kind,
 /// typed failure, and optional match choices.
 pub(crate) fn classify_import_result(
     result: &ImportResult,
     is_album_dir: bool,
     previous_choices: Option<&MatchChoices>,
+    remaining_count: usize,
 ) -> (
     LibraryImportItemStatus,
     Option<String>,
@@ -496,6 +527,34 @@ pub(crate) fn classify_import_result(
         MatchKind::Track
     };
     match &result.outcome {
+        ImportOutcome::Imported { .. } if remaining_count > 0 => {
+            let kind = if remaining_count == 1 {
+                MatchKind::Track
+            } else {
+                MatchKind::Album
+            };
+            let choices =
+                result
+                    .choices
+                    .clone()
+                    .filter(|c| c.kind == kind)
+                    .unwrap_or(MatchChoices {
+                        kind,
+                        candidates: Vec::new(),
+                        missing_tags: false,
+                    });
+            (
+                LibraryImportItemStatus::NeedsDecision,
+                Some("no_match".into()),
+                Some(Failure::new(
+                    FailureCode::ImportNoMatch,
+                    Stage::Import,
+                    RetryAdvice::NeedsDecision,
+                    "Some songs were skipped. Choose how to import the remaining music.",
+                )),
+                Some(choices),
+            )
+        }
         ImportOutcome::Imported { .. } => (LibraryImportItemStatus::Imported, None, None, None),
         ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { .. }) => (
             LibraryImportItemStatus::SkippedDuplicate,
@@ -573,11 +632,6 @@ pub(crate) fn classify_import_result(
 #[derive(Debug, Clone)]
 pub(crate) struct SavedAnnotation {
     old_song_id: String,
-    old_path: PathBuf,
-    old_inode: Option<(u64, u64)>,
-    artist: String,
-    title: String,
-    recording_mbid: Option<String>,
     rating: u8,
     starred: bool,
     /// `(playlist_id, occurrence_count)` for each user-owned static playlist containing the song.
@@ -588,21 +642,7 @@ pub(crate) struct SavedAnnotation {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingAnnotationRestore {
     new_path: PathBuf,
-    imported_item: ImportedItem,
     saved: SavedAnnotation,
-}
-
-fn file_inode(path: &Path) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
-    }
 }
 
 /// Paginates all present songs visible to `navi`. Returns `Err` if fetching fails.
@@ -674,17 +714,9 @@ pub(crate) async fn snapshot_navidrome_annotations(
     };
 
     let source_canon = canonicalize_or_raw(source_root);
-    let mut target_files: HashSet<PathBuf> = HashSet::new();
-    let mut target_dirs: Vec<PathBuf> = Vec::new();
-    for path in target_paths {
-        let canon = canonicalize_or_raw(path);
-        if canon.is_dir() {
-            target_dirs.push(canon);
-        } else {
-            target_files.insert(canon);
-        }
-    }
-
+    let target_files: HashSet<_> = target_paths.iter().collect();
+    let mut seen = HashSet::new();
+    let mut ambiguous = HashSet::new();
     let mut batch_songs: Vec<(PathBuf, NativeSong)> = Vec::new();
     for song in songs {
         let Ok((local, _)) =
@@ -696,9 +728,11 @@ pub(crate) async fn snapshot_navidrome_annotations(
         if !local.starts_with(&source_canon) {
             continue;
         }
-        let in_scope = target_files.contains(&local)
-            || target_dirs.iter().any(|dir| local.starts_with(dir));
-        if !in_scope {
+        if !target_files.contains(&local) {
+            continue;
+        }
+        if !seen.insert(local.clone()) {
+            ambiguous.insert(local);
             continue;
         }
         batch_songs.push((local, song));
@@ -751,20 +785,17 @@ pub(crate) async fn snapshot_navidrome_annotations(
     }
 
     for (local, song) in batch_songs {
+        if ambiguous.contains(&local) {
+            continue;
+        }
         let rating = song.rating;
         let starred = song.starred;
         let static_playlists = playlists_by_song.remove(&song.id).unwrap_or_default();
         if rating > 0 || starred || !static_playlists.is_empty() {
-            let old_inode = file_inode(&local);
             snapshot.insert(
-                local.clone(),
+                local,
                 SavedAnnotation {
                     old_song_id: song.id,
-                    old_path: local,
-                    old_inode,
-                    artist: song.artist,
-                    title: song.title,
-                    recording_mbid: song.mbz_recording_id,
                     rating,
                     starred,
                     static_playlists,
@@ -783,154 +814,51 @@ pub(crate) async fn snapshot_navidrome_annotations(
     snapshot
 }
 
-fn norm_meta(s: &str) -> String {
-    s.trim().to_ascii_lowercase()
-}
-
-/// Pairs snapshotted Navidrome annotations from `unit_files` with the post-import `ImportedItem`s
-/// produced by beets, consuming matched entries from `snapshot`.
+/// The driver records the original path of each *imported* item in result
+/// order. Reject missing or ambiguous provenance. Titles, recording IDs and
+/// the number of unmatched annotations cannot distinguish two copies.
 pub(crate) fn match_annotations_to_imported(
     unit_files: &[PathBuf],
-    is_album_dir: bool,
     target_path: &Path,
-    imported_items: &[ImportedItem],
+    result: &ImportResult,
     snapshot: &mut HashMap<PathBuf, SavedAnnotation>,
 ) -> Vec<PendingAnnotationRestore> {
-    if snapshot.is_empty() || imported_items.is_empty() {
+    let ImportOutcome::Imported { items, .. } = &result.outcome else {
+        return Vec::new();
+    };
+    if snapshot.is_empty() || items.is_empty() {
+        return Vec::new();
+    }
+    if result.imported_source_paths.len() != items.len() {
+        warn!("Cannot restore annotations without a source path for each imported song");
         return Vec::new();
     }
 
-    let mut unit_saved: Vec<SavedAnnotation> = Vec::new();
-    for file in unit_files {
-        let canon = canonicalize_or_raw(file);
-        if let Some(saved) = snapshot.remove(&canon).or_else(|| snapshot.remove(file)) {
-            unit_saved.push(saved);
+    let target = canonicalize_or_raw(target_path);
+    let mut available: HashSet<_> = unit_files.iter().collect();
+    let skipped: HashSet<_> = result.skipped_source_paths.iter().collect();
+    let mut destinations = HashSet::new();
+    let mut confirmed = Vec::new();
+    for (source, item) in result.imported_source_paths.iter().zip(items) {
+        let path = canonicalize_or_raw(&target.join(&item.path));
+        if !available.remove(source)
+            || skipped.contains(source)
+            || !path.starts_with(&target)
+            || !destinations.insert(path.clone())
+        {
+            warn!("Ambiguous song paths in import report, skipping annotation restore");
+            return Vec::new();
         }
+        confirmed.push((source, path));
     }
-    if unit_saved.is_empty() {
-        return Vec::new();
-    }
-
-    struct ResolvedImport<'a> {
-        path: PathBuf,
-        inode: Option<(u64, u64)>,
-        item: &'a ImportedItem,
-    }
-
-    let resolved: Vec<ResolvedImport<'_>> = imported_items
-        .iter()
-        .map(|it| {
-            let full = if it.path.is_absolute() {
-                it.path.clone()
-            } else {
-                target_path.join(&it.path)
-            };
-            let canon = canonicalize_or_raw(&full);
-            let ino = file_inode(&canon);
-            ResolvedImport {
-                path: canon,
-                inode: ino,
-                item: it,
-            }
+    confirmed
+        .into_iter()
+        .filter_map(|(source, new_path)| {
+            snapshot
+                .remove(source)
+                .map(|saved| PendingAnnotationRestore { new_path, saved })
         })
-        .collect();
-
-    let mut used = vec![false; resolved.len()];
-    let mut paired = Vec::with_capacity(unit_saved.len());
-
-    // Fast path for a single file unit: direct 1:1 pairing even when tags and path both changed.
-    if !is_album_dir && unit_saved.len() == 1 && resolved.len() == 1 {
-        let saved = unit_saved.pop().unwrap();
-        let r = &resolved[0];
-        paired.push(PendingAnnotationRestore {
-            new_path: r.path.clone(),
-            imported_item: r.item.clone(),
-            saved,
-        });
-        return paired;
-    }
-
-    let mut remaining_saved = Vec::new();
-    for saved in unit_saved {
-        let pick = resolved
-            .iter()
-            .enumerate()
-            .find(|(idx, r)| !used[*idx] && saved.old_inode.is_some() && r.inode == saved.old_inode)
-            .or_else(|| {
-                resolved
-                    .iter()
-                    .enumerate()
-                    .find(|(idx, r)| !used[*idx] && r.path == saved.old_path)
-            })
-            .or_else(|| {
-                let mbid = saved
-                    .recording_mbid
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                resolved.iter().enumerate().find(|(idx, r)| {
-                    !used[*idx]
-                        && r.item
-                            .recording_mbid
-                            .as_deref()
-                            .is_some_and(|m| m.eq_ignore_ascii_case(mbid))
-                })
-            })
-            .or_else(|| {
-                let want_title = norm_meta(&saved.title);
-                let want_artist = norm_meta(&saved.artist);
-                if want_title.is_empty() {
-                    return None;
-                }
-                resolved
-                    .iter()
-                    .enumerate()
-                    .find(|(idx, r)| {
-                        !used[*idx]
-                            && norm_meta(&r.item.title) == want_title
-                            && (!want_artist.is_empty() && norm_meta(&r.item.artist) == want_artist)
-                    })
-                    .or_else(|| {
-                        resolved.iter().enumerate().find(|(idx, r)| {
-                            !used[*idx] && norm_meta(&r.item.title) == want_title
-                        })
-                    })
-            });
-
-        if let Some((idx, r)) = pick {
-            used[idx] = true;
-            paired.push(PendingAnnotationRestore {
-                new_path: r.path.clone(),
-                imported_item: r.item.clone(),
-                saved,
-            });
-        } else {
-            remaining_saved.push(saved);
-        }
-    }
-
-    // If exactly one saved annotation and one imported item remain unmatched, pair them.
-    let remaining_items: Vec<usize> = used
-        .iter()
-        .enumerate()
-        .filter_map(|(i, u)| (!*u).then_some(i))
-        .collect();
-    if remaining_saved.len() == 1 && remaining_items.len() == 1 {
-        let saved = remaining_saved.pop().unwrap();
-        let r = &resolved[remaining_items[0]];
-        paired.push(PendingAnnotationRestore {
-            new_path: r.path.clone(),
-            imported_item: r.item.clone(),
-            saved,
-        });
-    } else if !remaining_saved.is_empty() {
-        warn!(
-            "Could not match {} snapshotted Navidrome annotation(s) to post-import tracks",
-            remaining_saved.len()
-        );
-    }
-
-    paired
+        .collect()
 }
 
 /// Triggers a Navidrome scan and restores snapshotted stars, ratings, and static playlist
@@ -970,83 +898,39 @@ pub(crate) async fn restore_navidrome_annotations(
         scan_wait_max,
     )
     .await;
-    match &scan_outcome {
-        ScanWaitOutcome::Completed => {}
-        ScanWaitOutcome::NoScanAccount => {
-            warn!(
-                "No Navidrome admin account available to trigger scan after in-place library import for user {}; attempting best-effort annotation restore anyway",
-                user_id
-            );
-        }
-        ScanWaitOutcome::TimedOut => {
-            warn!(
-                "Navidrome scan timed out after in-place library import for user {}; attempting best-effort annotation restore anyway",
-                user_id
-            );
-        }
-        ScanWaitOutcome::Failed(f) => {
-            warn!(
-                "Navidrome scan failed after in-place library import for user {}: {}; attempting best-effort annotation restore anyway",
-                user_id, f.message
-            );
-        }
+    if !matches!(scan_outcome, ScanWaitOutcome::Completed) {
+        warn!("Skipping annotation restoration until Navidrome has confirmed the new paths for user {user_id}");
+        return 0;
     }
 
-    let mut songs_by_path: HashMap<PathBuf, NativeSong> = HashMap::new();
+    let mut songs_by_path: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let target = canonicalize_or_raw(target_path);
     match list_all_navidrome_songs(&navi).await {
         Ok(songs) => {
-            let target_canon = canonicalize_or_raw(target_path);
             for song in songs {
-                if let Ok((local, _)) =
+                let Ok((local, _)) =
                     navidrome_paths::local_file_learning(db, &song, music_path, user_id).await
-                {
-                    songs_by_path.insert(local, song);
+                else {
                     continue;
-                }
-                let candidate = canonicalize_or_raw(&target_canon.join(&song.path));
-                if candidate.starts_with(&target_canon) {
-                    songs_by_path.insert(candidate, song);
+                };
+                if local.starts_with(&target) {
+                    // Two IDs for one path during a rescan are ambiguous.
+                    songs_by_path
+                        .entry(local)
+                        .and_modify(|id| *id = None)
+                        .or_insert(Some(song.id));
                 }
             }
         }
         Err(e) => {
-            warn!(
-                "Could not list Navidrome songs after scan for user {}: {e}",
-                user_id
-            );
+            warn!("Could not list Navidrome songs after scan for user {user_id}: {e}");
+            return 0;
         }
     }
 
     let mut restored = 0usize;
     for entry in pending {
-        let new_song_id = if let Some(song) = songs_by_path.get(&entry.new_path) {
-            Some(song.id.clone())
-        } else {
-            let query = entry
-                .imported_item
-                .recording_mbid
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&entry.imported_item.title);
-            let mut found_id = None;
-            if !query.is_empty() {
-                if let Ok(cands) = navi.find_songs(query, 0, 50).await {
-                    let _ = navidrome_paths::learn_in(db, &cands, &entry.new_path).await;
-                    for c in cands {
-                        if let Ok((local, _)) =
-                            navidrome_paths::local_file_learning(db, &c, music_path, user_id).await
-                        {
-                            if local == entry.new_path {
-                                found_id = Some(c.id);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            found_id
-        };
-
+        let new_song_id = songs_by_path.remove(&entry.new_path).flatten();
         let Some(new_id) = new_song_id else {
             warn!(
                 "Could not locate newly indexed Navidrome song at {} to restore annotations for user {}",
@@ -1067,34 +951,41 @@ pub(crate) async fn restore_navidrome_annotations(
             }
         }
         for (pl_id, expected_count) in &entry.saved.static_playlists {
-            let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
-            let current_new_count = existing_tracks
-                .as_ref()
-                .map(|tracks| tracks.iter().filter(|t| t.song.id == new_id).count())
-                .unwrap_or(0);
-            let missing_count = expected_count.saturating_sub(current_new_count);
-            let appended = if missing_count == 0 {
-                true
-            } else {
-                let to_add = vec![new_id.clone(); missing_count];
-                navi.append_playlist_tracks(pl_id, &to_add)
-                    .await
-                    .unwrap_or(false)
+            use crate::core::playlists::{lock, playlist_key};
+            let _guard = lock(&playlist_key(pl_id)).await;
+            let Ok(Some(mut tracks)) = navi.playlist_tracks(pl_id).await else {
+                warn!("Could not check playlist {pl_id} before restoring songs");
+                continue;
             };
-            if appended && entry.saved.old_song_id != new_id {
-                if let Some(tracks) = existing_tracks {
-                    let old_indexes: Vec<usize> = tracks
-                        .iter()
-                        .filter(|t| t.song.id == entry.saved.old_song_id)
-                        .map(|t| (t.position.get() - 1) as usize)
-                        .collect();
-                    if !old_indexes.is_empty() {
-                        if let Err(e) = navi.remove_playlist_tracks(pl_id, &old_indexes).await {
-                            warn!(
-                                "Could not remove stale song {} from playlist {pl_id}: {e}",
-                                entry.saved.old_song_id
-                            );
-                        }
+            let current_count = tracks.iter().filter(|t| t.song.id == new_id).count();
+            let missing_count = expected_count.saturating_sub(current_count);
+            if missing_count > 0 {
+                let to_add = vec![new_id.clone(); missing_count];
+                if !matches!(navi.append_playlist_tracks(pl_id, &to_add).await, Ok(true)) {
+                    continue;
+                }
+                // Positions are mutable. Only remove old entries after seeing
+                // the new ones and obtaining their current positions.
+                let Ok(Some(refreshed)) = navi.playlist_tracks(pl_id).await else {
+                    continue;
+                };
+                if refreshed.iter().filter(|t| t.song.id == new_id).count() < *expected_count {
+                    continue;
+                }
+                tracks = refreshed;
+            }
+            if entry.saved.old_song_id != new_id {
+                let old_indexes: Vec<usize> = tracks
+                    .iter()
+                    .filter(|t| t.song.id == entry.saved.old_song_id)
+                    .map(|t| (t.position.get() - 1) as usize)
+                    .collect();
+                if !old_indexes.is_empty() && old_indexes.len() <= *expected_count {
+                    if let Err(e) = navi.remove_playlist_tracks(pl_id, &old_indexes).await {
+                        warn!(
+                            "Could not remove stale song {} from playlist {pl_id}: {e}",
+                            entry.saved.old_song_id
+                        );
                     }
                 }
             }
@@ -1120,30 +1011,21 @@ pub(crate) async fn restore_navidrome_annotations(
     restored
 }
 
-async fn collect_pending_scope_paths(db: &SqlitePool, batch_id: &str) -> Vec<PathBuf> {
-    const PAGE: u32 = 1000;
-    let mut paths = Vec::new();
-    let mut offset = 0u32;
-    loop {
-        let Ok((items, total)) = list_items_for_batch_in(
-            db,
-            batch_id,
-            Some(LibraryImportItemStatus::Pending),
-            PAGE,
-            offset,
-        )
-        .await
-        else {
-            break;
-        };
-        let count = items.len() as u32;
-        paths.extend(items.into_iter().map(|it| PathBuf::from(it.source_path)));
-        offset = offset.saturating_add(count);
-        if count < PAGE || u64::from(offset) >= total {
-            break;
+async fn fail_running_batch(db: &SqlitePool, batch_id: &str, message: &str) {
+    if transition_batch_status_in(
+        db,
+        batch_id,
+        LibraryImportBatchStatus::Running,
+        LibraryImportBatchStatus::Failed,
+        Some(message),
+    )
+    .await
+    .unwrap_or(false)
+    {
+        if let Ok(Some(batch)) = get_batch_in(db, batch_id).await {
+            emit_batch_event(&batch, None).await;
         }
     }
-    paths
 }
 
 async fn run_batch_worker(
@@ -1164,16 +1046,7 @@ async fn run_batch_worker(
 
     if !in_place && mode != LibraryImportMode::TagAndOrganize {
         let msg = "In-place library import modes require the source folder to be inside your library folder";
-        if let Ok(Some(b)) = update_batch_status_in(
-            &db,
-            &batch_id,
-            LibraryImportBatchStatus::Failed,
-            Some(msg),
-        )
-        .await
-        {
-            emit_batch_event(&b, None).await;
-        }
+        fail_running_batch(&db, &batch_id, msg).await;
         return;
     }
 
@@ -1181,7 +1054,12 @@ async fn run_batch_worker(
     // wipes stars, ratings, and static playlist memberships), snapshot existing annotations
     // only for pending items in this batch.
     let mut saved_annotations = if mode == LibraryImportMode::TagAndOrganize && in_place {
-        let pending_paths = collect_pending_scope_paths(&db, &batch_id).await;
+        let pending_paths = pending_audio_files_in(&db, &batch_id)
+            .await
+            .unwrap_or_else(|e| {
+                warn!("Could not retrieve pending import files: {e}");
+                Vec::new()
+            });
         snapshot_navidrome_annotations(
             &db,
             navidrome.as_ref(),
@@ -1247,6 +1125,9 @@ async fn run_batch_worker(
                 // exit only scans if additional units are imported.
                 imported_in_run = false;
             }
+            // A cancellation during the scan also prevents releasing the paused
+            // worker. Check both flags again before fetching the next item.
+            continue;
         }
 
         let fetch_limit = if mode == LibraryImportMode::RegisterAsIs {
@@ -1254,72 +1135,88 @@ async fn run_batch_worker(
         } else {
             1
         };
-        let pending = match next_pending_items_in(&db, &batch_id, fetch_limit).await {
+        let mut pending = match next_pending_items_in(&db, &batch_id, fetch_limit).await {
             Ok(items) => items,
             Err(e) => {
                 warn!("Library import batch {batch_id} DB read error: {e}");
-                if let Ok(Some(b)) = update_batch_status_in(
-                    &db,
-                    &batch_id,
-                    LibraryImportBatchStatus::Failed,
-                    Some(&e),
-                )
-                .await
-                {
-                    emit_batch_event(&b, None).await;
-                }
-                return;
+                fail_running_batch(&db, &batch_id, &e).await;
+                break;
             }
         };
-
-        if pending.is_empty() {
+        let Some(first) = pending.first() else {
+            if control.cancelled.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst) {
+                continue;
+            }
             break;
+        };
+        // One explicit list in album mode represents exactly one album.
+        // Batch adjacent loose tracks only, keeping each album together.
+        let import_mode = if first.is_album_dir {
+            pending.truncate(1);
+            ImportMode::Album
+        } else {
+            pending.truncate(pending.iter().take_while(|item| !item.is_album_dir).count());
+            ImportMode::Singleton
+        };
+        let ids: Vec<_> = pending.iter().map(|item| item.id.clone()).collect();
+        match mark_items_importing_in(&db, &ids).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                warn!("Library import batch {batch_id} claim error: {e}");
+                fail_running_batch(&db, &batch_id, &e).await;
+                break;
+            }
         }
 
-        match mode {
-            LibraryImportMode::TagAndOrganize => {
-                let item = &pending[0];
-                let _ = mark_items_importing_in(&db, std::slice::from_ref(&item.id)).await;
-                let source = match validate_unit_before_beets(&initial_batch, item).await {
-                    Ok(canon) => canon,
-                    Err(failure) => {
-                        if let Ok((b, updated_item)) = update_item_result_in(
-                            &db,
-                            &batch_id,
-                            &item.id,
-                            LibraryImportItemStatus::Failed,
-                            None,
-                            Some(&failure),
-                            None,
-                        )
-                        .await
-                        {
-                            emit_batch_event(&b, Some(updated_item)).await;
-                        }
-                        continue;
+        let mut valid = Vec::new();
+        let mut manifest = Vec::new();
+        for item in pending {
+            match validated_unit_files_in(&db, &initial_batch, &item).await {
+                Ok((_, audio_files)) => {
+                    manifest.extend(audio_files);
+                    valid.push(item);
+                }
+                Err(failure) => {
+                    if let Ok((batch, updated)) = update_item_result_in(
+                        &db,
+                        &batch_id,
+                        &item.id,
+                        LibraryImportItemStatus::Failed,
+                        None,
+                        Some(&failure),
+                        None,
+                    )
+                    .await
+                    {
+                        emit_batch_event(&batch, Some(updated)).await;
                     }
-                };
-                let files = collect_audio_files(&[source.as_path()]).await;
-                let tracked_files = if saved_annotations.is_empty() {
-                    Vec::new()
-                } else {
-                    files.clone()
-                };
-                let import_mode = if item.is_album_dir {
-                    ImportMode::Album
-                } else {
-                    ImportMode::Singleton
-                };
+                }
+            }
+        }
+        let Some(item) = valid.first() else {
+            continue;
+        };
+        if control.cancelled.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst) {
+            if let Err(e) = reset_items_to_pending_in(&db, &ids).await {
+                warn!("Could not release unstarted library imports for {batch_id}: {e}");
+            }
+            continue;
+        }
+
+        let files: Vec<_> = manifest.iter().map(|entry| entry.path.clone()).collect();
+        let result = match mode {
+            LibraryImportMode::TagAndOrganize => {
                 let placement = if in_place {
                     ImportPlacement::MoveInPlace
                 } else {
                     ImportPlacement::CopyOnly
                 };
-                // CRITICAL SAFETY INVARIANT: cleanup_root is ALWAYS None for existing library imports.
-                let outcome = queue
+                // Existing library imports must never clean up their source directory.
+                queue
                     .submit(ImportJob {
-                        sources: vec![source],
-                        files,
+                        sources: files.clone(),
+                        files: files.clone(),
                         target: target_path.clone(),
                         mode: import_mode,
                         owner: None,
@@ -1334,215 +1231,85 @@ async fn run_batch_worker(
                     })
                     .await
                     .wait()
-                    .await;
-                if let ImportOutcome::Imported { items, .. } = &outcome.result.outcome {
-                    if !tracked_files.is_empty() {
-                        pending_restores.extend(match_annotations_to_imported(
-                            &tracked_files,
-                            item.is_album_dir,
-                            &target_path,
-                            items,
-                            &mut saved_annotations,
-                        ));
-                    }
-                }
-                let (status, skip_kind, failure, choices) =
-                    classify_import_result(&outcome.result, item.is_album_dir, None);
-                if status == LibraryImportItemStatus::Imported {
-                    imported_in_run = true;
-                }
-                if let Ok((b, updated_item)) = update_item_result_in(
-                    &db,
-                    &batch_id,
-                    &item.id,
-                    status,
-                    skip_kind.as_deref(),
-                    failure.as_ref(),
-                    choices.as_ref(),
-                )
-                .await
-                {
-                    emit_batch_event(&b, Some(updated_item)).await;
-                }
+                    .await
+                    .result
             }
             LibraryImportMode::TagInPlace => {
-                let item = &pending[0];
-                let _ = mark_items_importing_in(&db, std::slice::from_ref(&item.id)).await;
-                let source = match validate_unit_before_beets(&initial_batch, item).await {
-                    Ok(canon) => canon,
-                    Err(failure) => {
-                        if let Ok((b, updated_item)) = update_item_result_in(
-                            &db,
-                            &batch_id,
-                            &item.id,
-                            LibraryImportItemStatus::Failed,
-                            None,
-                            Some(&failure),
-                            None,
-                        )
-                        .await
-                        {
-                            emit_batch_event(&b, Some(updated_item)).await;
-                        }
-                        continue;
-                    }
-                };
-                let import_mode = if item.is_album_dir {
-                    ImportMode::Album
-                } else {
-                    ImportMode::Singleton
-                };
-                let result = queue
+                queue
                     .import_in_place(
                         &target_path,
-                        vec![source],
+                        files.clone(),
                         import_mode,
                         DriverChoice::Auto,
                         DuplicateRun::Skip,
                     )
-                    .await;
-                let (status, skip_kind, failure, choices) =
-                    classify_import_result(&result, item.is_album_dir, None);
-                if status == LibraryImportItemStatus::Imported {
-                    imported_in_run = true;
-                }
-                if let Ok((b, updated_item)) = update_item_result_in(
-                    &db,
-                    &batch_id,
-                    &item.id,
-                    status,
-                    skip_kind.as_deref(),
-                    failure.as_ref(),
-                    choices.as_ref(),
-                )
-                .await
-                {
-                    emit_batch_event(&b, Some(updated_item)).await;
-                }
+                    .await
             }
             LibraryImportMode::EnrichInPlace => {
-                let item = &pending[0];
-                let _ = mark_items_importing_in(&db, std::slice::from_ref(&item.id)).await;
-                let source = match validate_unit_before_beets(&initial_batch, item).await {
-                    Ok(canon) => canon,
-                    Err(failure) => {
-                        if let Ok((b, updated_item)) = update_item_result_in(
-                            &db,
-                            &batch_id,
-                            &item.id,
-                            LibraryImportItemStatus::Failed,
-                            None,
-                            Some(&failure),
-                            None,
-                        )
-                        .await
-                        {
-                            emit_batch_event(&b, Some(updated_item)).await;
-                        }
-                        continue;
-                    }
-                };
-                let import_mode = if item.is_album_dir {
-                    ImportMode::Album
-                } else {
-                    ImportMode::Singleton
-                };
-                // CRITICAL SAFETY INVARIANT: Never call queue.forget() before rematching.
-                // rematch_in_place runs with --placement=in-place and duplicates=replace-same-path,
-                // replacing prior same-path DB rows only after a match succeeds and leaving them
-                // intact on NoMatch, without ever deleting audio files on disk.
-                let result = queue
+                // Never forget the existing row before a successful rematch.
+                queue
                     .rematch_in_place(
                         &target_path,
-                        vec![source],
+                        files.clone(),
                         import_mode,
                         DriverChoice::Auto,
                         false,
                     )
-                    .await;
-                let (status, skip_kind, failure, choices) =
-                    classify_import_result(&result, item.is_album_dir, None);
-                if status == LibraryImportItemStatus::Imported {
-                    imported_in_run = true;
-                }
-                if let Ok((b, updated_item)) = update_item_result_in(
-                    &db,
-                    &batch_id,
-                    &item.id,
-                    status,
-                    skip_kind.as_deref(),
-                    failure.as_ref(),
-                    choices.as_ref(),
-                )
-                .await
-                {
-                    emit_batch_event(&b, Some(updated_item)).await;
-                }
+                    .await
             }
             LibraryImportMode::RegisterAsIs => {
-                let first_is_album = pending[0].is_album_dir;
-                let chunk: Vec<LibraryImportItem> = pending
-                    .into_iter()
-                    .take_while(|it| it.is_album_dir == first_is_album)
-                    .collect();
-                let ids: Vec<String> = chunk.iter().map(|it| it.id.clone()).collect();
-                let _ = mark_items_importing_in(&db, &ids).await;
-
-                // Validate every unit in the chunk before invoking beets.
-                let mut valid_chunk: Vec<LibraryImportItem> = Vec::with_capacity(chunk.len());
-                let mut sources: Vec<PathBuf> = Vec::with_capacity(chunk.len());
-                for item in chunk {
-                    match validate_unit_before_beets(&initial_batch, &item).await {
-                        Ok(canon) => {
-                            sources.push(canon);
-                            valid_chunk.push(item);
-                        }
-                        Err(failure) => {
-                            if let Ok((b, updated_item)) = update_item_result_in(
-                                &db,
-                                &batch_id,
-                                &item.id,
-                                LibraryImportItemStatus::Failed,
-                                None,
-                                Some(&failure),
-                                None,
-                            )
-                            .await
-                            {
-                                emit_batch_event(&b, Some(updated_item)).await;
-                            }
-                        }
-                    }
-                }
-                if valid_chunk.is_empty() {
-                    continue;
-                }
-                let import_mode = if first_is_album {
-                    ImportMode::Album
-                } else {
-                    ImportMode::Singleton
-                };
-                let result = queue
+                queue
                     .register_in_place_batch(
                         &target_path,
-                        sources,
+                        files.clone(),
                         import_mode,
                         RegisterDuplicates::Skip,
                     )
-                    .await;
-                if process_register_chunk(
-                    &db,
-                    &queue,
-                    &initial_batch,
-                    &target_path,
-                    &valid_chunk,
-                    result,
-                    &control,
-                )
-                .await
-                {
-                    imported_in_run = true;
-                }
+                    .await
+            }
+        };
+
+        if valid.len() > 1 {
+            imported_in_run |= process_register_chunk(
+                &db,
+                &queue,
+                &initial_batch,
+                &target_path,
+                &valid,
+                result,
+                &control,
+            )
+            .await;
+            continue;
+        }
+        imported_in_run |= matches!(result.outcome, ImportOutcome::Imported { .. });
+        pending_restores.extend(match_annotations_to_imported(
+            &files,
+            &target_path,
+            &result,
+            &mut saved_annotations,
+        ));
+        let remaining = remaining_files(&result, &files, &files);
+        manifest.retain(|entry| remaining.contains(&entry.path));
+        let (status, skip_kind, failure, choices) =
+            classify_import_result(&result, item.is_album_dir, None, remaining.len());
+        match update_item_result_with_remaining_in(
+            &db,
+            &batch_id,
+            &item.id,
+            status,
+            skip_kind.as_deref(),
+            failure.as_ref(),
+            choices.as_ref(),
+            (!manifest.is_empty()).then_some(manifest.as_slice()),
+        )
+        .await
+        {
+            Ok((batch, updated)) => emit_batch_event(&batch, Some(updated)).await,
+            Err(e) => {
+                warn!("Library import batch {batch_id} could not record outcome: {e}");
+                fail_running_batch(&db, &batch_id, &e).await;
+                break;
             }
         }
     }
@@ -1674,29 +1441,6 @@ async fn process_register_chunk(
     let batch_id = &batch.id;
     let mut imported_any = false;
 
-    if chunk.len() == 1 {
-        let item = &chunk[0];
-        let (status, skip_kind, failure, choices) =
-            classify_import_result(&result, item.is_album_dir, None);
-        if status == LibraryImportItemStatus::Imported {
-            imported_any = true;
-        }
-        if let Ok((b, updated)) = update_item_result_in(
-            db,
-            batch_id,
-            &item.id,
-            status,
-            skip_kind.as_deref(),
-            failure.as_ref(),
-            choices.as_ref(),
-        )
-        .await
-        {
-            emit_batch_event(&b, Some(updated)).await;
-        }
-        return imported_any;
-    }
-
     // For multi-unit chunks (len > 1), only mark a unit Imported when beets explicitly
     // reported a matching item path. All unmatched units (and the entire chunk when beets
     // returned AlreadyInLibrary, mixed results, or an error) fall back to 1-by-1 processing
@@ -1754,8 +1498,8 @@ async fn process_register_chunk(
             let _ = reset_items_to_pending_in(db, &remaining_ids).await;
             return imported_any;
         }
-        let source = match validate_unit_before_beets(batch, item).await {
-            Ok(canon) => canon,
+        let files = match validated_unit_files_in(db, batch, item).await {
+            Ok((_, files)) => files.into_iter().map(|entry| entry.path).collect(),
             Err(failure) => {
                 if let Ok((b, updated)) = update_item_result_in(
                     db,
@@ -1778,16 +1522,16 @@ async fn process_register_chunk(
         } else {
             ImportMode::Singleton
         };
+        if control.cancelled.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst) {
+            let ids: Vec<_> = fallback[idx..].iter().map(|it| it.id.clone()).collect();
+            let _ = reset_items_to_pending_in(db, &ids).await;
+            return imported_any;
+        }
         let single_res = queue
-            .register_in_place_batch(
-                target_path,
-                vec![source],
-                import_mode,
-                RegisterDuplicates::Skip,
-            )
+            .register_in_place_batch(target_path, files, import_mode, RegisterDuplicates::Skip)
             .await;
         let (status, skip_kind, failure, choices) =
-            classify_import_result(&single_res, item.is_album_dir, None);
+            classify_import_result(&single_res, item.is_album_dir, None, 0);
         if status == LibraryImportItemStatus::Imported {
             imported_any = true;
         }
@@ -2207,6 +1951,7 @@ mod tests {
     use crate::db::test_db;
     use crate::import_queue::test_support::{imported, RecordingDeps, StubImporter};
     use crate::test_navidrome::NavidromeFor;
+    use soulbeet::ImportedItem;
     use std::time::Duration;
 
     fn alice_ctx() -> UserCtx {
@@ -2348,7 +2093,7 @@ mod tests {
                 source_path: track.to_string_lossy().into_owned(),
                 display_name: "song.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![track.to_path_buf()],
             }],
         )
         .await
@@ -2547,7 +2292,7 @@ mod tests {
                     source_path: f1.to_string_lossy().into_owned(),
                     display_name: "01.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![f1.to_path_buf()],
                 },
                 NewLibraryImportItem {
                     id: "i2".into(),
@@ -2555,7 +2300,7 @@ mod tests {
                     source_path: f2.to_string_lossy().into_owned(),
                     display_name: "02.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![f2.to_path_buf()],
                 },
                 NewLibraryImportItem {
                     id: "i3".into(),
@@ -2563,15 +2308,20 @@ mod tests {
                     source_path: f3.to_string_lossy().into_owned(),
                     display_name: "03.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![f3.to_path_buf()],
                 },
             ],
         )
         .await
         .unwrap();
-        mark_items_importing_in(&db, &["i1".into(), "i2".into(), "i3".into()])
-            .await
-            .unwrap();
+        let ids = ["i1".into(), "i2".into(), "i3".into()];
+        assert!(
+            !mark_items_importing_in(&db, &["i1".into(), "missing".into()])
+                .await
+                .unwrap()
+        );
+        assert!(mark_items_importing_in(&db, &ids).await.unwrap());
+        assert!(!mark_items_importing_in(&db, &ids).await.unwrap());
 
         let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
             .await
@@ -2655,6 +2405,197 @@ mod tests {
             items[0].failure.as_ref().map(|f| f.code),
             Some(FailureCode::InvalidInput)
         );
+    }
+
+    fn navidrome_with_starred_track(
+        library: &Path,
+        relative: &str,
+    ) -> crate::test_navidrome::NavidromeStub {
+        let navi = crate::test_navidrome::NavidromeStub::start();
+        navi.answer(
+            "/rest/getUser",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","user":{"username":"alice","adminRole":true}}}"#],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:00:00Z"}}}"#],
+        );
+        navi.answer(
+            "/rest/startScan",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":true,"count":1}}}"#],
+        );
+        let songs = serde_json::json!([{
+            "id": "starred-a", "title": "A", "artist": "Artist",
+            "album": "Album", "albumArtist": "Artist", "path": relative,
+            "size": std::fs::metadata(library.join(relative)).unwrap().len(),
+            "libraryId": 2, "libraryPath": library, "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z", "rating": 5, "starred": true
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&songs]);
+        navi.answer("/api/playlist", &["[]"]);
+        navi
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_pause_waits_for_scan_prevents_a_second_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, lib, _) = setup_db_and_folder(&root).await;
+        let first = lib.join("01.flac");
+        std::fs::write(&first, b"one").unwrap();
+        std::fs::write(lib.join("02.flac"), b"two").unwrap();
+        let stub = Arc::new(StubImporter::new().held());
+        let mut result = imported();
+        result.imported_source_paths = vec![first.clone()];
+        stub.script(result);
+        let navi = navidrome_with_starred_track(&lib, "01.flac");
+        let navidrome = Arc::new(NavidromeFor(Ok(navi.client())));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            queue,
+            navidrome,
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch.total_units, 2);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while stub.active() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            pause_batch_in(coord.clone(), &db, &alice_ctx(), &batch.id).await.unwrap();
+            stub.release(2);
+            // Keep the scan on its baseline timestamp until the cancellation is durable.
+            while !navi.asked().iter().any(|path| path == "/rest/startScan") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(coord.has_active_for_user("alice"));
+            cancel_batch_in(coord.clone(), &db, &alice_ctx(), &batch.id).await.unwrap();
+            navi.answer(
+                "/rest/getScanStatus",
+                &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:05:00Z"}}}"#],
+            );
+            while coord.has_active_for_user("alice") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("worker did not finish its pending scan");
+        assert_eq!(stub.seen(), vec![(vec![first], lib)]);
+        let saved = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+        assert_eq!(saved.status, LibraryImportBatchStatus::Cancelled);
+        let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(items[1].status, LibraryImportItemStatus::Pending);
+        assert!(!mark_items_importing_in(&db, &[items[1].id.clone()])
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn skipped_starred_track_is_the_only_retry_and_never_annotates_its_sibling() {
+        use crate::core::library_import::resolve::resolve_item_in;
+        use crate::import_queue::test_support::{candidate, track_choices};
+        use shared::download::ImportChoice;
+        use shared::library_import::LibraryImportResolveAction;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, lib, _) = setup_db_and_folder(&root).await;
+        let album = lib.join("Album");
+        std::fs::create_dir(&album).unwrap();
+        let a = album.join("01.flac");
+        let b = album.join("02.flac");
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(&b, b"B").unwrap();
+        let navi = navidrome_with_starred_track(&lib, "Album/01.flac");
+        let navidrome = Arc::new(NavidromeFor(Ok(navi.client())));
+        let stub = Arc::new(StubImporter::new());
+        let mut result = imported();
+        result.tasks.total = 2;
+        result.imported_source_paths = vec![b.clone()];
+        result.skipped_source_paths = vec![a.clone()];
+        let choices = track_choices(vec![candidate("MusicBrainz", "recording-a")]);
+        result.choices = Some(choices.clone());
+        let ImportOutcome::Imported { items, .. } = &mut result.outcome else {
+            unreachable!()
+        };
+        items[0].path = b.clone();
+        items[0].recording_mbid = Some("recording-b".into());
+        items[0].title = "B".into();
+        let mut snapshot = HashMap::from([(
+            a.clone(),
+            SavedAnnotation {
+                old_song_id: "starred-a".into(),
+                rating: 5,
+                starred: true,
+                static_playlists: vec![("favorites".into(), 1)],
+            },
+        )]);
+        let files = vec![a.clone(), b.clone()];
+        let pending = match_annotations_to_imported(&files, &lib, &result, &mut snapshot);
+        assert!(pending.is_empty());
+        assert!(snapshot.contains_key(&a));
+        let mut ambiguous = result.clone();
+        ambiguous.imported_source_paths.clear();
+        ambiguous.skipped_source_paths.clear();
+        assert!(match_annotations_to_imported(&files, &lib, &ambiguous, &mut snapshot).is_empty());
+        assert_eq!(remaining_files(&ambiguous, &files, &files), files);
+        stub.script(result);
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            queue.clone(),
+            navidrome,
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while coord.has_active_for_user("alice") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        let retry = &items[0];
+        assert_eq!(retry.status, LibraryImportItemStatus::NeedsDecision);
+        assert_eq!(retry.file_count, 1);
+        assert!(!retry.is_album_dir);
+        assert_eq!(Path::new(&retry.source_path), a);
+        assert_eq!(retry.choices.as_ref(), Some(&choices));
+        assert!(navi.posted("/rest/setRating").is_empty());
+        assert!(navi.posted("/rest/star").is_empty());
+        assert!(navi.posted("/rest/updatePlaylist").is_empty());
+        resolve_item_in(
+            coord,
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &retry.id,
+            LibraryImportResolveAction::Choose(ImportChoice::AsIs),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stub.seen()[0].0, files);
+        assert_eq!(stub.seen()[1].0, vec![a]);
     }
 
     #[tokio::test]
@@ -2748,7 +2689,7 @@ mod tests {
                 source_path: alice_lib.join("01.flac").to_string_lossy().into_owned(),
                 display_name: "01.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![alice_lib.join("01.flac")],
             }],
         )
         .await
@@ -2758,6 +2699,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cancelled.status, LibraryImportBatchStatus::Cancelled);
+        assert!(!mark_items_importing_in(&db, &["i-cancel-cas".into()])
+            .await
+            .unwrap());
 
         // Attempting to CAS Paused -> Running after cancel returns false and never resurrects.
         assert!(!transition_batch_status_in(
@@ -2817,12 +2761,19 @@ mod tests {
                 source_path: track.to_string_lossy().into_owned(),
                 display_name: "song.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![track.to_path_buf()],
             }],
         )
         .await
         .unwrap();
-        mark_items_importing_in(&db, &["i-term".into()]).await.unwrap();
+        assert!(!mark_items_importing_in(&db, &["i-term".into()])
+            .await
+            .unwrap());
+        // Simulate an interrupted manual resolution on a completed batch.
+        sqlx::query("UPDATE library_import_items SET status = 'importing' WHERE id = 'i-term'")
+            .execute(&db)
+            .await
+            .unwrap();
 
         let coord = Arc::new(LibraryImportCoordinator::default());
         coord.recover_on_startup(&db).await;
@@ -2859,7 +2810,7 @@ mod tests {
                     source_path: track.to_string_lossy().into_owned(),
                     display_name: "song.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![track.to_path_buf()],
                 },
                 NewLibraryImportItem {
                     id: "i-stale".into(),
@@ -2867,15 +2818,23 @@ mod tests {
                     source_path: track.to_string_lossy().into_owned(),
                     display_name: "song2.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![track.to_path_buf()],
                 },
             ],
         )
         .await
         .unwrap();
-        mark_items_importing_in(&db, &["i-resolving".into(), "i-stale".into()])
-            .await
-            .unwrap();
+        assert!(
+            !mark_items_importing_in(&db, &["i-resolving".into(), "i-stale".into()])
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "UPDATE library_import_items SET status = 'importing' WHERE batch_id = 'b-res'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         let _guard = coord.track_resolving("i-resolving");
         let excluded = coord.resolving_item_ids();
@@ -3027,7 +2986,18 @@ mod tests {
             {"id":"2","playlistId":"pl-fav","mediaFileId":"untouched-song-id","title":"Untouched Track","artist":"Other Artist","album":"Other Album","albumArtist":"Other Artist","path":"already_indexed_other.flac","size":21,"libraryId":2,"libraryPath":"","missing":false,"updatedAt":"2026-11-14T21:00:00Z"},
             {"id":"3","playlistId":"pl-fav","mediaFileId":"old-song-id","title":"Messy Song","artist":"Old Artist","album":"Old Album","albumArtist":"Old Artist","path":"messy_song.flac","size":21,"libraryId":2,"libraryPath":"","missing":false,"updatedAt":"2026-11-14T21:00:00Z"}
         ]"#;
-        navi.answer("/api/playlist/pl-fav/tracks", &[pl_tracks, pl_tracks]);
+        let mut appended: Vec<serde_json::Value> = serde_json::from_str(pl_tracks).unwrap();
+        for id in ["4", "5"] {
+            let mut song = appended[0].clone();
+            song["id"] = id.into();
+            song["mediaFileId"] = "new-song-id".into();
+            appended.push(song);
+        }
+        let appended = serde_json::to_string(&appended).unwrap();
+        navi.answer(
+            "/api/playlist/pl-fav/tracks",
+            &[pl_tracks, pl_tracks, &appended],
+        );
 
         // Snapshot before beets moves & retags ONLY old_file (not untouched_file).
         let navidrome: Arc<dyn NavidromeOf> = Arc::new(NavidromeFor(Ok(navi.client())));
@@ -3076,11 +3046,16 @@ mod tests {
             release_mbid: None,
             match_per_mille: Some(980),
         }];
+        let mut result = crate::import_queue::test_support::imported();
+        result.imported_source_paths = vec![old_file.clone()];
+        let ImportOutcome::Imported { items, .. } = &mut result.outcome else {
+            unreachable!()
+        };
+        *items = imported_items;
         let pending = match_annotations_to_imported(
             std::slice::from_ref(&old_file),
-            false,
             &alice_lib,
-            &imported_items,
+            &result,
             &mut snapshot,
         );
         assert_eq!(pending.len(), 1);
@@ -3118,13 +3093,13 @@ mod tests {
             }),
             "expected duplicate songIdToAdd=new-song-id (x2) for pl-fav, got {updates:?}"
         );
+        assert!(!updates.iter().any(|b| b.contains("songIndexToRemove")));
+        let requests = navi.asked_with_queries();
         assert!(
-            updates.iter().any(|b| {
-                b.contains("playlistId=pl-fav")
-                    && b.contains("songIndexToRemove=0")
-                    && b.contains("songIndexToRemove=2")
-            }),
-            "expected removal of both stale indexes 0 and 2 for pl-fav, got {updates:?}"
+            requests
+                .iter()
+                .any(|url| url == "/api/playlist/pl-fav/tracks?id=1&id=3"),
+            "expected removal by native playlist positions 1 and 3, got {requests:?}",
         );
     }
 

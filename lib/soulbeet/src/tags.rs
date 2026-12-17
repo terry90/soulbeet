@@ -1,5 +1,4 @@
-//! Tags a backend writes into a file it fetched untagged, so the importer sees what was asked
-//! for.
+//! Fresh tags for downloads and selective edits for existing library files.
 
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
@@ -156,6 +155,16 @@ pub fn read_tags(path: &Path) -> Result<ExistingTags, TagError> {
 /// with more than one link are refused, and writes go through a synced sibling temp file and
 /// atomic rename for crash safety and zero in-place TOCTOU.
 pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
+    save_tags(path, tags, false)
+}
+
+/// Updates only the supplied fields of an existing track. Empty strings and
+/// absent values leave the original fields, pictures and secondary tags intact.
+pub fn merge_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
+    save_tags(path, tags, true)
+}
+
+fn save_tags(path: &Path, tags: &WantedTags, merge: bool) -> Result<(), TagError> {
     let shown = || path.display().to_string();
     let meta = std::fs::symlink_metadata(path).map_err(|source| TagError::Stat {
         path: shown(),
@@ -217,13 +226,28 @@ pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
             .read()
             .map_err(read)?;
         let options = WriteOptions::default();
-        for old in file.tags() {
-            tmp_file.rewind().map_err(stat)?;
-            old.tag_type()
-                .remove_from(&mut tmp_file, options)
-                .map_err(write)?;
-        }
-        let mut tag = Tag::new(file.primary_tag_type());
+        let primary = file.primary_tag_type();
+        let mut tag = if merge {
+            // Some files only have a secondary tag (e.g. ID3v1). Seed the
+            // new primary tag from it so readers still see the other fields.
+            let mut tag = file
+                .primary_tag()
+                .or_else(|| file.first_tag())
+                .cloned()
+                .unwrap_or_else(|| Tag::new(primary));
+            if tag.tag_type() != primary {
+                tag.re_map(primary);
+            }
+            tag
+        } else {
+            for old in file.tags() {
+                tmp_file.rewind().map_err(stat)?;
+                old.tag_type()
+                    .remove_from(&mut tmp_file, options)
+                    .map_err(write)?;
+            }
+            Tag::new(primary)
+        };
         let ids = tags.musicbrainz.as_ref().filter(|m| m.close_match());
         let texts = [
             (ItemKey::TrackTitle, Some(tags.title.clone())),
@@ -246,14 +270,14 @@ pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
             (ItemKey::Comment, tags.comment.clone()),
         ];
         for (key, text) in texts {
-            if let Some(text) = text.filter(|t| !t.is_empty()) {
+            if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
                 tag.insert_text(key, text);
             }
         }
         tmp_file.rewind().map_err(stat)?;
         tag.save_to(&mut tmp_file, options).map_err(write)?;
 
-        let _ = tmp_file.set_permissions(meta.permissions());
+        tmp_file.set_permissions(meta.permissions()).map_err(stat)?;
         tmp_file.sync_all().map_err(stat)?;
         drop(tmp_file);
 
@@ -490,6 +514,74 @@ mod tests {
             );
             let file = lofty::read_from_path(&path).unwrap();
             assert!(!file.properties().duration().is_zero(), "{name}");
+        }
+    }
+
+    #[test]
+    fn merging_artist_and_title_preserves_library_metadata_and_cover_art() {
+        use lofty::picture::{Picture, PictureType};
+
+        // A 1x1 PNG, including image dimensions for FLAC PICTURE blocks.
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let mut reader = png;
+        let mut cover = Picture::from_reader(&mut reader).unwrap();
+        cover.set_pic_type(PictureType::CoverFront);
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, lyrics) in [
+            ("a.mp3", mp3_of_silence(40), ItemKey::UnsyncLyrics),
+            ("a.flac", flac_of_silence(3), ItemKey::Lyrics),
+            ("a.opus", opus_of_silence(50), ItemKey::Lyrics),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let mut original = wanted();
+            original.disc_no = Some(2);
+            original.disc_total = Some(3);
+            write_tags(&path, &original).unwrap();
+            let (_, mut tag) = read_back(&path);
+            tag.insert_text(ItemKey::Genre, "Ambient".into());
+            tag.insert_text(lyrics, "Across the sky".into());
+            tag.push_picture(cover.clone());
+            tag.save_to_path(&path, WriteOptions::default()).unwrap();
+
+            merge_tags(
+                &path,
+                &WantedTags {
+                    artist: "Updated artist".into(),
+                    title: "Updated title".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            let (_, tag) = read_back(&path);
+            for (key, value) in [
+                (ItemKey::TrackTitle, "Updated title"),
+                (ItemKey::TrackArtist, "Updated artist"),
+                (ItemKey::Genre, "Ambient"),
+                (lyrics, "Across the sky"),
+                (ItemKey::RecordingDate, "2026-03-13"),
+                (ItemKey::AlbumTitle, "Come Over"),
+                (ItemKey::AlbumArtist, "Kowloon"),
+                (ItemKey::Comment, "Lossy: test"),
+                (ItemKey::TrackNumber, "7"),
+                (ItemKey::TrackTotal, "11"),
+                (ItemKey::DiscNumber, "2"),
+                (ItemKey::DiscTotal, "3"),
+                (
+                    ItemKey::MusicBrainzRecordingId,
+                    "5c0e0f5c-8c35-4b1d-9d0a-1f6f2a8b9c01",
+                ),
+            ] {
+                assert_eq!(text(&tag, key), Some(value), "{name} {key:?}");
+            }
+            assert_eq!(tag.pictures().len(), 1, "{name}");
+            assert_eq!(tag.pictures()[0].data(), png, "{name}");
+            assert_eq!(tag.pictures()[0].pic_type(), PictureType::CoverFront);
         }
     }
 
