@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct DeezerTrack {
     pub artist: String,
     pub title: String,
+    pub album: Option<String>,
 }
 
 /// A track from a public Deezer playlist.
@@ -171,6 +172,7 @@ pub struct DeezerArtistAlbum {
 #[derive(Debug, Deserialize)]
 pub(super) struct Envelope<T> {
     pub data: Option<Vec<T>>,
+    pub total: Option<u32>,
     pub next: Option<String>,
     pub error: Option<ApiError>,
 }
@@ -191,6 +193,7 @@ pub(super) struct ArtistHit {
 pub(super) struct RadioTrack {
     pub title: String,
     pub artist: RadioArtist,
+    pub album: Option<PlaylistAlbum>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,9 +212,12 @@ pub(super) struct AlbumTrackItem {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct AlbumTracksEnvelope {
-    #[serde(default)]
-    pub data: Vec<AlbumTrackItem>,
+pub(super) struct AlbumPage<M, T> {
+    pub nb_tracks: Option<u32>,
+    pub tracks: Option<Envelope<T>>,
+    pub error: Option<ApiError>,
+    #[serde(flatten)]
+    pub metadata: M,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,13 +233,7 @@ pub(super) struct AlbumDetailResponse {
     #[serde(default)]
     pub record_type: Option<String>,
     #[serde(default)]
-    pub nb_tracks: Option<u32>,
-    #[serde(default)]
     pub artist: Option<DeezerTrackArtist>,
-    #[serde(default)]
-    pub tracks: Option<AlbumTracksEnvelope>,
-    #[serde(default)]
-    pub error: Option<ApiError>,
 }
 
 #[derive(Debug, Deserialize)]

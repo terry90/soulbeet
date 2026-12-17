@@ -1687,6 +1687,11 @@ pub(crate) fn is_non_audio_medium_format(format: Option<&str>) -> bool {
         || lower.contains("floppy")
 }
 
+/// Older releases may have no video flag. Only an explicit video is excluded.
+pub(crate) fn is_audio_recording(video: Option<bool>) -> bool {
+    video != Some(true)
+}
+
 /// Extracts audio-only tracks and their primary artist MBIDs from `release`,
 /// skipping non-audio media formats (e.g. bonus DVD-Video discs) and individual
 /// recordings flagged with `video == Some(true)`.
@@ -1702,7 +1707,7 @@ fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Opti
             if let Some(release_tracks) = &medium.tracks {
                 for track in release_tracks {
                     if let Some(recording) = &track.recording {
-                        if recording.video == Some(true) {
+                        if !is_audio_recording(recording.video) {
                             continue;
                         }
                         let artist_mbid = primary_artist_mbid(&recording.artist_credit)
@@ -1829,11 +1834,7 @@ fn audio_track_count_for_medium(medium: &Media) -> u32 {
     if let Some(tracks) = medium.tracks.as_deref() {
         tracks
             .iter()
-            .filter(|t| {
-                t.recording
-                    .as_ref()
-                    .is_none_or(|rec| rec.video != Some(true))
-            })
+            .filter(|t| is_audio_recording(t.recording.as_ref().and_then(|rec| rec.video)))
             .count() as u32
     } else {
         medium.track_count
@@ -4398,8 +4399,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn album_from_release_and_catalog_detail_filter_dvd_video_and_video_recordings() {
+    #[tokio::test]
+    async fn release_shares_and_catalog_filter_dvd_video_and_video_recordings() {
+        use crate::playlist_import::listenbrainz::fetch_release_from;
+        use crate::test_http::{serve, Reply};
+        use shared::playlist_import::PlaylistPlatform;
+
         let release_json = serde_json::json!({
             "id": "11111111-2222-4333-8444-555555555555",
             "title": "Hybrid Deluxe Album",
@@ -4497,6 +4502,24 @@ mod tests {
         let album = album_from_release(release);
         let titles: Vec<&str> = album.tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["Opening Song", "Second Song"]);
+
+        for (platform, host) in [
+            (PlaylistPlatform::ListenBrainz, "listenbrainz.org"),
+            (PlaylistPlatform::MusicBrainz, "musicbrainz.org"),
+        ] {
+            let (base, _) = serve(vec![Reply {
+                status: 200,
+                body: release_json.to_string(),
+            }]);
+            let id = release_json["id"].as_str().unwrap();
+            let url = format!("https://{host}/release/{id}");
+            let shared = fetch_release_from(&base, id, platform, &url, false).await.unwrap();
+            assert_eq!(shared.platform, platform);
+            assert_eq!(
+                shared.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+                titles
+            );
+        }
 
         let detail = catalog_album_detail_from_release(serde_json::from_value(release_json).unwrap());
         assert_eq!(detail.album.track_count, Some(2));

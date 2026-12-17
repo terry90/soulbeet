@@ -15,7 +15,9 @@ use soulbeet::engine::content_class::{
     score_catalog_domains_with_album_propagation, DomainScores, DomainTrackRef,
 };
 use soulbeet::engine::moment_mix::{LibraryShapeProfile, ShapeTrackInput};
-use soulbeet::navidrome::models::{NativeBrowseSong, SubsonicNamedGenre, SubsonicSong};
+use soulbeet::navidrome::models::{
+    NativeBrowseSong, NativeSongLibrary, SubsonicNamedGenre, SubsonicSong,
+};
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::NavidromeError;
 use soulbeet::sonic::CamelotKey;
@@ -146,6 +148,7 @@ pub(crate) struct CatalogSong {
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     pub path: String,
+    pub native_library: Option<NativeSongLibrary>,
     pub mbz_recording_id: Option<String>,
     pub mbz_artist_id: Option<String>,
     pub replay_gain: Option<ReplayGainInfo>,
@@ -243,6 +246,10 @@ impl CatalogSong {
             created_at: browse.created_at,
             updated_at: Some(song.updated_at),
             path: song.path,
+            native_library: Some(NativeSongLibrary {
+                id: song.library_id,
+                path: song.library_path.into(),
+            }),
             mbz_recording_id: song.mbz_recording_id.filter(|s| !s.trim().is_empty()),
             mbz_artist_id,
             replay_gain,
@@ -304,6 +311,7 @@ impl CatalogSong {
             year: (self.year > 0).then_some(self.year),
             track: (self.track_number > 0).then_some(self.track_number),
             path: (!self.path.is_empty()).then(|| self.path.clone()),
+            native_library: self.native_library.clone(),
             replay_gain: self.replay_gain,
         }
     }
@@ -374,6 +382,7 @@ impl CatalogSong {
             created_at,
             updated_at: None,
             path: song.path.unwrap_or_default(),
+            native_library: song.native_library,
             mbz_recording_id: song.music_brainz_id.filter(|s| !s.trim().is_empty()),
             mbz_artist_id: None,
             replay_gain: song.replay_gain,
@@ -422,10 +431,11 @@ async fn fetch_catalog_songs_native(
             .map(CatalogSong::from_native_browse)
             .collect()),
         #[cfg(test)]
-        Err(NavidromeError::Parse(_)) => navi
-            .get_all_songs_with_ratings()
-            .await
-            .map(|songs| songs.into_iter().map(CatalogSong::from_subsonic).collect()),
+        Err(NavidromeError::Parse(message)) if !message.starts_with("Inconsistent song pages:") => {
+            navi.get_all_songs_with_ratings()
+                .await
+                .map(|songs| songs.into_iter().map(CatalogSong::from_subsonic).collect())
+        }
         Err(e) => Err(e),
     }
 }
