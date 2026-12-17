@@ -251,6 +251,7 @@ impl NavidromeHistory {
 
     fn track_ref(&self, song: &NativeSong) -> TrackRef {
         TrackRef {
+            is_live: false,
             artist: self.artist_of(song),
             title: song.title.clone(),
             album: Some(song.album.clone()),
@@ -776,6 +777,7 @@ mod tests {
         songs[2].mbz_album_artist_id = Some("B2".into());
         let known = history(songs).known().await.unwrap();
         let undertow = TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "Static Harbor".into(),
                 mbid: None,
@@ -837,6 +839,7 @@ mod tests {
         let known = h.known().await.unwrap();
         // A recommended track carries its credited artist string.
         assert!(known.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "Static Harbor feat. Vela Norte".into(),
                 mbid: None
@@ -1196,6 +1199,7 @@ mod tests {
 
         let known = h.known().await.unwrap();
         assert!(known.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "Preview Artist".into(),
                 mbid: None,

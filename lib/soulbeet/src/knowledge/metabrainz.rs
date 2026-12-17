@@ -77,6 +77,7 @@ impl MetaBrainzKnowledge {
                 },
                 title: r.recording_name,
                 album: None,
+                is_live: false,
                 mbid: Some(r.recording_mbid),
             })
             .collect())
@@ -112,6 +113,7 @@ impl MetaBrainzKnowledge {
                     },
                     title: f.title.clone(),
                     album: f.album.clone(),
+                    is_live: f.is_live,
                     mbid: Some(id),
                 })
             })
@@ -252,7 +254,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             )
             .await?
         } else {
-            let key = format!("kc2:lb:top-tracks:radio:{artist_mbid}");
+            let key = format!("kc3:lb:top-tracks:radio:{artist_mbid}");
             cached(
                 cache,
                 &key,
@@ -396,7 +398,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
     }
 
     async fn tag_tracks(&self, tag: &str, count: usize) -> Result<Vec<TrackRef>, KnowledgeError> {
-        let key = format!("kc2:lb:tag-tracks:{tag}:{count}");
+        let key = format!("kc3:lb:tag-tracks:{tag}:{count}");
         cached(self.cache.as_ref(), &key, TTL_TAG_TRACKS, async {
             let ids: Vec<String> = self
                 .listenbrainz
@@ -414,6 +416,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
                         artist: f.artist,
                         title: f.title,
                         album: f.album,
+                        is_live: f.is_live,
                         mbid: Some(id),
                     })
                 })
@@ -442,7 +445,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             return Ok(Vec::new());
         }
         let key = format!(
-            "kc2:lb:multi-tag:{}:{}-{}:{}:{}",
+            "kc3:lb:multi-tag:{}:{}-{}:{}:{}",
             operator.as_str(),
             pop_begin,
             pop_end,
@@ -467,6 +470,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
                         artist: f.artist,
                         title: f.title,
                         album: f.album,
+                        is_live: f.is_live,
                         mbid: Some(id),
                     })
                 })
@@ -482,7 +486,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
         let lb = &self.listenbrainz;
         let facts: HashMap<String, Option<RecordingFacts>> = cached_each(
             self.cache.as_ref(),
-            "kc2:lb:recording:",
+            "kc3:lb:recording:",
             recording_mbids,
             TTL_RECORDINGS,
             POSTED_BATCH,
@@ -686,7 +690,13 @@ fn scaled_tags(tags: Option<ArtistTags>) -> Vec<WeightedTag> {
 }
 
 fn recording_facts(m: RecordingMetadata) -> RecordingFacts {
+    let is_live = m
+        .release_group
+        .iter()
+        .chain(m.release.as_ref().and_then(|r| r.release_group.as_ref()))
+        .any(|group| group.is_live());
     RecordingFacts {
+        is_live,
         title: m.recording.name,
         album: m.release.and_then(|r| r.name),
         artist: ArtistRef {
@@ -902,6 +912,21 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn recording_facts_preserve_live_release_groups_without_a_title_marker() {
+        let metadata = serde_json::json!({
+            "recording": { "name": "Song" },
+            "artist": { "name": "Band", "artists": [] },
+            "release": {
+                "name": "Any Last Words",
+                "release-group": { "secondary-types": ["Compilation", "Live"] }
+            }
+        });
+        let facts = recording_facts(serde_json::from_value(metadata).unwrap());
+        assert!(facts.is_live);
+        assert_eq!(facts.album.as_deref(), Some("Any Last Words"));
+    }
+
     #[tokio::test]
     async fn top_tracks_without_a_token_come_from_the_radio_by_listens() {
         let (api, seen) = serve(vec![
@@ -931,6 +956,7 @@ mod tests {
                 },
                 title: "Watch the Flowers Grow".into(),
                 album: None,
+                is_live: false,
                 mbid: Some("45f17c9f-41d0-42b7-82d4-f2be545aadbb".into()),
             }
         );
@@ -940,7 +966,7 @@ mod tests {
             ("POST", "/1/metadata/recording/")
         );
         assert!(cache.ttls().contains(&(
-            format!("kc2:lb:top-tracks:radio:{WONDER_WHO}"),
+            format!("kc3:lb:top-tracks:radio:{WONDER_WHO}"),
             Duration::from_secs(14 * 86_400)
         )));
     }
@@ -1132,7 +1158,7 @@ mod tests {
             }
         );
         assert!(cache.ttls().contains(&(
-            "kc2:lb:tag-tracks:desert blues:4".to_string(),
+            "kc3:lb:tag-tracks:desert blues:4".to_string(),
             Duration::from_secs(14 * 86_400)
         )));
 

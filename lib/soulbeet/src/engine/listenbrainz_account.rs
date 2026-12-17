@@ -41,7 +41,12 @@ impl ListenBrainzAccountGenerator {
     /// The recent top recordings of the most similar users, weighted by how
     /// close each user is and how often they played the recording; a
     /// recording several of them play adds up their shares.
-    async fn collab_filter(&self, known: &KnownMusic, errors: &mut SourceErrors) -> CandidateSet {
+    async fn collab_filter(
+        &self,
+        known: &KnownMusic,
+        config: &ProfileConfig,
+        errors: &mut SourceErrors,
+    ) -> CandidateSet {
         let mut set = CandidateSet::new();
         let users = match self.client.similar_users(&self.user).await {
             Ok(users) => users,
@@ -66,6 +71,7 @@ impl ListenBrainzAccountGenerator {
                 // ln(1 + n) so one listen still counts and more listens always count more.
                 let listens = (rec.listen_count as f64).ln_1p();
                 let track = TrackRef {
+                    is_live: false,
                     artist: ArtistRef {
                         name: rec.artist_name,
                         mbid: rec.artist_mbids.into_iter().next(),
@@ -74,7 +80,7 @@ impl ListenBrainzAccountGenerator {
                     album: rec.release_name,
                     mbid: rec.recording_mbid,
                 };
-                if is_new(known, &track) {
+                if config.allows_track(&track) && is_new(known, &track) {
                     let score = other.similarity * listens;
                     set.insert(track_candidate(track, score, "lb_collab_filter", NAME));
                 }
@@ -85,7 +91,12 @@ impl ListenBrainzAccountGenerator {
 
     /// The tracks of the newest Weekly Exploration and Top Missed Recordings
     /// playlists Troi made for the user, by position.
-    async fn troi(&self, known: &KnownMusic, errors: &mut SourceErrors) -> CandidateSet {
+    async fn troi(
+        &self,
+        known: &KnownMusic,
+        config: &ProfileConfig,
+        errors: &mut SourceErrors,
+    ) -> CandidateSet {
         let mut set = CandidateSet::new();
         let playlists = match self.client.recommendation_playlists(&self.user).await {
             Ok(playlists) => playlists,
@@ -105,6 +116,7 @@ impl ListenBrainzAccountGenerator {
             let len = tracks.len() as f64;
             for (i, t) in tracks.into_iter().enumerate() {
                 let track = TrackRef {
+                    is_live: false,
                     artist: ArtistRef {
                         name: t.creator,
                         mbid: t.artist_mbid,
@@ -113,7 +125,7 @@ impl ListenBrainzAccountGenerator {
                     album: t.album,
                     mbid: t.recording_mbid,
                 };
-                if is_new(known, &track) {
+                if config.allows_track(&track) && is_new(known, &track) {
                     let score = 1.0 - TROI_DECAY * i as f64 / len;
                     set.insert(track_candidate(track, score, "lb_troi", NAME));
                 }
@@ -140,11 +152,13 @@ impl CandidateGenerator for ListenBrainzAccountGenerator {
     async fn generate(
         &self,
         profile: &UserMusicProfile,
-        _config: &ProfileConfig,
+        config: &ProfileConfig,
     ) -> GeneratorOutput {
         let mut errors = SourceErrors::default();
-        let collab = self.collab_filter(&profile.known, &mut errors).await;
-        let troi = self.troi(&profile.known, &mut errors).await;
+        let collab = self
+            .collab_filter(&profile.known, config, &mut errors)
+            .await;
+        let troi = self.troi(&profile.known, config, &mut errors).await;
         let (candidates, signals) =
             merge_signals(vec![("lb_collab_filter", collab), ("lb_troi", troi)]);
         info!(

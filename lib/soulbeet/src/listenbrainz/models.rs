@@ -373,11 +373,35 @@ pub struct RecordingMetadata {
     pub artist: RecordingArtist,
     pub recording: RecordingFields,
     pub release: Option<RecordingRelease>,
+    #[serde(alias = "release-group")]
+    pub release_group: Option<RecordingReleaseGroup>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecordingRelease {
     pub name: Option<String>,
+    #[serde(alias = "release-group")]
+    pub release_group: Option<RecordingReleaseGroup>,
+}
+
+/// Most recording responses supply only a release name and group MBID.
+/// Preserve secondary types when the provider includes the group itself.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecordingReleaseGroup {
+    #[serde(alias = "secondary-types")]
+    pub secondary_types: Option<Vec<String>>,
+    #[serde(alias = "name")]
+    pub title: Option<String>,
+}
+
+impl RecordingReleaseGroup {
+    pub fn is_live(&self) -> bool {
+        self.secondary_types
+            .iter()
+            .flatten()
+            .any(|name| shared::live::is_live_release_type(name))
+            || shared::live::is_live_recording("", self.title.as_deref(), None)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

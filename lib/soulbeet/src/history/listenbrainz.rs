@@ -98,6 +98,7 @@ impl ListenBrainzHistory {
 fn played_track(r: LbRecording) -> PlayedTrack {
     PlayedTrack {
         track: TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: r.artist_name,
                 mbid: r.artist_mbids.first().cloned(),
@@ -170,6 +171,7 @@ impl ListeningHistory for ListenBrainzHistory {
                 }
                 let mapping = meta.mbid_mapping;
                 Some(TrackRef {
+                    is_live: false,
                     artist: ArtistRef {
                         name: meta.artist_name,
                         mbid: mapping
@@ -215,6 +217,7 @@ impl ListeningHistory for ListenBrainzHistory {
                             return None;
                         }
                         Some(TrackRef {
+                            is_live: false,
                             artist: ArtistRef {
                                 name: meta.artist_name,
                                 mbid: mapping
@@ -227,6 +230,7 @@ impl ListeningHistory for ListenBrainzHistory {
                         })
                     }
                     None => top_mbid.map(|mbid| TrackRef {
+                        is_live: false,
                         artist: ArtistRef {
                             name: String::new(),
                             mbid: None,

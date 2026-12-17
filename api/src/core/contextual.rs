@@ -6098,6 +6098,7 @@ mod tests {
                 Ok(vec![
                     // Already owned in library (even though NOT selected into owned_tracks!)
                     TrackRef {
+                        is_live: false,
                         artist: ArtistRef {
                             name: "Neighbour Band".into(),
                             mbid: Some("mb-neighbour".into()),
@@ -6108,6 +6109,7 @@ mod tests {
                     },
                     // Truly unowned -> must be chosen for prefetch_candidates
                     TrackRef {
+                        is_live: false,
                         artist: ArtistRef {
                             name: "Neighbour Band".into(),
                             mbid: Some("mb-neighbour".into()),
@@ -10690,7 +10692,7 @@ mod tests {
 
         {
             let mut conn = db.acquire().await.unwrap();
-            DiscoveryCandidateRow::upsert_batch_in(&mut conn, &uid, "Balanced", &candidates)
+            DiscoveryCandidateRow::upsert_batch_in(&mut conn, &uid, "Balanced", &candidates, false)
                 .await
                 .unwrap();
         }

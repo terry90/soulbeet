@@ -83,6 +83,8 @@ impl std::str::FromStr for DiscoveryProfile {
 /// These are the tuning knobs described in the plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     pub exploration_budget: f64,
     pub max_per_artist: u32,
     /// Maximum tracks allowed from the same album (0 disables the cap).
@@ -100,9 +102,16 @@ fn default_max_per_album() -> u32 {
 }
 
 impl ProfileConfig {
+    pub fn allows_track(&self, track: &TrackRef) -> bool {
+        !self.skip_live_recordings
+            || !(track.is_live
+                || crate::live::is_live_recording(&track.title, track.album.as_deref(), None))
+    }
+
     pub fn from_profile(profile: DiscoveryProfile) -> Self {
         match profile {
             DiscoveryProfile::Conservative => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.10,
                 max_per_artist: 3,
                 max_per_album: default_max_per_album(),
@@ -113,6 +122,7 @@ impl ProfileConfig {
                 momentum_weight: 0.5,
             },
             DiscoveryProfile::Balanced => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.20,
                 max_per_artist: 2,
                 max_per_album: default_max_per_album(),
@@ -123,6 +133,7 @@ impl ProfileConfig {
                 momentum_weight: 0.7,
             },
             DiscoveryProfile::Adventurous => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.35,
                 max_per_artist: 1,
                 max_per_album: default_max_per_album(),
@@ -302,6 +313,9 @@ pub struct ArtistRef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrackRef {
     pub artist: ArtistRef,
+    /// True when the source explicitly identifies a live release.
+    #[serde(default)]
+    pub is_live: bool,
     pub title: String,
     /// The release the source listed, when known. Track matching remains
     /// independent of the release so reissues do not bypass exclusions.
@@ -405,6 +419,8 @@ pub struct RecordingFacts {
     pub artist: ArtistRef,
     #[serde(default)]
     pub album: Option<String>,
+    #[serde(default)]
+    pub is_live: bool,
     pub first_release_year: Option<u16>,
 }
 
@@ -564,6 +580,9 @@ impl CandidateSet {
 /// Structured report of an engine run, capturing every stage's output.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EngineReport {
+    /// The preference used to generate this pool, even if it changed mid-run.
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     pub profile_summary: ProfileSummary,
     pub pipeline_reports: Vec<PipelineReport>,
     pub blend_summary: BlendSummary,
@@ -2679,6 +2698,7 @@ mod tests {
     fn known_music_knows_an_artist_by_name_or_mbid_and_a_track_by_key_or_recording() {
         let mut k = KnownMusic::default();
         k.add_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "フィッシュマンズ".into(),
                 mbid: Some("D0F25F16-7782-42E8-8047-C16A1CB2B450".into()),
@@ -2696,6 +2716,7 @@ mod tests {
             mbid: None
         }));
         assert!(k.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "x".into(),
                 mbid: None
@@ -2705,6 +2726,7 @@ mod tests {
             mbid: Some("R1".into())
         }));
         assert!(k.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "フィッシュマンズ".into(),
                 mbid: None
@@ -2760,6 +2782,7 @@ mod tests {
     fn a_library_track_is_known_however_a_source_accents_its_names() {
         let mut known = KnownMusic::default();
         known.add_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "SKÁLD".into(),
                 mbid: None,
@@ -2769,6 +2792,7 @@ mod tests {
             mbid: None,
         });
         let unaccented = TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "Skald".into(),
                 mbid: None,

@@ -721,6 +721,7 @@ async fn catalog_search_still_rejects_empty_target_and_direct_requires_non_empty
         tracks: vec![],
         text: Some("Les Rallizes 77 Live".into()),
         keep_below_floor: false,
+        skip_live_recordings: false,
         priority: Default::default(),
         direct_scope: None,
     };

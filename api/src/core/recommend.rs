@@ -9,7 +9,7 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, User
 use shared::navidrome::LastRun;
 use shared::recommendation::{
     canonicalize_stored_track_key, Candidate, CandidateSet, DiscoveryProfile, EngineReport,
-    EngineState, ProfileConfig, SourceError, SourceErrors, NO_LISTENING_DATA,
+    EngineState, SourceError, SourceErrors, NO_LISTENING_DATA,
 };
 use soulbeet::deezer::DeezerClient;
 use soulbeet::engine::catalog::CatalogGenerator;
@@ -448,7 +448,7 @@ pub(crate) async fn generate_in(
     let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;
     let mut total = 0u32;
     for profile in ordered_profiles {
-        let config = ProfileConfig::from_profile(profile);
+        let config = settings.profile_config(profile);
         let (candidates, mut report) = if soft_cross_profile.is_empty() {
             let (mut cands, mut rep) = recommend(
                 &base_build,
@@ -731,7 +731,14 @@ pub(crate) async fn store_run_in(
     if !candidates.is_empty() || report.source_errors.is_empty() {
         DiscoveryCandidateRow::clear_for_user_profile_in(&mut tx, user_id, profile).await?;
     }
-    DiscoveryCandidateRow::upsert_batch_in(&mut tx, user_id, profile, candidates).await?;
+    DiscoveryCandidateRow::upsert_batch_in(
+        &mut tx,
+        user_id,
+        profile,
+        candidates,
+        report.skip_live_recordings,
+    )
+    .await?;
     tx.commit().await.map_err(|e| e.to_string())
 }
 
@@ -858,6 +865,73 @@ mod tests {
             f.user_action.unwrap().code,
             UserActionCode::ListenInNavidrome
         );
+    }
+
+    #[tokio::test]
+    async fn saved_pools_must_match_the_current_preference_even_if_an_old_run_finishes_late() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        let pool = || async {
+            tracks(
+                DiscoveryCandidateRow::get_unused_in(&db, "alice", "Balanced", 10)
+                    .await
+                    .unwrap(),
+            )
+        };
+        let other_profiles = || async {
+            DiscoveryCandidateRow::unused_keys_for_other_profiles_in(&db, "alice", &["Adventurous"])
+                .await
+                .unwrap()
+        };
+        let candidates = [cand("A", "A live recording with no title marker")];
+        let normal = EngineReport::default();
+        store_run_in(&db, "alice", "Balanced", &candidates, &normal)
+            .await
+            .unwrap();
+        assert_eq!(pool().await.len(), 1);
+        assert_eq!(other_profiles().await.len(), 1);
+
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_skip_live_recordings: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        // An older client can update settings without knowing about the switch.
+        let saved = UserSettings::upsert_in(&db, "alice", UpdateUserSettings::default())
+            .await
+            .unwrap();
+        assert!(saved.discovery_skip_live_recordings);
+        assert!(pool().await.is_empty());
+        store_run_in(&db, "alice", "Balanced", &candidates, &normal)
+            .await
+            .unwrap();
+        assert!(pool().await.is_empty());
+        assert!(other_profiles().await.is_empty());
+
+        let filtered = EngineReport {
+            skip_live_recordings: true,
+            ..Default::default()
+        };
+        store_run_in(&db, "alice", "Balanced", &[cand("B", "Studio")], &filtered)
+            .await
+            .unwrap();
+        assert_eq!(pool().await, ["Studio"]);
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_skip_live_recordings: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(pool().await.is_empty());
     }
 
     #[tokio::test]
@@ -1667,6 +1741,7 @@ mod tests {
                     culture_bucket: None,
                 },
             ],
+            false,
         )
         .await
         .unwrap();
@@ -1902,6 +1977,7 @@ mod tests {
         // Staged discovery tracks remain in `known()` so they are not re-recommended while on disk.
         let known = nav_history.known().await.unwrap();
         assert!(known.knows_track(&shared::recommendation::TrackRef {
+            is_live: false,
             artist: shared::recommendation::ArtistRef {
                 name: "Unlisted Artist".into(),
                 mbid: None,

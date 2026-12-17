@@ -1014,6 +1014,7 @@ pub async fn get_discovery_config() -> Result<DiscoveryConfig, ServerFnError> {
     .map_err(server_error)?;
     Ok(DiscoveryConfig {
         enabled: settings.discovery_enabled,
+        skip_live_recordings: settings.discovery_skip_live_recordings,
         folder_id,
         folder_name,
         track_counts,
@@ -1778,6 +1779,7 @@ async fn search_candidate(
     artist: &str,
     track: &str,
     album: Option<&str>,
+    skip_live_recordings: bool,
 ) -> Result<CandidateSearch, String> {
     use crate::models::discovery_search_miss::{clear_in, record_in};
     let wanted = [shared::metadata::Track {
@@ -1791,18 +1793,17 @@ async fn search_candidate(
         mbid: None,
         release_mbid: None,
     }];
-    let found = crate::core::sources::search_tier_with_priority(
-        std::slice::from_ref(searched),
-        None,
-        &wanted,
-        shared::slskd::SearchPriority::Background,
-    )
-    .await;
+    let (found, skipped_live) =
+        crate::core::sources::search_discovery(searched, &wanted, skip_live_recordings).await;
     if found.groups.is_empty() {
         let failure = found.failure();
         return match failure.code {
             FailureCode::SearchNoResults | FailureCode::SearchAllFiltered => {
-                record_in(db, user_id, artist, track).await?;
+                // A preference is reversible. Do not permanently suppress a song
+                // just because we only found concert recordings this time.
+                if !skipped_live {
+                    record_in(db, user_id, artist, track).await?;
+                }
                 Ok(CandidateSearch::Missed(failure))
             }
             _ => Ok(CandidateSearch::Failed(failure)),
@@ -1826,7 +1827,9 @@ async fn search_candidate(
         return Ok(CandidateSearch::Found(qualified));
     }
 
-    record_in(db, user_id, artist, track).await?;
+    if !skipped_live {
+        record_in(db, user_id, artist, track).await?;
+    }
     Ok(CandidateSearch::Missed(Failure::new(
         FailureCode::SearchAllFiltered,
         Stage::SourceSearch,
@@ -2270,6 +2273,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                     &candidate.artist,
                     &candidate.track,
                     candidate.album.as_deref(),
+                    settings.discovery_skip_live_recordings,
                 )
                 .await
                 .map_err(|e| run_database_failure(Stage::SourceSearch, e))?;
@@ -3166,8 +3170,8 @@ async fn generate_seasonal_packs_with_work(
 ) -> Result<SeasonalGenerationOutcome, Failure> {
     use chrono::Datelike;
     use shared::recommendation::{
-        ArtistRef, CandidateSet, CultureSteering, DiscoveryProfile, ProfileConfig, TrackRef,
-        UserCultureProfile, UserMusicProfile,
+        ArtistRef, CandidateSet, CultureSteering, DiscoveryProfile, TrackRef, UserCultureProfile,
+        UserMusicProfile,
     };
     use soulbeet::engine::contextual::{
         infer_culture_profile, ContextSpec, ContextualCandidateGenerator, ListenBrainzPlaylistPool,
@@ -3256,6 +3260,7 @@ async fn generate_seasonal_packs_with_work(
     if let Ok(pending_all) = DiscoveryTrackRow::pending_for_user_in(&crate::db::DB, user_id).await {
         for dt in pending_all {
             profile.known.add_track(&TrackRef {
+                is_live: false,
                 artist: ArtistRef {
                     name: dt.artist,
                     mbid: None,
@@ -3371,9 +3376,8 @@ async fn generate_seasonal_packs_with_work(
         )
         .with_metadata(metadata.clone());
 
-        let output = generator
-            .generate(&profile, &ProfileConfig::from_profile(DiscoveryProfile::Balanced))
-            .await;
+        let config = settings.profile_config(DiscoveryProfile::Balanced);
+        let output = generator.generate(&profile, &config).await;
         let mut candidates = output.candidates.into_vec();
         candidates.sort_by(|a, b| {
             b.score
@@ -3451,6 +3455,7 @@ async fn generate_seasonal_packs_with_work(
                     &candidate.artist,
                     &candidate.track,
                     candidate.album.as_deref(),
+                    settings.discovery_skip_live_recordings,
                 )
                 .await
                 .map_err(|e| run_database_failure(Stage::SourceSearch, e))?;
@@ -4462,9 +4467,17 @@ mod tests {
         stub.script_polls(vec![Err(SoulseekError::SearchGone {
             body: String::new(),
         })]);
-        let failed = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
-            .await
-            .unwrap();
+        let failed = search_candidate(
+            &db,
+            &searched(&stub),
+            SEEDED_ADMIN_ID,
+            "MGMT",
+            "Kids",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(&failed, CandidateSearch::Failed(f) if f.code == FailureCode::SearchLost),
             "{failed:?}"
@@ -4481,9 +4494,17 @@ mod tests {
             SearchState::Completed,
             vec![],
         ))]);
-        let missed = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
-            .await
-            .unwrap();
+        let missed = search_candidate(
+            &db,
+            &searched(&stub),
+            SEEDED_ADMIN_ID,
+            "MGMT",
+            "Kids",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(&missed, CandidateSearch::Missed(f) if f.code == FailureCode::SearchNoResults),
             "{missed:?}"
@@ -4492,6 +4513,36 @@ mod tests {
             kept_out(&db).await,
             HashSet::from([seen_key("MGMT", "Kids")])
         );
+    }
+
+    #[tokio::test]
+    async fn skipping_the_only_live_result_does_not_count_as_a_permanent_search_miss() {
+        let db = crate::db::test_db::migrated().await;
+        for _ in 1..SEARCH_MISSES_KEPT_OUT {
+            record_in(&db, SEEDED_ADMIN_ID, "MGMT", "Kids")
+                .await
+                .unwrap();
+        }
+        let stub = StubBackend::new(vec![]);
+        let live = item(stub.id(), "Kids (Live)", "live-file");
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![group(stub.id(), vec![live], 0.9)],
+        ))]);
+        let result = search_candidate(
+            &db,
+            &searched(&stub),
+            SEEDED_ADMIN_ID,
+            "MGMT",
+            "Kids",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, CandidateSearch::Missed(_)));
+        assert!(kept_out(&db).await.is_empty());
     }
 
     #[tokio::test]
@@ -4516,6 +4567,7 @@ mod tests {
             "MGMT",
             "Kids",
             Some("Oracular Spectacular"),
+            false,
         )
         .await
         .unwrap();
@@ -5837,9 +5889,17 @@ mod tests {
             vec![group(stub.id(), vec![low.clone()], low_score)],
         ))]);
 
-        let missed = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
-            .await
-            .unwrap();
+        let missed = search_candidate(
+            &db,
+            &searched(&stub),
+            SEEDED_ADMIN_ID,
+            "MGMT",
+            "Kids",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(&missed, CandidateSearch::Missed(f) if f.code == FailureCode::SearchAllFiltered),
             "{missed:?}"
@@ -5856,9 +5916,17 @@ mod tests {
                 group(stub.id(), vec![low.clone()], low_score),
             ],
         ))]);
-        let found = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
-            .await
-            .unwrap();
+        let found = search_candidate(
+            &db,
+            &searched(&stub),
+            SEEDED_ADMIN_ID,
+            "MGMT",
+            "Kids",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(&found, CandidateSearch::Found(items) if *items == [good.clone()]),
             "{found:?}"

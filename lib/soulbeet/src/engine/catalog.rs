@@ -67,10 +67,11 @@ impl CandidateGenerator for CatalogGenerator {
         let mut run = Run {
             knowledge: self.knowledge.as_ref(),
             known: &profile.known,
+            config,
             errors: SourceErrors::default(),
         };
-        let (hop1, hop2) = run.artist_hops(profile, config).await;
-        let momentum = run.momentum(profile, config).await;
+        let (hop1, hop2) = run.artist_hops(profile).await;
+        let momentum = run.momentum(profile).await;
         let tag_explore = run.tag_explore(profile).await;
 
         let (candidates, signals) = merge_signals(vec![
@@ -92,17 +93,14 @@ impl CandidateGenerator for CatalogGenerator {
 struct Run<'a> {
     knowledge: &'a dyn MusicKnowledge,
     known: &'a KnownMusic,
+    config: &'a ProfileConfig,
     errors: SourceErrors,
 }
 
 impl Run<'_> {
     /// Hop 1 follows each seed to its neighbours, hop 2 the closest of those
     /// to theirs, never back to the seed.
-    async fn artist_hops(
-        &mut self,
-        profile: &UserMusicProfile,
-        config: &ProfileConfig,
-    ) -> (CandidateSet, CandidateSet) {
+    async fn artist_hops(&mut self, profile: &UserMusicProfile) -> (CandidateSet, CandidateSet) {
         let mut hop1 = CandidateSet::new();
         let mut hop2 = CandidateSet::new();
         for seed in seeds(profile) {
@@ -119,7 +117,7 @@ impl Run<'_> {
                     if self.known.knows_artist(&second.artist) || same_mbid(&second.artist, &seed) {
                         continue;
                     }
-                    let score = n.score * second.score * config.hop2_weight;
+                    let score = n.score * second.score * self.config.hop2_weight;
                     self.add_top_tracks(&mut hop2, &second.artist, score, "artist_hop2")
                         .await;
                 }
@@ -128,11 +126,7 @@ impl Run<'_> {
         (hop1, hop2)
     }
 
-    async fn momentum(
-        &mut self,
-        profile: &UserMusicProfile,
-        config: &ProfileConfig,
-    ) -> CandidateSet {
+    async fn momentum(&mut self, profile: &UserMusicProfile) -> CandidateSet {
         let mut set = CandidateSet::new();
         for m in &profile.momentum_artists {
             let Some(mbid) = &m.mbid else { continue };
@@ -144,7 +138,7 @@ impl Run<'_> {
                 if self.known.knows_artist(&n.artist) {
                     continue;
                 }
-                let score = m.momentum_score * n.score * config.momentum_weight;
+                let score = m.momentum_score * n.score * self.config.momentum_weight;
                 self.add_top_tracks(&mut set, &n.artist, score, "momentum")
                     .await;
             }
@@ -173,7 +167,10 @@ impl Run<'_> {
                 .unwrap_or(ABSENT_TAG_WEIGHT);
             let score = (WEIGHT_TAG_EXPLORE * weight).max(MIN_TAG_EXPLORE_SCORE);
             for track in tracks {
-                if self.known.knows_artist(&track.artist) || self.known.knows_track(&track) {
+                if !self.config.allows_track(&track)
+                    || self.known.knows_artist(&track.artist)
+                    || self.known.knows_track(&track)
+                {
                     continue;
                 }
                 set.insert(track_candidate(track, score, "tag_explore", NAME));
@@ -215,7 +212,7 @@ impl Run<'_> {
         {
             Ok(tracks) => {
                 for track in tracks {
-                    if !self.known.knows_track(&track) {
+                    if self.config.allows_track(&track) && !self.known.knows_track(&track) {
                         set.insert(track_candidate(track, score, signal, NAME));
                     }
                 }
@@ -355,6 +352,28 @@ mod tests {
         );
         assert_eq!(out.signals[0].candidates_produced, 1);
         assert!(out.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_live_release_cannot_hide_a_studio_track_with_the_same_title() {
+        let mut live = track("B", Some("b"), "One", Some("concert"));
+        live.is_live = true;
+        let studio = track("B", Some("b"), "One", Some("studio"));
+        let kb = FakeKnowledge {
+            neighbours: [("a", vec![neighbour("B", "b", 1.0)])].into(),
+            top_tracks: [("b", vec![live, studio])].into(),
+            ..Default::default()
+        };
+        let config = ProfileConfig {
+            skip_live_recordings: true,
+            ..ProfileConfig::from_profile(DiscoveryProfile::Balanced)
+        };
+        let output = CatalogGenerator::new(Arc::new(kb))
+            .generate(&seeded(&[("A", "a")]), &config)
+            .await;
+        let candidates = output.candidates.into_vec();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].mbid.as_deref(), Some("studio"));
     }
 
     #[tokio::test]

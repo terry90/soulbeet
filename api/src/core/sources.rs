@@ -463,6 +463,51 @@ pub(crate) async fn search_tier_with_priority(
     Found { groups, stops }
 }
 
+/// Filter the whole ranked list, including retry sources. A preference-only
+/// rejection must not count towards suppressing future searches for this song.
+pub(crate) async fn search_discovery(
+    searched: &Searched,
+    tracks: &[Track],
+    skip_live_recordings: bool,
+) -> (Found, bool) {
+    use shared::live::{is_live_file, is_live_recording};
+    use soulbeet::matching::diagnostics::REASON_LIVE_RECORDING;
+
+    let mut spec = SearchSpec::of(None, tracks.to_vec()).with_priority(SearchPriority::Background);
+    spec.skip_live_recordings = skip_live_recordings;
+    let (mut groups, stop) = search_backend(&searched.0, &searched.1, &spec).await;
+    let mut skipped_live = false;
+    if skip_live_recordings {
+        skipped_live = matches!(
+            &stop,
+            SearchStop::Finished { stats } if stats.rejection_counts.contains_key(REASON_LIVE_RECORDING)
+        );
+        // slskd can reject paths before ranking. Other backends may only
+        // provide the album or version in their returned group and item names.
+        groups.retain_mut(|group| {
+            let live_album = is_live_recording("", Some(&group.title), None);
+            group.items.retain(|item| {
+                let artist = tracks.first().map_or(item.artist.as_str(), |t| &t.artist);
+                let live = live_album
+                    || is_live_recording(&item.title, Some(&item.album), None)
+                    || is_live_file(&item.id, artist);
+                skipped_live |= live;
+                !live
+            });
+            group.item_count = group.items.len();
+            !group.items.is_empty()
+        });
+    }
+    best_first(&mut groups);
+    (
+        Found {
+            groups,
+            stops: vec![stop],
+        },
+        skipped_live,
+    )
+}
+
 /// Sorts `groups` by score, best first, keeping the order of equal ones.
 fn best_first(groups: &mut [DownloadableGroup]) {
     groups.sort_by(|a, b| {
@@ -961,6 +1006,7 @@ async fn run_usable_in_line(
             tracks: query.tracks,
             text: spec.text,
             keep_below_floor: spec.keep_below_floor,
+            skip_live_recordings: false,
             priority: SearchPriority::Background,
             direct_scope: None,
         };
@@ -1069,6 +1115,7 @@ async fn run_in_line(
             tracks: query.tracks,
             text: spec.text,
             keep_below_floor: spec.keep_below_floor,
+            skip_live_recordings: false,
             priority: SearchPriority::Interactive,
             direct_scope: None,
         };
@@ -1796,6 +1843,63 @@ mod tests {
             .map(|g| (g.source.as_str(), g.score, g.items[0].backend.as_str()))
             .collect();
         assert_eq!(ranked, vec![("peer_b", 0.9, "b"), ("peer_a", 0.5, "a")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_removes_live_first_choices_and_backups_only_when_requested() {
+        let stub = StubBackend::new(vec![]);
+        let searched: Searched = ("slskd".into(), stub.clone());
+        let mut concert = group("top", vec![item("top", "Wake Up", "a.flac")], 1.0);
+        concert.title = "Live at Leeds".into();
+        let mixed = group(
+            "mixed",
+            vec![
+                item("mixed", "Wake Up (Live)", "b.flac"),
+                item("mixed", "Wake Up", "c.flac"),
+                item("mixed", "Wake Up", r"Music\Unplugged\Disc 2\d.flac"),
+            ],
+            0.8,
+        );
+        let backup = group("backup", vec![item("backup", "Wake Up", "e.flac")], 0.7);
+        let results = vec![backup, concert, mixed];
+        stub.script_polls(vec![
+            Ok(search_result(
+                "search",
+                SearchState::Completed,
+                results.clone(),
+            )),
+            Ok(search_result("search", SearchState::Completed, results)),
+        ]);
+        let (all, skipped) = search_discovery(&searched, &[], false).await;
+        assert!(!skipped);
+        assert_eq!(all.groups[0].source, "top");
+        assert_eq!(all.groups[1].items.len(), 3);
+
+        let (studio, skipped) = search_discovery(&searched, &[], true).await;
+        assert!(skipped);
+        assert_eq!(studio.groups.len(), 2);
+        assert_eq!(studio.groups[0].item_count, 1);
+        assert_eq!(studio.groups[0].items[0].id, "c.flac");
+        assert_eq!(studio.groups[1].items[0].id, "e.flac");
+        assert!(!stub.specs()[0].skip_live_recordings);
+        assert!(stub.specs()[1].skip_live_recordings);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_files_rejected_before_ranking_are_not_a_discovery_miss() {
+        let stub = StubBackend::new(vec![]);
+        let mut result = search_result("search", SearchState::Completed, Vec::new());
+        result.stats.file_count = 1;
+        result.stats.rejection_counts.insert(
+            soulbeet::matching::diagnostics::REASON_LIVE_RECORDING.into(),
+            1,
+        );
+        stub.script_polls(vec![Ok(result)]);
+        let searched: Searched = ("slskd".into(), stub);
+        let (found, skipped) = search_discovery(&searched, &[], true).await;
+        assert!(skipped);
+        assert!(found.groups.is_empty());
+        assert_eq!(found.failure().code, FailureCode::SearchAllFiltered);
     }
 
     #[tokio::test(start_paused = true)]

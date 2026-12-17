@@ -320,6 +320,7 @@ pub(crate) async fn update_in_detailed(
         || update.discovery_playlist_name.is_some()
         || update.discovery_track_count.is_some()
         || update.discovery_seasonal_enabled.is_some()
+        || update.discovery_skip_live_recordings.is_some()
         || update.discovery_lifetime_days.is_some()
         || update.discovery_promote_threshold.is_some();
     let domains: &[shared::events::StateDomain] = if discovery_changed {

@@ -954,17 +954,38 @@ fn rank_and_select_albums(
     selected
 }
 
+/// A recording can also have a studio release. Remove live editions before
+/// choosing its album, and omit the recording if no other edition remains.
+fn retain_studio_releases(recording: &mut Recording) -> bool {
+    use shared::live::is_live_recording;
+
+    if is_live_recording(&recording.title, recording.disambiguation.as_deref(), None) {
+        return false;
+    }
+    let Some(releases) = recording.releases.as_mut().filter(|r| !r.is_empty()) else {
+        return true;
+    };
+    releases.retain(|release| {
+        let group = release.release_group.as_ref();
+        !group.is_some_and(|g| g.secondary_types.contains(&ReleaseGroupSecondaryType::Live))
+            && !is_live_recording("", Some(&release.title), None)
+            && !is_live_recording("", group.map(|g| g.title.as_str()), None)
+    });
+    !releases.is_empty()
+}
+
 async fn search_tracks_with(
     client: &MusicBrainzClient,
     query: &str,
     by_artist: Option<(&str, &[ArtistMatch])>,
     limit: u8,
+    skip_live_recordings: bool,
 ) -> Result<Vec<(Track, TrackVariantKind, Option<String>)>, MetadataError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let fetch_limit = (limit.max(1) as u16 * 4).clamp(60, 100) as u8;
-    let search_results = with_retry("MusicBrainz track search", || {
+    let mut search_results = with_retry("MusicBrainz track search", || {
         let search_query = titled_query("recording", query, "artistname", by_artist);
         async move {
             Recording::search(search_query)
@@ -976,6 +997,9 @@ async fn search_tracks_with(
     })
     .await?;
 
+    if skip_live_recordings {
+        search_results.entities.retain_mut(retain_studio_releases);
+    }
     Ok(rank_and_select_tracks_detailed(
         search_results.entities,
         query,
@@ -1021,6 +1045,16 @@ pub async fn search(
     search_type: SearchType,
     limit: u8,
 ) -> Result<Vec<SearchResult>, MetadataError> {
+    search_with_options(artist.as_deref(), query, search_type, limit, false).await
+}
+
+async fn search_with_options(
+    artist: Option<&str>,
+    query: &str,
+    search_type: SearchType,
+    limit: u8,
+    skip_live_recordings: bool,
+) -> Result<Vec<SearchResult>, MetadataError> {
     let client = musicbrainz_client();
 
     info!(
@@ -1037,14 +1071,16 @@ pub async fn search(
         Some(name) => named_artists(name, search_artists(name, FILTER_ARTISTS).await?),
         None => Vec::new(),
     };
-    let by_artist = artist.as_deref().map(|name| (name, found.as_slice()));
+    let by_artist = artist.map(|name| (name, found.as_slice()));
 
     let results = match search_type {
-        SearchType::Track => search_tracks_with(client, query, by_artist, limit)
-            .await?
-            .into_iter()
-            .map(|(track, _, _)| SearchResult::Track(track))
-            .collect(),
+        SearchType::Track => {
+            search_tracks_with(client, query, by_artist, limit, skip_live_recordings)
+                .await?
+                .into_iter()
+                .map(|(track, _, _)| SearchResult::Track(track))
+                .collect()
+        }
         SearchType::Album => search_albums_with(client, query, by_artist, limit)
             .await?
             .into_iter()
@@ -1109,7 +1145,7 @@ async fn search_unified_with(
     let intent = QueryVariantIntent::from_query(trimmed);
     let page_limit = limit.min(100) as u8;
 
-    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit)
+    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit, false)
         .await?
         .into_iter()
         .map(|(track, variant, artist_mbid)| {
@@ -2592,6 +2628,15 @@ impl crate::MetadataProvider for MusicBrainzProvider {
         search(&artist_opt, query, SearchType::Track, limit.min(100) as u8).await
     }
 
+    async fn search_studio_tracks(
+        &self,
+        artist: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, MetadataError> {
+        search_with_options(artist, query, SearchType::Track, limit.min(100) as u8, true).await
+    }
+
     async fn get_album(&self, id: &str) -> Result<AlbumWithTracks, MetadataError> {
         find_album(id).await
     }
@@ -3786,6 +3831,30 @@ mod tests {
             rec["disambiguation"] = dis.into();
         }
         serde_json::from_value(rec).unwrap()
+    }
+
+    #[test]
+    fn discovery_excludes_live_editions_before_choosing_the_recordings_album() {
+        let live = make_release(
+            "concert",
+            "Any Last Words",
+            Some("Official"),
+            None,
+            Some("Album"),
+            &["Live"],
+        );
+        let studio = make_release("studio", "Wonder", None, None, Some("Album"), &[]);
+        let recording = |releases| make_recording("r", "Song", "Band", None, None, releases);
+        assert!(!retain_studio_releases(&mut recording(vec![live.clone()])));
+        let mut both = recording(vec![live, studio]);
+        assert!(retain_studio_releases(&mut both));
+        assert_eq!(best_recording_release(&both).unwrap().id, "studio");
+
+        assert!(retain_studio_releases(&mut recording(vec![])));
+        let mut concert = make_recording("r", "Song", "Band", None, Some("live: 1994"), vec![]);
+        assert!(!retain_studio_releases(&mut concert));
+        let unplugged = make_release("r", "MTV Unplugged", None, None, None, &[]);
+        assert!(!retain_studio_releases(&mut recording(vec![unplugged])));
     }
 
     #[test]

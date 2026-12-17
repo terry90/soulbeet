@@ -35,6 +35,7 @@ impl DeezerGenerator {
         seeds: Vec<(String, f64)>,
         signal: &str,
         known: &KnownMusic,
+        config: &ProfileConfig,
         errors: &mut SourceErrors,
     ) -> CandidateSet {
         let mut set = CandidateSet::new();
@@ -50,6 +51,7 @@ impl DeezerGenerator {
             let seed = fold_name(&name);
             for (i, t) in tracks.into_iter().enumerate() {
                 let track = TrackRef {
+                    is_live: false,
                     artist: ArtistRef {
                         name: t.artist,
                         mbid: None,
@@ -58,7 +60,8 @@ impl DeezerGenerator {
                     album: t.album,
                     mbid: None,
                 };
-                if fold_name(&track.artist.name) == seed
+                if !config.allows_track(&track)
+                    || fold_name(&track.artist.name) == seed
                     || known.knows_artist(&track.artist)
                     || known.knows_track(&track)
                 {
@@ -107,6 +110,7 @@ impl CandidateGenerator for DeezerGenerator {
                 radio_seeds(profile),
                 "dz_radio",
                 &profile.known,
+                config,
                 &mut errors,
             )
             .await;
@@ -116,7 +120,13 @@ impl CandidateGenerator for DeezerGenerator {
             .map(|m| (m.name.clone(), m.momentum_score * config.momentum_weight))
             .collect();
         let momentum = self
-            .radios(momentum_seeds, "dz_momentum", &profile.known, &mut errors)
+            .radios(
+                momentum_seeds,
+                "dz_momentum",
+                &profile.known,
+                config,
+                &mut errors,
+            )
             .await;
         let (candidates, signals) =
             merge_signals(vec![("dz_radio", radio), ("dz_momentum", momentum)]);
@@ -205,6 +215,7 @@ mod tests {
             title: title.into(),
             artist: air.clone(),
             album: Some(album.into()),
+            is_live: false,
             first_release_year: None,
         };
         let knowledge = Arc::new(FakeKnowledge {

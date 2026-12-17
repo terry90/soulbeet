@@ -49,14 +49,16 @@ impl DiscoveryCandidateRow {
         user_id: &str,
         profile: &str,
         candidates: &[Candidate],
+        skip_live_recordings: bool,
     ) -> Result<(), String> {
         for c in candidates {
             let id = Uuid::new_v4().to_string();
             let signals = serde_json::to_string(&c.signals).unwrap_or_default();
             sqlx::query(
-                "INSERT INTO discovery_candidates (id, user_id, artist, track, album, score, signals, source, profile)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO discovery_candidates (id, user_id, artist, track, album, score, signals, source, profile, skip_live_recordings)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(user_id, profile, artist, track) DO UPDATE SET
+                   album = excluded.album, skip_live_recordings = excluded.skip_live_recordings,
                    score = excluded.score, signals = excluded.signals, source = excluded.source,
                    created_at = datetime('now')",
             )
@@ -69,6 +71,7 @@ impl DiscoveryCandidateRow {
             .bind(&signals)
             .bind(&c.source)
             .bind(profile)
+            .bind(skip_live_recordings)
             .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
@@ -91,7 +94,10 @@ impl DiscoveryCandidateRow {
         limit: u32,
     ) -> Result<Vec<Candidate>, String> {
         let rows = sqlx::query_as::<_, Self>(
-            "SELECT * FROM discovery_candidates WHERE user_id = ? AND profile = ? AND used = 0 ORDER BY score DESC LIMIT ?",
+            "SELECT * FROM discovery_candidates WHERE user_id = ?1 AND profile = ?2 AND used = 0
+             AND skip_live_recordings = COALESCE(
+                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)
+             ORDER BY score DESC LIMIT ?3",
         )
         .bind(user_id)
         .bind(profile)
@@ -111,7 +117,9 @@ impl DiscoveryCandidateRow {
         excluding_profiles: &[&str],
     ) -> Result<std::collections::HashSet<String>, String> {
         let rows = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT profile, artist, track FROM discovery_candidates WHERE user_id = ? AND used = 0",
+            "SELECT profile, artist, track FROM discovery_candidates WHERE user_id = ?1 AND used = 0
+             AND skip_live_recordings = COALESCE(
+                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)",
         )
         .bind(user_id)
         .fetch_all(db)

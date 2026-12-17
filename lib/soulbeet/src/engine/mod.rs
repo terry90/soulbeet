@@ -22,8 +22,8 @@ use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
     canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
-    EngineState, PipelineReport, ProfileConfig, ProfileSummary, SignalReport, SourceErrors,
-    TrackRef, UserMusicProfile,
+    EngineState, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts, SignalReport,
+    SourceErrors, TrackRef, UserMusicProfile,
 };
 
 pub use taste::{build_profile, ProfileBuild};
@@ -132,6 +132,7 @@ pub async fn recommend(
     let mut errors = build.errors.clone();
     let mut report = EngineReport {
         profile_summary: profile_summary(profile),
+        skip_live_recordings: config.skip_live_recordings,
         sources: build.sources.clone(),
         ..Default::default()
     };
@@ -183,6 +184,25 @@ pub async fn recommend(
         }
     }
 
+    // Every recording can be selected during backfill, even outside the usual
+    // enrichment window. Check in batches before combining different sources'
+    // versions of a song and reuse the result for enrichment below.
+    let checked = if config.skip_live_recordings {
+        let ids = distinct(
+            sets.iter()
+                .flat_map(|(_, _, set)| set.candidates.values().filter_map(|c| c.mbid.clone())),
+        );
+        let facts = recording_facts(knowledge, &ids, &mut errors).await;
+        for (_, _, set) in &mut sets {
+            set.candidates.retain(|_, c| {
+                !shared::live::is_live_recording(&c.track, c.album.as_deref(), None)
+                    && !is_live_in_metadata(&facts, c.mbid.as_deref())
+            });
+        }
+        Some(facts)
+    } else {
+        None
+    };
     let (mut blended, blend_summary) = blender::blend(sets, config);
     report.blend_summary = blend_summary;
 
@@ -190,6 +210,7 @@ pub async fn recommend(
         &mut blended,
         knowledge,
         target_count * ENRICHED_PER_WANTED,
+        checked,
         &mut errors,
     )
     .await;
@@ -231,6 +252,26 @@ fn profile_summary(profile: &UserMusicProfile) -> ProfileSummary {
     }
 }
 
+async fn recording_facts(
+    knowledge: &dyn MusicKnowledge,
+    ids: &[String],
+    errors: &mut SourceErrors,
+) -> HashMap<String, RecordingFacts> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    knowledge.recordings(ids).await.unwrap_or_else(|e| {
+        errors.record(e.service(), &e);
+        HashMap::new()
+    })
+}
+
+fn is_live_in_metadata(facts: &HashMap<String, RecordingFacts>, id: Option<&str>) -> bool {
+    id.and_then(|m| facts.get(m)).is_some_and(|f| {
+        f.is_live || shared::live::is_live_recording(&f.title, f.album.as_deref(), None)
+    })
+}
+
 /// Fills the album, release year, artist MBID, listener count and genre of the
 /// `count` best candidates from the knowledge. A failed read is recorded and
 /// leaves the candidates as they are. The release year needs a recording MBID,
@@ -239,6 +280,7 @@ async fn enrich(
     candidates: &mut CandidateSet,
     knowledge: &dyn MusicKnowledge,
     count: usize,
+    checked: Option<HashMap<String, RecordingFacts>>,
     errors: &mut SourceErrors,
 ) {
     let mut keys: Vec<String> = candidates.candidates.keys().cloned().collect();
@@ -255,30 +297,29 @@ async fn enrich(
         .map(|(_, c)| c)
         .collect();
 
-    let recordings = distinct(best.iter().filter_map(|c| c.mbid.clone()));
-    if !recordings.is_empty() {
-        match knowledge.recordings(&recordings).await {
-            Ok(facts) => {
-                for c in best.iter_mut() {
-                    let Some(f) = c.mbid.as_ref().and_then(|m| facts.get(m)) else {
-                        continue;
-                    };
-                    // A recording may appear on several releases. Keep the
-                    // specific one chosen by the source whenever it has one.
-                    if c.album.is_none() {
-                        c.album = f
-                            .album
-                            .as_ref()
-                            .filter(|a| canonical_album_name(a).is_some())
-                            .cloned();
-                    }
-                    c.release_year = c.release_year.or(f.first_release_year);
-                    if c.artist_mbid.is_none() {
-                        c.artist_mbid.clone_from(&f.artist.mbid);
-                    }
-                }
-            }
-            Err(e) => errors.record(e.service(), &e),
+    let facts = match checked {
+        Some(facts) => facts,
+        None => {
+            let ids = distinct(best.iter().filter_map(|c| c.mbid.clone()));
+            recording_facts(knowledge, &ids, errors).await
+        }
+    };
+    for c in best.iter_mut() {
+        let Some(f) = c.mbid.as_ref().and_then(|m| facts.get(m)) else {
+            continue;
+        };
+        // A recording may appear on several releases. Keep the specific one
+        // chosen by the source whenever it has one.
+        if c.album.is_none() {
+            c.album = f
+                .album
+                .as_ref()
+                .filter(|a| canonical_album_name(a).is_some())
+                .cloned();
+        }
+        c.release_year = c.release_year.or(f.first_release_year);
+        if c.artist_mbid.is_none() {
+            c.artist_mbid.clone_from(&f.artist.mbid);
         }
     }
 
@@ -591,6 +632,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skip_live_checks_release_types_and_text_before_diversifying() {
+        let mut concert = candidate("catalog", "B", "First", 1.0);
+        concert.mbid = Some("concert".into());
+        let mut album = candidate("catalog", "C", "Second", 0.9);
+        album.album = Some("Live at the Apollo".into());
+        let catalog: Arc<dyn CandidateGenerator> = Arc::new(FixedGenerator {
+            name: "catalog",
+            label: "Similar artists",
+            weight: 0.4,
+            candidates: vec![
+                concert,
+                album,
+                candidate("catalog", "D", "Third (Live)", 0.8),
+                candidate("catalog", "Live", "Alive", 0.7),
+            ],
+            errors: SourceErrors::default(),
+        });
+        let knowledge = FakeKnowledge {
+            recordings: [(
+                "concert",
+                RecordingFacts {
+                    title: "First".into(),
+                    artist: artist("B", Some("b")),
+                    album: Some("A Night Out".into()),
+                    is_live: true,
+                    first_release_year: None,
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let generators = [catalog];
+        let (normal, report) = recommend(&seeded(), &generators, &knowledge, &balanced(), 10).await;
+        assert_eq!(normal.len(), 4);
+        assert!(!report.skip_live_recordings);
+
+        let config = ProfileConfig {
+            skip_live_recordings: true,
+            ..balanced()
+        };
+        let (filtered, report) = recommend(&seeded(), &generators, &knowledge, &config, 10).await;
+        assert!(report.skip_live_recordings);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].track, "Alive");
+    }
+
+    #[tokio::test]
     async fn release_years_and_popularity_come_from_the_knowledge() {
         let mut found = candidate("catalog", "B", "b1", 1.0);
         found.mbid = Some("r1".into());
@@ -608,6 +696,7 @@ mod tests {
                     title: "b1".into(),
                     artist: artist("B", Some("b")),
                     album: Some("First album".into()),
+                    is_live: false,
                     first_release_year: Some(2026),
                 },
             )]

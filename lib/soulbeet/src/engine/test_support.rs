@@ -270,6 +270,7 @@ pub(crate) fn track(
     recording: Option<&str>,
 ) -> TrackRef {
     TrackRef {
+        is_live: false,
         artist: artist(artist_name, artist_mbid),
         title: title.to_string(),
         album: None,

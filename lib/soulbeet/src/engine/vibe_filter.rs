@@ -719,6 +719,7 @@ where
             played_tracks = played_tracks.saturating_add(1);
             played_track_list.push(PlayedTrack {
                 track: TrackRef {
+                    is_live: false,
                     title: track.title.to_string(),
                     album: Some(track.album.to_string()),
                     artist: ArtistRef {

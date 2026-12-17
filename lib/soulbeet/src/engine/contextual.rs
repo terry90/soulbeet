@@ -105,6 +105,7 @@ impl SeasonalPlaylistPool for ListenBrainzPlaylistPool {
         Ok(tracks
             .into_iter()
             .map(|t| TrackRef {
+                is_live: false,
                 artist: ArtistRef {
                     name: t.creator,
                     mbid: t.artist_mbid,
@@ -779,27 +780,15 @@ impl ContextualCandidateGenerator {
     fn is_excluded(
         &self,
         profile: &UserMusicProfile,
-        artist: &str,
-        track: &str,
-        mbid: Option<&str>,
+        config: &ProfileConfig,
+        track: &TrackRef,
     ) -> bool {
-        if is_junk_track(artist, track) {
-            return true;
-        }
-        let key = CandidateSet::key(artist, track);
-        if self.rejected_keys.contains(&key) {
-            return true;
-        }
-        let tr = TrackRef {
-            artist: ArtistRef {
-                name: artist.to_string(),
-                mbid: None,
-            },
-            title: track.to_string(),
-            album: None,
-            mbid: mbid.map(str::to_string),
-        };
-        profile.known.knows_track(&tr)
+        !config.allows_track(track)
+            || is_junk_track(&track.artist.name, &track.title)
+            || self
+                .rejected_keys
+                .contains(&CandidateSet::key(&track.artist.name, &track.title))
+            || profile.known.knows_track(track)
     }
 
     fn make_candidate(
@@ -838,6 +827,7 @@ impl ContextualCandidateGenerator {
     async fn collect_consensus(
         &self,
         profile: &UserMusicProfile,
+        config: &ProfileConfig,
         errors: &mut SourceErrors,
     ) -> Vec<ConsensusEntry> {
         let Some(ref pool) = self.pool else {
@@ -886,7 +876,7 @@ impl ContextualCandidateGenerator {
 
                 let mut seen_in_playlist: HashSet<String> = HashSet::new();
                 for tr in tracks {
-                    if self.is_excluded(profile, &tr.artist.name, &tr.title, tr.mbid.as_deref()) {
+                    if self.is_excluded(profile, config, &tr) {
                         continue;
                     }
                     let key = CandidateSet::key(&tr.artist.name, &tr.title);
@@ -973,7 +963,11 @@ impl ContextualCandidateGenerator {
         ranked
     }
 
-    async fn generate_seasonal(&self, profile: &UserMusicProfile) -> GeneratorOutput {
+    async fn generate_seasonal(
+        &self,
+        profile: &UserMusicProfile,
+        config: &ProfileConfig,
+    ) -> GeneratorOutput {
         let def = &self.spec.definition;
         let culture = &self.spec.culture;
         let target_count = self.spec.target_count;
@@ -998,9 +992,14 @@ impl ContextualCandidateGenerator {
 
         // 1. Build the verified ListenBrainz Cross-Playlist Consensus pool and cap before
         //    artist metadata enrichment so large seasonal queries stay bounded.
-        let mut consensus = self.collect_consensus(profile, &mut errors).await;
+        let mut consensus = self.collect_consensus(profile, config, &mut errors).await;
         let consensus_cap = target_count.saturating_mul(6).max(30);
         consensus.truncate(consensus_cap);
+        if config.skip_live_recordings {
+            let ids = super::distinct(consensus.iter().filter_map(|e| e.track.mbid.clone()));
+            let facts = super::recording_facts(self.knowledge.as_ref(), &ids, &mut errors).await;
+            consensus.retain(|e| !super::is_live_in_metadata(&facts, e.track.mbid.as_deref()));
+        }
 
         // 2. Batch-enrich artist areas (for leak-free Regional classification) & artist tags
         //    (for personalized Taste-Matched Wildcards from verified seasonal tracks).
@@ -1155,12 +1154,7 @@ impl ContextualCandidateGenerator {
                 {
                     Ok(tracks) => {
                         for (idx, tr) in tracks.into_iter().enumerate() {
-                            if self.is_excluded(
-                                profile,
-                                &tr.artist.name,
-                                &tr.title,
-                                tr.mbid.as_deref(),
-                            ) {
+                            if self.is_excluded(profile, config, &tr) {
                                 continue;
                             }
                             let key = CandidateSet::key(&tr.artist.name, &tr.title);
@@ -1185,12 +1179,7 @@ impl ContextualCandidateGenerator {
                     match self.knowledge.tag_tracks(primary_tag, remaining.max(15)).await {
                         Ok(tracks) => {
                             for (idx, tr) in tracks.into_iter().enumerate() {
-                                if self.is_excluded(
-                                    profile,
-                                    &tr.artist.name,
-                                    &tr.title,
-                                    tr.mbid.as_deref(),
-                                ) {
+                                if self.is_excluded(profile, config, &tr) {
                                     continue;
                                 }
                                 let key = CandidateSet::key(&tr.artist.name, &tr.title);
@@ -1223,12 +1212,7 @@ impl ContextualCandidateGenerator {
                     {
                         Ok(tracks) => {
                             for (idx, tr) in tracks.into_iter().enumerate() {
-                                if self.is_excluded(
-                                    profile,
-                                    &tr.artist.name,
-                                    &tr.title,
-                                    tr.mbid.as_deref(),
-                                ) {
+                                if self.is_excluded(profile, config, &tr) {
                                     continue;
                                 }
                                 let key = CandidateSet::key(&tr.artist.name, &tr.title);
@@ -1276,32 +1260,34 @@ impl ContextualCandidateGenerator {
                             break;
                         }
                         let limit = target_count.saturating_sub(current).clamp(10, 25);
-                        match provider.search_tracks(None, &query, limit).await {
+                        let results = if config.skip_live_recordings {
+                            provider.search_studio_tracks(None, &query, limit).await
+                        } else {
+                            provider.search_tracks(None, &query, limit).await
+                        };
+                        match results {
                             Ok(results) => {
                                 for (idx, item) in results.into_iter().enumerate() {
                                     let shared::metadata::SearchResult::Track(tr) = item else {
                                         continue;
                                     };
-                                    if self.is_excluded(
-                                        profile,
-                                        &tr.artist,
-                                        &tr.title,
-                                        tr.mbid.as_deref(),
-                                    ) {
+                                    let tr = TrackRef {
+                                        is_live: false,
+                                        artist: ArtistRef {
+                                            name: tr.artist,
+                                            mbid: None,
+                                        },
+                                        title: tr.title,
+                                        album: tr.album_title,
+                                        mbid: tr.mbid,
+                                    };
+                                    if self.is_excluded(profile, config, &tr) {
                                         continue;
                                     }
-                                    let key = CandidateSet::key(&tr.artist, &tr.title);
+                                    let key = CandidateSet::key(&tr.artist.name, &tr.title);
                                     if used_keys.insert(key) {
                                         intl_pool.push(Self::make_candidate(
-                                            TrackRef {
-                                                artist: ArtistRef {
-                                                    name: tr.artist,
-                                                    mbid: None,
-                                                },
-                                                title: tr.title,
-                                                album: tr.album_title,
-                                                mbid: tr.mbid,
-                                            },
+                                            tr,
                                             0.55 / (1.0 + idx as f64 * 0.08),
                                             "seasonal_metadata_fallback",
                                             intl_reason.clone(),
@@ -1370,7 +1356,11 @@ impl ContextualCandidateGenerator {
         }
     }
 
-    async fn generate_moment(&self, profile: &UserMusicProfile) -> GeneratorOutput {
+    async fn generate_moment(
+        &self,
+        profile: &UserMusicProfile,
+        config: &ProfileConfig,
+    ) -> GeneratorOutput {
         let def = &self.spec.definition;
         let target_count = self.spec.target_count;
         let mut errors = SourceErrors::default();
@@ -1399,8 +1389,7 @@ impl ContextualCandidateGenerator {
             {
                 Ok(tracks) => {
                     for (idx, tr) in tracks.into_iter().enumerate() {
-                        if self.is_excluded(profile, &tr.artist.name, &tr.title, tr.mbid.as_deref())
-                        {
+                        if self.is_excluded(profile, config, &tr) {
                             continue;
                         }
                         let key = CandidateSet::key(&tr.artist.name, &tr.title);
@@ -1463,12 +1452,12 @@ impl CandidateGenerator for ContextualCandidateGenerator {
     async fn generate(
         &self,
         profile: &UserMusicProfile,
-        _config: &ProfileConfig,
+        config: &ProfileConfig,
     ) -> GeneratorOutput {
         match self.spec.definition.kind {
-            ContextualMixKind::Seasonal => self.generate_seasonal(profile).await,
+            ContextualMixKind::Seasonal => self.generate_seasonal(profile, config).await,
             ContextualMixKind::Moment | ContextualMixKind::Rolling => {
-                self.generate_moment(profile).await
+                self.generate_moment(profile, config).await
             }
         }
     }
@@ -1849,6 +1838,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn seasonal_consensus_skips_live_recording_metadata_and_fills_from_other_tracks() {
+        let (mut kb, pool) = build_consensus_fixtures();
+        Arc::get_mut(&mut kb).unwrap().recordings.insert(
+            "rec-intl-15",
+            shared::recommendation::RecordingFacts {
+                title: "Holiday Hit 15".into(),
+                artist: ArtistRef {
+                    name: "Classic Singer 15".into(),
+                    mbid: Some("mb-intl-15".into()),
+                },
+                album: None,
+                is_live: true,
+                first_release_year: None,
+            },
+        );
+        let gen = ContextualCandidateGenerator::new(
+            ContextSpec {
+                definition: winter_holiday_def(),
+                culture: UserCultureProfile::default(),
+                steering: CultureSteering::Balanced,
+                target_count: 10,
+            },
+            kb,
+            Some(pool),
+            HashSet::new(),
+        );
+        let key = CandidateSet::key("Classic Singer 15", "Holiday Hit 15");
+        let profile = eclectic_profile();
+        let normal = gen.generate(&profile, &balanced()).await;
+        assert!(normal.candidates.candidates.contains_key(&key));
+        let config = ProfileConfig {
+            skip_live_recordings: true,
+            ..balanced()
+        };
+        let filtered = gen.generate(&profile, &config).await;
+        assert!(!filtered.candidates.candidates.contains_key(&key));
+        assert_eq!(filtered.candidates.len(), 10);
+    }
+
+    #[tokio::test]
     async fn sparse_consensus_falls_back_to_tag_radio_and_metadata_provider() {
         use crate::MetadataError;
         use shared::metadata::{AlbumWithTracks, SearchResult as MetaSearchResult, Track as MetaTrack};
@@ -1904,7 +1933,11 @@ mod tests {
                         title: format!("{query} Track {i}"),
                         artist: format!("Holiday Artist {i}"),
                         album_id: None,
-                        album_title: Some("Holiday Classics".into()),
+                        album_title: Some(if i == 1 {
+                            "Live at the Opera House".into()
+                        } else {
+                            "Holiday Classics".into()
+                        }),
                         release_date: None,
                         duration: None,
                         mbid: Some(format!("rec-mb-{i}")),
@@ -1940,7 +1973,20 @@ mod tests {
         let out = gen.generate(&UserMusicProfile::default(), &balanced()).await;
         let items = out.candidates.into_vec();
         assert_eq!(items.len(), 6);
-        assert!(items.iter().all(|c| c.album.as_deref() == Some("Holiday Classics")));
+        assert!(items
+            .iter()
+            .any(|c| c.album.as_deref() == Some("Live at the Opera House")));
         assert!(items.iter().all(|c| c.reason.is_some()));
+
+        let config = ProfileConfig {
+            skip_live_recordings: true,
+            ..balanced()
+        };
+        let filtered = gen.generate(&UserMusicProfile::default(), &config).await;
+        let items = filtered.candidates.into_vec();
+        assert!(!items.is_empty());
+        assert!(items
+            .iter()
+            .all(|c| c.album.as_deref() == Some("Holiday Classics")));
     }
 }
