@@ -466,6 +466,9 @@ pub struct DrainReport {
     pub replayed: usize,
     pub failed: usize,
     pub remaining: usize,
+    /// Unix seconds at which the first blocked song may resume, excluding dead letters.
+    #[serde(default)]
+    pub next_retry_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -682,6 +685,12 @@ pub struct PersistedPlaybackSession {
     pub is_playing: bool,
     pub source_label: Option<String>,
     pub updated_at: i64,
+    /// Full permutation of raw queue indices, or empty when shuffle is disabled.
+    #[serde(default)]
+    pub shuffle_order: Vec<u32>,
+    /// Raw indices of generated occurrences, including repeated track IDs.
+    #[serde(default)]
+    pub endless_indices: Vec<u32>,
 }
 
 // --- Sync Report ---
@@ -774,6 +783,10 @@ pub struct PlaybackSnapshotDto {
     pub duration_ms: u64,
     #[serde(default)]
     pub queue_song_ids: Vec<String>,
+    /// Per-occurrence Endless flags in the same window and order as `queue_song_ids`.
+    /// Older senders omit the flags, in which case every entry is treated as manual.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue_endless: Vec<bool>,
     pub queue_index: usize,
     /// 0-based index of `queue_song_ids[0]` in the sender's full queue (`0` when not windowed).
     /// The sender's true active queue index is `queue_window_start + queue_index`.
@@ -1024,6 +1037,7 @@ mod tests {
             position_ms: 12_000,
             duration_ms: 200_000,
             queue_song_ids: vec!["s1".into(), "s2".into()],
+            queue_endless: vec![false, true],
             queue_index: 0,
             queue_window_start: 100,
             volume: 0.75,
@@ -1062,6 +1076,7 @@ mod tests {
             parsed,
             shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot }
                 if target_device_id == "phone-1"
+                    && snapshot.queue_endless == [false, true]
                     && snapshot.shuffle
                     && snapshot.muted
                     && snapshot.endless

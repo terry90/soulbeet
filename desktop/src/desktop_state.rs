@@ -1691,6 +1691,7 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         position_ms: s.position_ms,
         duration_ms: s.duration_ms,
         queue_song_ids: s.queue_song_ids.clone(),
+        queue_endless: s.queue_endless.clone(),
         queue_index: s.queue_index,
         queue_window_start: s.queue_window_start,
         volume: s.volume,
@@ -1732,6 +1733,7 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         position_ms: s.position_ms,
         duration_ms: s.duration_ms,
         queue_song_ids: s.queue_song_ids.clone(),
+        queue_endless: s.queue_endless.clone(),
         queue_index: s.queue_index,
         queue_window_start: s.queue_window_start,
         volume: s.volume,
@@ -1778,28 +1780,15 @@ pub fn build_connect_snapshot_from_state(
         st.queue_index.unwrap_or(0).min(st.queue.len() - 1)
     };
 
-    let (queue_song_ids, queue_window_start, queue_index) =
-        if st.queue.len() <= MAX_CONNECT_QUEUE_SONG_IDS {
-            (
-                st.queue.iter().map(|t| t.id.clone()).collect(),
-                0,
-                true_index,
-            )
-        } else {
-            let half = MAX_CONNECT_QUEUE_SONG_IDS / 2;
-            let id_win_start = true_index
-                .saturating_sub(half)
-                .min(st.queue.len() - MAX_CONNECT_QUEUE_SONG_IDS);
-            let id_win_end = id_win_start + MAX_CONNECT_QUEUE_SONG_IDS;
-            (
-                st.queue[id_win_start..id_win_end]
-                    .iter()
-                    .map(|t| t.id.clone())
-                    .collect(),
-                id_win_start,
-                true_index - id_win_start,
-            )
-        };
+    let queue_window_start = true_index
+        .saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS / 2)
+        .min(st.queue.len().saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS));
+    let queue_index = true_index - queue_window_start;
+    let (queue_song_ids, queue_endless) = st.queue[queue_window_start..]
+        .iter()
+        .take(MAX_CONNECT_QUEUE_SONG_IDS)
+        .map(|t| (t.id.clone(), t.origin == QueueItemOrigin::Endless))
+        .unzip();
 
     let (queue_tracks, queue_tracks_offset) = if st.queue.len() <= MAX_CONNECT_QUEUE_TRACKS {
         (
@@ -1851,6 +1840,7 @@ pub fn build_connect_snapshot_from_state(
         position_ms,
         duration_ms,
         queue_song_ids,
+        queue_endless,
         queue_index,
         queue_window_start,
         volume: if st.volume.is_finite() {
@@ -2077,6 +2067,11 @@ pub fn build_mirrored_remote_queue(
             })
         };
 
+        for (row, track) in queue.iter_mut().enumerate() {
+            if let Some(slot) = offset.saturating_add(row).checked_sub(snap.queue_window_start) {
+                track.origin = ui::connect_queue_origin(&snap.queue_endless, slot);
+            }
+        }
         if let Some(cur) = queue.get_mut(rel_idx) {
             if snap.is_pending_discovery {
                 cur.is_discovery = true;
@@ -2098,7 +2093,7 @@ pub fn build_mirrored_remote_queue(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let track = connect_queue_item_to_player_track(
+        let mut track = connect_queue_item_to_player_track(
             sid,
             snap.title.as_deref().unwrap_or(""),
             snap.artist.as_deref().unwrap_or(""),
@@ -2109,6 +2104,7 @@ pub fn build_mirrored_remote_queue(
             snap.suffix.as_deref(),
             snap.content_type.as_deref(),
         );
+        track.origin = ui::connect_queue_origin(&snap.queue_endless, snap.queue_index);
         return (vec![track.clone()], Some(0), Some(track), 0);
     }
 
@@ -2164,6 +2160,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.position_ms == sy.position_ms
                             && sx.duration_ms == sy.duration_ms
                             && sx.queue_song_ids == sy.queue_song_ids
+                            && sx.queue_endless == sy.queue_endless
                             && sx.queue_index == sy.queue_index
                             && sx.queue_window_start == sy.queue_window_start
                             && sx.volume.to_bits() == sy.volume.to_bits()
@@ -2189,6 +2186,131 @@ pub enum RemoteAlbumDownloadState {
     Downloading,
     Queued { batch_id: String },
     Failed(String),
+}
+
+/// A slower save must never put an earlier queue back after a seek or Clear.
+/// Assign revisions synchronously, before scheduling any database work.
+#[derive(Default)]
+struct SessionWrites {
+    revision: AtomicU64,
+    writer: tokio::sync::Mutex<()>,
+}
+
+impl SessionWrites {
+    fn submit(
+        self: &Arc<Self>,
+        core: Arc<SoulbeetCore>,
+        session: PersistedPlaybackSession,
+    ) -> tokio::task::JoinHandle<()> {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let writes = self.clone();
+        tokio::spawn(async move {
+            let _guard = writes.writer.lock().await;
+            if writes.revision.load(Ordering::SeqCst) == revision {
+                if let Err(err) = core.save_playback_session(&session).await {
+                    tracing::warn!("Failed to save desktop playback session: {err}");
+                }
+            }
+        })
+    }
+}
+
+fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlaybackSession {
+    PersistedPlaybackSession {
+        queue_track_ids: state.queue.iter().map(|t| t.id.clone()).collect(),
+        current_index: state.queue_index.unwrap_or(0),
+        position_ms: if state.current_track.is_some() && position_secs.is_finite() {
+            (position_secs * 1000.0).round() as u64
+        } else {
+            0
+        },
+        is_playing: state.current_track.is_some() && state.status.is_active(),
+        source_label: state.current_track.as_ref().and_then(|t| t.album.clone()),
+        shuffle_order: state
+            .shuffle_order_snapshot()
+            .into_iter()
+            .map(|idx| idx as u32)
+            .collect(),
+        endless_indices: state
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.origin == QueueItemOrigin::Endless)
+            .map(|(idx, _)| idx as u32)
+            .collect(),
+        updated_at: Utc::now().timestamp(),
+    }
+}
+
+/// Remap by queue slot, including repeated songs. If the current song disappeared,
+/// start its neighbour at the beginning instead of seeking into a different song.
+fn restore_desktop_session(
+    state: &mut PlayerState,
+    session: &PersistedPlaybackSession,
+    mut resolve: impl FnMut(&str) -> Option<PlayerTrack>,
+) -> Option<(PlayerTrack, f64)> {
+    let mut queue = Vec::new();
+    let mut slots = vec![None; session.queue_track_ids.len()];
+    let endless: HashSet<_> = session.endless_indices.iter().copied().collect();
+    for (old, id) in session.queue_track_ids.iter().enumerate() {
+        if let Some(mut track) = resolve(id) {
+            if endless.contains(&(old as u32)) {
+                track.origin = QueueItemOrigin::Endless;
+            }
+            slots[old] = Some(queue.len());
+            queue.push(track);
+        }
+    }
+    let saved = slots.get(session.current_index).copied().flatten();
+    let idx = slots
+        .iter()
+        .skip(session.current_index)
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(queue.len().checked_sub(1)?);
+    let position = if saved.is_some() {
+        session.position_ms as f64 / 1000.0
+    } else {
+        0.0
+    };
+    let order: Vec<_> = session
+        .shuffle_order
+        .iter()
+        .filter_map(|&idx| slots.get(idx as usize).copied().flatten())
+        .collect();
+    state.shuffle = !order.is_empty();
+    state.hydrate_restored_session_with_shuffle_order(
+        queue,
+        idx,
+        PlaybackStatus::Paused,
+        Some(&order),
+    );
+    Some((state.current_track.clone()?, position))
+}
+
+/// The target was already recorded by `pin`. Register downloads against the
+/// active rules so removing a collection never leaves per-song pins behind.
+async fn download_pinned_tracks(
+    core: &SoulbeetCore,
+    target: &PinTarget,
+    missing: &[String],
+) -> usize {
+    let (_, source) = target.as_db_pair();
+    let mut remaining = missing.len();
+    for id in missing {
+        if core.is_offline_only() {
+            break;
+        }
+        match core
+            .download_track(id, &AudioQualityProfile::LosslessFlac, false, Some(&source))
+            .await
+        {
+            Ok(_) => remaining -= 1,
+            Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
+        }
+    }
+    remaining
 }
 
 /// Shared Dioxus context controlling the entire Desktop Studio app.
@@ -2260,6 +2382,9 @@ pub struct DesktopStudio {
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
+    session_writes: Signal<Arc<SessionWrites>>,
+    pending_session: Signal<Option<tokio::task::JoinHandle<()>>>,
+    pin_downloads: Signal<Arc<tokio::sync::Mutex<()>>>,
     pub connect_gen: Signal<Arc<AtomicU64>>,
     pub connect_cmd_gen: Signal<Arc<AtomicU64>>,
     pub transfers_gen: Signal<Arc<AtomicU64>>,
@@ -3076,18 +3201,6 @@ impl DesktopStudio {
         let load_gen_arc = self.load_gen.peek().clone();
         let studio = *self;
         let mpv_tx = self.mpv_cmd_tx.peek().clone();
-        let queue_ids: Vec<String> = player
-            .state_signal()
-            .peek()
-            .queue
-            .iter()
-            .map(|t| t.id.clone())
-            .collect();
-        let cur_idx = player.state_signal().peek().queue_index.unwrap_or(0);
-        let init_pos_ms = start_position_secs
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .map(|s| (s * 1000.0) as u64)
-            .unwrap_or(0);
 
         // Start monotonic scrobbler for this track (skip NowPlaying if loading paused on restore
         // or when previewing a pending discovery track)
@@ -3111,17 +3224,6 @@ impl DesktopStudio {
             if let Some(np) = now_playing {
                 let _ = core.enqueue_mutation(np).await;
             }
-
-            let _ = core
-                .save_playback_session(&PersistedPlaybackSession {
-                    queue_track_ids: queue_ids,
-                    current_index: cur_idx,
-                    position_ms: init_pos_ms,
-                    is_playing: !start_paused,
-                    source_label: track.album.clone(),
-                    updated_at: Utc::now().timestamp(),
-                })
-                .await;
 
             match core
                 .resolve_playback_source(&track.id, &AudioQualityProfile::LosslessFlac)
@@ -3622,6 +3724,25 @@ impl DesktopStudio {
         }
     }
 
+    /// Ignore an uninitialized player and mirrored devices. Only a deliberate clear or
+    /// removal of the final item should replace a saved queue with an empty one.
+    fn checkpoint_session(&mut self, player: PlayerContext, allow_empty: bool) {
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let state = player.state_signal();
+        let state = state.peek();
+        if state.remote_device_id.is_some() || (!allow_empty && state.queue.is_empty()) {
+            return;
+        }
+        let session = desktop_session(&state, *player.position_signal().peek());
+        let task = self.session_writes.peek().submit(core, session);
+        self.pending_session.set(Some(task));
+    }
+
     /// Applies a `PlayerCommand` strictly to Desktop's local `libmpv` audio engine and local
     /// `PlayerState` (used both in local mode and when executing incoming Connect commands).
     pub fn apply_local_player_command(&mut self, mut player: PlayerContext, cmd: PlayerCommand) {
@@ -3659,6 +3780,18 @@ impl DesktopStudio {
         let next_track = next_state.current_track.clone();
         let next_track_id = next_track.as_ref().map(|t| t.id.clone());
         let mut publish_connect_now = true;
+        let checkpoint = !matches!(
+            &cmd,
+            PlayerCommand::SetVolume(_)
+                | PlayerCommand::ToggleMute
+                | PlayerCommand::SetOfflineOnly(_)
+                | PlayerCommand::SetReplayGainMode(_)
+                | PlayerCommand::SetReplayGainPreampDb(_)
+                | PlayerCommand::SetEndlessFeel(_)
+                | PlayerCommand::SetEndlessLoading(_)
+                | PlayerCommand::CycleRepeat
+        );
+        let allow_empty = prev_queue_len > 0 || matches!(&cmd, PlayerCommand::ClearQueue);
 
         match cmd {
             PlayerCommand::PlayTrack(_)
@@ -3772,7 +3905,9 @@ impl DesktopStudio {
                 }
             }
             PlayerCommand::Seek(secs) => {
-                self.send_mpv(MpvCommand::Seek(secs));
+                if secs.is_finite() {
+                    self.send_mpv(MpvCommand::Seek(pos));
+                }
             }
             PlayerCommand::SetVolume(vol) => {
                 publish_connect_now = false;
@@ -3925,8 +4060,7 @@ impl DesktopStudio {
                         };
                         if advanced {
                             player.set_progress(adv_pos, adv_dur);
-                            if let Some(track) = player.state_signal().peek().current_track.clone()
-                            {
+                            if let Some(track) = player.current_track() {
                                 self.load_current_track_in_mpv(player, track, false, None);
                             }
                         } else {
@@ -3953,6 +4087,9 @@ impl DesktopStudio {
             }
         }
 
+        if checkpoint {
+            self.checkpoint_session(player, allow_empty);
+        }
         self.push_mini_snapshot(player);
         if publish_connect_now {
             self.publish_connect_snapshot(player);
@@ -4254,21 +4391,29 @@ impl DesktopStudio {
         }
     }
 
-    /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
-    pub fn handle_gapless_advance(&mut self, mut player: PlayerContext) {
+    /// Advance the queue and release the signal before triggering a refill,
+    /// which can immediately write the same player state.
+    fn advance_gapless_track(mut player: PlayerContext) -> Option<PlayerTrack> {
         let mut pos = *player.position_signal().peek();
         let mut dur = *player.duration_signal().peek();
-        {
+        let current = {
             let mut st_sig = player.state_signal();
             let mut st = st_sig.write();
             st.apply_local_command(&PlayerCommand::TrackEnded, &mut pos, &mut dur);
             if st.current_track.is_some() {
                 st.status = PlaybackStatus::Playing;
             }
-        }
+            st.current_track.clone()
+        };
         player.set_progress(0.0, dur);
+        current
+    }
 
-        if let Some(track) = player.state_signal().peek().current_track.clone() {
+    /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
+    pub fn handle_gapless_advance(&mut self, player: PlayerContext) {
+        let current = Self::advance_gapless_track(player);
+        self.checkpoint_session(player, false);
+        if let Some(track) = current {
             let now_playing = {
                 let sc_arc = self.scrobbler.peek().clone();
                 let mut sc = sc_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -4281,29 +4426,11 @@ impl DesktopStudio {
             };
             let core_opt = self.core.peek().clone();
             let mc_arc = self.media_controls.peek().clone();
-            let queue_ids: Vec<String> = player
-                .state_signal()
-                .peek()
-                .queue
-                .iter()
-                .map(|t| t.id.clone())
-                .collect();
-            let cur_idx = player.state_signal().peek().queue_index.unwrap_or(0);
             spawn(async move {
                 if let Some(core) = core_opt {
                     if let Some(np) = now_playing {
                         let _ = core.enqueue_mutation(np).await;
                     }
-                    let _ = core
-                        .save_playback_session(&PersistedPlaybackSession {
-                            queue_track_ids: queue_ids,
-                            current_index: cur_idx,
-                            position_ms: 0,
-                            is_playing: true,
-                            source_label: track.album.clone(),
-                            updated_at: Utc::now().timestamp(),
-                        })
-                        .await;
                     let local_art = match track.cover_art_id.as_deref() {
                         Some(cid) => core
                             .cache()
@@ -4372,6 +4499,7 @@ impl DesktopStudio {
         } else {
             self.drain_outbox_bg();
             if let Some(core) = core_opt {
+                self.refresh_pinned_downloads(core.clone(), None);
                 if self.config.peek().soulbeet_base_url.is_some() {
                     self.start_supervised_connect(core.clone(), player);
                     self.start_supervised_transfers(core, player);
@@ -6419,6 +6547,7 @@ impl DesktopStudio {
                         "Synced {} tracks, {} albums, {} playlists",
                         report.tracks_synced, report.albums_synced, report.playlists_synced
                     )));
+                    studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
                     let mut st = studio.sync_status.write();
@@ -6444,6 +6573,64 @@ impl DesktopStudio {
         });
     }
 
+    /// Once the library is current, repair missing or replaced audio for manual
+    /// pins. Serialize with explicit downloads and never recreate a removed pin.
+    fn refresh_pinned_downloads(
+        &mut self,
+        core: Arc<SoulbeetCore>,
+        requested: Option<(PinTarget, String)>,
+    ) {
+        let mut studio = *self;
+        let downloads = self.pin_downloads.peek().clone();
+        spawn(async move {
+            let targets = match &requested {
+                Some((target, _)) => vec![target.clone()],
+                None => match core.list_pinned_targets().await {
+                    Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
+                    Err(err) => {
+                        tracing::warn!("Failed to list offline pins: {err}");
+                        return;
+                    }
+                },
+            };
+            let mut changed = false;
+            for target in targets {
+                let _guard = downloads.lock().await;
+                if core.is_offline_only()
+                    || !studio
+                        .core
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|c| Arc::ptr_eq(c, &core))
+                {
+                    return;
+                }
+                let missing = match core.cache().pending_manual_pin_tracks(&target).await {
+                    Ok(ids) if ids.is_empty() => continue,
+                    Ok(ids) => ids,
+                    Err(err) => {
+                        tracing::warn!("Failed to check offline pin: {err}");
+                        continue;
+                    }
+                };
+                let remaining = download_pinned_tracks(&core, &target, &missing).await;
+                changed |= remaining < missing.len();
+                if let Some((_, label)) = &requested {
+                    if remaining > 0 {
+                        studio.show_notice(format!(
+                            "Couldn’t download all of “{label}”. Please try again."
+                        ));
+                    }
+                }
+            }
+            if changed {
+                studio.refresh_cache_and_playlists().await;
+                studio.spawn_refresh_contextual_mixes();
+                studio.bump_library();
+            }
+        });
+    }
+
     pub fn pin_target_offline(&mut self, target: PinTarget, label: String) {
         let Some(core) = self.core.peek().clone() else {
             return;
@@ -6454,31 +6641,24 @@ impl DesktopStudio {
                 Ok(missing_ids) => {
                     let total = missing_ids.len();
                     studio.status_toast.set(Some(if total == 0 {
-                        format!("Pinned \"{label}\" (already cached offline)")
+                        format!("“{label}” is available offline")
+                    } else if core.is_offline_only() {
+                        format!("Pinned “{label}”. Go online to download the music.")
+                    } else if total == 1 {
+                        format!("Downloading one song from “{label}”")
                     } else {
-                        format!("Pinned \"{label}\", caching {total} tracks...")
+                        format!("Downloading {total} songs from “{label}”")
                     }));
-                    studio.refresh_cache_and_playlists().await;
-                    if !core.is_offline_only() {
-                        let (_, pin_src) = target.as_db_pair();
-                        for tid in missing_ids {
-                            let _ = core
-                                .cache()
-                                .download_track(
-                                    &tid,
-                                    &AudioQualityProfile::LosslessFlac,
-                                    true,
-                                    Some(&pin_src),
-                                )
-                                .await;
-                        }
-                    }
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
+                    if total > 0 && !core.is_offline_only() {
+                        studio.refresh_pinned_downloads(core, Some((target, label)));
+                    }
                 }
                 Err(err) => {
-                    studio.status_toast.set(Some(format!("Pin failed: {err}")));
+                    tracing::warn!("Failed to pin music: {err}");
+                    studio.show_notice(format!("Couldn’t pin “{label}”. Please try again."));
                 }
             }
         });
@@ -6491,16 +6671,15 @@ impl DesktopStudio {
         let mut studio = *self;
         spawn(async move {
             match core.unpin(&target).await {
-                Ok(evicted) => {
-                    studio.status_toast.set(Some(format!(
-                        "Unpinned \"{label}\" ({evicted} cached files freed)"
-                    )));
+                Ok(_) => {
+                    studio.show_notice(format!("Unpinned “{label}”"));
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
                 }
                 Err(err) => {
-                    studio.status_toast.set(Some(format!("Unpin failed: {err}")));
+                    tracing::warn!("Failed to unpin music: {err}");
+                    studio.show_notice(format!("Couldn’t unpin “{label}”. Please try again."));
                 }
             }
         });
@@ -7047,6 +7226,7 @@ impl DesktopStudio {
             local_st.remote_device_id = None;
             local_st.remote_device_name = None;
             local_st.remote_device_platform = None;
+            self.checkpoint_session(player, false);
             self.saved_local_player.set(Some(SavedLocalPlayerState {
                 state: local_st,
                 position_secs: pos,
@@ -7348,6 +7528,59 @@ impl DesktopStudio {
         });
     }
 
+    async fn restore_local_session(
+        &mut self,
+        core: &Arc<SoulbeetCore>,
+        mut player: PlayerContext,
+        revision: u64,
+    ) -> Result<(), CoreError> {
+        if !player.state_signal().peek().queue.is_empty() {
+            return Ok(());
+        }
+        let Some(session) = core.load_playback_session().await? else {
+            return Ok(());
+        };
+        if session.queue_track_ids.is_empty() {
+            return Ok(());
+        }
+        let cached = load_cached_track_ids(core).await;
+        let disc = load_pending_discovery_map(core).await;
+        let tracks: HashMap<_, _> = core
+            .get_tracks_by_ids(&session.queue_track_ids)
+            .await?
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+
+        // Loading the library may race a new queue, a Clear, or a switch to another device.
+        if self.session_writes.peek().revision.load(Ordering::SeqCst) != revision
+            || self.controlled_device_id.peek().is_some()
+            || !self
+                .core
+                .peek()
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, core))
+            || !player.state_signal().peek().queue.is_empty()
+        {
+            return Ok(());
+        }
+        let restored = restore_desktop_session(&mut player.state_signal().write(), &session, |id| {
+            tracks
+                .get(id)
+                .map(|t| local_track_to_player_track(t, &cached, &disc))
+        });
+        if let Some((track, position)) = restored {
+            player.set_progress(position, track.duration_secs.map(f64::from).unwrap_or(0.0));
+            self.load_current_track_in_mpv(
+                player,
+                track,
+                true,
+                (position > 0.0).then_some(position),
+            );
+        }
+        Ok(())
+    }
+
     /// Initializes or reloads `Arc<SoulbeetCore>` from `next_config`, saves config with `0o600`
     /// permissions, starts supervised Connect WS + sync, and loads any persisted playback session
     /// paused into `libmpv` at the exact saved position so pressing Play immediately resumes!
@@ -7355,7 +7588,7 @@ impl DesktopStudio {
         &mut self,
         next_config: DesktopConfig,
         initial_bootstrap: Option<ClientBootstrap>,
-        mut player: PlayerContext,
+        player: PlayerContext,
     ) {
         if let Err(err) = next_config.save_to_disk() {
             self.core_error.set(Some(err));
@@ -7370,6 +7603,7 @@ impl DesktopStudio {
         self.downloading_albums.write().clear();
         let mut studio = *self;
 
+        let session_revision = studio.session_writes.peek().revision.load(Ordering::SeqCst);
         spawn(async move {
             let client_cfg = next_config.to_client_config();
             match SoulbeetCore::init(client_cfg).await {
@@ -7397,58 +7631,11 @@ impl DesktopStudio {
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
 
-                    // Restore persisted playback session AND preload paused into libmpv at exact position
-                    if player.state_signal().peek().queue.is_empty() {
-                        if let Ok(Some(session)) = core.load_playback_session().await {
-                            if !session.queue_track_ids.is_empty() {
-                                let cached = load_cached_track_ids(&core).await;
-                                let disc = load_pending_discovery_map(&core).await;
-                                let tracks_map: HashMap<String, LocalTrack> =
-                                    client_core::db::get_tracks_by_ids(
-                                        core.pool(),
-                                        &session.queue_track_ids,
-                                    )
-                                    .await
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .map(|t| (t.id.clone(), t))
-                                    .collect();
-                                let restored: Vec<PlayerTrack> = session
-                                    .queue_track_ids
-                                    .iter()
-                                    .filter_map(|id| tracks_map.get(id))
-                                    .map(|t| local_track_to_player_track(t, &cached, &disc))
-                                    .collect();
-                                if !restored.is_empty() {
-                                    let idx = session.current_index.min(restored.len() - 1);
-                                    let current = restored.get(idx).cloned();
-                                    let resume_pos = session.position_ms as f64 / 1000.0;
-                                    let dur = current
-                                        .as_ref()
-                                        .and_then(|t| t.duration_secs)
-                                        .map(f64::from)
-                                        .unwrap_or(0.0);
-                                    {
-                                        let mut st = player.state_signal();
-                                        let mut w = st.write();
-                                        w.hydrate_restored_session(
-                                            restored,
-                                            idx,
-                                            PlaybackStatus::Paused,
-                                        );
-                                    }
-                                    player.set_progress(resume_pos, dur);
-                                    if let Some(track) = current {
-                                        studio.load_current_track_in_mpv(
-                                            player,
-                                            track,
-                                            true,
-                                            (resume_pos > 0.5).then_some(resume_pos),
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                    if let Err(err) = studio
+                        .restore_local_session(&core, player, session_revision)
+                        .await
+                    {
+                        tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
 
                     // Start supervised Connect & Transfers WS loops when online
@@ -8420,11 +8607,13 @@ async fn hydrate_connect_tracks(
     snapshot: Option<&PlaybackSnapshotDto>,
     start_index: Option<usize>,
     target_song_id: Option<&str>,
-) -> Vec<PlayerTrack> {
+) -> (Vec<PlayerTrack>, usize) {
     if song_ids.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
 
+    let cmd_gen = studio.connect_cmd_gen.peek().clone();
+    let generation = cmd_gen.load(Ordering::SeqCst);
     let cached = load_cached_track_ids(core).await;
     let disc = load_pending_discovery_map(core).await;
     let rows = client_core::db::get_tracks_by_ids(core.pool(), song_ids)
@@ -8474,13 +8663,12 @@ async fn hydrate_connect_tracks(
         }
     }
 
-    const MAX_REMOTE_HYDRATE: usize = 25;
     let remote_missing_ids = prioritize_remote_missing_song_ids(
         song_ids,
         |id| local_by_id.contains_key(id) || snap_by_id.contains_key(id),
         start_index,
         target_song_id,
-        MAX_REMOTE_HYDRATE,
+        MAX_CONNECT_QUEUE_SONG_IDS,
     );
 
     let mut remote_by_id: HashMap<String, PlayerTrack> = HashMap::new();
@@ -8513,6 +8701,9 @@ async fn hydrate_connect_tracks(
             }
 
             while let Some(joined) = join_set.join_next().await {
+                if cmd_gen.load(Ordering::SeqCst) != generation || core.is_offline_only() {
+                    return (Vec::new(), 0);
+                }
                 if let Ok((sid, Some(mut track))) = joined {
                     if let Some(d) = disc.get(&track.id) {
                         track.is_discovery = true;
@@ -8541,30 +8732,34 @@ async fn hydrate_connect_tracks(
     }
 
     let mut had_unsynced = false;
-    let mut result = Vec::with_capacity(song_ids.len());
-    for id in song_ids {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(local) = local_by_id.get(trimmed) {
-            result.push(local_track_to_player_track(local, &cached, &disc));
-        } else if let Some(track) = snap_by_id.get(trimmed) {
+    let queue_endless = snapshot
+        .map(|snap| snap.queue_endless.as_slice())
+        .unwrap_or_default();
+    let (queue, cursor) = ui::assemble_connect_queue(
+        song_ids,
+        queue_endless,
+        start_index.unwrap_or_default(),
+        |id| {
+            let id = id.trim();
+            if let Some(local) = local_by_id.get(id) {
+                return Some(local_track_to_player_track(local, &cached, &disc));
+            }
+            let mut track = snap_by_id.get(id).or_else(|| remote_by_id.get(id))?.clone();
+            track.is_offline_cached = cached.contains(&track.id);
             had_unsynced = true;
-            let mut hydrated = track.clone();
-            hydrated.is_offline_cached = cached.contains(&hydrated.id);
-            result.push(hydrated);
-        } else if let Some(track) = remote_by_id.get(trimmed) {
-            had_unsynced = true;
-            result.push(track.clone());
-        }
-    }
+            Some(track)
+        },
+    );
 
     if had_unsynced && !core.is_offline_only() && !studio.sync_status.peek().syncing {
         studio.sync_now(false);
     }
 
-    result
+    let idx = target_song_id
+        .filter(|sid| queue.get(cursor).is_none_or(|track| track.id != *sid))
+        .and_then(|sid| queue.iter().position(|t| t.id == sid))
+        .unwrap_or_else(|| cursor.min(queue.len().saturating_sub(1)));
+    (queue, idx)
 }
 
 fn apply_connect_command(
@@ -8625,7 +8820,7 @@ fn apply_connect_command(
             let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
-                let tracks =
+                let (tracks, _) =
                     hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
                 if tracks.is_empty() {
                     return;
@@ -8641,20 +8836,7 @@ fn apply_connect_command(
                     studio.auto_control_dismissed_for.set(None);
                     studio.exit_remote_control_mode(player, true);
                 }
-                let mut pos = *player.position_signal().peek();
-                let mut dur = *player.duration_signal().peek();
-                {
-                    let mut st_sig = player.state_signal();
-                    st_sig.write().apply_local_command(
-                        &PlayerCommand::EnqueueNextBatch(tracks),
-                        &mut pos,
-                        &mut dur,
-                    );
-                }
-                player.set_progress(pos, dur);
-                studio.schedule_gapless_prefetch(player);
-                studio.push_mini_snapshot(player);
-                studio.publish_connect_snapshot(player);
+                studio.apply_local_player_command(player, PlayerCommand::EnqueueNextBatch(tracks));
             });
         }
         ConnectCommandDto::EnqueueLast { song_ids } => {
@@ -8663,7 +8845,7 @@ fn apply_connect_command(
             let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
-                let tracks =
+                let (tracks, _) =
                     hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
                 if tracks.is_empty() {
                     return;
@@ -8679,20 +8861,7 @@ fn apply_connect_command(
                     studio.auto_control_dismissed_for.set(None);
                     studio.exit_remote_control_mode(player, true);
                 }
-                let mut pos = *player.position_signal().peek();
-                let mut dur = *player.duration_signal().peek();
-                {
-                    let mut st_sig = player.state_signal();
-                    st_sig.write().apply_local_command(
-                        &PlayerCommand::EnqueueLastBatch(tracks),
-                        &mut pos,
-                        &mut dur,
-                    );
-                }
-                player.set_progress(pos, dur);
-                studio.schedule_gapless_prefetch(player);
-                studio.push_mini_snapshot(player);
-                studio.publish_connect_snapshot(player);
+                studio.apply_local_player_command(player, PlayerCommand::EnqueueLastBatch(tracks));
             });
         }
         ConnectCommandDto::ReplaceUpcoming { song_ids } => {
@@ -8701,7 +8870,7 @@ fn apply_connect_command(
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
-                let tracks =
+                let (tracks, _) =
                     hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
                 if tracks.is_empty() {
                     return;
@@ -8732,7 +8901,7 @@ fn apply_connect_command(
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let target_song_id = song_ids.get(start_index).cloned();
-                let queue = hydrate_connect_tracks(
+                let (queue, idx) = hydrate_connect_tracks(
                     &mut studio,
                     &core,
                     &song_ids,
@@ -8755,10 +8924,6 @@ fn apply_connect_command(
                     studio.auto_control_dismissed_for.set(None);
                     studio.exit_remote_control_mode(player, false);
                 }
-                let idx = target_song_id
-                    .as_deref()
-                    .and_then(|sid| queue.iter().position(|t| t.id == sid))
-                    .unwrap_or_else(|| start_index.min(queue.len() - 1));
                 let current = queue.get(idx).cloned();
                 let start_pos = start_position_ms as f64 / 1000.0;
                 let dur = current
@@ -8782,6 +8947,7 @@ fn apply_connect_command(
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
+                studio.checkpoint_session(player, false);
                 if let Some(track) = current {
                     studio.load_current_track_in_mpv(
                         player,
@@ -8818,7 +8984,7 @@ fn apply_connect_command(
                     .song_id
                     .clone()
                     .or_else(|| source_ids.get(snapshot.queue_index).cloned());
-                let mut queue = hydrate_connect_tracks(
+                let (mut queue, idx) = hydrate_connect_tracks(
                     &mut studio,
                     &core,
                     &source_ids,
@@ -8841,10 +9007,6 @@ fn apply_connect_command(
                     studio.auto_control_dismissed_for.set(None);
                     studio.exit_remote_control_mode(player, false);
                 }
-                let idx = target_song_id
-                    .as_deref()
-                    .and_then(|sid| queue.iter().position(|t| t.id == sid))
-                    .unwrap_or_else(|| snapshot.queue_index.min(queue.len() - 1));
                 if snapshot.is_pending_discovery {
                     if let Some(cur) = queue.get_mut(idx) {
                         if snapshot.song_id.is_none()
@@ -8893,6 +9055,7 @@ fn apply_connect_command(
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
+                studio.checkpoint_session(player, false);
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
                 if let Some(track) = current {
@@ -9084,6 +9247,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let session_writes = use_signal(|| Arc::new(SessionWrites::default()));
+    let pending_session = use_signal(|| None);
+    let pin_downloads = use_signal(|| Arc::new(tokio::sync::Mutex::new(())));
     let connect_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_cmd_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9241,6 +9407,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mpv_cmd_tx,
         mpv_error,
         load_gen,
+        session_writes,
+        pending_session,
+        pin_downloads,
         connect_gen,
         connect_cmd_gen,
         transfers_gen,
@@ -9259,12 +9428,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     };
     use_context_provider(|| studio);
 
-    // Ensure floating Mini-Player closes cleanly when the main Studio window is torn down.
-    use_drop(move || {
-        let mut st = studio;
-        st.close_mini_player();
-    });
-
     let on_command = use_callback(move |cmd: PlayerCommand| {
         let mut st = studio;
         let player = PlayerContext::new(
@@ -9277,6 +9440,24 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
 
     let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, on_command);
+
+    // The desktop event loop exits with the last window. Drain the final SQLite
+    // write here, including when Clear or a paused seek immediately preceded Close.
+    use_drop(move || {
+        let mut st = studio;
+        st.close_mini_player();
+        if player_state.peek().status.is_playing() {
+            st.checkpoint_session(player_ctx, false);
+        }
+        let pending = st.pending_session.write().take();
+        if let Some(save) = pending {
+            let result =
+                tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(save));
+            if let Err(err) = result {
+                tracing::warn!("Failed to finish desktop playback session save: {err}");
+            }
+        }
+    });
 
     // 1. Auto-initialize SoulbeetCore if already configured on disk
     use_hook(move || {
@@ -9297,6 +9478,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             let Some(mut rx) = rx_slot.lock().ok().and_then(|mut g| g.take()) else {
                 return;
             };
+            let mut last_checkpoint = Instant::now();
             while let Some(ev) = rx.recv().await {
                 let in_remote_mode = st.controlled_device_id.peek().is_some();
                 match ev {
@@ -9319,6 +9501,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                                 st_now.current_track.as_ref().is_some_and(|t| t.is_discovery),
                             )
                         };
+                        if is_playing && last_checkpoint.elapsed() >= Duration::from_secs(10) {
+                            st.checkpoint_session(p_ctx, false);
+                            last_checkpoint = Instant::now();
+                        }
                         let scrobble_due = if is_discovery {
                             None
                         } else {
@@ -9383,7 +9569,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         }
                         let pos = *position_secs.peek();
                         let dur = *duration_secs.peek();
+                        let just_paused = mapped == PlaybackStatus::Paused
+                            && player_state.peek().status.is_playing();
                         player_state.write().status = mapped.clone();
+                        if just_paused {
+                            st.checkpoint_session(p_ctx, false);
+                        }
                         let is_playing = mapped.is_playing();
                         let _ = st
                             .scrobbler
@@ -10060,6 +10251,7 @@ mod tests {
                 position_ms: 5_000,
                 duration_ms: 180_000,
                 queue_song_ids: vec!["track-1".into()],
+                queue_endless: Vec::new(),
                 queue_index: 0,
                 queue_window_start: 0,
                 volume: 0.85,
@@ -10197,6 +10389,7 @@ mod tests {
         let mut st = PlayerState::default();
         st.current_track = Some(queue[450].clone());
         st.queue = queue;
+        st.queue[451].origin = QueueItemOrigin::Endless;
         st.queue_index = Some(450);
         st.status = PlaybackStatus::Playing;
 
@@ -10207,6 +10400,8 @@ mod tests {
         assert_eq!(snap.true_queue_index(), 450);
         assert_eq!(snap.queue_song_ids[0], "song-100");
         assert_eq!(snap.queue_song_ids[350], "song-450");
+        assert_eq!(snap.queue_endless.len(), MAX_CONNECT_QUEUE_SONG_IDS);
+        assert!(snap.queue_endless[351]);
         assert_eq!(snap.queue_tracks.len(), MAX_CONNECT_QUEUE_TRACKS);
         assert_eq!(snap.queue_tracks_offset, 430);
         assert_eq!(snap.active_queue_track_row(), Some(20));
@@ -10223,6 +10418,8 @@ mod tests {
         assert_eq!(mirrored_q.len(), MAX_CONNECT_QUEUE_TRACKS);
         assert_eq!(offset, 430);
         assert_eq!(mirrored_idx, Some(20));
+        assert_eq!(mirrored_q[20].origin, QueueItemOrigin::Manual);
+        assert_eq!(mirrored_q[21].origin, QueueItemOrigin::Endless);
         assert_eq!(
             mirrored_cur.as_ref().map(|t| t.id.as_str()),
             Some("song-450")
@@ -10252,6 +10449,7 @@ mod tests {
             1_700_000_005_000,
         );
         assert_eq!(transferred.queue_song_ids.len(), MAX_CONNECT_QUEUE_SONG_IDS);
+        assert_eq!(transferred.queue_endless, snap.queue_endless);
         assert_eq!(transferred.queue_window_start, 100);
         assert_eq!(transferred.queue_index, 350);
         assert_eq!(transferred.queue_tracks_offset, 430);
@@ -10277,6 +10475,7 @@ mod tests {
                 position_ms: 0,
                 duration_ms: 0,
                 queue_song_ids: Vec::new(),
+                queue_endless: Vec::new(),
                 queue_index: 0,
                 queue_window_start: 0,
                 volume: 1.0,
@@ -10390,6 +10589,7 @@ mod tests {
             position_ms: 15_000,
             duration_ms: 180_000,
             queue_song_ids: vec!["s-legacy".into()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 0.9,
@@ -10925,13 +11125,11 @@ mod tests {
         assert!(core_snapshot_to_shared(&core_on).endless);
     }
 
-    #[tokio::test]
-    async fn desktop_triage_excludes_seasonals_while_pending_map_retains_them() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg = ClientConfig {
-            db_path: tmp.path().join("desktop-triage-test.db"),
-            cache_dir: tmp.path().join("cache"),
-            cover_art_dir: tmp.path().join("cover-art"),
+    fn test_client_config(dir: &Path) -> ClientConfig {
+        ClientConfig {
+            db_path: dir.join("desktop-test.db"),
+            cache_dir: dir.join("cache"),
+            cover_art_dir: dir.join("cover-art"),
             soulbeet_base_url: None,
             soulbeet_auth: None,
             navidrome: None,
@@ -10940,7 +11138,205 @@ mod tests {
             platform: CoreDevicePlatform::Desktop,
             offline_only: true,
             cache_policy: CachePolicy::default(),
-        };
+        }
+    }
+
+    fn song(id: &str) -> PlayerTrack {
+        PlayerTrack {
+            id: id.into(),
+            duration_secs: Some(180),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gapless_refill_and_shortcuts_can_write_the_player_immediately() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.endless = true;
+            state.hydrate_restored_session(
+                vec![song("a"), song("b"), song("c"), song("d")],
+                0,
+                PlaybackStatus::Playing,
+            );
+            let player = PlayerContext::new(
+                Signal::new(state),
+                Signal::new(179.0),
+                Signal::new(180.0),
+                Callback::new(|_| ()),
+            );
+            if let Some(track) = DesktopStudio::advance_gapless_track(player) {
+                assert_eq!(track.id, "b");
+                player.state_signal().write().apply_local_command(
+                    &PlayerCommand::SetEndlessLoading(true),
+                    &mut 0.0,
+                    &mut 180.0,
+                );
+            }
+            if let Some(track) = player.current_track() {
+                player.state_signal().write().apply_curation_update(
+                    &track.id,
+                    Some(true),
+                    Some(5),
+                    true,
+                );
+            }
+            let state = player.snapshot();
+            assert!(state.endless_loading);
+            assert_eq!(state.remaining_tracks_after_current(), 2);
+            assert!(state.queue[1].starred);
+            assert_eq!(state.queue[1].rating, 5);
+        });
+    }
+
+    #[tokio::test]
+    async fn desktop_session_preserves_paused_edits_and_clears_after_pending_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            SoulbeetCore::init(test_client_config(tmp.path()))
+                .await
+                .unwrap(),
+        );
+        let writes = Arc::new(SessionWrites::default());
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![song("a"), song("b")], 1, PlaybackStatus::Playing);
+        let (mut pos, mut dur) = (18.0, 180.0);
+        for cmd in [
+            PlayerCommand::TogglePlayPause,
+            PlayerCommand::Seek(42.125),
+            PlayerCommand::EnqueueNext(song("c")),
+            PlayerCommand::RemoveFromQueue(0),
+        ] {
+            state.apply_local_command(&cmd, &mut pos, &mut dur);
+            writes
+                .submit(core.clone(), desktop_session(&state, pos))
+                .await
+                .unwrap();
+        }
+        let saved = core.load_playback_session().await.unwrap().unwrap();
+        assert_eq!(saved.queue_track_ids, ["b", "c"]);
+        assert_eq!(saved.current_index, 0);
+        assert_eq!(saved.position_ms, 42_125);
+        assert!(!saved.is_playing);
+        let mut restored = PlayerState::default();
+        let (track, resume) =
+            restore_desktop_session(&mut restored, &saved, |id| Some(song(id))).unwrap();
+        assert_eq!((track.id.as_str(), resume), ("b", 42.125));
+        assert_eq!(restored.status, PlaybackStatus::Paused);
+
+        let guard = writes.writer.lock().await;
+        let previous = writes.submit(core.clone(), saved);
+        state.apply_local_command(&PlayerCommand::ClearQueue, &mut pos, &mut dur);
+        let clear = writes.submit(core.clone(), desktop_session(&state, pos));
+        drop(guard);
+        clear.await.unwrap();
+        previous.await.unwrap();
+        core.pool().close().await;
+        let reopened = SoulbeetCore::init(test_client_config(tmp.path()))
+            .await
+            .unwrap();
+        let empty = reopened.load_playback_session().await.unwrap().unwrap();
+        assert!(empty.queue_track_ids.is_empty());
+        assert_eq!(empty.position_ms, 0);
+        assert!(!empty.is_playing);
+    }
+
+    #[test]
+    fn restored_shuffle_and_endless_follow_occurrences_after_library_changes() {
+        let mut state = PlayerState::default();
+        state.shuffle = true;
+        let mut repeat = song("b");
+        repeat.origin = QueueItemOrigin::Endless;
+        state.hydrate_restored_session_with_shuffle_order(
+            vec![song("gone"), song("b"), song("c"), repeat],
+            3,
+            PlaybackStatus::Playing,
+            Some(&[2, 0, 1, 3]),
+        );
+        let saved = desktop_session(&state, 0.25);
+        let mut restored = PlayerState::default();
+        let (_, pos) = restore_desktop_session(&mut restored, &saved, |id| {
+            (id != "gone").then(|| song(id))
+        })
+        .unwrap();
+        assert_eq!(pos, 0.25);
+        assert_eq!(restored.queue_index, Some(2));
+        assert_eq!(restored.shuffle_order_snapshot(), vec![1, 0, 2]);
+        assert_eq!(restored.queue[0].origin, QueueItemOrigin::Manual);
+        assert_eq!(restored.queue[2].origin, QueueItemOrigin::Endless);
+        let (track, pos) = restore_desktop_session(&mut restored, &saved, |id| {
+            (id == "c").then(|| song(id))
+        })
+        .unwrap();
+        assert_eq!((track.id.as_str(), pos), ("c", 0.0));
+    }
+
+    #[tokio::test]
+    async fn album_download_protects_only_the_separately_pinned_song_after_unpin() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = test_client_config(tmp.path());
+        cfg.offline_only = false;
+        cfg.navidrome = Some(NavidromeCredentials {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            username: "test".into(),
+            subsonic_salt: "test".into(),
+            subsonic_token: "test".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        });
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut stream).lines();
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\
+                        Content-Length: 4\r\nConnection: close\r\n\r\nfLaC",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_id, album_name, updated_at) \
+             VALUES ('a','A','Band','lp','LP',1), ('b','B','Band','lp','LP',1)",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        let album = PinTarget::Album("lp".into());
+        let missing = core.pin(&album).await.unwrap();
+        assert_eq!(missing.len(), 2);
+        assert_eq!(download_pinned_tracks(&core, &album, &missing).await, 0);
+        server.await.unwrap();
+        core.pin(&PinTarget::Track("b".into())).await.unwrap();
+        core.unpin(&album).await.unwrap();
+        core.set_cache_policy(CachePolicy {
+            max_bytes: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT track_id FROM offline_downloads")
+            .fetch_all(core.pool())
+            .await
+            .unwrap();
+        assert_eq!(remaining, ["b"]);
+    }
+
+    #[tokio::test]
+    async fn desktop_triage_excludes_seasonals_while_pending_map_retains_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_client_config(tmp.path());
         let core = SoulbeetCore::init(cfg).await.unwrap();
 
         sqlx::query(

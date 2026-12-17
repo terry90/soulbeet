@@ -39,6 +39,7 @@ pub async fn open_pool(db_path: &Path) -> CoreResult<SqlitePool> {
     } else {
         SqliteConnectOptions::new().filename(db_path)
     }
+    .collation("auto_name", crate::auto_browse::compare_catalog_names)
     .create_if_missing(true)
     .journal_mode(SqliteJournalMode::Wal)
     .synchronous(SqliteSynchronous::Normal)
@@ -1574,14 +1575,17 @@ pub async fn save_playback_session(
     let queue_json = serde_json::to_string(&session.queue_track_ids)?;
     sqlx::query(
         r#"
-        INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label, updated_at)
-        VALUES (1, ?, ?, ?, ?, ?, ?)
+        INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label,
+                                      updated_at, shuffle_order_json, endless_indices_json)
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             queue_json = excluded.queue_json,
             current_index = excluded.current_index,
             position_ms = excluded.position_ms,
             is_playing = excluded.is_playing,
             source_label = excluded.source_label,
+            shuffle_order_json = excluded.shuffle_order_json,
+            endless_indices_json = excluded.endless_indices_json,
             updated_at = excluded.updated_at
         "#,
     )
@@ -1591,6 +1595,8 @@ pub async fn save_playback_session(
     .bind(session.is_playing)
     .bind(&session.source_label)
     .bind(session.updated_at)
+    .bind(serde_json::to_string(&session.shuffle_order)?)
+    .bind(serde_json::to_string(&session.endless_indices)?)
     .execute(pool)
     .await?;
     Ok(())
@@ -1602,6 +1608,8 @@ pub async fn load_playback_session(
     #[derive(sqlx::FromRow)]
     struct Row {
         queue_json: String,
+        shuffle_order_json: String,
+        endless_indices_json: String,
         current_index: i64,
         position_ms: i64,
         is_playing: bool,
@@ -1610,7 +1618,8 @@ pub async fn load_playback_session(
     }
 
     let Some(row) = sqlx::query_as::<_, Row>(
-        "SELECT queue_json, current_index, position_ms, is_playing, source_label, updated_at FROM playback_session WHERE id = 1",
+        "SELECT queue_json, shuffle_order_json, endless_indices_json, current_index, position_ms,
+                is_playing, source_label, updated_at FROM playback_session WHERE id = 1",
     )
     .fetch_optional(pool)
     .await?
@@ -1630,6 +1639,8 @@ pub async fn load_playback_session(
     };
     Ok(Some(PersistedPlaybackSession {
         queue_track_ids,
+        shuffle_order: serde_json::from_str(&row.shuffle_order_json).unwrap_or_default(),
+        endless_indices: serde_json::from_str(&row.endless_indices_json).unwrap_or_default(),
         current_index: row.current_index.max(0) as usize,
         position_ms: row.position_ms.max(0) as u64,
         is_playing: row.is_playing,
@@ -1848,6 +1859,24 @@ pub async fn has_any_sonic_meta(pool: &SqlitePool) -> CoreResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_playback_session_keeps_repeated_tracks_and_position() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO playback_session (id, queue_json, current_index, position_ms, updated_at)
+               VALUES (1, '["a", "b", "a"]', 2, 42000, 123)"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let session = load_playback_session(&pool).await.unwrap().unwrap();
+        assert_eq!(session.queue_track_ids, ["a", "b", "a"]);
+        assert_eq!(session.current_index, 2);
+        assert_eq!(session.position_ms, 42_000);
+        assert!(session.shuffle_order.is_empty());
+        assert!(session.endless_indices.is_empty());
+    }
 
     #[tokio::test]
     async fn delete_album_local_removes_album_tracks_pins_and_offline_rows() {

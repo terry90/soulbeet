@@ -46,6 +46,7 @@ struct StubState {
     static_playlist_fetch_count: AtomicUsize,
     remote_search_hits: AtomicUsize,
     fail_star_409_retryable: AtomicBool,
+    fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
     curation_log: Mutex<Vec<String>>,
     new_album_enabled: AtomicBool,
@@ -607,6 +608,12 @@ async fn handle_curation_rate(
         );
     };
     let id = req["song_id"].as_str().unwrap_or_default();
+    if st.fail_rate_once.swap(false, Ordering::SeqCst) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": "temporarily unavailable" })),
+        );
+    }
     let rating = req["rating"].as_u64().unwrap_or(0);
     st.curation_log
         .lock()
@@ -1719,6 +1726,87 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
 }
 
 #[tokio::test]
+async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed_pins() {
+    let base_url = start_stub_server(Arc::new(StubState::default())).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+    let pin = PinTarget::Track("s1".into());
+    core.set_offline_only(true);
+    assert_eq!(core.pin(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+
+    core.set_offline_only(false);
+    let entry = core
+        .download_track("s1", &AudioQualityProfile::LosslessFlac, false, None)
+        .await
+        .unwrap();
+    assert!(entry.pinned);
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    tokio::fs::write(&entry.local_path, b"partial").await.unwrap();
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    core.set_offline_only(true);
+    assert!(matches!(
+        core.resolve_playback_source("s1", &AudioQualityProfile::LosslessFlac).await,
+        Err(CoreError::Offline(_))
+    ));
+
+    tokio::fs::remove_file(entry.local_path).await.unwrap();
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+
+    core.unpin(&pin).await.unwrap();
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    assert!(core.list_pinned_targets().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succeeds() {
+    let state = Arc::new(StubState::default());
+    state.fail_rate_once.store(true, Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+    core.enqueue_mutation(OutboxMutation::Rate {
+        song_id: "s1".into(),
+        rating: 4,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s1".into(),
+        starred: true,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+
+    let before = now_unix();
+    let first = core.drain_outbox().await.unwrap();
+    assert_eq!(first.remaining, 2);
+    assert!(first.next_retry_at.unwrap() >= before + 10);
+    let waiting = core.drain_outbox().await.unwrap();
+    assert_eq!(waiting.next_retry_at, first.next_retry_at);
+    assert!(state.curation_log.lock().await.is_empty());
+
+    // Advance the deadline instead of sleeping through backoff.
+    sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0 WHERE next_retry_at = ?")
+        .bind(first.next_retry_at)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    let retried = core.drain_outbox().await.unwrap();
+    assert_eq!(retried.replayed, 2);
+    assert_eq!(retried.next_retry_at, None);
+    assert_eq!(*state.curation_log.lock().await, ["rate:s1:4", "star:s1:true"]);
+}
+
+#[tokio::test]
 async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_survives_corrupt_json()
 {
     let state = Arc::new(StubState::default());
@@ -1806,6 +1894,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     assert_eq!(while_backed_off.replayed, 0);
     assert_eq!(while_backed_off.failed, 0);
     assert_eq!(while_backed_off.remaining, 3);
+    assert_eq!(while_backed_off.next_retry_at, first.next_retry_at);
     assert_eq!(*state.curation_log.lock().await, vec!["keep:s2".to_string()]);
 
     // Clear retry backoff timestamp to simulate backoff expiry.
@@ -1818,6 +1907,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     assert_eq!(second.replayed, 3);
     assert_eq!(second.failed, 0);
     assert_eq!(second.remaining, 0);
+    assert_eq!(second.next_retry_at, None, "dead letters must not trigger retries");
 
     // Exact FIFO order preserved for s1!
     assert_eq!(
@@ -2367,7 +2457,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
         .unwrap();
     assert_eq!(lib.len(), 15);
     assert_eq!(lib[0].id, AUTO_LIB_OFFLINE);
-    assert_eq!(lib[0].subtitle.as_deref(), Some("1 tracks ready"));
+    assert_eq!(lib[0].subtitle.as_deref(), Some("1 song ready"));
     assert_eq!(lib[1].id, AUTO_LIB_RECENT);
 
     let recent = core
@@ -2411,9 +2501,45 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
     assert_eq!(voice_dp.target_id, "ar-dp");
     assert_eq!(voice_dp.track_ids, vec!["tr-dp".to_string()]);
 
+    // A car can request downloads without changing the global setting. Apply that scope
+    // during matching so that online-only artists cannot win the search.
+    assert!(!core.is_offline_only());
+    assert!(core.voice_search_with_offline("Play Daft Punk", true).await.unwrap().is_none());
+    assert_eq!(
+        core.voice_search_with_offline("Play Noël mix", true)
+            .await
+            .unwrap()
+            .unwrap()
+            .track_ids,
+        vec!["tr-noel"]
+    );
+
+    // Pagination belongs to the browser. Both modes must preserve every occurrence,
+    // including duplicates beyond the old 100-row boundary.
+    for count in [99, 100, 101, 500] {
+        let mut ids = vec!["tr-noel".to_owned(); count];
+        ids[count - 2] = "tr-dp".to_owned();
+        replace_playlist_tracks(core.pool(), "pl-1", &ids).await.unwrap();
+        for offline in [false, true] {
+            let rows = core
+                .auto_browse()
+                .children("playlist:pl-1", offline)
+                .await
+                .unwrap();
+            let expected: Vec<_> = ids
+                .iter()
+                .filter(|id| !offline || id.as_str() != "tr-dp")
+                .map(|id| format!("track:{id}"))
+                .collect();
+            assert_eq!(rows.into_iter().map(|n| n.id).collect::<Vec<_>>(), expected);
+        }
+    }
+
     // 6. Ignition resumption persists exact queue across session save/load
     let session = PersistedPlaybackSession {
         queue_track_ids: vec!["tr-noel".to_string(), "tr-dp".to_string()],
+        shuffle_order: vec![1, 0],
+        endless_indices: vec![0],
         current_index: 1,
         position_ms: 42_500,
         is_playing: true,
@@ -2423,6 +2549,15 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
     core.save_playback_session(&session).await.unwrap();
     let loaded = core.load_playback_session().await.unwrap().unwrap();
     assert_eq!(loaded, session);
+    let home = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
+    assert_eq!(home[0].id, "for_you:resume:tr-dp");
+    assert_eq!(home[0].title, "Get Lucky");
+    assert_eq!(home[0].subtitle.as_deref(), Some("Daft Punk · 0:42 elapsed"));
+    assert!(home[0].playable && !home[0].browsable && !home[0].is_offline_ready);
+    let offline = core.auto_children_with_offline(AUTO_TAB_FOR_YOU, true).await.unwrap();
+    assert_eq!(offline[0].id, "for_you:resume:tr-noel");
+    assert_eq!(offline[0].subtitle.as_deref(), Some("Tino Rossi · 0:00 elapsed"));
+    assert!(offline[0].is_offline_ready);
 }
 
 #[tokio::test]
@@ -2476,6 +2611,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         position_ms: 15_000,
         duration_ms: 369_000,
         queue_song_ids: vec!["s1".to_string()],
+        queue_endless: Vec::new(),
         queue_index: 0,
         queue_window_start: 0,
         volume: 0.85,
@@ -3327,9 +3463,17 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
         .unwrap();
     }
     let az_ad = core.auto_children("az:a-d").await.unwrap();
-    assert_eq!(az_ad.len(), 50);
+    let mut artists = Vec::new();
+    for range in az_ad {
+        assert!(range.browsable && !range.playable);
+        let entries = core.auto_children(&range.id).await.unwrap();
+        assert!(entries.len() <= client_core::auto_browse::AUTO_BUCKET_ARTISTS_LIMIT);
+        artists.extend(entries);
+    }
+    assert_eq!(artists.len(), 56);
+    assert_eq!(artists.last().unwrap().title, "D Artist 54");
     assert_eq!(
-        az_ad[0].title, "The Beatles",
+        artists[0].title, "The Beatles",
         "\"The Beatles\" must sort under B ahead of D artists instead of being dropped at T"
     );
 
@@ -3609,7 +3753,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
     .await
     .unwrap();
 
-    // 1. For You: Drive Mix is #1 in Right Now, Weekly Radar + Triage in Discover, OutRun in Continue Listening
+    // Without a saved session, Drive Mix leads and new albums stay in Recently Added.
     let for_you = core.auto_browse().children(AUTO_TAB_FOR_YOU, false).await.unwrap();
     assert_eq!(for_you[0].id, AUTO_FOR_YOU_DRIVE_MIX);
     assert_eq!(for_you[0].group_title.as_deref(), Some(GROUP_RIGHT_NOW));
@@ -3630,9 +3774,8 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
     assert_eq!(triage.sleeve_slug.as_deref(), Some("triage"));
     assert!(triage.playable && triage.browsable);
 
-    assert!(for_you
-        .iter()
-        .any(|n| n.id == "album:al-1" && n.group_title.as_deref() == Some(GROUP_CONTINUE_LISTENING)));
+    assert!(for_you.iter().all(|n| n.group_title.as_deref() != Some(GROUP_CONTINUE_LISTENING)));
+    assert!(core.auto_children(AUTO_LIB_RECENT).await.unwrap().iter().any(|n| n.id == "album:al-1"));
 
     // Voice search resolves Drive Mix directly
     let voice_drive = core
@@ -4325,7 +4468,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
         .await
         .unwrap();
 
-    // Curated playlist that landed in kind="user" -> gets sleeve_slug and clears cover_art_id
+    // A personal playlist keeps its own cover even when the name suggests a season.
     upsert_playlist(
         core.pool(),
         &LocalPlaylist {
@@ -4358,8 +4501,8 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
     assert_eq!(rot_pl.cover_art_id.as_deref(), Some("ca-first-track"));
 
     let summer_pl = nodes.iter().find(|n| n.id == "playlist:pl-summer-user").unwrap();
-    assert_eq!(summer_pl.sleeve_slug.as_deref(), Some("summer"));
-    assert_eq!(summer_pl.cover_art_id, None);
+    assert_eq!(summer_pl.sleeve_slug, None);
+    assert_eq!(summer_pl.cover_art_id.as_deref(), Some("pl-summer-art"));
     assert_eq!(summer_pl.cover_art_local_path, None);
 }
 
@@ -8453,7 +8596,7 @@ async fn pending_discovery_sync_keeps_seasonal_flags_but_excludes_seasonal_from_
         .iter()
         .find(|n| n.id == AUTO_FOR_YOU_TRIAGE)
         .expect("for_you:triage node should appear for rolling pending track");
-    assert_eq!(triage_node.subtitle.as_deref(), Some("1 pending picks"));
+    assert_eq!(triage_node.subtitle.as_deref(), Some("1 track"));
     assert!(!triage_node.is_offline_ready);
 
     let auto_triage_tracks = core.auto_children(AUTO_FOR_YOU_TRIAGE).await.unwrap();
@@ -9399,6 +9542,14 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
         .await
         .unwrap();
 
+    // A manual transfer on cellular must never pick up missing automatic downloads.
+    assert!(core
+        .cache()
+        .pending_manual_pin_tracks(&PinTarget::DriveMix)
+        .await
+        .unwrap()
+        .is_empty());
+
     // Re-running auto-cache rules recomputes pins: d1 & d2 become unpinned and are evicted under the 2500-byte budget!
     let downloaded_day2 = core
         .run_auto_cache_rules(&AudioQualityProfile::LosslessFlac, true)
@@ -10325,9 +10476,10 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         .children(AUTO_TAB_FOR_YOU, false)
         .await
         .unwrap();
-    assert_eq!(for_you.len(), AUTO_FOR_YOU_LIMIT);
+    // 2 current mixes, 9 daily mixes and 4 discovery rows.
+    assert_eq!(for_you.len(), 15);
 
-    // Check group ordering: Right Now -> Daily Mixes -> Discover -> Continue Listening
+    // No saved session yet. Never label the four new albums as in progress.
     let groups: Vec<&str> = for_you
         .iter()
         .filter_map(|n| n.group_title.as_deref())
@@ -10336,23 +10488,27 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     let dm_first = groups.iter().position(|g| *g == GROUP_DAILY_MIXES).unwrap();
     let dm_last = groups.iter().rposition(|g| *g == GROUP_DAILY_MIXES).unwrap();
     let disc_first = groups.iter().position(|g| *g == GROUP_DISCOVER).unwrap();
-    let disc_last = groups.iter().rposition(|g| *g == GROUP_DISCOVER).unwrap();
-    let cont_first = groups
-        .iter()
-        .position(|g| *g == GROUP_CONTINUE_LISTENING)
-        .unwrap();
-    assert!(rn_last < dm_first && dm_last < disc_first && disc_last < cont_first);
-
-    // Discover & Continue Listening are NOT starved by 9 Daily Mixes!
+    assert!(rn_last < dm_first && dm_last < disc_first);
+    assert!(!groups.contains(&GROUP_CONTINUE_LISTENING));
     assert!(for_you.iter().any(|n| n.id == "playlist:pl-radar"));
     assert!(for_you.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
-    assert!(
-        for_you
-            .iter()
-            .filter(|n| n.group_title.as_deref() == Some(GROUP_CONTINUE_LISTENING))
-            .count()
-            >= 3
-    );
+    core.save_playback_session(&PersistedPlaybackSession {
+        queue_track_ids: vec!["trk-existing-null".into()],
+        current_index: 0,
+        position_ms: 87_250,
+        is_playing: false,
+        source_label: None,
+        updated_at: now - 7_200,
+        shuffle_order: Vec::new(),
+        endless_indices: Vec::new(),
+    }).await.unwrap();
+    let resumed = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
+    assert_eq!(resumed.len(), AUTO_FOR_YOU_LIMIT);
+    assert_eq!(resumed[0].id, "for_you:resume:trk-existing-null");
+    assert_eq!(resumed[0].group_title.as_deref(), Some(GROUP_CONTINUE_LISTENING));
+    assert!(resumed[0].subtitle.as_deref().unwrap().ends_with(" · 1:27 elapsed"));
+    assert!(resumed.iter().all(|n| !n.id.starts_with("album:")));
+    assert!(resumed.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
 
     // Verify Daily Mix 1 name-fallback sleeve mapping
     let dm1 = for_you
@@ -10681,4 +10837,231 @@ async fn contextual_mixes_sync_resets_stale_navidrome_offline_priority_and_handl
     assert_eq!(pl29.slug.as_deref(), Some("taste_island_core_29"));
 
     server.abort();
+}
+
+#[tokio::test]
+async fn auto_collections_only_count_playable_downloads_and_preserve_playlist_art() {
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO artists (id, name, album_count, updated_at) VALUES ('a', 'Arc', 1, 1);
+         INSERT INTO albums (id, name, artist_id, artist_name, song_count, updated_at)
+            VALUES ('b', 'Echo', 'a', 'Arc', 2, 1);
+         INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, starred, updated_at)
+            VALUES ('one', 'First', 'a', 'Arc', 'b', 'Echo', 1, 1),
+                   ('two', 'Second', 'a', 'Arc', 'b', 'Echo', 1, 1);
+         INSERT INTO playlists (id, name, kind, slug, cover_art_id, song_count, updated_at)
+            VALUES ('personal', 'Kanye West', 'user', NULL, 'own', 2, 1),
+                   ('smart', 'Fall Out Boy', 'smart', 'autumn', 'own', 2, 1),
+                   ('winter', 'Fêtes', 'seasonal', 'winter_holiday', 'own', 2, 1);
+         INSERT INTO playlist_tracks (playlist_id, position, track_id)
+            SELECT id, 0, 'one' FROM playlists UNION ALL SELECT id, 1, 'two' FROM playlists;",
+    )
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    let engine = core.auto_browse();
+    let online = engine.children(AUTO_TAB_PLAYLISTS, false).await.unwrap();
+    for row in online.iter().filter(|n| n.id != "playlist:starred") {
+        assert_eq!(row.cover_art_id.as_deref(), Some("own"));
+        assert!(row.sleeve_slug.is_none());
+        assert_eq!(row.subtitle.as_deref(), Some("2 tracks"));
+        assert!(!row.is_offline_ready);
+    }
+    assert!(engine
+        .children(AUTO_TAB_PLAYLISTS, true)
+        .await
+        .unwrap()
+        .is_empty());
+    let path = dir.path().join("one.flac");
+    tokio::fs::write(&path, [1u8; 10]).await.unwrap();
+    core.cache()
+        .register_cached_file("one", &path, "flac", None, 10, true, None, 1)
+        .await
+        .unwrap();
+
+    let folders = engine.children(AUTO_TAB_LIBRARY, true).await.unwrap();
+    let letters: Vec<_> = folders.iter().filter(|node| node.id.starts_with("az"))
+        .map(|node| node.id.as_str()).collect();
+    assert_eq!(letters, ["az:a-d", "az_album:e-h"]);
+    let online_radio = engine.children(AUTO_TAB_RADIO, false).await.unwrap();
+    assert!(online_radio.iter().any(|node| node.id == "radio:artist:a"));
+    assert!(online_radio.iter().all(|node| !node.is_offline_ready));
+    let offline_radio = engine.children(AUTO_TAB_RADIO, true).await.unwrap();
+    assert!(offline_radio.iter().all(|node| !node.id.starts_with("radio:artist:")));
+
+    let scopes = [
+        (AUTO_TAB_PLAYLISTS, "playlist:personal"),
+        (AUTO_TAB_PLAYLISTS, "playlist:smart"),
+        (AUTO_TAB_PLAYLISTS, "playlist:starred"),
+        (AUTO_TAB_FOR_YOU, "playlist:winter"),
+        (AUTO_TAB_RADIO, "radio:shuffle"),
+        (AUTO_LIB_RECENT, "album:b"),
+        ("artist:a", "album:b"),
+        ("az_album:e-h", "album:b"),
+        ("az:a-d", "artist:a"),
+    ];
+    for offline in [false, true] {
+        let expected = if offline {
+            "1 downloaded"
+        } else {
+            "1 of 2 downloaded"
+        };
+        for (parent, id) in scopes {
+            let rows = engine.children(parent, offline).await.unwrap();
+            let node = rows.iter().find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("missing {id} under {parent}, offline={offline}: {rows:?}"));
+            assert!(
+                node.subtitle.as_deref().unwrap().ends_with(expected),
+                "{node:?}"
+            );
+            assert!(!node.is_offline_ready, "{node:?}");
+            if id == "playlist:winter" {
+                assert_eq!(node.sleeve_slug.as_deref(), Some("winter_holiday"));
+                assert!(node.cover_art_id.is_none());
+            }
+        }
+    }
+
+    sqlx::query("UPDATE tracks SET user_rating = 2 WHERE id = 'one'")
+        .execute(core.pool()).await.unwrap();
+    let radio = engine.children(AUTO_TAB_RADIO, true).await.unwrap();
+    assert!(radio.iter().all(|node| !node.id.starts_with("radio:mood:")));
+    assert!(radio.iter().any(|node| node.id == "radio:shuffle"));
+
+    let second = dir.path().join("two.flac");
+    tokio::fs::write(&second, [2u8; 10]).await.unwrap();
+    core.cache()
+        .register_cached_file("two", &second, "flac", None, 10, true, None, 1)
+        .await
+        .unwrap();
+    for (parent, id) in scopes {
+        let rows = engine.children(parent, false).await.unwrap();
+        assert!(
+            rows.iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .is_offline_ready
+        );
+    }
+    replace_playlist_tracks(
+        core.pool(),
+        "personal",
+        &["one".into(), "two".into(), "one".into()],
+    )
+    .await
+    .unwrap();
+    tokio::fs::remove_file(second).await.unwrap();
+    let rows = engine.children(AUTO_TAB_PLAYLISTS, false).await.unwrap();
+    let personal = rows
+        .iter()
+        .find(|row| row.id == "playlist:personal")
+        .unwrap();
+    assert_eq!(personal.subtitle.as_deref(), Some("2 of 3 downloaded"));
+    assert!(!personal.is_offline_ready);
+    let tracks = engine.children("playlist:personal", true).await.unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert!(tracks.iter().all(|row| row.id == "track:one"));
+    sqlx::query("DELETE FROM offline_downloads WHERE track_id = 'one'")
+        .execute(core.pool())
+        .await
+        .unwrap();
+    for parent in [
+        AUTO_TAB_PLAYLISTS,
+        AUTO_TAB_RADIO,
+        AUTO_LIB_OFFLINE,
+        AUTO_LIB_RECENT,
+        "az:a-d",
+        "az_album:e-h",
+    ] {
+        assert!(
+            engine.children(parent, true).await.unwrap().is_empty(),
+            "{parent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn auto_catalog_indexes_existing_rows_and_keeps_all_names_reachable() {
+    use client_core::auto_browse::{AutoBrowseEngine, AUTO_BUCKET_ALBUMS_LIMIT};
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("catalog.db");
+    // Install a pre-index mirror with names already present, then upgrade and reopen.
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261206000000_client_core_schema.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 51)
+         INSERT INTO artists (id, name, updated_at) SELECT printf('id%02d',i), printf('The Écho %02d',i), 1 FROM n;
+         INSERT INTO albums (id, name, artist_name, updated_at) SELECT id, name, name, 1 FROM artists;
+         INSERT INTO artists (id, name, updated_at) VALUES ('number', '2Pac', 1);"
+    ).execute(&pool).await.unwrap();
+    pool.close().await;
+    client_core::db::open_pool(&path)
+        .await
+        .unwrap()
+        .close()
+        .await;
+    let pool = client_core::db::open_pool(&path).await.unwrap();
+    let engine = AutoBrowseEngine::new(pool.clone());
+    for parent in ["az:e-h", "az_album:e-h"] {
+        let groups = engine.children(parent, false).await.unwrap();
+        assert!(groups.len() > 1 && groups.len() <= AUTO_BUCKET_ALBUMS_LIMIT);
+        let mut titles = Vec::new();
+        for group in groups {
+            assert!(group.browsable && !group.playable);
+            let rows = engine.children(&group.id, false).await.unwrap();
+            assert!(rows.len() <= AUTO_BUCKET_ALBUMS_LIMIT);
+            titles.extend(rows.into_iter().map(|n| n.title));
+        }
+        let expected: Vec<_> = (1..=51).map(|i| format!("The Écho {i:02}")).collect();
+        assert_eq!(titles, expected);
+    }
+    assert_eq!(
+        engine.children("az:u-z", false).await.unwrap()[0].title,
+        "2Pac"
+    );
+    assert!(engine
+        .children("az:e-h:bad:10", false)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(engine.children("az:e-h", true).await.unwrap().is_empty());
+    sqlx::raw_sql(
+        "UPDATE artists SET name = 'Atlas' WHERE id = 'id01';
+         INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at)
+            VALUES ('one', 'Song', 'id51', 'The Écho 51', 'id51', 'The Écho 51', 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        engine.children("az:a-d", false).await.unwrap()[0].title,
+        "Atlas"
+    );
+    let path = dir.path().join("last.flac");
+    tokio::fs::write(&path, [1u8; 10]).await.unwrap();
+    sqlx::query("INSERT INTO offline_downloads (track_id, local_path, format, size_bytes, downloaded_at, last_accessed_at)
+                 VALUES ('one', ?, 'flac', 10, 1, 1)")
+        .bind(path.to_string_lossy().as_ref()).execute(&pool).await.unwrap();
+    for parent in ["az:e-h", "az_album:e-h"] {
+        let rows = engine.children(parent, true).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "The Écho 51");
+        assert!(rows[0].is_offline_ready);
+    }
 }

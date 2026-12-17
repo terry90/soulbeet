@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Utc};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::db::{
     hydrate_tracks_discovery_flags, load_playback_session, save_playback_session,
@@ -14,6 +14,14 @@ use crate::models::{
     PersistedPlaybackSession, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::search::build_fts5_query;
+
+mod catalog;
+mod downloads;
+mod playlists;
+
+pub(crate) use catalog::compare_catalog_names;
+use catalog::Catalog;
+use downloads::download_subtitle;
 
 pub const AUTO_ROOT_ID: &str = "root";
 pub const AUTO_TAB_FOR_YOU: &str = "tab:for_you";
@@ -38,10 +46,9 @@ pub const AUTO_FOR_YOU_LIMIT: usize = 16;
 pub const AUTO_PLAYLISTS_LIMIT: usize = 24;
 pub const AUTO_RECENT_LIMIT: usize = 25;
 pub const AUTO_RADIO_LIMIT: usize = 16;
-pub const AUTO_BUCKET_ARTISTS_LIMIT: usize = 50;
-pub const AUTO_BUCKET_ALBUMS_LIMIT: usize = 50;
+pub const AUTO_BUCKET_ARTISTS_LIMIT: usize = 24;
+pub const AUTO_BUCKET_ALBUMS_LIMIT: usize = 24;
 pub const AUTO_DRIVE_MIX_LIMIT: usize = 30;
-pub const AUTO_CONTINUE_LISTENING_LIMIT: usize = 4;
 
 const AUTO_FOR_YOU_SQL_LIMIT: i64 = 48;
 const AUTO_DRIVE_MIX_POOL_LIMIT: i64 = 300;
@@ -77,8 +84,7 @@ pub const AZ_ALBUM_BUCKETS: [(&str, &str, char, char); 6] = [
     ("az_album:u-z", "U–Z / #", 'U', 'Z'),
 ];
 
-/// Pure local SQLite engine backing Android Auto's strictly bounded 4-tab browse tree,
-/// `<10ms` local voice search resolver, and persisted playback resumption on car ignition.
+/// Local SQLite engine for Android Auto browse, voice search and playback resumption.
 #[derive(Clone)]
 pub struct AutoBrowseEngine {
     pool: SqlitePool,
@@ -99,21 +105,21 @@ impl AutoBrowseEngine {
         ]
     }
 
-    /// Resolves children for any browse node using strictly bounded local SQLite queries (zero network).
+    /// Resolve browse items from the local mirror. Media3 pages complete track lists.
     pub async fn children(
         &self,
         parent_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        match parent_id {
+        let mut nodes = match parent_id {
             AUTO_ROOT_ID => Ok(self.root_tabs()),
             AUTO_TAB_FOR_YOU => self.for_you_nodes(offline_only).await,
             AUTO_TAB_PLAYLISTS => self.playlist_nodes(offline_only).await,
-            AUTO_TAB_LIBRARY => self.library_root_nodes().await,
+            AUTO_TAB_LIBRARY => self.library_root_nodes(offline_only).await,
             AUTO_TAB_RADIO => self.radio_nodes(offline_only).await,
             AUTO_LIB_OFFLINE => self.offline_track_nodes().await,
-            AUTO_LIB_RECENT => self.recent_album_nodes(offline_only).await,
-            AUTO_LIB_RECENT_ARTISTS => self.recent_artist_nodes(offline_only).await,
+            AUTO_LIB_RECENT => self.recent_nodes(Catalog::Albums, offline_only).await,
+            AUTO_LIB_RECENT_ARTISTS => self.recent_nodes(Catalog::Artists, offline_only).await,
             AUTO_FOR_YOU_DRIVE_MIX => self.drive_mix_track_nodes(offline_only).await,
             AUTO_FOR_YOU_TRIAGE => self.pending_triage_nodes(offline_only).await,
             AUTO_PLAYLIST_STARRED => self.starred_track_nodes(offline_only).await,
@@ -126,10 +132,9 @@ impl AutoBrowseEngine {
                 let genre = &id["radio:genre:".len()..];
                 self.genre_radio_track_nodes(genre, offline_only).await
             }
-            id if id.starts_with("az_album:") => {
-                self.az_bucket_albums(id, offline_only).await
+            id if id.starts_with("az_album:") || id.starts_with("az:") => {
+                self.az_bucket(id, offline_only).await
             }
-            id if id.starts_with("az:") => self.az_bucket_artists(id, offline_only).await,
             id if id.starts_with("playlist:") => {
                 let pl_id = &id["playlist:".len()..];
                 self.playlist_track_nodes(pl_id, offline_only).await
@@ -143,616 +148,26 @@ impl AutoBrowseEngine {
                 self.album_track_nodes(album_id, offline_only).await
             }
             _ => Ok(Vec::new()),
-        }
-    }
-
-    async fn for_you_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let mut nodes = Vec::new();
-        let offline_playlists = self.offline_playlist_set().await?;
-
-        // Fetch a broad pool of contextual/seasonal/moment/discovery playlists (filtering offline_only
-        // BEFORE LIMIT) so up to 9 Daily Mixes never starve Discover or Continue Listening.
-        let playlists = if offline_only {
-            sqlx::query_as::<_, LocalPlaylist>(
-                r#"
-                SELECT DISTINCT
-                    p.id,
-                    p.name,
-                    p.comment,
-                    p.owner,
-                    CASE
-                        WHEN EXISTS (SELECT 1 FROM playlist_tracks pt2 INNER JOIN offline_downloads od2 ON od2.track_id = pt2.track_id WHERE pt2.playlist_id = p.id)
-                            THEN (SELECT COUNT(DISTINCT pt2.track_id) FROM playlist_tracks pt2 INNER JOIN offline_downloads od2 ON od2.track_id = pt2.track_id WHERE pt2.playlist_id = p.id)
-                        ELSE p.song_count
-                    END AS song_count,
-                    p.duration_secs,
-                    p.cover_art_id,
-                    p.is_smart,
-                    p.kind,
-                    p.slug,
-                    p.changed_at,
-                    p.offline_priority,
-                    p.updated_at
-                FROM playlists p
-                INNER JOIN playlist_tracks pt ON pt.playlist_id = p.id
-                INNER JOIN offline_downloads od ON od.track_id = pt.track_id
-                WHERE p.kind IN ('seasonal', 'moment', 'discovery', 'rolling')
-                ORDER BY
-                    CASE
-                        WHEN LOWER(COALESCE(p.slug, '')) IN ('drive', 'drive_mix', 'drive-mix') THEN 0
-                        WHEN p.offline_priority = 1 THEN 1
-                        WHEN p.kind = 'seasonal' THEN 2
-                        WHEN LOWER(COALESCE(p.slug, '')) LIKE 'taste_island_%' THEN 4
-                        WHEN p.kind = 'moment' THEN 3
-                        ELSE 5
-                    END ASC,
-                    p.updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_FOR_YOU_SQL_LIMIT)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalPlaylist>(
-                r#"
-                SELECT
-                    p.id,
-                    p.name,
-                    p.comment,
-                    p.owner,
-                    CASE
-                        WHEN EXISTS (SELECT 1 FROM playlist_tracks pt2 WHERE pt2.playlist_id = p.id)
-                            THEN (SELECT COUNT(1) FROM playlist_tracks pt2 WHERE pt2.playlist_id = p.id)
-                        ELSE p.song_count
-                    END AS song_count,
-                    p.duration_secs,
-                    p.cover_art_id,
-                    p.is_smart,
-                    p.kind,
-                    p.slug,
-                    p.changed_at,
-                    p.offline_priority,
-                    p.updated_at
-                FROM playlists p
-                WHERE p.kind IN ('seasonal', 'moment', 'discovery', 'rolling')
-                  AND (
-                      p.kind NOT IN ('seasonal', 'moment')
-                      OR EXISTS (SELECT 1 FROM playlist_tracks pt2 WHERE pt2.playlist_id = p.id)
-                      OR p.song_count > 0
-                  )
-                ORDER BY
-                    CASE
-                        WHEN LOWER(COALESCE(p.slug, '')) IN ('drive', 'drive_mix', 'drive-mix') THEN 0
-                        WHEN p.offline_priority = 1 THEN 1
-                        WHEN p.kind = 'seasonal' THEN 2
-                        WHEN LOWER(COALESCE(p.slug, '')) LIKE 'taste_island_%' THEN 4
-                        WHEN p.kind = 'moment' THEN 3
-                        ELSE 5
-                    END ASC,
-                    p.updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_FOR_YOU_SQL_LIMIT)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let art_map = self
-            .cover_art_map_for(playlists.iter().filter_map(|p| p.cover_art_id.as_deref()))
-            .await?;
-
-        let mut right_now_playlists: Vec<(LocalPlaylist, Option<String>)> = Vec::new();
-        let mut daily_mix_playlists: Vec<(LocalPlaylist, Option<String>)> = Vec::new();
-        let mut discover_playlists: Vec<(LocalPlaylist, Option<String>)> = Vec::new();
-        let mut has_synced_drive = false;
-
-        for pl in playlists {
-            let sleeve = resolve_playlist_sleeve_slug(&pl);
-            if sleeve.as_deref() == Some("drive") {
-                has_synced_drive = true;
-            }
-            if pl.kind == "discovery" || pl.kind == "rolling" {
-                discover_playlists.push((pl, sleeve));
-            } else if is_daily_mix_playlist(&pl, sleeve.as_deref()) {
-                daily_mix_playlists.push((pl, sleeve));
-            } else {
-                right_now_playlists.push((pl, sleeve));
-            }
-        }
-
-        // Order Daily Mixes consistently: Daily Mix 1..6 first, then specialty worlds.
-        daily_mix_playlists.sort_by(|(a, sa), (b, sb)| {
-            daily_mix_sort_key(a, sa.as_deref())
-                .cmp(&daily_mix_sort_key(b, sb.as_deref()))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-
-        let synthetic_drive = if !has_synced_drive {
-            let (drive_count, drive_offline_count) = self.drive_mix_counts(offline_only).await?;
-            (drive_count > 0).then_some((drive_count, drive_offline_count))
-        } else {
-            None
-        };
-
-        let pending_count: i64 = if offline_only {
-            let sql = format!(
-                r#"
-                SELECT COUNT(1)
-                FROM discovery_tracks dt
-                INNER JOIN tracks t ON t.id = dt.song_id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
-                "#
-            );
-            sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
-        } else {
-            let sql = format!(
-                r#"
-                SELECT COUNT(1)
-                FROM discovery_tracks dt
-                INNER JOIN tracks t ON t.id = dt.song_id
-                WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
-                "#
-            );
-            sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
-        };
-        let offline_pending: i64 = if pending_count <= 0 {
-            0
-        } else if offline_only {
-            pending_count
-        } else {
-            let sql = format!(
-                r#"
-                SELECT COUNT(1)
-                FROM discovery_tracks dt
-                INNER JOIN tracks t ON t.id = dt.song_id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
-                "#
-            );
-            sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
-        };
-        let has_triage = pending_count > 0;
-
-        let continue_albums = self
-            .continue_listening_album_nodes(AUTO_CONTINUE_LISTENING_LIMIT, offline_only)
-            .await?;
-
-        let want_right_now = right_now_playlists.len() + usize::from(synthetic_drive.is_some());
-        let want_daily = daily_mix_playlists.len();
-        let want_discover = discover_playlists.len() + usize::from(has_triage);
-        let want_continue = continue_albums.len();
-
-        let (rn_take, dm_take, disc_take, cont_take) = allocate_for_you_slots(
-            want_right_now,
-            want_daily,
-            want_discover,
-            want_continue,
-            AUTO_FOR_YOU_LIMIT,
-        );
-
-        // --- Group 1: "Right Now" (Drive Mix always #1, then active seasonal & moment mixes) ---
-        let mut rn_added = 0usize;
-        if let Some((drive_count, drive_offline_count)) = synthetic_drive {
-            if rn_added < rn_take {
-                let subtitle = if drive_offline_count > 0 {
-                    format!("Offline-first · {drive_count} tracks")
-                } else {
-                    format!("Instant car mix · {drive_count} tracks")
-                };
-                nodes.push(AutoBrowseNode {
-                    id: AUTO_FOR_YOU_DRIVE_MIX.to_string(),
-                    title: "Drive Mix".to_string(),
-                    subtitle: Some(subtitle),
-                    kind: AutoBrowseKind::Playlist,
-                    playable: true,
-                    browsable: true,
-                    cover_art_id: None,
-                    cover_art_local_path: None,
-                    is_offline_ready: drive_offline_count > 0,
-                    is_pending_discovery: false,
-                    group_title: Some(GROUP_RIGHT_NOW.to_string()),
-                    sleeve_slug: Some("drive".to_string()),
-                });
-                rn_added += 1;
-            }
-        }
-
-        for (pl, sleeve) in right_now_playlists {
-            if rn_added >= rn_take {
-                break;
-            }
-            let offline_ready = offline_only || offline_playlists.contains(&pl.id);
-            let subtitle = format_for_you_subtitle(&pl, sleeve.as_deref(), offline_ready);
-            let use_sleeve = sleeve.is_some();
-            nodes.push(AutoBrowseNode {
-                id: format!("playlist:{}", pl.id),
-                title: pl.name,
-                subtitle: Some(subtitle),
-                kind: AutoBrowseKind::Playlist,
-                playable: true,
-                browsable: true,
-                cover_art_local_path: if use_sleeve {
-                    None
-                } else {
-                    pl.cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned()
-                },
-                cover_art_id: if use_sleeve { None } else { pl.cover_art_id },
-                is_offline_ready: offline_ready,
-                is_pending_discovery: pl.kind == "seasonal",
-                group_title: Some(GROUP_RIGHT_NOW.to_string()),
-                sleeve_slug: sleeve,
-            });
-            rn_added += 1;
-        }
-
-        // --- Group 2: "Daily Mixes" (balanced between Right Now and Discover) ---
-        for (pl, sleeve) in daily_mix_playlists.into_iter().take(dm_take) {
-            let offline_ready = offline_only || offline_playlists.contains(&pl.id);
-            let subtitle = format_for_you_subtitle(&pl, sleeve.as_deref(), offline_ready);
-            let use_sleeve = sleeve.is_some();
-            nodes.push(AutoBrowseNode {
-                id: format!("playlist:{}", pl.id),
-                title: pl.name,
-                subtitle: Some(subtitle),
-                kind: AutoBrowseKind::Playlist,
-                playable: true,
-                browsable: true,
-                cover_art_local_path: if use_sleeve {
-                    None
-                } else {
-                    pl.cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned()
-                },
-                cover_art_id: if use_sleeve { None } else { pl.cover_art_id },
-                is_offline_ready: offline_ready,
-                is_pending_discovery: false,
-                group_title: Some(GROUP_DAILY_MIXES.to_string()),
-                sleeve_slug: sleeve,
-            });
-        }
-
-        // --- Group 3: "Discover" (Weekly Radar, Comfort Mix, Deep Cuts + Discovery Triage) ---
-        let discover_pl_cap = if has_triage && disc_take > 0 {
-            disc_take.saturating_sub(1)
-        } else {
-            disc_take
-        };
-        let mut disc_added = 0usize;
-        for (pl, raw_sleeve) in discover_playlists.into_iter().take(discover_pl_cap) {
-            let offline_ready = offline_only || offline_playlists.contains(&pl.id);
-            let sleeve = raw_sleeve.or_else(|| Some("weekly_radar".to_string()));
-            let subtitle = format_for_you_subtitle(&pl, sleeve.as_deref(), offline_ready);
-            nodes.push(AutoBrowseNode {
-                id: format!("playlist:{}", pl.id),
-                title: pl.name,
-                subtitle: Some(subtitle),
-                kind: AutoBrowseKind::Playlist,
-                playable: true,
-                browsable: true,
-                cover_art_local_path: None,
-                cover_art_id: None,
-                is_offline_ready: offline_ready,
-                is_pending_discovery: true,
-                group_title: Some(GROUP_DISCOVER.to_string()),
-                sleeve_slug: sleeve,
-            });
-            disc_added += 1;
-        }
-
-        // Discovery Triage sits cleanly in "Discover" with a dedicated sleeve and 1-tap playability.
-        if has_triage && disc_added < disc_take {
-            nodes.push(AutoBrowseNode {
-                id: AUTO_FOR_YOU_TRIAGE.to_string(),
-                title: "Discovery Triage".to_string(),
-                subtitle: Some(format!("{pending_count} pending picks")),
-                kind: AutoBrowseKind::Folder,
-                playable: true,
-                browsable: true,
-                cover_art_id: None,
-                cover_art_local_path: None,
-                is_offline_ready: offline_pending > 0,
-                is_pending_discovery: true,
-                group_title: Some(GROUP_DISCOVER.to_string()),
-                sleeve_slug: Some("triage".to_string()),
-            });
-        }
-
-        // --- Group 4: "Continue Listening" (up to 4 recent albums rendered as wide list rows) ---
-        nodes.extend(continue_albums.into_iter().take(cont_take));
-
-        Ok(nodes)
-    }
-
-    async fn continue_listening_album_nodes(
-        &self,
-        limit: usize,
-        offline_only: bool,
-    ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let albums = if offline_only {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT DISTINCT a.*
-                FROM albums a
-                INNER JOIN tracks t ON t.album_id = a.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                ORDER BY COALESCE(a.created_at, '') DESC, a.updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(limit as i64)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT * FROM albums
-                ORDER BY COALESCE(created_at, '') DESC, updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(limit as i64)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let art_map = self
-            .cover_art_map_for(albums.iter().filter_map(|a| a.cover_art_id.as_deref()))
-            .await?;
-        let offline_albums = self.offline_album_set().await?;
-        Ok(albums
-            .into_iter()
-            .map(|a| {
-                let is_off = offline_only || offline_albums.contains(&a.id);
-                let subtitle = if is_off {
-                    format!("{} · Offline · {} tracks", a.artist_name, a.song_count)
-                } else if a.song_count > 0 {
-                    format!("{} · {} tracks", a.artist_name, a.song_count)
-                } else {
-                    a.artist_name.clone()
-                };
-                AutoBrowseNode {
-                    id: format!("album:{}", a.id),
-                    title: a.name,
-                    subtitle: Some(subtitle),
-                    kind: AutoBrowseKind::Album,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: a
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: a.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: Some(GROUP_CONTINUE_LISTENING.to_string()),
-                    sleeve_slug: None,
-                }
-            })
-            .collect())
-    }
-
-    async fn playlist_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let mut nodes = Vec::new();
-
-        // Pin Starred Favorites at #1 when starred tracks exist.
-        let starred_count: i64 = if offline_only {
-            sqlx::query_scalar(
-                r#"
-                SELECT COUNT(1)
-                FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.starred = 1
-                "#,
-            )
-            .fetch_one(&self.pool)
-            .await?
-        } else {
-            sqlx::query_scalar("SELECT COUNT(1) FROM tracks WHERE starred = 1")
-                .fetch_one(&self.pool)
-                .await?
-        };
-        if starred_count > 0 {
-            let starred_offline: i64 = if offline_only {
-                starred_count
-            } else {
-                sqlx::query_scalar(
-                    r#"
-                    SELECT COUNT(1)
-                    FROM tracks t
-                    INNER JOIN offline_downloads od ON od.track_id = t.id
-                    WHERE t.starred = 1
-                    "#,
-                )
-                .fetch_one(&self.pool)
-                .await?
-            };
-            let subtitle = if starred_offline > 0 {
-                format!("Offline-ready · {starred_count} favorites")
-            } else {
-                format!("{starred_count} favorites")
-            };
-            nodes.push(AutoBrowseNode {
-                id: AUTO_PLAYLIST_STARRED.to_string(),
-                title: "Starred Favorites".to_string(),
-                subtitle: Some(subtitle),
-                kind: AutoBrowseKind::Playlist,
-                playable: true,
-                browsable: true,
-                cover_art_id: None,
-                cover_art_local_path: None,
-                is_offline_ready: starred_offline > 0,
-                is_pending_discovery: false,
-                group_title: None,
-                sleeve_slug: Some("starred".to_string()),
-            });
-        }
-
-        let remaining_limit = AUTO_PLAYLISTS_LIMIT.saturating_sub(nodes.len()) as i64;
-        if remaining_limit <= 0 {
-            return Ok(nodes);
-        }
-
-        let playlists = if offline_only {
-            sqlx::query_as::<_, LocalPlaylist>(
-                r#"
-                SELECT DISTINCT
-                    p.id,
-                    p.name,
-                    p.comment,
-                    p.owner,
-                    CASE
-                        WHEN EXISTS (SELECT 1 FROM playlist_tracks pt2 INNER JOIN offline_downloads od2 ON od2.track_id = pt2.track_id WHERE pt2.playlist_id = p.id)
-                            THEN (SELECT COUNT(DISTINCT pt2.track_id) FROM playlist_tracks pt2 INNER JOIN offline_downloads od2 ON od2.track_id = pt2.track_id WHERE pt2.playlist_id = p.id)
-                        ELSE p.song_count
-                    END AS song_count,
-                    p.duration_secs,
-                    COALESCE(
-                        NULLIF(TRIM(p.cover_art_id), ''),
-                        (
-                            SELECT t3.cover_art_id
-                            FROM playlist_tracks pt3
-                            INNER JOIN tracks t3 ON t3.id = pt3.track_id
-                            INNER JOIN offline_downloads od3 ON od3.track_id = pt3.track_id
-                            WHERE pt3.playlist_id = p.id
-                              AND t3.cover_art_id IS NOT NULL
-                              AND TRIM(t3.cover_art_id) != ''
-                            ORDER BY pt3.position ASC
-                            LIMIT 1
-                        )
-                    ) AS cover_art_id,
-                    p.is_smart,
-                    p.kind,
-                    p.slug,
-                    p.changed_at,
-                    p.offline_priority,
-                    p.updated_at
-                FROM playlists p
-                INNER JOIN playlist_tracks pt ON pt.playlist_id = p.id
-                INNER JOIN offline_downloads od ON od.track_id = pt.track_id
-                WHERE p.kind IN ('user', 'smart')
-                ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC
-                LIMIT ?
-                "#,
-            )
-            .bind(remaining_limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalPlaylist>(
-                r#"
-                SELECT
-                    p.id,
-                    p.name,
-                    p.comment,
-                    p.owner,
-                    CASE
-                        WHEN EXISTS (SELECT 1 FROM playlist_tracks pt2 WHERE pt2.playlist_id = p.id)
-                            THEN (SELECT COUNT(1) FROM playlist_tracks pt2 WHERE pt2.playlist_id = p.id)
-                        ELSE p.song_count
-                    END AS song_count,
-                    p.duration_secs,
-                    COALESCE(
-                        NULLIF(TRIM(p.cover_art_id), ''),
-                        (
-                            SELECT t3.cover_art_id
-                            FROM playlist_tracks pt3
-                            INNER JOIN tracks t3 ON t3.id = pt3.track_id
-                            WHERE pt3.playlist_id = p.id
-                              AND t3.cover_art_id IS NOT NULL
-                              AND TRIM(t3.cover_art_id) != ''
-                            ORDER BY pt3.position ASC
-                            LIMIT 1
-                        )
-                    ) AS cover_art_id,
-                    p.is_smart,
-                    p.kind,
-                    p.slug,
-                    p.changed_at,
-                    p.offline_priority,
-                    p.updated_at
-                FROM playlists p
-                WHERE p.kind IN ('user', 'smart')
-                ORDER BY
-                    CASE WHEN EXISTS (
-                        SELECT 1 FROM offline_pins op
-                        WHERE op.target_kind = 'playlist' AND op.target_id = p.id
-                    ) THEN 0 ELSE 1 END ASC,
-                    p.updated_at DESC,
-                    p.name COLLATE NOCASE ASC
-                LIMIT ?
-                "#,
-            )
-            .bind(remaining_limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let art_map = self
-            .cover_art_map_for(playlists.iter().filter_map(|p| p.cover_art_id.as_deref()))
-            .await?;
-        let offline_playlists = self.offline_playlist_set().await?;
-        for pl in playlists {
-            let offline_ready = offline_only || offline_playlists.contains(&pl.id);
-            let sleeve = resolve_playlist_sleeve_slug(&pl);
-            let use_sleeve = sleeve.is_some();
-            let subtitle = if pl.is_smart {
-                format!("Smart · {} tracks", pl.song_count)
-            } else if offline_ready {
-                format!("Offline · {} tracks", pl.song_count)
-            } else {
-                format!("{} tracks", pl.song_count)
-            };
-            nodes.push(AutoBrowseNode {
-                id: format!("playlist:{}", pl.id),
-                title: pl.name,
-                subtitle: Some(subtitle),
-                kind: AutoBrowseKind::Playlist,
-                playable: true,
-                browsable: true,
-                cover_art_local_path: if use_sleeve {
-                    None
-                } else {
-                    pl.cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned()
-                },
-                cover_art_id: if use_sleeve { None } else { pl.cover_art_id },
-                is_offline_ready: offline_ready,
-                is_pending_discovery: false,
-                group_title: None,
-                sleeve_slug: sleeve,
-            });
+        }?;
+        if offline_only {
+            nodes.retain(|node| node.kind != AutoBrowseKind::Track || node.is_offline_ready);
         }
         Ok(nodes)
     }
 
-    async fn library_root_nodes(&self) -> CoreResult<Vec<AutoBrowseNode>> {
-        let offline_count: i64 = sqlx::query_scalar(
-            r#"
-            SELECT COUNT(1)
-            FROM offline_downloads od
-            INNER JOIN tracks t ON t.id = od.track_id
-            "#,
-        )
-        .fetch_one(&self.pool)
-        .await?;
+    async fn library_root_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
+        let saved = self.available_ids("1", None).await?;
+        let offline_count = saved.len();
 
         let mut nodes = Vec::with_capacity(3 + AZ_BUCKETS.len() + AZ_ALBUM_BUCKETS.len());
         nodes.push(AutoBrowseNode {
             id: AUTO_LIB_OFFLINE.to_string(),
-            title: "Offline Downloaded".to_string(),
-            subtitle: Some(format!("{offline_count} tracks ready")),
+            title: "Downloads".to_string(),
+            subtitle: Some(match offline_count {
+                0 => "No downloads yet".to_string(),
+                1 => "1 song ready".to_string(),
+                _ => format!("{offline_count} songs ready"),
+            }),
             kind: AutoBrowseKind::Folder,
             playable: offline_count > 0,
             browsable: true,
@@ -766,13 +181,13 @@ impl AutoBrowseEngine {
         nodes.push(folder_node(
             AUTO_LIB_RECENT,
             "Recently Added",
-            Some(format!("Up to {AUTO_RECENT_LIMIT} albums")),
+            Some("Albums".to_string()),
             AutoBrowseKind::Folder,
         ));
         nodes.push(folder_node(
             AUTO_LIB_RECENT_ARTISTS,
             "Recent Artists",
-            Some(format!("Top {AUTO_RECENT_LIMIT} artists")),
+            None,
             AutoBrowseKind::Folder,
         ));
         for (bucket_id, label, _, _) in AZ_BUCKETS {
@@ -795,6 +210,39 @@ impl AutoBrowseEngine {
             n.group_title = Some(GROUP_ALBUMS.to_string());
             nodes.push(n);
         }
+        if offline_only {
+            // Keep Downloads visible so an empty device still has a route to the
+            // phone instructions. Hide any other group with no playable songs.
+            let mut buckets = HashSet::new();
+            if !saved.is_empty() {
+                let names: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+                    "SELECT DISTINCT ar.name, al.name FROM tracks t
+                     LEFT JOIN artists ar ON ar.id = t.artist_id
+                     LEFT JOIN albums al ON al.id = t.album_id
+                     WHERE t.id IN (SELECT value FROM json_each(?))",
+                )
+                .bind(serde_json::to_string(&saved)?)
+                .fetch_all(&self.pool)
+                .await?;
+                for (artist, album) in names {
+                    for (name, recent, ranges) in [
+                        (artist, AUTO_LIB_RECENT_ARTISTS, AZ_BUCKETS),
+                        (album, AUTO_LIB_RECENT, AZ_ALBUM_BUCKETS),
+                    ] {
+                        let Some(name) = name else { continue };
+                        buckets.insert(recent);
+                        let first = artist_sort_key(&name).chars().next()
+                            .map(|c| c.to_ascii_uppercase()).unwrap_or('#');
+                        if let Some((id, _, _, _)) = ranges.into_iter()
+                            .find(|(_, _, start, end)| (*start..=*end).contains(&first) || *end == 'Z')
+                        {
+                            buckets.insert(id);
+                        }
+                    }
+                }
+            }
+            nodes.retain(|node| node.id == AUTO_LIB_OFFLINE || buckets.contains(node.id.as_str()));
+        }
         Ok(nodes)
     }
 
@@ -804,10 +252,11 @@ impl AutoBrowseEngine {
             SELECT t.*
             FROM offline_downloads od
             INNER JOIN tracks t ON t.id = od.track_id
-            ORDER BY od.pinned DESC, od.last_accessed_at DESC
-            LIMIT 100
+            WHERE t.id IN (SELECT value FROM json_each(?))
+            ORDER BY od.pinned DESC, od.last_accessed_at DESC, od.track_id
             "#,
         )
+        .bind(self.downloaded_json("1", None).await?)
         .fetch_all(&self.pool)
         .await?;
         hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
@@ -829,12 +278,8 @@ impl AutoBrowseEngine {
         let offline_set = self
             .offline_track_set_for(tracks.iter().map(|t| t.id.as_str()))
             .await?;
-        let offline_count = if offline_only {
-            tracks.len()
-        } else {
-            tracks.iter().filter(|t| offline_set.contains(&t.id)).count()
-        };
-        Ok((tracks.len(), offline_count))
+        let saved = tracks.iter().filter(|t| offline_set.contains(&t.id)).count();
+        Ok((if offline_only { saved } else { tracks.len() }, saved))
     }
 
     /// Returns deterministic daily Drive Mix track IDs from the local SQLite mirror.
@@ -876,6 +321,7 @@ impl AutoBrowseEngine {
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 LEFT JOIN track_sonic_meta m ON m.song_id = t.id
                 WHERE t.user_rating NOT IN (1, 2)
+                  AND t.id IN (SELECT value FROM json_each(?))
                 ORDER BY
                     t.starred DESC,
                     CASE WHEN t.user_rating >= 4 THEN 1 ELSE 0 END DESC,
@@ -885,6 +331,7 @@ impl AutoBrowseEngine {
                 LIMIT ?
                 "#,
             )
+            .bind(self.downloaded_json("t.user_rating NOT IN (1, 2)", None).await?)
             .bind(AUTO_DRIVE_MIX_POOL_LIMIT)
             .fetch_all(&self.pool)
             .await?
@@ -971,7 +418,7 @@ impl AutoBrowseEngine {
         Ok(tracks
             .into_iter()
             .map(|t| {
-                let is_off = offline_only || offline_set.contains(&t.id);
+                let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
             })
             .collect())
@@ -983,12 +430,11 @@ impl AutoBrowseEngine {
                 r#"
                 SELECT t.*
                 FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.starred = 1
+                WHERE t.id IN (SELECT value FROM json_each(?))
                 ORDER BY t.play_count DESC, t.updated_at DESC
-                LIMIT 100
                 "#,
             )
+            .bind(self.downloaded_json("t.starred = 1", None).await?)
             .fetch_all(&self.pool)
             .await?
         } else {
@@ -997,7 +443,6 @@ impl AutoBrowseEngine {
                 SELECT * FROM tracks
                 WHERE starred = 1
                 ORDER BY play_count DESC, updated_at DESC
-                LIMIT 100
                 "#,
             )
             .fetch_all(&self.pool)
@@ -1013,7 +458,7 @@ impl AutoBrowseEngine {
         Ok(tracks
             .into_iter()
             .map(|t| {
-                let is_off = offline_only || offline_set.contains(&t.id);
+                let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
             })
             .collect())
@@ -1025,12 +470,12 @@ impl AutoBrowseEngine {
                 r#"
                 SELECT t.*
                 FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.user_rating != 1
+                WHERE t.id IN (SELECT value FROM json_each(?))
                 ORDER BY RANDOM()
                 LIMIT 50
                 "#,
             )
+            .bind(self.downloaded_json("t.user_rating != 1", None).await?)
             .fetch_all(&self.pool)
             .await?
         } else {
@@ -1055,7 +500,7 @@ impl AutoBrowseEngine {
         Ok(tracks
             .into_iter()
             .map(|t| {
-                let is_off = offline_only || offline_set.contains(&t.id);
+                let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
             })
             .collect())
@@ -1083,6 +528,7 @@ impl AutoBrowseEngine {
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 LEFT JOIN track_sonic_meta m ON m.song_id = t.id
                 WHERE t.user_rating NOT IN (1, 2)
+                  AND t.id IN (SELECT value FROM json_each(?))
                 ORDER BY
                     t.starred DESC,
                     CASE WHEN t.user_rating >= 4 THEN 1 ELSE 0 END DESC,
@@ -1091,6 +537,7 @@ impl AutoBrowseEngine {
                 LIMIT ?
                 "#,
             )
+            .bind(self.downloaded_json("t.user_rating NOT IN (1, 2)", None).await?)
             .bind(AUTO_MOOD_POOL_LIMIT)
             .fetch_all(&self.pool)
             .await?
@@ -1121,7 +568,7 @@ impl AutoBrowseEngine {
         };
 
         if candidates.is_empty() {
-            return self.shuffle_track_nodes(offline_only).await;
+            return Ok(Vec::new());
         }
 
         let session_seed = SystemTime::now()
@@ -1164,7 +611,7 @@ impl AutoBrowseEngine {
         Ok(tracks
             .into_iter()
             .map(|t| {
-                let is_off = offline_only || offline_set.contains(&t.id);
+                let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
             })
             .collect())
@@ -1180,13 +627,15 @@ impl AutoBrowseEngine {
                 r#"
                 SELECT t.*
                 FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE LOWER(TRIM(COALESCE(t.genre, ''))) = LOWER(TRIM(?)) AND t.user_rating != 1
+                WHERE t.id IN (SELECT value FROM json_each(?))
                 ORDER BY t.starred DESC, RANDOM()
                 LIMIT 50
                 "#,
             )
-            .bind(genre)
+            .bind(self.downloaded_json(
+                "LOWER(TRIM(t.genre)) = LOWER(TRIM(?)) AND t.user_rating != 1",
+                Some(genre),
+            ).await?)
             .fetch_all(&self.pool)
             .await?
         } else {
@@ -1212,350 +661,49 @@ impl AutoBrowseEngine {
         Ok(tracks
             .into_iter()
             .map(|t| {
-                let is_off = offline_only || offline_set.contains(&t.id);
+                let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
             })
             .collect())
     }
 
-    async fn recent_album_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let albums = if offline_only {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT DISTINCT a.*
-                FROM albums a
-                INNER JOIN tracks t ON t.album_id = a.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                ORDER BY COALESCE(a.created_at, '') DESC, a.updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_RECENT_LIMIT as i64)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT * FROM albums
-                ORDER BY COALESCE(created_at, '') DESC, updated_at DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_RECENT_LIMIT as i64)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let art_map = self
-            .cover_art_map_for(albums.iter().filter_map(|a| a.cover_art_id.as_deref()))
-            .await?;
-        let offline_albums = self.offline_album_set().await?;
-        Ok(albums
-            .into_iter()
-            .map(|a| {
-                let is_off = offline_only || offline_albums.contains(&a.id);
-                AutoBrowseNode {
-                    id: format!("album:{}", a.id),
-                    title: a.name,
-                    subtitle: Some(a.artist_name),
-                    kind: AutoBrowseKind::Album,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: a
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: a.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: None,
-                    sleeve_slug: None,
-                }
-            })
-            .collect())
-    }
-
-    async fn recent_artist_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let artists = if offline_only {
-            sqlx::query_as::<_, LocalArtist>(
-                r#"
-                SELECT DISTINCT ar.*
-                FROM artists ar
-                INNER JOIN tracks t ON t.artist_id = ar.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                ORDER BY ar.starred DESC, ar.updated_at DESC, ar.album_count DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_RECENT_LIMIT as i64)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalArtist>(
-                r#"
-                SELECT * FROM artists
-                ORDER BY starred DESC, updated_at DESC, album_count DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(AUTO_RECENT_LIMIT as i64)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let art_map = self
-            .cover_art_map_for(artists.iter().filter_map(|ar| ar.cover_art_id.as_deref()))
-            .await?;
-        let offline_artists = self.offline_artist_set().await?;
-        Ok(artists
-            .into_iter()
-            .map(|artist| {
-                let is_off = offline_only || offline_artists.contains(&artist.id);
-                AutoBrowseNode {
-                    id: format!("artist:{}", artist.id),
-                    title: artist.name,
-                    subtitle: Some(format!("{} albums", artist.album_count)),
-                    kind: AutoBrowseKind::Artist,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: artist
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: artist.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: None,
-                    sleeve_slug: None,
-                }
-            })
-            .collect())
-    }
-
-    async fn az_bucket_artists(
-        &self,
-        bucket_id: &str,
-        offline_only: bool,
-    ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let Some(&(_, _, start_ch, end_ch)) = AZ_BUCKETS.iter().find(|b| b.0 == bucket_id) else {
-            return Ok(Vec::new());
-        };
-
-        let artists = if offline_only {
-            sqlx::query_as::<_, LocalArtist>(
-                r#"
-                SELECT DISTINCT ar.*
-                FROM artists ar
-                INNER JOIN tracks t ON t.artist_id = ar.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalArtist>("SELECT * FROM artists")
-                .fetch_all(&self.pool)
-                .await?
-        };
-
-        let is_last_bucket = bucket_id == "az:u-z";
-        // Filter into this A-Z bucket and sort by article-stripped, diacritic-folded sort key
-        // BEFORE applying the 50-item cap so artists like "The Beatles" sort under "B" and are
-        // never pushed past the limit by raw SQL "T..." ordering.
-        let mut bucketed: Vec<(String, LocalArtist)> = artists
-            .into_iter()
-            .filter_map(|artist| {
-                let sort_key = artist_sort_key(&artist.name);
-                let first = sort_key
-                    .chars()
-                    .next()
-                    .map(|c| c.to_ascii_uppercase())
-                    .unwrap_or('#');
-                let matches = if is_last_bucket {
-                    (first >= start_ch && first <= end_ch) || !first.is_ascii_alphabetic()
-                } else {
-                    first >= start_ch && first <= end_ch
-                };
-                matches.then_some((sort_key, artist))
-            })
-            .collect();
-
-        bucketed.sort_by(|(ka, a), (kb, b)| {
-            ka.cmp(kb)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        bucketed.truncate(AUTO_BUCKET_ARTISTS_LIMIT);
-
-        let art_map = self
-            .cover_art_map_for(
-                bucketed
-                    .iter()
-                    .filter_map(|(_, ar)| ar.cover_art_id.as_deref()),
-            )
-            .await?;
-        let offline_artists = self.offline_artist_set().await?;
-        let nodes = bucketed
-            .into_iter()
-            .map(|(_, artist)| {
-                let is_off = offline_only || offline_artists.contains(&artist.id);
-                AutoBrowseNode {
-                    id: format!("artist:{}", artist.id),
-                    title: artist.name,
-                    subtitle: Some(format!("{} albums", artist.album_count)),
-                    kind: AutoBrowseKind::Artist,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: artist
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: artist.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: None,
-                    sleeve_slug: None,
-                }
-            })
-            .collect();
-        Ok(nodes)
-    }
-
-    async fn az_bucket_albums(
-        &self,
-        bucket_id: &str,
-        offline_only: bool,
-    ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let Some(&(_, _, start_ch, end_ch)) = AZ_ALBUM_BUCKETS.iter().find(|b| b.0 == bucket_id)
-        else {
-            return Ok(Vec::new());
-        };
-
-        let albums = if offline_only {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT DISTINCT a.*
-                FROM albums a
-                INNER JOIN tracks t ON t.album_id = a.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalAlbum>("SELECT * FROM albums")
-                .fetch_all(&self.pool)
-                .await?
-        };
-
-        let is_last_bucket = bucket_id == "az_album:u-z";
-        let mut bucketed: Vec<(String, LocalAlbum)> = albums
-            .into_iter()
-            .filter_map(|album| {
-                let sort_key = artist_sort_key(&album.name);
-                let first = sort_key
-                    .chars()
-                    .next()
-                    .map(|c| c.to_ascii_uppercase())
-                    .unwrap_or('#');
-                let matches = if is_last_bucket {
-                    (first >= start_ch && first <= end_ch) || !first.is_ascii_alphabetic()
-                } else {
-                    first >= start_ch && first <= end_ch
-                };
-                matches.then_some((sort_key, album))
-            })
-            .collect();
-
-        bucketed.sort_by(|(ka, a), (kb, b)| {
-            ka.cmp(kb)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        bucketed.truncate(AUTO_BUCKET_ALBUMS_LIMIT);
-
-        let art_map = self
-            .cover_art_map_for(
-                bucketed
-                    .iter()
-                    .filter_map(|(_, al)| al.cover_art_id.as_deref()),
-            )
-            .await?;
-        let offline_albums = self.offline_album_set().await?;
-        let nodes = bucketed
-            .into_iter()
-            .map(|(_, album)| {
-                let is_off = offline_only || offline_albums.contains(&album.id);
-                AutoBrowseNode {
-                    id: format!("album:{}", album.id),
-                    title: album.name,
-                    subtitle: Some(album.artist_name),
-                    kind: AutoBrowseKind::Album,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: album
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: album.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: None,
-                    sleeve_slug: None,
-                }
-            })
-            .collect();
-        Ok(nodes)
-    }
-
     async fn radio_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
         let mut nodes = Vec::new();
 
-        let track_count: i64 = if offline_only {
-            sqlx::query_scalar(
-                "SELECT COUNT(1) FROM tracks t INNER JOIN offline_downloads od ON od.track_id = t.id WHERE t.user_rating != 1",
-            )
-            .fetch_one(&self.pool)
-            .await?
-        } else {
-            sqlx::query_scalar("SELECT COUNT(1) FROM tracks WHERE user_rating != 1")
-                .fetch_one(&self.pool)
-                .await?
-        };
-        let has_offline_tracks: bool = if offline_only {
-            track_count > 0
-        } else {
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM offline_downloads")
-                .fetch_one(&self.pool)
-                .await?
-                > 0
-        };
+        let downloads = self.downloaded_json("t.user_rating != 1", None).await?;
+        let (total, saved, mood_total, mood_saved): (i64, i64, i64, i64) = sqlx::query_as(
+            "WITH songs AS (
+                 SELECT id IN (SELECT value FROM json_each(?)) AS cached, user_rating
+                 FROM tracks WHERE user_rating != 1
+             )
+             SELECT COUNT(*), COALESCE(SUM(cached), 0),
+                    COUNT(*) FILTER (WHERE user_rating != 2),
+                    COALESCE(SUM(cached) FILTER (WHERE user_rating != 2), 0)
+             FROM songs",
+        )
+        .bind(&downloads)
+        .fetch_one(&self.pool)
+        .await?;
 
         // --- Group 1: Quick Stations (Library Shuffle + Mood Stations) ---
-        if track_count > 0 {
+        if total > 0 && (!offline_only || saved > 0) {
             nodes.push(AutoBrowseNode {
                 id: AUTO_RADIO_SHUFFLE.to_string(),
                 title: "Library Shuffle".to_string(),
-                subtitle: Some(if has_offline_tracks {
-                    "Instant mix · Offline ready".to_string()
-                } else {
-                    "Instant mix".to_string()
-                }),
+                subtitle: Some(download_subtitle(total, saved, offline_only)),
                 kind: AutoBrowseKind::RadioSeed,
                 playable: true,
                 browsable: false,
                 cover_art_id: None,
                 cover_art_local_path: None,
-                is_offline_ready: has_offline_tracks,
+                is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: Some(GROUP_QUICK_STATIONS.to_string()),
                 sleeve_slug: Some("shuffle".to_string()),
             });
+        }
 
+        if mood_total > 0 && (!offline_only || mood_saved > 0) {
             for (id, title, sub, sleeve) in [
                 (
                     AUTO_RADIO_MOOD_UPBEAT,
@@ -1585,7 +733,7 @@ impl AutoBrowseEngine {
                     browsable: false,
                     cover_art_id: None,
                     cover_art_local_path: None,
-                    is_offline_ready: has_offline_tracks,
+                    is_offline_ready: mood_saved == mood_total,
                     is_pending_discovery: false,
                     group_title: Some(GROUP_QUICK_STATIONS.to_string()),
                     sleeve_slug: Some(sleeve.to_string()),
@@ -1594,65 +742,31 @@ impl AutoBrowseEngine {
         }
 
         // --- Group 2: Top 4 User Genre Radios ---
-        let genres: Vec<(String, i64)> = if offline_only {
-            sqlx::query_as(
-                r#"
-                SELECT TRIM(t.genre) AS g, COUNT(1) AS cnt
-                FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.genre IS NOT NULL AND TRIM(t.genre) != '' AND t.user_rating != 1
-                GROUP BY LOWER(TRIM(t.genre))
-                ORDER BY cnt DESC
-                LIMIT 4
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as(
-                r#"
-                SELECT TRIM(genre) AS g, COUNT(1) AS cnt
-                FROM tracks
-                WHERE genre IS NOT NULL AND TRIM(genre) != '' AND user_rating != 1
-                GROUP BY LOWER(TRIM(genre))
-                ORDER BY cnt DESC
-                LIMIT 4
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
-        };
-        let offline_genres: HashSet<String> = if offline_only {
-            HashSet::new()
-        } else {
-            sqlx::query_scalar::<_, String>(
-                r#"
-                SELECT DISTINCT LOWER(TRIM(t.genre))
-                FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.genre IS NOT NULL AND TRIM(t.genre) != '' AND t.user_rating != 1
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .collect()
-        };
-        for (genre, cnt) in genres {
-            if nodes.len() >= AUTO_RADIO_LIMIT {
-                break;
-            }
-            let genre_offline = offline_only || offline_genres.contains(&genre.to_ascii_lowercase());
+        let genres: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT TRIM(genre) AS g, COUNT(*) AS total,
+                    SUM(id IN (SELECT value FROM json_each(?1))) AS saved
+             FROM tracks
+             WHERE TRIM(genre) != '' AND user_rating != 1
+             GROUP BY LOWER(TRIM(genre))
+             HAVING ?2 = 0 OR saved > 0
+             ORDER BY CASE WHEN ?2 THEN saved ELSE total END DESC, g
+             LIMIT 4",
+        )
+        .bind(&downloads)
+        .bind(offline_only)
+        .fetch_all(&self.pool)
+        .await?;
+        for (genre, total, saved) in genres {
             nodes.push(AutoBrowseNode {
                 id: format!("radio:genre:{genre}"),
                 title: format!("{genre} Radio"),
-                subtitle: Some(format!("{cnt} tracks")),
+                subtitle: Some(download_subtitle(total, saved, offline_only)),
                 kind: AutoBrowseKind::RadioSeed,
                 playable: true,
                 browsable: false,
                 cover_art_id: None,
                 cover_art_local_path: None,
-                is_offline_ready: genre_offline,
+                is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: Some(GROUP_GENRES.to_string()),
                 sleeve_slug: Some(format!("genre:{genre}")),
@@ -1661,40 +775,21 @@ impl AutoBrowseEngine {
 
         // --- Group 3: Artist Radio (top starred / largest artists) ---
         let artist_limit = AUTO_RADIO_LIMIT.saturating_sub(nodes.len()).min(8);
-        if artist_limit > 0 {
-            let artists = if offline_only {
-                sqlx::query_as::<_, LocalArtist>(
-                    r#"
-                    SELECT DISTINCT ar.*
-                    FROM artists ar
-                    INNER JOIN tracks t ON t.artist_id = ar.id
-                    INNER JOIN offline_downloads od ON od.track_id = t.id
-                    ORDER BY ar.starred DESC, ar.album_count DESC, ar.name COLLATE NOCASE ASC
-                    LIMIT ?
-                    "#,
-                )
-                .bind(artist_limit as i64)
-                .fetch_all(&self.pool)
-                .await?
-            } else {
-                sqlx::query_as::<_, LocalArtist>(
-                    r#"
-                    SELECT * FROM artists
-                    ORDER BY starred DESC, album_count DESC, name COLLATE NOCASE ASC
-                    LIMIT ?
-                    "#,
-                )
-                .bind(artist_limit as i64)
-                .fetch_all(&self.pool)
-                .await?
-            };
+        // Artist stations need a network request, even if the seed itself is cached.
+        if !offline_only && artist_limit > 0 {
+            let artists = sqlx::query_as::<_, LocalArtist>(
+                "SELECT * FROM artists
+                 ORDER BY starred DESC, album_count DESC, name COLLATE NOCASE ASC
+                 LIMIT ?",
+            )
+            .bind(artist_limit as i64)
+            .fetch_all(&self.pool)
+            .await?;
 
             let art_map = self
                 .cover_art_map_for(artists.iter().filter_map(|ar| ar.cover_art_id.as_deref()))
                 .await?;
-            let offline_artists = self.offline_artist_set().await?;
             for ar in artists {
-                let is_off = offline_only || offline_artists.contains(&ar.id);
                 nodes.push(AutoBrowseNode {
                     id: format!("radio:artist:{}", ar.id),
                     title: format!("{} Radio", ar.name),
@@ -1708,7 +803,7 @@ impl AutoBrowseEngine {
                         .and_then(|cid| art_map.get(cid))
                         .cloned(),
                     cover_art_id: ar.cover_art_id,
-                    is_offline_ready: is_off,
+                    is_offline_ready: false,
                     is_pending_discovery: false,
                     group_title: Some(GROUP_ARTIST_RADIO.to_string()),
                     sleeve_slug: None,
@@ -1729,7 +824,6 @@ impl AutoBrowseEngine {
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
                 ORDER BY dt.updated_at DESC
-                LIMIT 25
                 "#
             );
             sqlx::query_as::<_, LocalTrack>(&sql)
@@ -1743,7 +837,6 @@ impl AutoBrowseEngine {
                 INNER JOIN tracks t ON t.id = dt.song_id
                 WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
                 ORDER BY dt.updated_at DESC
-                LIMIT 25
                 "#
             );
             sqlx::query_as::<_, LocalTrack>(&sql)
@@ -1781,7 +874,6 @@ impl AutoBrowseEngine {
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 WHERE pt.playlist_id = ?
                 ORDER BY pt.position ASC
-                LIMIT 100
                 "#,
             )
             .bind(playlist_id)
@@ -1795,7 +887,6 @@ impl AutoBrowseEngine {
                 INNER JOIN tracks t ON t.id = pt.track_id
                 WHERE pt.playlist_id = ?
                 ORDER BY pt.position ASC
-                LIMIT 100
                 "#,
             )
             .bind(playlist_id)
@@ -1814,69 +905,6 @@ impl AutoBrowseEngine {
             .map(|t| {
                 let is_off = offline_set.contains(&t.id);
                 track_to_node(t, &art_map, is_off)
-            })
-            .collect())
-    }
-
-    async fn artist_album_nodes(
-        &self,
-        artist_id: &str,
-        offline_only: bool,
-    ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let albums = if offline_only {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT DISTINCT a.*
-                FROM albums a
-                INNER JOIN tracks t ON t.album_id = a.id
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE a.artist_id = ?
-                ORDER BY COALESCE(a.year, 0) DESC, a.name COLLATE NOCASE ASC
-                LIMIT 50
-                "#,
-            )
-            .bind(artist_id)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, LocalAlbum>(
-                r#"
-                SELECT * FROM albums
-                WHERE artist_id = ?
-                ORDER BY COALESCE(year, 0) DESC, name COLLATE NOCASE ASC
-                LIMIT 50
-                "#,
-            )
-            .bind(artist_id)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        let art_map = self
-            .cover_art_map_for(albums.iter().filter_map(|a| a.cover_art_id.as_deref()))
-            .await?;
-        let offline_albums = self.offline_album_set().await?;
-        Ok(albums
-            .into_iter()
-            .map(|a| {
-                let is_off = offline_only || offline_albums.contains(&a.id);
-                AutoBrowseNode {
-                    id: format!("album:{}", a.id),
-                    title: a.name,
-                    subtitle: a.year.map(|y| y.to_string()).or(Some(a.artist_name)),
-                    kind: AutoBrowseKind::Album,
-                    playable: true,
-                    browsable: true,
-                    cover_art_local_path: a
-                        .cover_art_id
-                        .as_deref()
-                        .and_then(|cid| art_map.get(cid))
-                        .cloned(),
-                    cover_art_id: a.cover_art_id,
-                    is_offline_ready: is_off,
-                    is_pending_discovery: false,
-                    group_title: None,
-                    sleeve_slug: None,
-                }
             })
             .collect())
     }
@@ -1894,7 +922,6 @@ impl AutoBrowseEngine {
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 WHERE t.album_id = ?
                 ORDER BY COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 0) ASC
-                LIMIT 100
                 "#,
             )
             .bind(album_id)
@@ -1906,7 +933,6 @@ impl AutoBrowseEngine {
                 SELECT * FROM tracks
                 WHERE album_id = ?
                 ORDER BY COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC
-                LIMIT 100
                 "#,
             )
             .bind(album_id)
@@ -1929,112 +955,82 @@ impl AutoBrowseEngine {
             .collect())
     }
 
-    /// Sub-10ms pure local SQLite voice command resolver for Android Auto Assistant intents
-    /// (e.g., `"Play Drive Mix"`, `"Play Noël mix"`, `"Play Daft Punk"`, `"Play Get Lucky"`).
+    /// Resolve spoken requests locally. An explicit media type limits the search, while
+    /// unqualified requests compare the strength of the match before the type of media.
     pub async fn voice_search(
         &self,
         raw_query: &str,
         offline_only: bool,
     ) -> CoreResult<Option<VoiceMatchResult>> {
         let start = Instant::now();
-        let (prefix_stripped, suffix_stripped) = strip_voice_affixes(raw_query);
-        let q_raw = normalize_match_text(&prefix_stripped);
-        let q_stripped = normalize_match_text(&suffix_stripped);
-        if q_raw.is_empty() && q_stripped.is_empty() {
+        let (scope, subject) = parse_voice_request(raw_query);
+        let query = normalize_match_text(&subject);
+        if query.is_empty() || (scope == VoiceScope::Radio && offline_only) {
             return Ok(None);
         }
 
-        let mut query_variants = Vec::with_capacity(2);
-        if !q_raw.is_empty() {
-            query_variants.push(q_raw.as_str());
+        // Try the literal name as well as spoken variants like "my Noël mix".
+        let short = strip_voice_article(&query);
+        let short = short.strip_suffix(" mix").unwrap_or(short);
+        let mut query_variants = vec![query.as_str()];
+        if short != query && !short.is_empty() {
+            query_variants.push(short);
         }
-        if !q_stripped.is_empty() && q_stripped != q_raw {
-            query_variants.push(q_stripped.as_str());
-        }
+        let name_score = |name: &str| {
+            let name = normalize_match_text(name);
+            query_variants
+                .iter()
+                .filter_map(|q| score_voice_match(&name, q))
+                .max()
+        };
 
-        // Rank candidate matches across Playlists, Artists, and Albums using exact & word-boundary
-        // scoring so short playlist names (e.g. "Punk") never hijack longer queries ("Play Daft Punk").
-        // Score tuple: (match_tier, kind_priority, sub_priority, coverage_bps)
-        struct RankedCandidate {
-            score: (u8, u8, u8, u32),
-            kind: VoiceMatchKind,
-            target_id: String,
-            label: String,
-            track_ids: Vec<String>,
-        }
-
-        let mut best: Option<RankedCandidate> = None;
-        let consider = |best: &mut Option<RankedCandidate>, cand: RankedCandidate| {
-            let replace = match best {
-                Some(prev) => cand.score > prev.score,
-                None => true,
-            };
-            if replace {
-                *best = Some(cand);
+        let mut best: Option<VoiceCandidate> = None;
+        let consider = |best: &mut Option<VoiceCandidate>, candidate: VoiceCandidate| {
+            if best.as_ref().is_none_or(|prev| candidate.score > prev.score) {
+                *best = Some(candidate);
             }
         };
 
-        // 1. Playlists / Seasonal Packs / Moment Mixes
-        let playlists = sqlx::query_as::<_, LocalPlaylist>("SELECT * FROM playlists")
-            .fetch_all(&self.pool)
-            .await?;
-        for pl in playlists {
-            let name_norm = normalize_match_text(&pl.name);
-            let slug_norm = pl
-                .slug
-                .as_deref()
-                .map(normalize_match_text)
-                .unwrap_or_default();
-
-            let mut best_match: Option<(u8, u32)> = None;
-            for q in &query_variants {
-                for target in [name_norm.as_str(), slug_norm.as_str()] {
-                    if let Some(m) = score_voice_match(target, q) {
-                        if best_match.is_none_or(|prev| m > prev) {
-                            best_match = Some(m);
-                        }
-                    }
-                }
-            }
-
-            if let Some((tier, coverage)) = best_match {
-                let pl_sub_prio = match pl.kind.as_str() {
+        if scope.allows(VoiceScope::Playlist) {
+            let playlists = sqlx::query_as::<_, LocalPlaylist>("SELECT * FROM playlists")
+                .fetch_all(&self.pool)
+                .await?;
+            for pl in playlists {
+                let name = name_score(&pl.name);
+                let slug = pl.slug.as_deref().and_then(name_score);
+                let Some((tier, coverage)) = name.max(slug) else {
+                    continue;
+                };
+                let priority = match pl.kind.as_str() {
                     "seasonal" => 3,
                     "moment" => 2,
                     "discovery" => 1,
                     _ => 0,
                 };
-                // Playlists take slight priority on equal tier (e.g. seasonal mixes).
-                let score = (tier, 3, pl_sub_prio, coverage);
+                let score = (tier, 3, priority, coverage);
                 if best.as_ref().is_none_or(|b| score > b.score) {
                     let track_ids = self.playlist_track_ids(&pl.id, offline_only).await?;
                     if !track_ids.is_empty() {
-                        consider(
-                            &mut best,
-                            RankedCandidate {
-                                score,
-                                kind: VoiceMatchKind::Playlist,
-                                target_id: pl.id,
-                                label: pl.name,
-                                track_ids,
-                            },
-                        );
+                        best = Some(VoiceCandidate {
+                            score,
+                            kind: VoiceMatchKind::Playlist,
+                            target_id: pl.id,
+                            label: pl.name,
+                            track_ids,
+                        });
                     }
                 }
             }
         }
 
-        // 1b. Built-in virtual mixes ("Drive Mix", "Starred Favorites", "Library Shuffle", "Discovery Triage")
-        let is_exact_playlist = best
-            .as_ref()
-            .is_some_and(|b| b.kind == VoiceMatchKind::Playlist && b.score.0 == 4);
-        if !is_exact_playlist {
+        // Built-in mixes yield to a playlist with the same name.
+        if scope.allows(VoiceScope::Playlist) && !has_exact_voice_match(&best) {
             if query_variants.iter().any(|q| *q == "drive" || *q == "drive mix") {
                 let tracks = self.drive_mix_tracks(offline_only).await?;
                 if !tracks.is_empty() {
                     consider(
                         &mut best,
-                        RankedCandidate {
+                        VoiceCandidate {
                             score: (4, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_FOR_YOU_DRIVE_MIX.to_string(),
@@ -2051,7 +1047,7 @@ impl AutoBrowseEngine {
                 if !nodes.is_empty() {
                     consider(
                         &mut best,
-                        RankedCandidate {
+                        VoiceCandidate {
                             score: (4, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_PLAYLIST_STARRED.to_string(),
@@ -2071,7 +1067,7 @@ impl AutoBrowseEngine {
                 if !nodes.is_empty() {
                     consider(
                         &mut best,
-                        RankedCandidate {
+                        VoiceCandidate {
                             score: (4, 3, 1, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_RADIO_SHUFFLE.to_string(),
@@ -2086,144 +1082,170 @@ impl AutoBrowseEngine {
             }
         }
 
-        // Only scan Artists & Albums if we don't already have an unbeatable Tier-4 exact Playlist match.
-        let have_exact_playlist = best
-            .as_ref()
-            .is_some_and(|b| b.kind == VoiceMatchKind::Playlist && b.score.0 == 4);
-
-        if !have_exact_playlist {
-            // 2. Artists
+        // A tie still favors a named playlist, then artist, then album. Only an
+        // exact match can short-circuit the remaining lower-priority categories.
+        if scope.allows(VoiceScope::Artist) && !has_exact_voice_match(&best) {
             let artists = sqlx::query_as::<_, LocalArtist>("SELECT * FROM artists")
                 .fetch_all(&self.pool)
                 .await?;
             for artist in artists {
-                let artist_norm = normalize_match_text(&artist.name);
-                let mut best_match: Option<(u8, u32)> = None;
-                for q in &query_variants {
-                    if let Some(m) = score_voice_match(&artist_norm, q) {
-                        if best_match.is_none_or(|prev| m > prev) {
-                            best_match = Some(m);
+                let Some((tier, coverage)) = name_score(&artist.name) else {
+                    continue;
+                };
+                let score = (tier, 2, 0, coverage);
+                if best.as_ref().is_none_or(|b| score > b.score) {
+                    // Stations resolve from their browse ID on the service, even
+                    // before this artist's individual tracks have synced.
+                    let (target_id, label, track_ids) = if scope == VoiceScope::Radio {
+                        (
+                            format!("radio:artist:{}", artist.id),
+                            format!("{} Radio", artist.name),
+                            Vec::new(),
+                        )
+                    } else {
+                        let ids = self.artist_track_ids(&artist.id, offline_only).await?;
+                        if ids.is_empty() {
+                            continue;
                         }
-                    }
-                }
-                if let Some((tier, coverage)) = best_match {
-                    let score = (tier, 2, 0, coverage);
-                    if best.as_ref().is_none_or(|b| score > b.score) {
-                        let track_ids = self.artist_track_ids(&artist.id, offline_only).await?;
-                        if !track_ids.is_empty() {
-                            consider(
-                                &mut best,
-                                RankedCandidate {
-                                    score,
-                                    kind: VoiceMatchKind::Artist,
-                                    target_id: artist.id,
-                                    label: artist.name,
-                                    track_ids,
-                                },
-                            );
-                        }
-                    }
+                        (artist.id, artist.name, ids)
+                    };
+                    best = Some(VoiceCandidate {
+                        score,
+                        kind: VoiceMatchKind::Artist,
+                        target_id,
+                        label,
+                        track_ids,
+                    });
                 }
             }
+        }
 
-            // 3. Albums
-            let have_exact_artist = best.as_ref().is_some_and(|b| b.score.0 == 4);
-            if !have_exact_artist {
-                let albums = sqlx::query_as::<_, LocalAlbum>("SELECT * FROM albums")
-                    .fetch_all(&self.pool)
-                    .await?;
-                for album in albums {
-                    let album_norm = normalize_match_text(&album.name);
-                    let mut best_match: Option<(u8, u32)> = None;
-                    for q in &query_variants {
-                        if let Some(m) = score_voice_match(&album_norm, q) {
-                            if best_match.is_none_or(|prev| m > prev) {
-                                best_match = Some(m);
-                            }
-                        }
-                    }
-                    if let Some((tier, coverage)) = best_match {
-                        let score = (tier, 1, 0, coverage);
-                        if best.as_ref().is_none_or(|b| score > b.score) {
-                            let track_ids = self.album_track_ids(&album.id, offline_only).await?;
-                            if !track_ids.is_empty() {
-                                consider(
-                                    &mut best,
-                                    RankedCandidate {
-                                        score,
-                                        kind: VoiceMatchKind::Album,
-                                        target_id: album.id,
-                                        label: album.name,
-                                        track_ids,
-                                    },
-                                );
-                            }
-                        }
+        if scope.allows(VoiceScope::Album) && !has_exact_voice_match(&best) {
+            let albums = sqlx::query_as::<_, LocalAlbum>("SELECT * FROM albums")
+                .fetch_all(&self.pool)
+                .await?;
+            for album in albums {
+                let Some((tier, coverage)) = name_score(&album.name) else {
+                    continue;
+                };
+                let score = (tier, 1, 0, coverage);
+                if best.as_ref().is_none_or(|b| score > b.score) {
+                    let track_ids = self.album_track_ids(&album.id, offline_only).await?;
+                    if !track_ids.is_empty() {
+                        best = Some(VoiceCandidate {
+                            score,
+                            kind: VoiceMatchKind::Album,
+                            target_id: album.id,
+                            label: album.name,
+                            track_ids,
+                        });
                     }
                 }
             }
         }
 
-        if let Some(winner) = best {
-            return Ok(Some(VoiceMatchResult {
-                kind: winner.kind,
-                target_id: winner.target_id,
-                label: winner.label,
-                track_ids: winner.track_ids,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            }));
+        if scope.allows(VoiceScope::Track) && !has_exact_voice_match(&best) {
+            if let Some(track) = self
+                .voice_track_match(&subject, scope == VoiceScope::Track, offline_only)
+                .await?
+            {
+                consider(&mut best, track);
+            }
         }
 
-        // 4. FTS5 Track lookup
-        let fts_source = if !suffix_stripped.is_empty() {
-            suffix_stripped.as_str()
-        } else {
-            prefix_stripped.as_str()
+        Ok(best.map(|winner| VoiceMatchResult {
+            kind: winner.kind,
+            target_id: winner.target_id,
+            label: winner.label,
+            track_ids: winner.track_ids,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        }))
+    }
+
+    async fn voice_track_match(
+        &self,
+        subject: &str,
+        title_only: bool,
+        offline_only: bool,
+    ) -> CoreResult<Option<VoiceCandidate>> {
+        let Some(full) = build_fts5_query(subject) else {
+            return Ok(None);
         };
-        if let Some(fts) = build_fts5_query(fts_source) {
-            let tracks = if offline_only {
-                sqlx::query_as::<_, LocalTrack>(
-                    r#"
-                    SELECT t.*
-                    FROM tracks_fts
-                    INNER JOIN tracks t ON t.rowid = tracks_fts.rowid
-                    INNER JOIN offline_downloads od ON od.track_id = t.id
-                    WHERE tracks_fts MATCH ?
-                    ORDER BY bm25(tracks_fts, 10.0, 6.0, 3.0, 1.0) ASC
-                    LIMIT 25
-                    "#,
-                )
-                .bind(&fts)
-                .fetch_all(&self.pool)
-                .await?
+        // Keep the literal title in contention ("Stand By Me"). Splitting on the
+        // last connector also handles "Stand By Me by Ben E. King".
+        let (title, artist) = subject.rsplit_once(" by ").unwrap_or((subject, ""));
+        let fts = match (build_fts5_query(title), build_fts5_query(artist)) {
+            (Some(title), Some(artist)) => format!(
+                "title : ({full}) OR (title : ({title}) AND artist_name : ({artist}))"
+            ),
+            _ if title_only => format!("title : ({full})"),
+            _ => full,
+        };
+
+        // Verify files only for matching tracks. Stale rows must not displace
+        // playable recordings before ranking or applying the result bound.
+        let downloads = self
+            .voice_downloads(
+                offline_only,
+                "t.rowid IN (SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?)",
+                &fts,
+            )
+            .await?;
+        let mut tracks = sqlx::query_as::<_, (String, String, String)>(
+            r#"
+            SELECT t.id, t.title, t.artist_name
+            FROM tracks_fts
+            INNER JOIN tracks t ON t.rowid = tracks_fts.rowid
+            WHERE tracks_fts MATCH ?1
+              AND (?2 IS NULL OR t.id IN (SELECT value FROM json_each(?2)))
+            ORDER BY (t.title = ?3 COLLATE NOCASE) DESC,
+                     (t.title = ?4 COLLATE NOCASE) DESC,
+                     (t.artist_name = ?5 COLLATE NOCASE) DESC,
+                     bm25(tracks_fts, 10.0, 6.0, 3.0, 1.0), t.id
+            LIMIT 25
+            "#,
+        )
+        .bind(fts)
+        .bind(downloads)
+        .bind(subject)
+        .bind(title)
+        .bind(artist)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let full = normalize_match_text(subject);
+        let title = normalize_match_text(title);
+        let artist = normalize_match_text(artist);
+        let score = |(_, name, performer): &(String, String, String)| {
+            let name = normalize_match_text(name);
+            let literal = score_voice_match(&name, &full);
+            let qualified = if artist.is_empty() {
+                None
             } else {
-                sqlx::query_as::<_, LocalTrack>(
-                    r#"
-                    SELECT t.*
-                    FROM tracks_fts
-                    INNER JOIN tracks t ON t.rowid = tracks_fts.rowid
-                    WHERE tracks_fts MATCH ?
-                    ORDER BY bm25(tracks_fts, 10.0, 6.0, 3.0, 1.0) ASC
-                    LIMIT 25
-                    "#,
-                )
-                .bind(&fts)
-                .fetch_all(&self.pool)
-                .await?
+                score_voice_match(&name, &title)
+                    .zip(score_voice_match(&normalize_match_text(performer), &artist))
+                    .map(|(song, artist)| song.min(artist))
             };
-
-            if let Some(first) = tracks.first() {
-                return Ok(Some(VoiceMatchResult {
-                    kind: VoiceMatchKind::Track,
-                    target_id: first.id.clone(),
-                    label: format!("{} - {}", first.artist_name, first.title),
-                    track_ids: tracks.into_iter().map(|t| t.id).collect(),
-                    elapsed_ms: start.elapsed().as_millis() as u64,
-                }));
-            }
+            literal.max(qualified).unwrap_or_default()
+        };
+        tracks.sort_by_cached_key(|track| std::cmp::Reverse(score(track)));
+        let Some(first) = tracks.first() else {
+            return Ok(None);
+        };
+        let (tier, coverage) = score(first);
+        let target_id = first.0.clone();
+        let label = format!("{} - {}", first.2, first.1);
+        // An exact song request should not queue unrelated versions afterwards.
+        if tier == 4 {
+            tracks.truncate(1);
         }
-
-        Ok(None)
+        Ok(Some(VoiceCandidate {
+            score: (tier, 0, 0, coverage),
+            kind: VoiceMatchKind::Track,
+            target_id,
+            label,
+            track_ids: tracks.into_iter().map(|(id, _, _)| id).collect(),
+        }))
     }
 
     pub async fn save_resumption_session(
@@ -2237,33 +1259,42 @@ impl AutoBrowseEngine {
         load_playback_session(&self.pool).await
     }
 
+    async fn voice_downloads(
+        &self,
+        offline_only: bool,
+        condition: &str,
+        filter: &str,
+    ) -> CoreResult<Option<String>> {
+        if offline_only {
+            return Ok(Some(self.downloaded_json(condition, Some(filter)).await?));
+        }
+        Ok(None)
+    }
+
     async fn playlist_track_ids(
         &self,
         playlist_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<String>> {
-        let ids = if offline_only {
-            sqlx::query_scalar(
-                r#"
-                SELECT pt.track_id
-                FROM playlist_tracks pt
-                INNER JOIN offline_downloads od ON od.track_id = pt.track_id
-                WHERE pt.playlist_id = ?
-                ORDER BY pt.position ASC
-                "#,
+        let downloads = self
+            .voice_downloads(
+                offline_only,
+                "t.id IN (SELECT track_id FROM playlist_tracks WHERE playlist_id = ?)",
+                playlist_id,
             )
-            .bind(playlist_id)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_scalar(
-                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-            )
-            .bind(playlist_id)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        Ok(ids)
+            .await?;
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT track_id FROM playlist_tracks
+            WHERE playlist_id = ?1
+              AND (?2 IS NULL OR track_id IN (SELECT value FROM json_each(?2)))
+            ORDER BY position ASC
+            "#,
+        )
+        .bind(playlist_id)
+        .bind(downloads)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     async fn artist_track_ids(
@@ -2271,33 +1302,22 @@ impl AutoBrowseEngine {
         artist_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<String>> {
-        let ids = if offline_only {
-            sqlx::query_scalar(
-                r#"
-                SELECT t.id FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.artist_id = ?
-                ORDER BY t.starred DESC, t.play_count DESC
-                LIMIT 50
-                "#,
-            )
-            .bind(artist_id)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_scalar(
-                r#"
-                SELECT id FROM tracks
-                WHERE artist_id = ?
-                ORDER BY starred DESC, play_count DESC
-                LIMIT 50
-                "#,
-            )
-            .bind(artist_id)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        Ok(ids)
+        let downloads = self
+            .voice_downloads(offline_only, "t.artist_id = ?", artist_id)
+            .await?;
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT id FROM tracks
+            WHERE artist_id = ?1
+              AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))
+            ORDER BY starred DESC, play_count DESC
+            LIMIT 50
+            "#,
+        )
+        .bind(artist_id)
+        .bind(downloads)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     async fn album_track_ids(
@@ -2305,138 +1325,48 @@ impl AutoBrowseEngine {
         album_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<String>> {
-        let ids = if offline_only {
-            sqlx::query_scalar(
-                r#"
-                SELECT t.id FROM tracks t
-                INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE t.album_id = ?
-                ORDER BY COALESCE(t.disc_number, 1), COALESCE(t.track_number, 0)
-                LIMIT 100
-                "#,
-            )
-            .bind(album_id)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_scalar(
-                r#"
-                SELECT id FROM tracks
-                WHERE album_id = ?
-                ORDER BY COALESCE(disc_number, 1), COALESCE(track_number, 0)
-                LIMIT 100
-                "#,
-            )
-            .bind(album_id)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        Ok(ids)
+        let downloads = self
+            .voice_downloads(offline_only, "t.album_id = ?", album_id)
+            .await?;
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT id FROM tracks
+            WHERE album_id = ?1
+              AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))
+            ORDER BY COALESCE(disc_number, 1), COALESCE(track_number, 0)
+            "#,
+        )
+        .bind(album_id)
+        .bind(downloads)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     async fn cover_art_map_for<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> CoreResult<HashMap<String, String>> {
-        let mut unique: Vec<&'a str> = Vec::new();
-        let mut seen: HashSet<&'a str> = HashSet::new();
-        for id in ids {
-            if !id.is_empty() && seen.insert(id) {
-                unique.push(id);
-            }
-        }
+        let unique: HashSet<_> = ids.into_iter().filter(|id| !id.is_empty()).collect();
         if unique.is_empty() {
             return Ok(HashMap::new());
         }
-
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT cover_art_id, local_path FROM cover_art_cache WHERE cover_art_id IN (",
-        );
-        let mut sep = qb.separated(", ");
-        for id in &unique {
-            sep.push_bind(*id);
-        }
-        sep.push_unseparated(")");
-        let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(&self.pool).await?;
-
-        let mut map = HashMap::with_capacity(rows.len());
-        for (id, path) in rows {
-            let is_file = tokio::fs::metadata(&path)
-                .await
-                .map(|m| m.is_file())
-                .unwrap_or(false);
-            if is_file {
-                map.insert(id, path);
-            }
-        }
-        Ok(map)
-    }
-
-    async fn offline_track_set_for<'a>(
-        &self,
-        track_ids: impl IntoIterator<Item = &'a str>,
-    ) -> CoreResult<HashSet<String>> {
-        let mut unique: Vec<&'a str> = Vec::new();
-        let mut seen: HashSet<&'a str> = HashSet::new();
-        for id in track_ids {
-            if seen.insert(id) {
-                unique.push(id);
-            }
-        }
-        if unique.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT track_id FROM offline_downloads WHERE track_id IN (",
-        );
-        let mut sep = qb.separated(", ");
-        for id in &unique {
-            sep.push_bind(*id);
-        }
-        sep.push_unseparated(")");
-        let ids: Vec<String> = qb.build_query_scalar().fetch_all(&self.pool).await?;
-        Ok(ids.into_iter().collect())
-    }
-
-    async fn offline_playlist_set(&self) -> CoreResult<HashSet<String>> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            r#"
-            SELECT DISTINCT pt.playlist_id
-            FROM playlist_tracks pt
-            INNER JOIN offline_downloads od ON od.track_id = pt.track_id
-            "#,
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT cover_art_id, local_path FROM cover_art_cache
+             WHERE cover_art_id IN (SELECT value FROM json_each(?))",
         )
+        .bind(serde_json::to_string(&unique)?)
         .fetch_all(&self.pool)
         .await?;
-        Ok(ids.into_iter().collect())
-    }
-
-    async fn offline_album_set(&self) -> CoreResult<HashSet<String>> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            r#"
-            SELECT DISTINCT t.album_id
-            FROM tracks t
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE t.album_id IS NOT NULL
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(ids.into_iter().collect())
-    }
-
-    async fn offline_artist_set(&self) -> CoreResult<HashSet<String>> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            r#"
-            SELECT DISTINCT t.artist_id
-            FROM tracks t
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE t.artist_id IS NOT NULL
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(ids.into_iter().collect())
+        if rows.is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(tokio::task::spawn_blocking(move || {
+            rows.into_iter()
+                .filter(|(_, path)| std::path::Path::new(path).is_file())
+                .collect()
+        })
+        .await
+        .map_err(std::io::Error::other)?)
     }
 }
 
@@ -2454,11 +1384,10 @@ fn allocate_for_you_slots(
     want_right_now: usize,
     want_daily: usize,
     want_discover: usize,
-    want_continue: usize,
     total_limit: usize,
-) -> (usize, usize, usize, usize) {
-    if want_right_now + want_daily + want_discover + want_continue <= total_limit {
-        return (want_right_now, want_daily, want_discover, want_continue);
+) -> (usize, usize, usize) {
+    if want_right_now + want_daily + want_discover <= total_limit {
+        return (want_right_now, want_daily, want_discover);
     }
 
     let mut rem = total_limit;
@@ -2468,8 +1397,6 @@ fn allocate_for_you_slots(
     rem -= dm;
     let mut disc = want_discover.min(4).min(rem);
     rem -= disc;
-    let mut cont = want_continue.min(3).min(rem);
-    rem -= cont;
 
     if rem > 0 {
         let extra_dm = want_daily.min(6).saturating_sub(dm).min(rem);
@@ -2487,16 +1414,11 @@ fn allocate_for_you_slots(
         rem -= extra_disc;
     }
     if rem > 0 {
-        let extra_cont = want_continue.saturating_sub(cont).min(rem);
-        cont += extra_cont;
-        rem -= extra_cont;
-    }
-    if rem > 0 {
         let extra_dm = want_daily.saturating_sub(dm).min(rem);
         dm += extra_dm;
     }
 
-    (rn, dm, disc, cont)
+    (rn, dm, disc)
 }
 
 fn is_daily_mix_playlist(pl: &LocalPlaylist, sleeve: Option<&str>) -> bool {
@@ -2803,102 +1725,52 @@ fn deterministic_unit_hash(seed: u64, value: &str) -> f64 {
 }
 
 fn resolve_playlist_sleeve_slug(pl: &LocalPlaylist) -> Option<String> {
-    if let Some(raw) = pl.slug.as_deref() {
-        let norm = normalize_sleeve_slug(raw);
-        if !norm.is_empty() {
-            return Some(norm);
-        }
+    // Personal and smart playlists always own their artwork, even when a name or
+    // custom slug happens to match a built-in mix.
+    if !matches!(pl.kind.as_str(), "seasonal" | "moment" | "discovery" | "rolling") {
+        return None;
     }
-    let lower = fold_diacritics_ascii(&pl.name);
-    let lower_trimmed = lower.trim();
-    match lower_trimmed {
-        "daily mix 1" => return Some("taste_island_core_1".to_string()),
-        "daily mix 2" => return Some("taste_island_core_2".to_string()),
-        "daily mix 3" => return Some("taste_island_core_3".to_string()),
-        "daily mix 4" => return Some("taste_island_core_4".to_string()),
-        "daily mix 5" => return Some("taste_island_core_5".to_string()),
-        "daily mix 6" => return Some("taste_island_core_6".to_string()),
-        "musicals & showtunes" => return Some("taste_island_specialty_musical".to_string()),
-        "holiday & christmas" => return Some("taste_island_specialty_holiday".to_string()),
-        "kids & family" => return Some("taste_island_specialty_kids".to_string()),
-        _ => {}
-    }
-    if lower.contains("drive") {
-        Some("drive".to_string())
-    } else if lower.contains("weekly radar")
-        || lower.contains("fresh picks")
-        || lower.contains("balanced")
-    {
-        Some("weekly_radar".to_string())
-    } else if lower.contains("comfort") || lower.contains("conservative") {
-        Some("comfort".to_string())
-    } else if lower.contains("deep cuts") || lower.contains("adventurous") {
-        Some("deep_cuts".to_string())
-    } else if lower.contains("noel") || lower.contains("christmas") || lower.contains("winter holiday") {
-        Some("winter_holiday".to_string())
-    } else if lower.contains("new year") || lower.contains("nye") {
-        Some("new_years_eve".to_string())
-    } else if lower.contains("cozy winter") {
-        Some("cozy_winter".to_string())
-    } else if lower.contains("lunar") {
-        Some("lunar_new_year".to_string())
-    } else if lower.contains("valentine") {
-        Some("valentines".to_string())
-    } else if lower.contains("carnival") {
-        Some("carnival".to_string())
-    } else if lower.contains("celtic") {
-        Some("celtic_spring".to_string())
-    } else if lower.contains("solstice") {
-        Some("summer_solstice".to_string())
-    } else if lower.contains("late summer") {
-        Some("late_summer_reset".to_string())
-    } else if lower.contains("halloween") {
-        Some("halloween".to_string())
-    } else if lower.contains("spring") {
-        Some("spring".to_string())
-    } else if lower.contains("summer") {
-        Some("summer".to_string())
-    } else if lower.contains("autumn") || lower.contains("fall") {
-        Some("autumn".to_string())
-    } else if lower.contains("rainy") {
-        Some("rainy_day".to_string())
-    } else if lower.contains("snow") {
-        Some("snow_day".to_string())
-    } else if lower.contains("storm") {
-        Some("storm_night".to_string())
-    } else if lower.contains("sunny") {
-        Some("sunny_day".to_string())
-    } else if lower.contains("evening") || lower.contains("unwind") {
-        Some("evening_unwind".to_string())
-    } else if lower.contains("friday") || lower.contains("weekend warmup") {
-        Some("friday_night".to_string())
-    } else if lower.contains("sunday") {
-        Some("sunday_morning".to_string())
-    } else if lower.contains("morning") {
-        Some("morning".to_string())
-    } else if lower.contains("focus") {
-        Some("focus".to_string())
-    } else if lower.contains("dinner") {
-        Some("dinner_groove".to_string())
-    } else if lower.contains("late night") {
-        Some("late_night".to_string())
-    } else if lower.contains("forgotten") {
-        Some("forgotten_gems".to_string())
-    } else if lower.contains("fresh") {
-        Some("fresh_arrivals".to_string())
-    } else if lower.contains("80s") {
-        Some("decade_80s".to_string())
-    } else if lower.contains("90s") {
-        Some("decade_90s".to_string())
-    } else if lower.contains("2000s") || lower.contains("00s") {
-        Some("decade_2000s".to_string())
-    } else if pl.kind == "discovery" || pl.kind == "rolling" {
-        Some("weekly_radar".to_string())
-    } else if pl.kind == "seasonal" || pl.kind == "moment" {
-        Some("fallback".to_string())
+    let raw = pl.slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let slug = if let Some(slug) = raw {
+        normalize_sleeve_slug(slug)
     } else {
-        None
-    }
+        // Older curated rows have no slug. Only match the full mix name.
+        normalize_sleeve_slug(&fold_diacritics_ascii(&pl.name).trim().replace(' ', "_"))
+    };
+    let known = match slug.as_str() {
+        "daily_mix_1" => "taste_island_core_1",
+        "daily_mix_2" => "taste_island_core_2",
+        "daily_mix_3" => "taste_island_core_3",
+        "daily_mix_4" => "taste_island_core_4",
+        "daily_mix_5" => "taste_island_core_5",
+        "daily_mix_6" => "taste_island_core_6",
+        "musicals_&_showtunes" => "taste_island_specialty_musical",
+        "holiday_&_christmas" => "taste_island_specialty_holiday",
+        "kids_&_family" => "taste_island_specialty_kids",
+        "fresh_picks" => "weekly_radar",
+        "comfort_zone" | "comfort_mix" => "comfort",
+        "holiday_mix" | "christmas_mix" => "winter_holiday",
+        "nye" | "new_year's_eve" => "new_years_eve",
+        "focus_flow" | "deep_focus" => "focus",
+        "morning_boost" | "morning_lift" => "morning",
+        "weekend_warmup" | "friday_night_warmup" => "friday_night",
+        "decade_1980s" => "decade_80s",
+        "decade_1990s" => "decade_90s",
+        "rainy_day" | "snow_day" | "storm_night" | "sunny_day"
+        | "drive" | "morning" | "focus" | "evening_unwind" | "dinner_groove"
+        | "friday_night" | "late_night" | "sunday_morning" | "forgotten_gems"
+        | "fresh_arrivals" | "decade_80s" | "decade_90s" | "decade_2000s"
+        | "comfort" | "weekly_radar" | "deep_cuts" | "curated_mix"
+        | "winter_holiday" | "new_years_eve" | "cozy_winter" | "lunar_new_year"
+        | "valentines" | "carnival" | "celtic_spring" | "spring" | "summer"
+        | "summer_solstice" | "late_summer_reset" | "autumn" | "halloween"
+        | "taste_island_core_1" | "taste_island_core_2" | "taste_island_core_3"
+        | "taste_island_core_4" | "taste_island_core_5" | "taste_island_core_6"
+        | "taste_island_specialty_musical" | "taste_island_specialty_holiday"
+        | "taste_island_specialty_kids" => return Some(slug),
+        _ => return None,
+    };
+    Some(known.to_string())
 }
 
 fn normalize_sleeve_slug(raw: &str) -> String {
@@ -2920,45 +1792,6 @@ fn normalize_sleeve_slug(raw: &str) -> String {
         "adventurous" => "deep_cuts".to_string(),
         "noel" | "christmas" => "winter_holiday".to_string(),
         _ => normalized,
-    }
-}
-
-fn format_for_you_subtitle(
-    pl: &LocalPlaylist,
-    sleeve: Option<&str>,
-    offline_ready: bool,
-) -> String {
-    let count = pl.song_count;
-    let track_word = if count == 1 { "track" } else { "tracks" };
-    if sleeve == Some("drive") {
-        return if offline_ready {
-            format!("Offline-first · {count} {track_word}")
-        } else {
-            format!("Car mix · {count} {track_word}")
-        };
-    }
-    match pl.kind.as_str() {
-        "seasonal" => {
-            if offline_ready {
-                format!("Seasonal · Offline · {count} {track_word}")
-            } else {
-                format!("Seasonal · {count} {track_word}")
-            }
-        }
-        "discovery" | "rolling" => {
-            if offline_ready {
-                format!("Offline · {count} Discovery picks")
-            } else {
-                format!("{count} Discovery picks")
-            }
-        }
-        _ => {
-            if offline_ready {
-                format!("Offline · {count} {track_word}")
-            } else {
-                format!("{count} {track_word}")
-            }
-        }
     }
 }
 
@@ -3022,38 +1855,81 @@ fn artist_sort_key(name: &str) -> String {
     fold_diacritics_ascii(stripped)
 }
 
-/// Returns `(prefix_stripped, prefix_and_suffix_stripped)` so both exact names like `"Drive Mix"`
-/// and spoken intents like `"Play Noël mix"` rank accurately.
-fn strip_voice_affixes(raw: &str) -> (String, String) {
-    let mut s = raw.trim().to_string();
-    let lower = s.to_ascii_lowercase();
-    for prefix in [
-        "play some ",
-        "play the ",
-        "play my ",
-        "play ",
-        "listen to ",
-        "put on ",
-        "joue ",
-        "lance ",
-        "mets ",
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoiceScope {
+    Any,
+    Playlist,
+    Artist,
+    Album,
+    Track,
+    Radio,
+}
+
+impl VoiceScope {
+    fn allows(self, kind: Self) -> bool {
+        self == Self::Any || self == kind || (self == Self::Radio && kind == Self::Artist)
+    }
+}
+
+struct VoiceCandidate {
+    // Match tier precedes media type, playlist subtype and word coverage.
+    score: (u8, u8, u8, u32),
+    kind: VoiceMatchKind,
+    target_id: String,
+    label: String,
+    track_ids: Vec<String>,
+}
+
+fn has_exact_voice_match(best: &Option<VoiceCandidate>) -> bool {
+    best.as_ref().is_some_and(|b| b.score.0 == 4)
+}
+
+fn strip_voice_article(query: &str) -> &str {
+    ["the ", "my ", "some "]
+        .into_iter()
+        .find_map(|prefix| query.strip_prefix(prefix))
+        .unwrap_or(query)
+}
+
+/// Keep the original alphabet for SQLite's Unicode tokenizer. Only the spoken
+/// command words need ASCII case folding.
+fn parse_voice_request(raw: &str) -> (VoiceScope, String) {
+    let words = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let words = words.trim_matches(|c: char| !c.is_alphanumeric());
+    let subject = ["play ", "listen to ", "put on ", "joue ", "lance ", "mets "]
+        .into_iter()
+        .find_map(|prefix| words.strip_prefix(prefix))
+        .unwrap_or(words);
+    let intent = strip_voice_article(subject);
+    for (prefix, scope) in [
+        ("playlist ", VoiceScope::Playlist),
+        ("album ", VoiceScope::Album),
+        ("artist ", VoiceScope::Artist),
+        ("music by ", VoiceScope::Artist),
+        ("songs by ", VoiceScope::Artist),
+        ("song ", VoiceScope::Track),
+        ("track ", VoiceScope::Track),
+        ("radio for ", VoiceScope::Radio),
+        ("radio by ", VoiceScope::Radio),
     ] {
-        if lower.starts_with(prefix) {
-            s = s[prefix.len()..].trim().to_string();
-            break;
+        if let Some(name) = intent.strip_prefix(prefix) {
+            return (scope, name.to_string());
         }
     }
-
-    let mut stripped = s.clone();
-    let lower2 = stripped.to_ascii_lowercase();
-    for suffix in [" playlist", " radio", " mix"] {
-        if lower2.ends_with(suffix) {
-            stripped = stripped[..stripped.len() - suffix.len()].trim().to_string();
-            break;
+    for (suffix, scope) in [
+        (" playlist", VoiceScope::Playlist),
+        (" album", VoiceScope::Album),
+        (" radio", VoiceScope::Radio),
+    ] {
+        if let Some(name) = subject.strip_suffix(suffix) {
+            return (scope, name.to_string());
         }
     }
-
-    (s, stripped)
+    (VoiceScope::Any, subject.to_string())
 }
 
 /// Scores how well `candidate` matches `query` (both already normalized via `normalize_match_text`).
@@ -3222,6 +2098,143 @@ mod tests {
         }
     }
 
+    async fn voice_library() -> AutoBrowseEngine {
+        let pool = open_pool(std::path::Path::new(":memory:")).await.unwrap();
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO artists (id, name, updated_at)
+                VALUES ('dp', 'Daft Punk', 1), ('unsynced', 'Massive Attack', 1);
+            INSERT INTO albums (id, name, artist_name, updated_at)
+                VALUES ('sessions', 'Get Lucky Sessions', 'The Covers', 1);
+            INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at)
+            VALUES
+                ('original', 'Get Lucky', 'dp', 'Daft Punk', NULL, 'Random Access Memories', 1),
+                ('version', 'Get Lucky', NULL, 'The Covers', 'sessions', 'Get Lucky Sessions', 1),
+                ('other', 'Blitzkrieg Bop', NULL, 'Ramones', NULL, 'Ramones', 1),
+                ('stand', 'Stand By Me', NULL, 'Ben E. King', NULL, 'Stand By Me', 1);
+            INSERT INTO playlists (id, name, updated_at)
+                VALUES ('remixes', 'Get Lucky Remixes', 1), ('collision', 'Daft Punk', 1);
+            INSERT INTO playlist_tracks (playlist_id, position, track_id)
+                VALUES ('remixes', 0, 'other'), ('collision', 0, 'other');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        AutoBrowseEngine::new(pool)
+    }
+
+    #[tokio::test]
+    async fn voice_search_matches_title_and_artist_without_losing_literal_by() {
+        let engine = voice_library().await;
+        for (request, expected) in [
+            ("Play Get Lucky by Daft Punk", "original"),
+            ("song Get Lucky BY The Covers", "version"),
+            ("Play Stand By Me", "stand"),
+            ("Play Stand By Me by Ben E. King", "stand"),
+        ] {
+            let found = engine.voice_search(request, false).await.unwrap().unwrap();
+            assert_eq!(found.kind, VoiceMatchKind::Track, "{request}");
+            assert_eq!(found.track_ids, [expected], "{request}");
+        }
+        assert!(engine
+            .voice_search("Play Get Lucky by Ramones", false)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn voice_search_ranks_exact_songs_and_honors_explicit_media_types() {
+        let engine = voice_library().await;
+        let song = engine
+            .voice_search("Play Get Lucky", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(song.kind, VoiceMatchKind::Track);
+        assert!(matches!(song.target_id.as_str(), "original" | "version"));
+        assert_eq!(song.track_ids, [song.target_id]);
+        for (request, kind, expected) in [
+            ("Play Get Lucky playlist", VoiceMatchKind::Playlist, "remixes"),
+            ("Play the album Get Lucky", VoiceMatchKind::Album, "sessions"),
+            ("Play artist Daft Punk", VoiceMatchKind::Artist, "dp"),
+        ] {
+            let found = engine.voice_search(request, false).await.unwrap().unwrap();
+            assert_eq!(found.kind, kind, "{request}");
+            assert_eq!(found.target_id, expected, "{request}");
+        }
+        assert!(engine
+            .voice_search("Play Stand By Me playlist", false)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn voice_search_returns_the_station_id_even_before_artist_tracks_sync() {
+        let engine = voice_library().await;
+        for (request, expected) in [
+            ("Play Daft Punk Radio", "radio:artist:dp"),
+            ("Play Massive Attack Radio", "radio:artist:unsynced"),
+        ] {
+            let station = engine.voice_search(request, false).await.unwrap().unwrap();
+            assert_eq!(station.kind, VoiceMatchKind::Artist);
+            assert_eq!(station.target_id, expected);
+            assert!(station.track_ids.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_search_keeps_offline_requests_within_downloads() {
+        let engine = voice_library().await;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cover.flac");
+        let missing = dir.path().join("missing.flac");
+        std::fs::write(&path, [0; 1024]).unwrap();
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO artists (id, name, updated_at) VALUES ('covers', 'The Covers', 1);
+            UPDATE tracks SET artist_id = 'covers' WHERE id = 'version';
+            INSERT INTO playlist_tracks (playlist_id, position, track_id)
+                VALUES ('remixes', 1, 'original'), ('remixes', 2, 'version');
+            "#,
+        )
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO offline_downloads
+                (track_id, local_path, format, size_bytes, downloaded_at, last_accessed_at)
+            VALUES ('version', ?, 'flac', 1024, 1, 1), ('original', ?, 'flac', 1024, 1, 1)
+            "#,
+        )
+        .bind(path.to_str().unwrap())
+        .bind(missing.to_str().unwrap())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+
+        let requests = [
+            "Play Get Lucky",
+            "Play Get Lucky playlist",
+            "Play artist The Covers",
+            "Play album Get Lucky Sessions",
+        ];
+        for request in requests {
+            let found = engine.voice_search(request, true).await.unwrap().unwrap();
+            assert_eq!(found.track_ids, ["version"], "{request}");
+        }
+        for request in ["Get Lucky by Daft Punk", "Daft Punk Radio"] {
+            assert!(engine.voice_search(request, true).await.unwrap().is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+        for request in requests {
+            assert!(engine.voice_search(request, true).await.unwrap().is_none());
+        }
+    }
+
     #[test]
     fn zero_bpm_falls_back_to_rg_and_genre_and_non_finite_never_ranks_first() {
         // 1. sonic_bpm = Some(0.0) with sonic_energy = None must fall back to rg_track_gain
@@ -3314,13 +2327,13 @@ mod tests {
     #[test]
     fn allocate_for_you_slots_never_exceeds_total_limit_and_daily_mix_prefers_sleeve() {
         for total_limit in 0..=24 {
-            let (rn, dm, disc, cont) = allocate_for_you_slots(10, 10, 10, 10, total_limit);
+            let (rn, dm, disc) = allocate_for_you_slots(10, 10, 10, total_limit);
             assert!(
-                rn + dm + disc + cont <= total_limit,
+                rn + dm + disc <= total_limit,
                 "allocated sum {} exceeded total_limit {total_limit}",
-                rn + dm + disc + cont
+                rn + dm + disc
             );
-            assert_eq!(rn + dm + disc + cont, total_limit);
+            assert_eq!(rn + dm + disc, total_limit);
         }
 
         let pl = LocalPlaylist {

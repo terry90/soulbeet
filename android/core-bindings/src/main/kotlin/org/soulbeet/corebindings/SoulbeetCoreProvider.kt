@@ -1,6 +1,9 @@
 package org.soulbeet.corebindings
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -41,8 +44,12 @@ object SoulbeetCoreProvider {
     private val lock = Any()
     private val initMutex = Mutex()
 
-    @Volatile
-    private var instance: CoreClient? = null
+    private val currentClient = MutableStateFlow<CoreClient?>(null)
+    val clients: StateFlow<CoreClient?> = currentClient.asStateFlow()
+
+    private var instance: CoreClient?
+        get() = currentClient.value
+        set(value) { currentClient.value = value }
 
     @Volatile
     private var initializer: (suspend () -> CoreClient?)? = null

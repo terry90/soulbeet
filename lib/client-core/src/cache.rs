@@ -24,6 +24,92 @@ use crate::subsonic::{
     is_subsonic_error_content_type, parse_subsonic_error_bytes, SubsonicClient,
 };
 
+#[derive(Default, sqlx::FromRow)]
+struct AudioSource {
+    revision: Option<String>,
+    suffix: Option<String>,
+    content_type: Option<String>,
+    bit_rate: Option<i64>,
+}
+
+impl AudioSource {
+    async fn load(pool: &SqlitePool, track_id: &str) -> CoreResult<Self> {
+        Ok(sqlx::query_as("SELECT * FROM track_audio_sources WHERE id = ?")
+            .bind(track_id)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default())
+    }
+
+    // A raw request preserves the source, which can be lossy. For downloads,
+    // prefer the response itself over either the library or requested profile.
+    fn media_info(
+        &self,
+        profile: &AudioQualityProfile,
+        content_type: Option<&str>,
+        header: &[u8],
+    ) -> (String, Option<u32>) {
+        let original = self
+            .suffix
+            .as_deref()
+            .or_else(|| audio_mime(self.content_type.as_deref()));
+        let raw = matches!(profile, AudioQualityProfile::LosslessFlac)
+            || profile.format_label().eq_ignore_ascii_case("raw");
+        let requested = if raw {
+            original.unwrap_or("raw")
+        } else {
+            profile.format_label()
+        };
+        let observed = audio_header(header).or_else(|| audio_mime(content_type));
+        let format = match observed {
+            Some("ogg") if requested == "opus" => "opus",
+            Some(format) => format,
+            None => requested,
+        };
+        let bit_rate = if raw || format != requested {
+            self.bit_rate
+                .filter(|&b| b > 0 && original.is_none_or(|f| f == format))
+                .and_then(|b| u32::try_from(b).ok())
+        } else {
+            profile.max_bit_rate()
+        };
+        (format.to_string(), bit_rate)
+    }
+}
+
+fn is_complete_audio_file(metadata: &std::fs::Metadata, size_bytes: i64) -> bool {
+    metadata.is_file() && size_bytes > 0 && metadata.len() == size_bytes as u64
+}
+
+fn audio_mime(content_type: Option<&str>) -> Option<&'static str> {
+    let mime = content_type?.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/opus" => Some("opus"),
+        "audio/ogg" | "application/ogg" => Some("ogg"),
+        "audio/aac" | "audio/aacp" => Some("aac"),
+        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        _ => None,
+    }
+}
+
+fn audio_header(header: &[u8]) -> Option<&'static str> {
+    match header {
+        [b'f', b'L', b'a', b'C', ..] => Some("flac"),
+        [b'O', b'g', b'g', b'S', ..] if header.windows(8).any(|s| s == b"OpusHead") => {
+            Some("opus")
+        }
+        [b'O', b'g', b'g', b'S', ..] => Some("ogg"),
+        [0xff, b, ..] if b & 0xf6 == 0xf0 => Some("aac"),
+        [0xff, b, ..] if b & 0xe6 == 0xe2 => Some("mp3"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some("wav"),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("m4a"),
+        _ => None,
+    }
+}
+
 /// RAII guard that removes an in-progress `.part` file on error, cancellation, or drop
 /// unless explicitly disarmed after a successful atomic `rename`.
 struct PartFileGuard {
@@ -206,19 +292,25 @@ impl CacheManager {
         let unpin_drive = !policy.auto_pin_drive_mix;
         *self.policy.write().await = policy;
         if unpin_drive {
-            let res = sqlx::query(
-                "DELETE FROM offline_pins WHERE target_kind = 'drive_mix' AND target_id = 'drive_mix'",
-            )
-            .execute(&self.pool)
-            .await?;
-            if res.rows_affected() > 0 {
-                self.recompute_pin_flags_locked().await?;
-            }
+            self.clear_automatic_drive_pin_locked().await?;
         }
         self.sweep_orphaned_parts().await;
         self.enforce_budget_locked(None).await?;
         self.enforce_cover_art_budget_locked(None).await?;
         Ok(())
+    }
+
+    async fn clear_automatic_drive_pin_locked(&self) -> CoreResult<bool> {
+        let deleted = sqlx::query(
+            "DELETE FROM offline_pins WHERE target_kind = 'drive_mix' AND NOT is_manual",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if deleted > 0 {
+            self.recompute_pin_flags_locked().await?;
+        }
+        Ok(deleted > 0)
     }
 
     /// Resolves whether a track should play from local disk cache or stream over HTTP.
@@ -232,35 +324,38 @@ impl CacheManager {
         {
             let _guard = self.cache_lock.lock().await;
             let cached = sqlx::query_as::<_, OfflineTrackEntry>(
-                "SELECT * FROM offline_downloads WHERE track_id = ?",
+                "SELECT * FROM offline_download_status WHERE track_id = ? AND (is_current OR ?)",
             )
             .bind(track_id)
+            .bind(offline_only)
             .fetch_optional(&self.pool)
             .await?;
 
             if let Some(entry) = cached {
-                if tokio::fs::try_exists(&entry.local_path)
-                    .await
-                    .unwrap_or(false)
-                {
-                    sqlx::query(
-                        "UPDATE offline_downloads SET last_accessed_at = ? WHERE track_id = ?",
-                    )
-                    .bind(now_unix())
-                    .bind(track_id)
-                    .execute(&self.pool)
-                    .await?;
-                    return Ok(PlaybackSource::LocalFile {
-                        path: entry.local_path,
-                        format: entry.format,
-                        bit_rate: entry.bit_rate.map(|b| b.max(0) as u32),
-                    });
+                match tokio::fs::metadata(&entry.local_path).await {
+                    Ok(meta) if is_complete_audio_file(&meta, entry.size_bytes) => {
+                        sqlx::query(
+                            "UPDATE offline_downloads SET last_accessed_at = ? WHERE track_id = ?",
+                        )
+                        .bind(now_unix())
+                        .bind(track_id)
+                        .execute(&self.pool)
+                        .await?;
+                        return Ok(PlaybackSource::LocalFile {
+                            path: entry.local_path,
+                            format: entry.format,
+                            bit_rate: entry.bit_rate.map(|b| b.max(0) as u32),
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
+                            .bind(track_id)
+                            .execute(&self.pool)
+                            .await?;
+                    }
+                    // Keep the path in the index so replacement can clean up the broken file.
+                    _ => {}
                 }
-                // Stale DB row whose backing file disappeared externally: prune row.
-                sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
-                    .bind(track_id)
-                    .execute(&self.pool)
-                    .await?;
             }
         }
 
@@ -276,43 +371,99 @@ impl CacheManager {
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = SubsonicClient::new(self.http.clone(), creds);
         let url = subsonic.stream_url(track_id, profile)?;
+        let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
+            .await?
+            .media_info(profile, None, &[]);
         Ok(PlaybackSource::RemoteStream {
             url,
-            format: profile.format_label().to_string(),
-            bit_rate: profile.max_bit_rate(),
+            format,
+            bit_rate,
         })
     }
 
     /// Pins a track, album, artist, playlist, or dynamic collection (Starred / Weekly Radar / Seasonal).
     /// Returns the list of track IDs in this pin target that are not yet cached locally.
     pub async fn pin(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
+        self.pin_with_origin(target, true).await
+    }
+
+    async fn pin_with_origin(&self, target: &PinTarget, manual: bool) -> CoreResult<Vec<String>> {
         let _guard = self.cache_lock.lock().await;
         let (kind, id) = target.as_db_pair();
         sqlx::query(
             r#"
-            INSERT INTO offline_pins (target_kind, target_id, pinned_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(target_kind, target_id) DO UPDATE SET pinned_at = excluded.pinned_at
+            INSERT INTO offline_pins (target_kind, target_id, pinned_at, is_manual)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(target_kind, target_id) DO UPDATE SET
+                pinned_at = excluded.pinned_at, is_manual = excluded.is_manual
+            WHERE excluded.is_manual OR NOT offline_pins.is_manual
             "#,
         )
         .bind(kind)
         .bind(&id)
         .bind(now_unix())
+        .bind(manual)
         .execute(&self.pool)
         .await?;
 
         self.recompute_pin_flags_locked().await?;
-        let target_tracks = self.resolve_pin_target_tracks(target).await?;
-        let cached: HashSet<String> =
-            sqlx::query_scalar::<_, String>("SELECT track_id FROM offline_downloads")
-                .fetch_all(&self.pool)
-                .await?
-                .into_iter()
-                .collect();
+        self.missing_pin_tracks(target).await
+    }
 
-        Ok(target_tracks
-            .into_iter()
-            .filter(|tid| !cached.contains(tid))
+    /// Read-only reconciliation. A delayed worker must never recreate a removed pin,
+    /// or download a rule-managed collection over a metered connection.
+    pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
+        let _guard = self.cache_lock.lock().await;
+        let (kind, id) = target.as_db_pair();
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM offline_pins
+             WHERE target_kind = ? AND target_id = ? AND is_manual)",
+        )
+        .bind(kind)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        if !active {
+            return Ok(Vec::new());
+        }
+        self.missing_pin_tracks(target).await
+    }
+
+    async fn missing_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
+        let target_tracks = self.resolve_pin_target_tracks(target).await?;
+        self.missing_tracks(&target_tracks).await
+    }
+
+    async fn missing_tracks(&self, tracks: &[String]) -> CoreResult<Vec<String>> {
+        let cached = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT track_id, local_path, size_bytes FROM offline_download_status
+             WHERE is_current AND track_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(serde_json::to_string(tracks)?)
+        .fetch_all(&self.pool)
+        .await?;
+        // Check a large pin in one blocking task instead of dispatching a task
+        // per file while holding the cache lock.
+        let present = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let mut ids = HashSet::new();
+            for (id, path, size) in cached {
+                match std::fs::metadata(&path) {
+                    Ok(meta) if is_complete_audio_file(&meta, size) => {
+                        ids.insert(id);
+                    }
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+            Ok(ids)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let mut seen = HashSet::new();
+        Ok(tracks
+            .iter()
+            .filter(|id| !present.contains(*id) && seen.insert(*id))
+            .cloned()
             .collect())
     }
 
@@ -425,6 +576,7 @@ impl CacheManager {
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = SubsonicClient::new(self.http.clone(), creds);
         let url = subsonic.download_url(track_id, profile)?;
+        let source = AudioSource::load(&self.pool, track_id).await?;
 
         let resp = self.http.get(&url).send().await?;
         let status = resp.status();
@@ -448,13 +600,12 @@ impl CacheManager {
 
         tokio::fs::create_dir_all(&self.cache_dir).await?;
         let safe_id = encode_filename_key(track_id);
-        let safe_ext = sanitize_extension(profile.file_extension());
-        let final_path = self.cache_dir.join(format!("{safe_id}.{safe_ext}"));
         let part_path = self
             .cache_dir
             .join(format!("{safe_id}.{}.part", Uuid::new_v4()));
 
         let mut part_guard = PartFileGuard::new(part_path.clone(), self.active_parts.clone());
+        let mut header = Vec::with_capacity(64);
 
         let size_bytes: u64 = {
             let mut file = tokio::fs::File::create(&part_path).await?;
@@ -468,6 +619,7 @@ impl CacheManager {
                     )));
                 }
                 let bytes = chunk?;
+                header.extend_from_slice(&bytes[..bytes.len().min(64 - header.len())]);
                 file.write_all(&bytes).await?;
                 size_bytes = size_bytes.saturating_add(bytes.len() as u64);
             }
@@ -493,29 +645,31 @@ impl CacheManager {
                 .fetch_optional(&self.pool)
                 .await?;
 
+        // Keep the unique filename. Even a same-codec replacement must leave
+        // the previous file intact until SQLite has committed the new path.
+        let (format, bit_rate) = source.media_info(profile, content_type.as_deref(), &header);
+        let final_path = part_path.with_extension(sanitize_extension(&format));
         tokio::fs::rename(&part_path, &final_path).await?;
         part_guard.disarm();
 
-        let new_path_str = final_path.display().to_string();
         let entry = match self
             .register_cached_file_locked(
                 track_id,
                 &final_path,
-                profile.format_label(),
-                profile.max_bit_rate(),
+                &format,
+                bit_rate,
                 size_bytes,
                 pinned,
                 pin_source,
                 now_unix(),
-                prev_path.clone(),
+                prev_path,
+                source.revision.as_deref(),
             )
             .await
         {
             Ok(entry) => entry,
             Err(err) => {
-                if prev_path.as_deref() != Some(new_path_str.as_str()) {
-                    let _ = tokio::fs::remove_file(&final_path).await;
-                }
+                let _ = tokio::fs::remove_file(&final_path).await;
                 return Err(err);
             }
         };
@@ -540,6 +694,7 @@ impl CacheManager {
         accessed_at: i64,
     ) -> CoreResult<OfflineTrackEntry> {
         let _guard = self.cache_lock.lock().await;
+        let source = AudioSource::load(&self.pool, track_id).await?;
         let prev_path: Option<String> =
             sqlx::query_scalar("SELECT local_path FROM offline_downloads WHERE track_id = ?")
                 .bind(track_id)
@@ -556,6 +711,7 @@ impl CacheManager {
                 pin_source,
                 accessed_at,
                 prev_path,
+                source.revision.as_deref(),
             )
             .await?;
         self.enforce_budget_locked(Some(track_id)).await?;
@@ -574,22 +730,11 @@ impl CacheManager {
         pin_source: Option<&str>,
         accessed_at: i64,
         prev_path: Option<String>,
+        source_revision: Option<&str>,
     ) -> CoreResult<OfflineTrackEntry> {
         let effective_pinned = pinned || self.is_track_pinned_by_rules(track_id).await?;
         let new_path_str = local_path.display().to_string();
         let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
-
-        let entry = OfflineTrackEntry {
-            track_id: track_id.to_string(),
-            local_path: new_path_str.clone(),
-            format: format.to_string(),
-            bit_rate: bit_rate.map(i64::from),
-            size_bytes: size_i64,
-            pinned: effective_pinned,
-            pin_source: pin_source.map(ToString::to_string),
-            downloaded_at: accessed_at,
-            last_accessed_at: accessed_at,
-        };
 
         let mut tx = self.pool.begin().await?;
         if pinned {
@@ -608,34 +753,48 @@ impl CacheManager {
             .await?;
         }
 
-        sqlx::query(
+        // A sync may have replaced the source during the transfer. Check the
+        // revision in the write itself so an older response cannot win a race.
+        let entry = sqlx::query_as::<_, OfflineTrackEntry>(
             r#"
             INSERT INTO offline_downloads (
                 track_id, local_path, format, bit_rate, size_bytes,
-                pinned, pin_source, downloaded_at, last_accessed_at
+                pinned, pin_source, downloaded_at, last_accessed_at, source_revision
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ? IS (SELECT revision FROM track_audio_sources WHERE id = ?)
             ON CONFLICT(track_id) DO UPDATE SET
                 local_path = excluded.local_path,
                 format = excluded.format,
                 bit_rate = excluded.bit_rate,
                 size_bytes = excluded.size_bytes,
                 pinned = CASE WHEN offline_downloads.pinned = 1 OR excluded.pinned = 1 THEN 1 ELSE 0 END,
-                pin_source = COALESCE(excluded.pin_source, offline_downloads.pin_source),
-                last_accessed_at = excluded.last_accessed_at
+                pin_source = CASE
+                    WHEN offline_downloads.pinned AND excluded.pin_source = 'prefetch'
+                        THEN offline_downloads.pin_source
+                    ELSE COALESCE(excluded.pin_source, offline_downloads.pin_source)
+                END,
+                downloaded_at = excluded.downloaded_at,
+                last_accessed_at = excluded.last_accessed_at,
+                source_revision = excluded.source_revision
+            RETURNING *
             "#,
         )
-        .bind(&entry.track_id)
-        .bind(&entry.local_path)
-        .bind(&entry.format)
-        .bind(entry.bit_rate)
-        .bind(entry.size_bytes)
-        .bind(entry.pinned)
-        .bind(&entry.pin_source)
-        .bind(entry.downloaded_at)
-        .bind(entry.last_accessed_at)
-        .execute(&mut *tx)
-        .await?;
+        .bind(track_id)
+        .bind(&new_path_str)
+        .bind(format)
+        .bind(bit_rate.map(i64::from))
+        .bind(size_i64)
+        .bind(effective_pinned)
+        .bind(pin_source)
+        .bind(accessed_at)
+        .bind(accessed_at)
+        .bind(source_revision)
+        .bind(source_revision)
+        .bind(track_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| CoreError::Io(std::io::Error::other("audio changed during download")))?;
         tx.commit().await?;
 
         if let Some(old_path) = prev_path {
@@ -741,18 +900,10 @@ impl CacheManager {
         }
 
         let mut downloaded = Vec::new();
-        for track_id in &queue_track_ids[start..end] {
+        let missing = self.missing_tracks(&queue_track_ids[start..end]).await?;
+        for track_id in &missing {
             if cancelled.load(Ordering::Relaxed) {
                 break;
-            }
-            let exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(1) FROM offline_downloads WHERE track_id = ?",
-            )
-            .bind(track_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if exists > 0 {
-                continue;
             }
             match self
                 .download_track_cancellable(track_id, profile, false, Some("prefetch"), cancelled)
@@ -798,30 +949,26 @@ impl CacheManager {
         let mut seen = HashSet::new();
 
         if policy.auto_pin_drive_mix {
-            for tid in self.pin(&PinTarget::DriveMix).await? {
+            for tid in self.pin_with_origin(&PinTarget::DriveMix, false).await? {
                 if seen.insert(tid.clone()) {
                     to_download.push((tid, "drive_mix".to_string()));
                 }
             }
         } else {
-            let has_drive_pin: i64 = sqlx::query_scalar(
-                "SELECT COUNT(1) FROM offline_pins WHERE target_kind = 'drive_mix' AND target_id = 'drive_mix'",
-            )
-            .fetch_one(&self.pool)
-            .await?;
-            if has_drive_pin > 0 {
-                self.unpin(&PinTarget::DriveMix).await?;
+            let _guard = self.cache_lock.lock().await;
+            if self.clear_automatic_drive_pin_locked().await? {
+                self.enforce_budget_locked(None).await?;
             }
         }
         if policy.auto_pin_starred {
-            for tid in self.pin(&PinTarget::Starred).await? {
+            for tid in self.pin_with_origin(&PinTarget::Starred, false).await? {
                 if seen.insert(tid.clone()) {
                     to_download.push((tid, "starred".to_string()));
                 }
             }
         }
         if policy.auto_pin_weekly_radar {
-            for tid in self.pin(&PinTarget::WeeklyRadar).await? {
+            for tid in self.pin_with_origin(&PinTarget::WeeklyRadar, false).await? {
                 if seen.insert(tid.clone()) {
                     to_download.push((tid, "weekly_radar".to_string()));
                 }
@@ -834,7 +981,7 @@ impl CacheManager {
             .fetch_all(&self.pool)
             .await?;
             for slug in slugs {
-                for tid in self.pin(&PinTarget::SeasonalPack(slug.clone())).await? {
+                for tid in self.pin_with_origin(&PinTarget::SeasonalPack(slug.clone()), false).await? {
                     if seen.insert(tid.clone()) {
                         to_download.push((tid, format!("seasonal:{slug}")));
                     }
@@ -2032,6 +2179,36 @@ mod tests {
     use super::*;
     use image::{ImageFormat, Rgba};
     use std::f32::consts::PI;
+
+    #[test]
+    fn download_format_uses_bytes_before_mime_or_requested_profile() {
+        let source = AudioSource {
+            suffix: Some("mp3".into()),
+            bit_rate: Some(320),
+            ..Default::default()
+        };
+        let raw = AudioQualityProfile::LosslessFlac;
+        assert_eq!(
+            source.media_info(&raw, Some("audio/mpeg"), b"fLaC"),
+            ("flac".into(), None)
+        );
+        assert_eq!(
+            source.media_info(&raw, Some("audio/ogg"), b"OggS\0\x02OpusHead"),
+            ("opus".into(), None)
+        );
+        assert_eq!(
+            source.media_info(
+                &AudioQualityProfile::CellularOpus160,
+                Some("Audio/MPEG; charset=binary"),
+                b"ID3",
+            ),
+            ("mp3".into(), Some(320))
+        );
+        assert_eq!(
+            AudioSource::default().media_info(&raw, None, &[]),
+            ("raw".into(), None)
+        );
+    }
 
     fn encode_image(img: &RgbaImage, format: ImageFormat) -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());

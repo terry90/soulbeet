@@ -478,8 +478,18 @@ impl SoulbeetCore {
         track_id: &str,
         profile: &AudioQualityProfile,
     ) -> CoreResult<PlaybackSource> {
+        self.resolve_playback_source_with_offline(track_id, profile, false)
+            .await
+    }
+
+    pub async fn resolve_playback_source_with_offline(
+        &self,
+        track_id: &str,
+        profile: &AudioQualityProfile,
+        offline_only: bool,
+    ) -> CoreResult<PlaybackSource> {
         self.cache
-            .resolve_playback_source(track_id, profile, self.is_offline_only())
+            .resolve_playback_source(track_id, profile, offline_only || self.is_offline_only())
             .await
     }
 
@@ -688,6 +698,7 @@ impl SoulbeetCore {
                 replayed: 0,
                 failed: 0,
                 remaining: self.outbox.pending_count().await?,
+                next_retry_at: None,
             });
         }
         self.outbox.drain().await
@@ -702,6 +713,7 @@ impl SoulbeetCore {
                 replayed: 0,
                 failed: 0,
                 remaining: self.outbox.pending_count().await?,
+                next_retry_at: None,
             });
         }
         self.outbox.drain_cancellable(cancelled).await
@@ -779,12 +791,23 @@ impl SoulbeetCore {
         parent_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        self.auto_browse.children(parent_id, offline_only).await
+        self.auto_browse
+            .children(parent_id, offline_only || self.is_offline_only())
+            .await
     }
 
     pub async fn voice_search(&self, query: &str) -> CoreResult<Option<VoiceMatchResult>> {
+        self.voice_search_with_offline(query, false).await
+    }
+
+    /// The head unit may request downloaded music without changing the app-wide preference.
+    pub async fn voice_search_with_offline(
+        &self,
+        query: &str,
+        offline_only: bool,
+    ) -> CoreResult<Option<VoiceMatchResult>> {
         self.auto_browse
-            .voice_search(query, self.is_offline_only())
+            .voice_search(query, offline_only || self.is_offline_only())
             .await
     }
 

@@ -956,6 +956,7 @@ pub struct FfiDrainReport {
     pub replayed: u64,
     pub failed: u64,
     pub remaining: u64,
+    pub next_retry_at: Option<i64>,
 }
 
 impl From<DrainReport> for FfiDrainReport {
@@ -964,6 +965,7 @@ impl From<DrainReport> for FfiDrainReport {
             replayed: v.replayed as u64,
             failed: v.failed as u64,
             remaining: v.remaining as u64,
+            next_retry_at: v.next_retry_at,
         }
     }
 }
@@ -1286,6 +1288,10 @@ pub struct FfiPersistedPlaybackSession {
     pub is_playing: bool,
     pub source_label: Option<String>,
     pub updated_at: i64,
+    #[uniffi(default = [])]
+    pub shuffle_order: Vec<u32>,
+    #[uniffi(default = [])]
+    pub endless_indices: Vec<u32>,
 }
 
 impl From<FfiPersistedPlaybackSession> for PersistedPlaybackSession {
@@ -1297,6 +1303,8 @@ impl From<FfiPersistedPlaybackSession> for PersistedPlaybackSession {
             is_playing: v.is_playing,
             source_label: v.source_label,
             updated_at: v.updated_at,
+            shuffle_order: v.shuffle_order,
+            endless_indices: v.endless_indices,
         }
     }
 }
@@ -1310,6 +1318,8 @@ impl From<PersistedPlaybackSession> for FfiPersistedPlaybackSession {
             is_playing: v.is_playing,
             source_label: v.source_label,
             updated_at: v.updated_at,
+            shuffle_order: v.shuffle_order,
+            endless_indices: v.endless_indices,
         }
     }
 }
@@ -1395,6 +1405,7 @@ pub struct FfiPlaybackSnapshot {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub queue_song_ids: Vec<String>,
+    pub queue_endless: Vec<bool>,
     pub queue_index: u32,
     pub queue_window_start: u32,
     pub volume: f32,
@@ -1433,6 +1444,7 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             position_ms: v.position_ms,
             duration_ms: v.duration_ms,
             queue_song_ids: v.queue_song_ids,
+            queue_endless: v.queue_endless,
             queue_index: v.queue_index as usize,
             queue_window_start: v.queue_window_start as usize,
             volume,
@@ -1463,6 +1475,7 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             position_ms: v.position_ms,
             duration_ms: v.duration_ms,
             queue_song_ids: v.queue_song_ids,
+            queue_endless: v.queue_endless,
             queue_index: u32::try_from(v.queue_index).unwrap_or(u32::MAX),
             queue_window_start: u32::try_from(v.queue_window_start).unwrap_or(u32::MAX),
             volume: v.volume,
@@ -2845,7 +2858,7 @@ pub trait CoreEventListener: Send + Sync {
 }
 
 enum CoreEvent {
-    ConnectEvent(FfiConnectEvent),
+    ConnectEvent(Box<FfiConnectEvent>),
     SyncCompleted(FfiSyncReport),
     OutboxDrained(FfiDrainReport),
 }
@@ -3060,7 +3073,7 @@ impl SoulbeetCoreHandle {
                     DispatchItem::ConnectState(state) => cb.on_connect_state_changed(state),
                     DispatchItem::CacheStats(stats) => cb.on_cache_changed(stats),
                     DispatchItem::Event(CoreEvent::ConnectEvent(event)) => {
-                        cb.on_connect_event(event)
+                        cb.on_connect_event(*event)
                     }
                     DispatchItem::Event(CoreEvent::SyncCompleted(report)) => {
                         cb.on_sync_completed(report)
@@ -3090,16 +3103,13 @@ impl SoulbeetCoreHandle {
                 match connect_ev_rx.recv().await {
                     Ok(event) => {
                         let is_command = matches!(event, ConnectServerEventDto::Command { .. });
+                        let event = CoreEvent::ConnectEvent(Box::new(event.into()));
                         if is_command {
-                            if connect_tx
-                                .send(CoreEvent::ConnectEvent(event.into()))
-                                .await
-                                .is_err()
-                            {
+                            if connect_tx.send(event).await.is_err() {
                                 break;
                             }
                         } else {
-                            match connect_tx.try_send(CoreEvent::ConnectEvent(event.into())) {
+                            match connect_tx.try_send(event) {
                                 Ok(()) => {}
                                 Err(mpsc::error::TrySendError::Full(_)) => {
                                     tracing::warn!(
@@ -3866,11 +3876,21 @@ impl SoulbeetCoreHandle {
         track_id: String,
         profile: FfiAudioQualityProfile,
     ) -> Result<FfiPlaybackSource, FfiError> {
+        self.resolve_playback_source_with_offline(track_id, profile, false)
+            .await
+    }
+
+    pub async fn resolve_playback_source_with_offline(
+        &self,
+        track_id: String,
+        profile: FfiAudioQualityProfile,
+        offline_only: bool,
+    ) -> Result<FfiPlaybackSource, FfiError> {
         let core = self.core.clone();
         let native_profile: AudioQualityProfile = profile.into();
         self.run_async(async move {
             let src = core
-                .resolve_playback_source(&track_id, &native_profile)
+                .resolve_playback_source_with_offline(&track_id, &native_profile, offline_only)
                 .await
                 .map_err(FfiError::from)?;
             Ok(src.into())
@@ -3985,6 +4005,21 @@ impl SoulbeetCoreHandle {
             .await?;
         self.emit_cache_changed(stats);
         Ok(missing)
+    }
+
+    pub async fn pending_manual_pin_tracks(
+        &self,
+        target: FfiPinTarget,
+    ) -> Result<Vec<String>, FfiError> {
+        let core = self.core.clone();
+        let target = target.into();
+        self.run_async(async move {
+            core.cache()
+                .pending_manual_pin_tracks(&target)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
     }
 
     pub async fn unpin(&self, target: FfiPinTarget) -> Result<u64, FfiError> {
@@ -4339,9 +4374,20 @@ impl SoulbeetCoreHandle {
         &self,
         query: String,
     ) -> Result<Option<FfiVoiceMatchResult>, FfiError> {
+        self.voice_search_with_offline(query, false).await
+    }
+
+    pub async fn voice_search_with_offline(
+        &self,
+        query: String,
+        offline_only: bool,
+    ) -> Result<Option<FfiVoiceMatchResult>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
-            let res = core.voice_search(&query).await.map_err(FfiError::from)?;
+            let res = core
+                .voice_search_with_offline(&query, offline_only)
+                .await
+                .map_err(FfiError::from)?;
             Ok(res.map(Into::into))
         })
         .await

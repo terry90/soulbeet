@@ -69,8 +69,12 @@ impl SubsonicClient {
     /// Profile-aware download URL: raw file endpoint for lossless, transcoded stream for Opus.
     pub fn download_url(&self, song_id: &str, profile: &AudioQualityProfile) -> CoreResult<String> {
         match profile {
+            // An omitted format lets Navidrome apply the player's download transcode.
             AudioQualityProfile::LosslessFlac => Ok(self
-                .endpoint_url("download", &[("id", song_id.to_string())])?
+                .endpoint_url(
+                    "download",
+                    &[("id", song_id.to_string()), ("format", "raw".into())],
+                )?
                 .to_string()),
             AudioQualityProfile::CellularOpus160 | AudioQualityProfile::CustomTranscode { .. } => {
                 self.stream_url(song_id, profile)

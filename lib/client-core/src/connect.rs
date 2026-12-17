@@ -805,6 +805,7 @@ mod tests {
             position_ms: 10_000,
             duration_ms: 180_000,
             queue_song_ids: vec!["song-1".into()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 0.8,

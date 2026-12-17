@@ -431,7 +431,13 @@ impl MutationOutbox {
         .await?;
 
         let mut report = DrainReport::default();
+        // Only the first outstanding mutation for each song is eligible to wake the
+        // scheduler. A later mutation can have a zero deadline but must wait its turn.
         let mut blocked_songs: HashSet<String> = HashSet::new();
+        let mut schedule_retry = |deadline: i64| {
+            let earliest = report.next_retry_at.get_or_insert(deadline);
+            *earliest = (*earliest).min(deadline);
+        };
         let total = rows.len();
 
         for (idx, row) in rows.into_iter().enumerate() {
@@ -445,6 +451,7 @@ impl MutationOutbox {
             }
             let now = now_unix();
             if row.next_retry_at > now {
+                schedule_retry(row.next_retry_at);
                 blocked_songs.insert(row.song_id.clone());
                 report.remaining += 1;
                 continue;
@@ -554,6 +561,7 @@ impl MutationOutbox {
                     .bind(row.seq)
                     .execute(&self.pool)
                     .await?;
+                    schedule_retry(next_retry_at);
                     blocked_songs.insert(row.song_id.clone());
                     report.failed += 1;
                     report.remaining += 1;

@@ -2781,13 +2781,14 @@ impl SyncEngine {
         let local_now = Local::now();
         let local_hour = local_now.hour();
         let local_weekday = local_now.weekday().number_from_monday();
+        let utc_offset_minutes = local_now.offset().local_minus_utc() / 60;
         let coords = *self
             .weather_coords
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let mut url = format!(
-            "{}/api/discovery/contextual-mixes?local_hour={local_hour}&local_weekday={local_weekday}",
+            "{}/api/discovery/contextual-mixes?local_hour={local_hour}&local_weekday={local_weekday}&utc_offset_minutes={utc_offset_minutes}",
             base.trim_end_matches('/')
         );
         if let Some((lat, lon)) = coords {
@@ -5032,11 +5033,40 @@ mod tests {
 
         use crate::cache::CacheManager;
         use crate::db;
-        use crate::models::{CachePolicy, NavidromeCredentials};
+        use crate::models::{
+            AudioQualityProfile, CachePolicy, NavidromeCredentials, PinTarget, PlaybackSource,
+        };
         use crate::sync::SyncEngine;
 
+        const MP3: &[u8] = include_bytes!("../../soulbeet/src/gdstudio/fixtures/silence-40.mp3");
+        const FLAC: &[u8] = include_bytes!("../../soulbeet/src/gdstudio/fixtures/silence-40.flac");
+        const NEW_FLAC: &[u8] = include_bytes!("../../soulbeet/src/gdstudio/fixtures/silence-3.flac");
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
         let phase = Arc::new(AtomicU8::new(0));
         let app = Router::new()
+            .route(
+                "/rest/download",
+                get(
+                    |State(phase): State<Arc<AtomicU8>>,
+                     axum::Extension(pool): axum::Extension<sqlx::SqlitePool>,
+                     Query(q): Query<HashMap<String, String>>| async move {
+                        assert_eq!(q.get("format").map(String::as_str), Some("raw"));
+                        match phase.load(Ordering::SeqCst) {
+                            0 => MP3,
+                            1 => FLAC,
+                            2 => {
+                                sqlx::query("UPDATE tracks SET size_bytes = size_bytes + 1 WHERE id = 's1'")
+                                    .execute(&pool)
+                                    .await
+                                    .unwrap();
+                                NEW_FLAC
+                            }
+                            _ => NEW_FLAC,
+                        }
+                    },
+                )
+                .layer(axum::Extension(pool.clone())),
+            )
             .route(
                 "/rest/getArtists",
                 get(|| async {
@@ -5161,7 +5191,6 @@ mod tests {
         });
 
         let tmp = TempDir::new().unwrap();
-        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
         let http = reqwest::Client::new();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
@@ -5180,12 +5209,31 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache.clone());
 
         assert!(engine.sync(false).await.unwrap().full_sync);
         let before = db::get_track(&pool, "s1").await.unwrap().unwrap();
         assert_eq!(before.suffix.as_deref(), Some("mp3"));
         assert_eq!(before.bit_rate, Some(320));
+
+        let raw = AudioQualityProfile::LosslessFlac;
+        let pin = PinTarget::Track("s1".into());
+        assert!(matches!(
+            cache.resolve_playback_source("s1", &raw, false).await.unwrap(),
+            PlaybackSource::RemoteStream { format, bit_rate: Some(320), .. } if format == "mp3"
+        ));
+        let old = cache.download_track("s1", &raw, true, Some("manual")).await.unwrap();
+        assert!(old.local_path.ends_with(".mp3"));
+        assert_eq!(tokio::fs::read(&old.local_path).await.unwrap(), MP3);
+        sqlx::query("UPDATE tracks SET play_count = 3, updated_at = updated_at + 1 WHERE id = 's1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(cache.pin(&pin).await.unwrap().is_empty());
+        assert!(matches!(
+            cache.resolve_playback_source("s1", &raw, false).await.unwrap(),
+            PlaybackSource::LocalFile { format, .. } if format == "mp3"
+        ));
 
         phase.store(1, Ordering::SeqCst);
         let delta = engine.sync(false).await.unwrap();
@@ -5202,6 +5250,47 @@ mod tests {
         assert!((after.rg_album_gain.unwrap() - (-6.8)).abs() < 1e-4);
         assert!((after.rg_track_peak.unwrap() - 0.99).abs() < 1e-4);
         assert!((after.rg_album_peak.unwrap() - 1.0).abs() < 1e-4);
+
+        assert_eq!(cache.pin(&pin).await.unwrap(), ["s1"]);
+        assert!(matches!(
+            cache.resolve_playback_source("s1", &raw, false).await.unwrap(),
+            PlaybackSource::RemoteStream { format, bit_rate: Some(1050), .. } if format == "flac"
+        ));
+        assert!(matches!(
+            cache.resolve_playback_source("s1", &raw, true).await.unwrap(),
+            PlaybackSource::LocalFile { path, format, .. } if path == old.local_path && format == "mp3"
+        ));
+        let queue = ["current".to_string(), "s1".to_string()];
+        assert_eq!(cache.prefetch_queue(&queue, 0, &raw, true).await.unwrap(), ["s1"]);
+        assert!(!Path::new(&old.local_path).exists());
+        let refreshed = cache.list_offline_tracks().await.unwrap().pop().unwrap();
+        assert!(refreshed.pinned);
+        assert_eq!(refreshed.pin_source.as_deref(), Some("manual"));
+        assert!(refreshed.local_path.ends_with(".flac"));
+        assert_eq!(tokio::fs::read(&refreshed.local_path).await.unwrap(), FLAC);
+        assert!(matches!(
+            cache.resolve_playback_source("s1", &raw, true).await.unwrap(),
+            PlaybackSource::LocalFile { format, bit_rate: Some(1050), .. } if format == "flac"
+        ));
+        assert!(cache.pin(&pin).await.unwrap().is_empty());
+
+        // A second upgrade during the transfer must invalidate the response.
+        phase.store(2, Ordering::SeqCst);
+        let err = cache.download_track("s1", &raw, false, None).await.unwrap_err();
+        assert!(err.to_string().contains("audio changed during download"));
+        assert_eq!(tokio::fs::read(&refreshed.local_path).await.unwrap(), FLAC);
+        assert_eq!(cache.pin(&pin).await.unwrap(), ["s1"]);
+
+        // A failed same-codec replacement must keep the previous path usable.
+        phase.store(3, Ordering::SeqCst);
+        sqlx::query("CREATE TRIGGER reject_refresh BEFORE UPDATE OF local_path ON offline_downloads
+                     BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(cache.download_track("s1", &raw, false, None).await.is_err());
+        assert_eq!(tokio::fs::read(&refreshed.local_path).await.unwrap(), FLAC);
+        assert_eq!(std::fs::read_dir(tmp.path().join("cache")).unwrap().count(), 1);
 
         server.abort();
     }
