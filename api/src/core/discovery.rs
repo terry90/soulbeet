@@ -893,6 +893,14 @@ async fn promote_claimed(
         .map_err(|e| database_failure(Stage::Import, e))?;
 
     if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Err(e) =
+            DiscoveryTrackRow::prune_discovery_rating_origin_in(db, &track.folder_id, song_id).await
+        {
+            warn!(
+                "Could not prune discovery rating origin for promoted track '{}': {e}",
+                track.title
+            );
+        }
         crate::navidrome_proxy::invalidate_transcode_song(song_id);
     }
 

@@ -306,4 +306,72 @@ class TransportIntentTest {
             player.release()
         }
     }
+
+    @Test
+    fun additiveQueueEditsSurviveAutoAdvancePauseAndChunkedEmptySeedingButStopOnReplaceOrClear() {
+        val source = player()
+        val intent = TransportIntent()
+        val session = SessionTransportPlayer(
+            source,
+            currentController = { null },
+            onIdlePause = { intent.advance() },
+            onQueueCleared = { intent.advance(queueReplaced = true) },
+        )
+        source.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                intent.advance(transitionReason = reason)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) intent.advance()
+            }
+        })
+        try {
+            // Chunked >50-track enqueueNext on an empty queue: chunk 0 seeds via enqueueNextOnPlayer
+            // (which triggers onPlayWhenReadyChanged(false) and onMediaItemTransition(PLAYLIST_CHANGED)),
+            // and chunks 1..2 append via enqueueLastOnPlayer. All 120 tracks must land in exact order.
+            val tracks = (0 until 120).map { song("track-$it") }
+            val queueRequest = intent.queueReplacementGeneration
+            val chunks = tracks.chunked(50)
+
+            assertTrue(intent.isQueueCurrent(queueRequest))
+            enqueueNextOnPlayer(source, chunks[0]) {}
+            assertTrue("Seeding an empty queue must not invalidate remaining chunks", intent.isQueueCurrent(queueRequest))
+            enqueueLastOnPlayer(source, chunks[1]) {}
+            assertTrue(intent.isQueueCurrent(queueRequest))
+            enqueueLastOnPlayer(source, chunks[2]) {}
+
+            assertEquals(120, source.mediaItemCount)
+            assertEquals(
+                tracks.map { it.mediaId },
+                (0 until source.mediaItemCount).map { source.getMediaItemAt(it).mediaId },
+            )
+            assertFalse(source.playWhenReady)
+
+            // Natural auto-advance, repeat, pause, and focus loss must NOT invalidate additive edits.
+            val editRequest = intent.queueReplacementGeneration
+            intent.advance(transitionReason = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+            assertTrue(intent.isQueueCurrent(editRequest))
+            intent.advance(transitionReason = Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            assertTrue(intent.isQueueCurrent(editRequest))
+            session.pause()
+            assertTrue(intent.isQueueCurrent(editRequest))
+            intent.advance() // transient audio focus loss
+            assertTrue(intent.isQueueCurrent(editRequest))
+
+            // Explicit queue replacement MUST invalidate pending additive edits.
+            intent.advance(queueReplaced = true)
+            assertFalse(intent.isQueueCurrent(editRequest))
+
+            // Explicit clearMediaItems() MUST invalidate pending additive edits even if already empty.
+            val beforeClear = intent.queueReplacementGeneration
+            session.clearMediaItems()
+            assertFalse(intent.isQueueCurrent(beforeClear))
+            val beforeIdleClear = intent.queueReplacementGeneration
+            session.clearMediaItems()
+            assertFalse(intent.isQueueCurrent(beforeIdleClear))
+        } finally {
+            source.release()
+        }
+    }
 }

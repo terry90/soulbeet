@@ -485,11 +485,15 @@ pub(crate) async fn search_discovery(
         // slskd can reject paths before ranking. Other backends may only
         // provide the album or version in their returned group and item names.
         groups.retain_mut(|group| {
-            let live_album = is_live_recording("", Some(&group.title), None);
+            let group_title_is_live = is_live_recording("", Some(&group.title), None);
             group.items.retain(|item| {
                 let artist = tracks.first().map_or(item.artist.as_str(), |t| &t.artist);
+                let live_album = group_title_is_live
+                    && !group.title.trim().eq_ignore_ascii_case(artist.trim());
+                let item_album = (!item.album.trim().eq_ignore_ascii_case(artist.trim()))
+                    .then_some(item.album.as_str());
                 let live = live_album
-                    || is_live_recording(&item.title, Some(&item.album), None)
+                    || is_live_recording(&item.title, item_album, None)
                     || is_live_file(&item.id, artist);
                 skipped_live |= live;
                 !live
@@ -1883,6 +1887,63 @@ mod tests {
         assert_eq!(studio.groups[1].items[0].id, "e.flac");
         assert!(!stub.specs()[0].skip_live_recordings);
         assert!(stub.specs()[1].skip_live_recordings);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn artist_named_live_is_not_filtered_by_group_title_collision() {
+        let stub = StubBackend::new(vec![]);
+        let searched: Searched = ("slskd".into(), stub.clone());
+        let mut studio_item = item("band", "I Alone", r"Music\Live\Throwing Copper\03.flac");
+        studio_item.artist = "Live".into();
+        studio_item.album = "Throwing Copper".into();
+        let mut self_titled = item("band", "Lightning Crashes", r"Music\Live\Live\04.flac");
+        self_titled.artist = "Live".into();
+        self_titled.album = "Live".into();
+        let mut live_cut = item("band", "I Alone (Live)", r"Music\Live\Concert\05.flac");
+        live_cut.artist = "Live".into();
+        live_cut.album = "Throwing Copper".into();
+
+        let mut band_group = group("band", vec![studio_item, self_titled, live_cut], 0.9);
+        band_group.title = "Live".into();
+        let mut concert_group = group(
+            "concert",
+            vec![item("concert", "I Alone", r"Music\Live\Show\06.flac")],
+            0.8,
+        );
+        concert_group.title = "Live at Wembley".into();
+
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![band_group, concert_group],
+        ))]);
+        let query = vec![Track {
+            id: "tr-live-1".into(),
+            title: "I Alone".into(),
+            artist: "Live".into(),
+            album_id: None,
+            album_title: Some("Throwing Copper".into()),
+            release_date: None,
+            duration: None,
+            mbid: None,
+            release_mbid: None,
+        }];
+        let (found, skipped) = search_discovery(&searched, &query, true).await;
+        assert!(skipped);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].title, "Live");
+        let kept_ids: Vec<&str> = found.groups[0]
+            .items
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(
+            kept_ids,
+            vec![
+                r"Music\Live\Throwing Copper\03.flac",
+                r"Music\Live\Live\04.flac",
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

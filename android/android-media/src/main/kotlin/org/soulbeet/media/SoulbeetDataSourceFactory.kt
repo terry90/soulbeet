@@ -221,7 +221,9 @@ internal class SoulbeetDataSource(
             runCatching { delegate.close() }
             activeDelegate = null
             // Permission may have been revoked or the card removed since the core's check.
-            if (delegate is ContentDataSource && (e is IOException || e is SecurityException)) {
+            if (delegate is ContentDataSource &&
+                (e is IOException || e is SecurityException || e is IllegalArgumentException)
+            ) {
                 if (trackId != null) invalidateLocalSource(trackId)
                 throw OfflineTrackUnavailableException("Unable to read downloaded audio", e)
             }
@@ -264,6 +266,8 @@ internal class SoulbeetDataSource(
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
             false
         }
     }

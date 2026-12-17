@@ -26,7 +26,9 @@ use super::process::{
     album_jobs, find_on_disk_async, import_job, resolve_on_disk, unresolved_row, Downloaded,
     ResolvedSlot,
 };
-use super::utils::{file_id, is_inside, FileId, Unresolved};
+use super::utils::{is_inside, FileId, Unresolved};
+#[cfg(test)]
+use super::utils::file_id;
 use crate::config::CONFIG;
 use crate::globals::{send_user_event, send_user_event_now};
 use crate::import_queue::{ImportHandle, IMPORT_QUEUE};
@@ -1685,7 +1687,8 @@ impl DownloadMonitor {
                     Ok(path) => {
                         let policy = self.batch.verify_policy;
                         let expected_s = self.tracked_files[slot].expected_duration_s;
-                        match verify_with_stamp(path.clone(), policy, expected_s).await {
+                        match verify_with_stamp_for_cleanup(path.clone(), policy, expected_s).await
+                        {
                             Ok(stamp) => {
                                 info!(
                                     "Track completed and verified, handing off (singleton mode): {}",
@@ -1693,9 +1696,9 @@ impl DownloadMonitor {
                                 );
                                 self.start_hand_off_verified(slot, download, path, stamp, backend);
                             }
-                            Err(failure) => {
+                            Err((failure, stamp)) => {
                                 self.handle_verify_failure(
-                                    slot, download, path, failure, backend, true,
+                                    slot, download, path, failure, stamp, backend, true,
                                 )
                                 .await;
                             }
@@ -1820,7 +1823,9 @@ impl DownloadMonitor {
         allow_failover: bool,
     ) -> bool {
         let expected_s = self.tracked_files[slot].expected_duration_s;
-        match verify_with_stamp(path.clone(), self.batch.verify_policy, expected_s).await {
+        match verify_with_stamp_for_cleanup(path.clone(), self.batch.verify_policy, expected_s)
+            .await
+        {
             Ok(stamp) => {
                 self.track_states[slot].phase = SlotPhase::Verified;
                 self.found.push(VerifiedAlbumFile {
@@ -1834,9 +1839,17 @@ impl DownloadMonitor {
                 });
                 false
             }
-            Err(failure) => {
-                self.handle_verify_failure(slot, download, path, failure, backend, allow_failover)
-                    .await
+            Err((failure, stamp)) => {
+                self.handle_verify_failure(
+                    slot,
+                    download,
+                    path,
+                    failure,
+                    stamp,
+                    backend,
+                    allow_failover,
+                )
+                .await
             }
         }
     }
@@ -1844,12 +1857,14 @@ impl DownloadMonitor {
     /// Deletes a downloaded file that failed verification, removes its slskd
     /// transfer record, records the typed `Failure`, and fails over to the next
     /// source if available. Returns `true` when the slot was rebound to an alternate.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_verify_failure(
         &mut self,
         slot: usize,
         download: &DownloadProgress,
         path: PathBuf,
         failure: Failure,
+        stamp: Option<FileStamp>,
         backend: &Arc<dyn DownloadBackend>,
         allow_failover: bool,
     ) -> bool {
@@ -1860,13 +1875,19 @@ impl DownloadMonitor {
             failure.message
         );
         if failure.code != FailureCode::SourceFileChanged {
-            if let Some(id) = file_id(&path) {
+            if let Some(stamp) = stamp {
                 self.claimed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+                    .remove(&stamp.id);
+                let stamps = HashMap::from([(path.clone(), stamp)]);
+                let _ = crate::core::acquire::discard_files_with_stamps(
+                    &[path],
+                    &self.download_base,
+                    Some(&stamps),
+                )
+                .await;
             }
-            let _ = crate::core::acquire::discard_files(&[path], &self.download_base).await;
         }
         let tracked = &self.tracked_files[slot];
         if let Err(e) = backend
@@ -2416,22 +2437,41 @@ pub(crate) async fn verify_with_stamp(
     policy: VerifyPolicy,
     expected_duration_s: Option<u32>,
 ) -> Result<FileStamp, Failure> {
+    verify_with_stamp_for_cleanup(path, policy, expected_duration_s)
+        .await
+        .map_err(|(failure, _)| failure)
+}
+
+/// Like [`verify_with_stamp`], also returning the verified [`FileStamp`] on
+/// non-`SourceFileChanged` verification errors so cleanup can check the stamp
+/// before deleting the rejected file.
+async fn verify_with_stamp_for_cleanup(
+    path: PathBuf,
+    policy: VerifyPolicy,
+    expected_duration_s: Option<u32>,
+) -> Result<FileStamp, (Failure, Option<FileStamp>)> {
     tokio::task::spawn_blocking(move || {
-        let stamp = FileStamp::read(&path).ok_or_else(source_changed)?;
+        let stamp = FileStamp::read(&path).ok_or_else(|| (source_changed(), None))?;
         let verified = soulbeet::verify_downloaded_audio(&path, policy, expected_duration_s);
         // Even a failed verification must not delete an unrelated replacement.
         if FileStamp::read(&path) != Some(stamp) {
-            return Err(source_changed());
+            return Err((source_changed(), None));
         }
-        verified.map(|_| stamp)
+        match verified {
+            Ok(_) => Ok(stamp),
+            Err(failure) => Err((failure, Some(stamp))),
+        }
     })
     .await
     .map_err(|e| {
-        Failure::new(
-            FailureCode::AudioCorrupt,
-            Stage::Verify,
-            RetryAdvice::OtherSource,
-            format!("Audio verification task failed: {e}"),
+        (
+            Failure::new(
+                FailureCode::AudioCorrupt,
+                Stage::Verify,
+                RetryAdvice::OtherSource,
+                format!("Audio verification task failed: {e}"),
+            ),
+            None,
         )
     })?
 }
@@ -2487,38 +2527,52 @@ async fn hand_off(h: Handoff, backend: Arc<dyn DownloadBackend>) {
     };
     let stamp = match stamp {
         Some(stamp) => stamp,
-        None => match verify_with_stamp(path.clone(), h.verify_policy, h.expected_duration_s).await
-        {
-            Ok(stamp) => stamp,
-            Err(failure) => {
-                warn!(
-                    "Deferred post-download verification failed for {} ({}): {}",
-                    h.row.item,
-                    failure.code.as_str(),
-                    failure.message
-                );
-                if failure.code != FailureCode::SourceFileChanged {
-                    if let Some(id) = file_id(&path) {
-                        h.claimed
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&id);
+        None => {
+            match verify_with_stamp_for_cleanup(
+                path.clone(),
+                h.verify_policy,
+                h.expected_duration_s,
+            )
+            .await
+            {
+                Ok(stamp) => stamp,
+                Err((failure, stamp)) => {
+                    warn!(
+                        "Deferred post-download verification failed for {} ({}): {}",
+                        h.row.item,
+                        failure.code.as_str(),
+                        failure.message
+                    );
+                    if failure.code != FailureCode::SourceFileChanged {
+                        if let Some(stamp) = stamp {
+                            h.claimed
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&stamp.id);
+                            let stamps = HashMap::from([(path.clone(), stamp)]);
+                            let _ = crate::core::acquire::discard_files_with_stamps(
+                                &[path],
+                                &h.download_base,
+                                Some(&stamps),
+                            )
+                            .await;
+                        }
                     }
-                    let _ = crate::core::acquire::discard_files(&[path], &h.download_base).await;
+                    let _ = backend
+                        .cancel_download(&h.row.source, &h.row.id, true)
+                        .await;
+                    let row = h.row.failed_with(failure);
+                    send_user_event(&h.owner.user_id, DownloadEvent::Progress(vec![row.clone()]))
+                        .await;
+                    h.ledger.record(JobEvent::Slots {
+                        state: JobState::Failed,
+                        rows: vec![row],
+                    });
+                    registry.release(&h.key, &h.owner);
+                    return;
                 }
-                let _ = backend
-                    .cancel_download(&h.row.source, &h.row.id, true)
-                    .await;
-                let row = h.row.failed_with(failure);
-                send_user_event(&h.owner.user_id, DownloadEvent::Progress(vec![row.clone()])).await;
-                h.ledger.record(JobEvent::Slots {
-                    state: JobState::Failed,
-                    rows: vec![row],
-                });
-                registry.release(&h.key, &h.owner);
-                return;
             }
-        },
+        }
     };
     if let Err(e) = backend
         .cancel_download(&h.row.source, &h.row.id, true)
@@ -6571,5 +6625,54 @@ mod tests {
             vec![Cancel::removing("peer_a", &id_of("bad.flac"))],
             "handle_verify_failure already removed the transfer; try_failover must not call cancel_download(..., false)"
         );
+    }
+
+    #[tokio::test]
+    async fn verify_failure_cleanup_preserves_file_replaced_after_verification() {
+        let (mut m, base, _imports, _recorded) = disk_monitor(
+            &UserId::new("monitor-verify-toctou-stamp"),
+            &["bad.flac"],
+            &[],
+        )
+        .await;
+        m.batch.import_mode = ImportMode::Singleton;
+        let bad_path = base.path().join(&m.batch.destination).join("bad.flac");
+        std::fs::write(&bad_path, b"<html>corrupt</html>").unwrap();
+
+        let (failure, stamp) =
+            verify_with_stamp_for_cleanup(bad_path.clone(), VerifyPolicy::Standard, None)
+                .await
+                .expect_err("corrupt file must fail verification");
+        let stamp = stamp.expect("non-SourceFileChanged failure must carry verified FileStamp");
+        assert_ne!(failure.code, FailureCode::SourceFileChanged);
+
+        // Simulate an unrelated file replacing `bad_path` before cleanup runs.
+        std::fs::remove_file(&bad_path).unwrap();
+        std::fs::write(&bad_path, b"unrelated replacement content that is longer").unwrap();
+        let replacement_id = file_id(&bad_path).unwrap();
+        {
+            let mut claimed = m.claimed.lock().unwrap();
+            claimed.insert(stamp.id);
+            claimed.insert(replacement_id);
+        }
+
+        let stub = StubBackend::new(vec![]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let dl = listed("peer_a", "bad.flac", DownloadState::Completed);
+
+        m.handle_verify_failure(0, &dl, bad_path.clone(), failure, Some(stamp), &backend, false)
+            .await;
+
+        assert!(
+            bad_path.exists(),
+            "replacement file with a different FileStamp must not be deleted"
+        );
+        assert_eq!(
+            std::fs::read(&bad_path).unwrap(),
+            b"unrelated replacement content that is longer"
+        );
+        let claimed = m.claimed.lock().unwrap();
+        assert!(!claimed.contains(&stamp.id));
+        assert!(claimed.contains(&replacement_id));
     }
 }

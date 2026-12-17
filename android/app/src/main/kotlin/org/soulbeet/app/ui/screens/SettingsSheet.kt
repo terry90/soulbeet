@@ -86,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
@@ -1336,15 +1337,24 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
         result?.let(onSelect)
     }
+    val unavailable = tree != null && !available
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Filled.Folder, contentDescription = null, tint = colors.leafText)
+            Icon(
+                Icons.Filled.Folder,
+                contentDescription = null,
+                tint = if (unavailable) colors.crimsonText else colors.leafText,
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text("Download location", style = type.body, color = colors.textPrimary)
                 Text(
                     text = tree?.let { DeviceAudioStorage.folderName(it) } ?: "Only in Soulbeet",
                     style = type.bodySm,
-                    color = if (tree == null) colors.textSecondary else colors.leafText,
+                    color = when {
+                        tree == null -> colors.textSecondary
+                        unavailable -> colors.crimsonText
+                        else -> colors.leafText
+                    },
                 )
             }
         }
@@ -1355,9 +1365,13 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                 else -> "New downloads are available to other apps and stay if you uninstall Soulbeet. Cleanup can still remove unpinned songs."
             },
             style = type.bodySm,
-            color = colors.textSecondary,
+            color = if (unavailable) colors.crimsonText else colors.textSecondary,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             OutlinedButton(
                 onClick = {
                     picker.launch(
@@ -1371,14 +1385,29 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
-                Text(if (tree == null || !available) "Choose folder" else "Change folder", style = type.bodySm, color = colors.leafText)
+                Text(
+                    text = if (tree == null || !available) "Choose folder" else "Change folder",
+                    style = type.bodySm,
+                    color = colors.leafText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (tree != null) {
                 TextButton(
                     onClick = { onSelect(null) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
-                    Text("Use private storage", style = type.bodySm, color = colors.textPrimary)
+                    Text(
+                        text = "Use private storage",
+                        style = type.bodySm,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

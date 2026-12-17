@@ -4,11 +4,21 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from publish_images import ARCHES, MASTER, TIERS, promotion_commands, published_code, read_digests
+from publish_images import (
+    ARCHES,
+    MASTER,
+    TIERS,
+    ls_remote_command,
+    promotion_commands,
+    published_code,
+    read_digests,
+    run_with_retry,
+)
 from release_version import check_workspace_version, next_code, version_code
 
 
@@ -85,12 +95,18 @@ class ReleaseVersionTest(unittest.TestCase):
 class ImagePromotionTest(unittest.TestCase):
     def setUp(self):
         # Even a failed expectation must never contact the registry.
-        inspect = patch("publish_images.subprocess.check_output")
-        self.inspect = inspect.start()
-        self.addCleanup(inspect.stop)
+        run = patch("publish_images.subprocess.run")
+        self.inspect = run.start()
+        self.addCleanup(run.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
+
+    def mock_inspect(self, payload=None, returncode=0, stderr=""):
+        stdout = json.dumps(payload) if payload is not None else ""
+        self.inspect.return_value = subprocess.CompletedProcess(
+            ["docker", "buildx", "imagetools", "inspect"], returncode, stdout=stdout, stderr=stderr
+        )
 
     def record(self, revision, tier, arch):
         directory = self.root / revision
@@ -138,7 +154,7 @@ class ImagePromotionTest(unittest.TestCase):
                 self.record("a", tier, arch)
         digests = read_digests(self.root / "a", "a")
         names = ["v1.0.0", "1.0.0", "latest"]
-        self.inspect.return_value = json.dumps({
+        self.mock_inspect({
             "config": {"Labels": {"org.opencontainers.image.version": "0.10.0"}}
         })
         commands = promotion_commands("app", digests, names, True, ref, "a", remote)
@@ -160,7 +176,7 @@ class ImagePromotionTest(unittest.TestCase):
             for arch in ARCHES:
                 self.record("a", tier, arch)
         digests = read_digests(self.root / "a", "a")
-        self.inspect.return_value = json.dumps({
+        self.mock_inspect({
             "config": {"Labels": {"org.opencontainers.image.version": "1.1.0"}}
         })
         for refs in (remote, {ref: "a", MASTER: "a"}):
@@ -179,7 +195,7 @@ class ImagePromotionTest(unittest.TestCase):
         digests = read_digests(self.root / "a", "a")
         for current, promote in (("v0.10.0", True), ("1.0.0", True), ("v1.1.0-beta-0", False)):
             with self.subTest(current=current):
-                self.inspect.return_value = json.dumps({
+                self.mock_inspect({
                     f"linux/{arch}": {"config": {"Labels": {"org.opencontainers.image.version": current}}}
                     for arch in ARCHES
                 })
@@ -204,12 +220,113 @@ class ImagePromotionTest(unittest.TestCase):
 
     def test_inconsistent_or_unrecognized_latest_cannot_be_overwritten(self):
         for versions in (("1.0.0", "1.1.0"), ("unknown", "unknown")):
-            self.inspect.return_value = json.dumps({
+            self.mock_inspect({
                 f"linux/{arch}": {"config": {"Labels": {"org.opencontainers.image.version": version}}}
                 for arch, version in zip(ARCHES, versions)
             })
             with self.subTest(versions=versions), self.assertRaises(ValueError):
                 published_code("app")
+
+    def test_missing_latest_returns_zero_for_first_publish(self):
+        for stderr in (
+            "ERROR: docker.io/org/app:latest: not found\n",
+            "ERROR: Manifest Unknown\n",
+            "ERROR: no such manifest: docker.io/org/app:latest\n",
+        ):
+            with self.subTest(stderr=stderr):
+                self.mock_inspect(returncode=1, stderr=stderr)
+                self.assertEqual(published_code("app"), 0)
+
+        for tier in TIERS:
+            for arch in ARCHES:
+                self.record("a", tier, arch)
+        digests = read_digests(self.root / "a", "a")
+        self.mock_inspect(returncode=1, stderr="ERROR: app:latest: not found\n")
+        commands = promotion_commands(
+            "app", digests, ["v1.0.0", "latest"], True, "refs/tags/v1.0.0",
+            "a", {"refs/tags/v1.0.0": "a", MASTER: "a"},
+        )
+        aliases = {arg for cmd in commands for arg in cmd if arg.startswith("app:")}
+        self.assertIn("app:latest", aliases)
+        self.assertIn("app:light", aliases)
+
+    def test_non_404_inspect_failure_raises(self):
+        for stderr in (
+            "ERROR: unauthorized: authentication required\n",
+            "ERROR: failed to do request: i/o timeout\n",
+            "",
+        ):
+            with self.subTest(stderr=stderr):
+                self.mock_inspect(returncode=1, stderr=stderr)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    published_code("app")
+
+    def test_null_or_missing_labels_raise_value_error(self):
+        for payload in (
+            {},
+            {"config": None},
+            {"config": {}},
+            {"config": {"Labels": None}},
+            {"config": {"Labels": {}}},
+            {"config": {"Labels": {"org.opencontainers.image.version": ""}}},
+            {"linux/amd64": None},
+            {"linux/amd64": {"config": {"Labels": None}}},
+            {"linux/amd64": {"config": {"Labels": {}}}},
+        ):
+            with self.subTest(payload=payload):
+                self.mock_inspect(payload)
+                with self.assertRaises(ValueError):
+                    published_code("app")
+
+    def test_run_with_retry_recovers_from_transient_failure(self):
+        delays = []
+        self.inspect.side_effect = [
+            subprocess.CalledProcessError(1, ["docker"]),
+            subprocess.CalledProcessError(1, ["docker"]),
+            subprocess.CompletedProcess(["docker"], 0),
+        ]
+        result = run_with_retry(["docker", "buildx", "imagetools", "create"], attempts=3, base_delay=1.5, sleep=delays.append)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.inspect.call_count, 3)
+        self.assertEqual(delays, [1.5, 3.0])
+
+        delays.clear()
+        self.inspect.reset_mock()
+        self.inspect.side_effect = subprocess.CalledProcessError(1, ["docker"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_with_retry(["docker", "buildx", "imagetools", "create"], attempts=3, base_delay=1.0, sleep=delays.append)
+        self.assertEqual(self.inspect.call_count, 3)
+        self.assertEqual(delays, [1.0, 2.0])
+
+    def test_missing_master_ref_does_not_crash_and_disables_rolling(self):
+        ref = "refs/tags/v1.0.0"
+        for tier in TIERS:
+            for arch in ARCHES:
+                self.record("a", tier, arch)
+        digests = read_digests(self.root / "a", "a")
+        self.mock_inspect({
+            "config": {"Labels": {"org.opencontainers.image.version": "0.10.0"}}
+        })
+        commands = promotion_commands("app", digests, ["v1.0.0", "latest"], True, ref, "a", {ref: "a"})
+        aliases = {arg for cmd in commands for arg in cmd if arg.startswith("app:")}
+        self.assertIn("app:v1.0.0", aliases)
+        self.assertIn("app:latest", aliases)
+        self.assertNotIn("app:light", aliases)
+
+    def test_narrowed_ls_remote_command(self):
+        tag_cmd = ls_remote_command("refs/tags/v1.2.3")
+        self.assertEqual(
+            tag_cmd,
+            ["git", "ls-remote", "origin", MASTER, "refs/tags/v1.2.3", "refs/tags/v1.2.3^{}"],
+        )
+        self.assertNotIn("refs/tags/v*", tag_cmd)
+
+        branch_cmd = ls_remote_command("refs/heads/feature")
+        self.assertEqual(
+            branch_cmd,
+            ["git", "ls-remote", "origin", MASTER, "refs/heads/feature"],
+        )
+        self.assertNotIn("refs/tags/v*", branch_cmd)
 
 
 class BuildContextTest(unittest.TestCase):

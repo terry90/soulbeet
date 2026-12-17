@@ -78,9 +78,10 @@ object ManualPinDownloads {
                 if (pending.value[pin.target]?.phase == PinDownloadPhase.INCOMPLETE) forget(pin.target)
             } else {
                 hasPending = true
-                pending.update {
-                    if (pin.target in it) it
-                    else it + (pin.target to PinDownloadProgress(0, missing.size, PinDownloadPhase.QUEUED))
+                pending.update { current ->
+                    val existing = current[pin.target]
+                    if (existing != null && existing.phase != PinDownloadPhase.INCOMPLETE) current
+                    else current + (pin.target to PinDownloadProgress(0, missing.size, PinDownloadPhase.QUEUED))
                 }
             }
         }
@@ -117,7 +118,7 @@ object ManualPinDownloads {
             try {
                 for (batch in missing.chunked(PARALLEL_DOWNLOADS)) {
                     currentCoroutineContext().ensureActive()
-                    if (core.isOfflineOnly() || pin !in core.listPinnedTargets()) break
+                    if (core.isOfflineOnly() || core.listPinnedTargets().none { it.target == target }) break
                     val profile = quality()
                     val errors = coroutineScope {
                         batch.map { id ->

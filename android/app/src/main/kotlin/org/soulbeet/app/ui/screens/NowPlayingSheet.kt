@@ -1690,7 +1690,7 @@ private fun UpNextQueueSheet(
                             )
                         }
 
-                        if (endlessEnabled) {
+                        if (endlessEnabled || endlessEntries.isNotEmpty()) {
                             items(
                                 items = endlessEntries,
                                 key = { entry -> "endless_${entry.index}_${entry.track.id}" },
@@ -1705,7 +1705,7 @@ private fun UpNextQueueSheet(
                                 )
                             }
 
-                            if (endlessLoading) {
+                            if (endlessEnabled && endlessLoading) {
                                 item(key = "endless_loading_row") {
                                     Row(
                                         modifier = Modifier
@@ -1998,7 +1998,6 @@ private fun EndlessQueueTrackRow(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (onPromote != null) {
                 IconButton(

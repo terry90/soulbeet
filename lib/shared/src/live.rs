@@ -25,7 +25,7 @@ pub fn is_live_file(path: &str, artist: &str) -> bool {
 fn marked(name: &str, album: bool) -> bool {
     // Keep word boundaries. In particular, "Alive", "Olive", and "Lively"
     // must not match, even when followed by a venue or date.
-    let lower = name.to_ascii_lowercase();
+    let lower = name.to_lowercase();
     if !["live", "unplugged", "concert", "vivo"]
         .into_iter()
         .any(|key| lower.contains(key))
@@ -53,6 +53,11 @@ fn marked(name: &str, album: bool) -> bool {
         return true;
     }
 
+    let is_year = |w: &str| {
+        w.len() == 4
+            && w.bytes().all(|b| b.is_ascii_digit())
+            && (w.starts_with("19") || w.starts_with("20"))
+    };
     let live_label = |text: &str| {
         let mut words = text
             .split(|c: char| !c.is_alphanumeric())
@@ -64,15 +69,17 @@ fn marked(name: &str, album: bool) -> bool {
             }
     };
     if (album && (live_label(&lower) || lower.trim_start().starts_with("live:")))
-        || words.starts_with(&["live", "in"])
+        || (words.starts_with(&["live", "in"]) && words[2..].iter().any(|w| is_year(w)))
     {
         return true;
     }
     // Album folders often include the artist or year before the release
     // name, with no punctuation separating it from "Live in ...".
-    if words.windows(3).any(|w| {
-        matches!(w, [prefix, "live", "in"] if !matches!(*prefix, "they" | "we" | "i" | "you" | "to"))
-    }) {
+    if album
+        && words.windows(3).any(|w| {
+            matches!(w, [prefix, "live", "in"] if !matches!(*prefix, "they" | "we" | "i" | "you" | "to"))
+        })
+    {
         return true;
     }
     // A standalone version label can be bracketed or follow a separator,
@@ -110,8 +117,10 @@ mod tests {
             "The Song — Unplugged",
             "The Song (Ao Vivo)",
             "The Song (Live à l’Olympia)",
+            "The Song (LIVE À L'OLYMPIA)",
             "The Song [Live on Radio 1]",
-            "The Song Live in New York",
+            "The Song - Live at Wembley",
+            "Live in Tokyo (1975)",
             "The Song - Live (Remastered)",
         ] {
             assert!(is_live_recording(title, None, None), "{title}");
@@ -119,6 +128,8 @@ mod tests {
         for album in [
             "Live at Leeds",
             "Live in Paris",
+            "LIVE À L'OLYMPIA",
+            "Band Live in New York",
             "MTV Unplugged",
             "In Concert",
             "Live 1994",
@@ -158,6 +169,16 @@ mod tests {
             "I Live in the Moment",
         ] {
             assert!(!is_live_recording(title, Some(title), None), "{title}");
+        }
+        for title in [
+            "Live in Peace",
+            "Live in the Moment",
+            "People Live in Houses",
+            "Still Live in Me",
+            "Can't Live in Fear",
+            "Only Live in Dreams",
+        ] {
+            assert!(!is_live_recording(title, None, None), "{title}");
         }
         assert!(!is_live_file(
             r"Music\Live\Throwing Copper\03 - Live - I Alone.flac",

@@ -71,6 +71,11 @@ jobs:
         with:
           fetch-depth: 0 # Include all tags for the versionCode check.
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
+
       - name: Configure Git
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -121,6 +126,8 @@ jobs:
 
   build-and-push:
     needs: bump-version
+    permissions:
+      contents: read
     uses: ./.github/workflows/image-build-push.yml
     with:
       ref: ${{ needs.bump-version.outputs.tag }}

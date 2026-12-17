@@ -1304,17 +1304,27 @@ fn connect_updates_during_hydration_keep_the_window_and_live_transport() {
     let mut state = PlayerState::default();
     state.hydrate_restored_session(tracks, 550, PlaybackStatus::Playing);
     let accepted = build_connect_snapshot_from_parts(&state, 30.0, 180.0, 1_000);
-    let mut pending = PendingConnectTransfer {
-        generation: 42,
-        snapshot: accepted.clone(),
-        deferred: Vec::new(),
-    };
-    assert!(pending.defer(&ui::PlayerCommand::Next));
-    assert!(pending.defer(&ui::PlayerCommand::EnqueueLastBatch(Vec::new())));
-    assert!(!pending.defer(&ui::PlayerCommand::TogglePlayPause));
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(42);
+    let pending = PendingConnectTransfer::hydrating(42, accepted.clone());
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::Next
+    ));
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::EnqueueLast(state.queue[0].clone())
+    ));
+    assert!(!PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::TogglePlayPause
+    ));
     assert_eq!(
-        pending.deferred,
-        [ui::PlayerCommand::EnqueueLastBatch(Vec::new())]
+        edits.finish_load(42, 42),
+        [ui::PlayerCommand::EnqueueLast(state.queue[0].clone())]
     );
 
     // The local audio engine only knows the active track when a volume change, position
@@ -1355,11 +1365,9 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
     state.hydrate_restored_session(tracks.to_vec(), 2, PlaybackStatus::Playing);
     let mut snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
     snapshot.queue_window_start = 100;
-    let mut transfer = PendingConnectTransfer {
-        generation: 1,
-        snapshot,
-        deferred: Vec::new(),
-    };
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(1);
+    let transfer = PendingConnectTransfer::hydrating(1, snapshot);
     for cmd in [
         ConnectCommand::JumpToQueueIndex { index: 103 },
         ConnectCommand::RemoveFromQueue { index: 101 },
@@ -1368,12 +1376,14 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
         ConnectCommand::RemoveFromQueue { index: 101 }, // already removed
         ConnectCommand::JumpToQueueIndex { index: 99 }, // outside the transferred window
     ] {
-        assert!(transfer.defer_remote_index(&cmd));
+        assert!(PendingConnectTransfer::defer_remote_index(
+            &mut edits, 1, &cmd
+        ));
     }
     state.hydrate_restored_session(tracks[1..].to_vec(), 1, PlaybackStatus::Playing);
-    let mut slots = TransferSlots::new(&transfer.snapshot, &state.queue);
+    let mut slots = TransferSlots::new(transfer.hydrating_snapshot(1).unwrap(), &state.queue);
     let mut applied = Vec::new();
-    for cmd in transfer.deferred {
+    for cmd in edits.finish_load(1, 1) {
         if let Some(cmd) = slots.translate(&state, cmd) {
             state.apply_local_command(&cmd, &mut 0.0, &mut 0.0);
             applied.push(cmd);
@@ -1736,4 +1746,328 @@ fn reconcile_transfer_hydrated_queue_preserves_hydrated_active_track_fields() {
         reconciled_shifted[0].codec_badge.as_deref(),
         Some("FLAC 24/96")
     );
+}
+
+#[test]
+fn transfer_slots_survive_injected_active_track_and_translate_following_edits() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+    let source_tracks = ["a", "b", "c", "d"].map(track);
+    let mut sender = PlayerState::default();
+    sender.hydrate_restored_session(source_tracks.to_vec(), 1, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&sender, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 10;
+
+    // Active track is absent from snapshot.queue_song_ids, so reconcile injects it at index 1.
+    let injected = track("injected-active");
+    let (hydrated, cursor) =
+        reconcile_transfer_hydrated_queue(source_tracks.to_vec(), 1, &injected);
+    assert_eq!(cursor, 1);
+    assert_eq!(
+        hydrated.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["a", "injected-active", "b", "c", "d"]
+    );
+
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(hydrated, cursor, PlaybackStatus::Playing);
+
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(1);
+    for cmd in [
+        ConnectCommand::RemoveFromQueue { index: 12 }, // "c" after injection point
+        ConnectCommand::JumpToQueueIndex { index: 13 }, // "d" after injection point
+        ConnectCommand::JumpToQueueIndex { index: 10 }, // "a" before injection point
+    ] {
+        assert!(PendingConnectTransfer::defer_remote_index(
+            &mut edits, 1, &cmd
+        ));
+    }
+
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+    let mut applied = Vec::new();
+    for cmd in edits.finish_load(1, 1) {
+        if let Some(translated) = slots.translate(&state, cmd) {
+            state.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+            applied.push(translated);
+        }
+    }
+
+    assert_eq!(
+        applied,
+        [
+            PlayerCommand::RemoveFromQueue(3),
+            PlayerCommand::SelectQueueIndex(3),
+            PlayerCommand::SelectQueueIndex(0),
+        ]
+    );
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "injected-active", "b", "d"]
+    );
+    assert_eq!(state.queue_index, Some(0));
+}
+
+#[test]
+fn non_superseding_queue_mutations_wake_snapshots_without_invalidating_connect_hydration() {
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+
+    let non_superseding = [
+        PlayerCommand::AppendEndless {
+            tracks: vec![track("e1")],
+            expected_generation: 1,
+        },
+        PlayerCommand::SetEndless(true),
+        PlayerCommand::SetEndless(false),
+        PlayerCommand::RefreshEndless,
+        PlayerCommand::RemoveUpcomingTrackFromQueue("s1".into()),
+        PlayerCommand::PromoteToManual(1),
+        PlayerCommand::MoveQueueItem { from: 0, to: 1 },
+        PlayerCommand::RemoveFromQueue(1),
+        PlayerCommand::RemoveTrackFromQueue("s1".into()),
+        PlayerCommand::EnqueueNext(track("n1")),
+        PlayerCommand::EnqueueLast(track("l1")),
+        PlayerCommand::EnqueueNextBatch(vec![track("n2")]),
+        PlayerCommand::EnqueueLastBatch(vec![track("l2")]),
+        PlayerCommand::SelectQueueIndex(1),
+    ];
+    for cmd in &non_superseding {
+        assert!(
+            mutates_connect_queue(cmd),
+            "expected snapshot wakeup for {cmd:?}"
+        );
+        assert!(
+            !supersedes_connect_hydration(cmd),
+            "non-superseding mutation must not invalidate Connect hydration: {cmd:?}"
+        );
+    }
+
+    let superseding = [
+        PlayerCommand::PlayTrack(track("p1")),
+        PlayerCommand::PlayQueue {
+            tracks: vec![track("p1")],
+            start_index: 0,
+        },
+        PlayerCommand::LoadQueue {
+            tracks: vec![track("p1")],
+            start_index: 0,
+            autoplay: false,
+        },
+        PlayerCommand::PlayQueueShuffled {
+            tracks: vec![track("p1")],
+        },
+        PlayerCommand::ReplaceUpcoming {
+            tracks: vec![track("p1")],
+        },
+        PlayerCommand::ClearQueue,
+    ];
+    for cmd in &superseding {
+        assert!(mutates_connect_queue(cmd));
+        assert!(
+            supersedes_connect_hydration(cmd),
+            "queue replacement must supersede Connect hydration: {cmd:?}"
+        );
+    }
+
+    // End-to-end generation check: cold LoadQueue/ReplaceUpcoming hydration + pending
+    // remote EnqueueNext survive AppendEndless, SetEndless, and RemoveUpcomingTrackFromQueue.
+    let mut connect_queue_rev = 0u64;
+    let mut transfer_gen = 5u64;
+    let hydration_gen = Some(transfer_gen);
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(transfer_gen);
+    let remote_ticket = edits.reserve(transfer_gen);
+
+    for cmd in [
+        PlayerCommand::AppendEndless {
+            tracks: vec![track("e1")],
+            expected_generation: 1,
+        },
+        PlayerCommand::SetEndless(false),
+        PlayerCommand::RemoveUpcomingTrackFromQueue("dropped".into()),
+    ] {
+        if mutates_connect_queue(&cmd) {
+            connect_queue_rev = connect_queue_rev.wrapping_add(1);
+        }
+        if supersedes_connect_hydration(&cmd) {
+            transfer_gen = transfer_gen.wrapping_add(1);
+        }
+    }
+
+    assert_eq!(connect_queue_rev, 3);
+    assert_eq!(hydration_gen, Some(transfer_gen));
+    assert!(edits.is_pending(transfer_gen, remote_ticket));
+
+    // Cold LoadQueue installs (superseding transfer_gen from 5 -> 6) and rebases edits.
+    let installed_gen = transfer_gen.wrapping_add(1);
+    assert!(edits.finish_load(transfer_gen, installed_gen).is_empty());
+    assert!(edits.is_pending(installed_gen, remote_ticket));
+    assert_eq!(
+        edits.complete(installed_gen, remote_ticket, true, vec![track("remote-1")]),
+        [PlayerCommand::EnqueueNextBatch(vec![track("remote-1")])]
+    );
+}
+
+#[test]
+fn transfer_hydration_preserves_receipt_order_across_uncached_enqueue_and_deferred_edits() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+
+    // Case A: Uncached remote EnqueueNext arrives BEFORE JumpToQueueIndex and local
+    // EnqueueLast, and resolves AFTER TransferPlayback installs the hydrated queue.
+    let base_tracks = ["a", "b", "c"].map(track);
+    let mut sender = PlayerState::default();
+    sender.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&sender, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 50;
+
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(7);
+    let pending = PendingConnectTransfer::hydrating(7, snapshot.clone());
+    assert_eq!(pending.generation(), 7);
+    let ticket_u1 = edits.reserve(7); // Receipt 1: uncached remote EnqueueNext(["u1"])
+    assert!(PendingConnectTransfer::defer_remote_index(
+        &mut edits,
+        7,
+        &ConnectCommand::JumpToQueueIndex { index: 52 }, // Receipt 2: jump to "c"
+    ));
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        7,
+        &PlayerCommand::EnqueueLast(track("local-y")), // Receipt 3: local EnqueueLast
+    ));
+
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let hydrated_snapshot = pending.into_snapshot().expect("hydrating snapshot");
+    let slots = TransferSlots::new(&hydrated_snapshot, &state.queue);
+
+    // Hydration finishes while ticket_u1 is still unresolved: nothing may overtake ticket_u1.
+    assert!(edits.finish_load(7, 7).is_empty());
+    assert!(edits.has_pending(7));
+
+    // Park slots in Translating state; a post-install local EnqueueLast must keep slots aligned.
+    let mut parked = PendingConnectTransfer::translating(7, slots);
+    assert_eq!(parked.generation(), 7);
+    let post_install_local = PlayerCommand::EnqueueLast(track("post-local"));
+    parked
+        .slots_mut(7)
+        .expect("translating slots")
+        .observe_local(&state, &post_install_local);
+    state.apply_local_command(&post_install_local, &mut 0.0, &mut 0.0);
+
+    // ticket_u1 resolves: EnqueueNext(["u1"]) runs BEFORE JumpToQueueIndex(52) and EnqueueLast.
+    let mut slots = parked.into_slots().expect("parked slots");
+    let ready = edits.complete(7, ticket_u1, true, vec![track("u1")]);
+    assert_eq!(ready.len(), 3);
+    for cmd in ready {
+        let translated = slots.translate(&state, cmd).expect("edit should translate");
+        state.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+    }
+    assert!(!edits.has_pending(7));
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "u1", "b", "c", "post-local", "local-y"]
+    );
+    // "u1" was inserted after "a" (index 1) BEFORE jumping to "c" (now index 3).
+    assert_eq!(state.queue_index, Some(3));
+    assert_eq!(
+        state.current_track.as_ref().map(|t| t.id.as_str()),
+        Some("c")
+    );
+
+    // Case B: Uncached remote EnqueueLast resolves WHILE TransferPlayback is still hydrating,
+    // after a local EnqueueLast already arrived; receipt order must still be ["u2", "local-z"].
+    let mut edits_b = ui::ConnectQueueEdits::default();
+    edits_b.begin_load(8);
+    let ticket_u2 = edits_b.reserve(8); // Receipt 1: uncached remote EnqueueLast(["u2"])
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits_b,
+        8,
+        &PlayerCommand::EnqueueLast(track("local-z")), // Receipt 2: local EnqueueLast
+    ));
+    // Remote enqueue resolves before TransferPlayback finishes hydrating.
+    assert!(edits_b
+        .complete(8, ticket_u2, false, vec![track("u2")])
+        .is_empty());
+
+    let mut state_b = PlayerState::default();
+    state_b.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let mut slots_b = TransferSlots::new(&snapshot, &state_b.queue);
+    for cmd in edits_b.finish_load(8, 8) {
+        let translated = slots_b.translate(&state_b, cmd).unwrap();
+        state_b.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+    }
+    assert_eq!(
+        state_b
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "c", "u2", "local-z"]
+    );
+}
+
+#[test]
+fn transfer_slots_observe_local_tracks_promote_to_manual_reordering() {
+    use ui::PlayerCommand;
+
+    let manual = |id: &str| PlayerTrack {
+        id: id.into(),
+        origin: QueueItemOrigin::Manual,
+        ..Default::default()
+    };
+    let endless = |id: &str| PlayerTrack {
+        id: id.into(),
+        origin: QueueItemOrigin::Endless,
+        ..Default::default()
+    };
+
+    // Queue: [a (manual), e1 (endless), e2 (endless), e3 (endless)]
+    let queue = vec![manual("a"), endless("e1"), endless("e2"), endless("e3")];
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(queue, 0, PlaybackStatus::Playing);
+    let snapshot = build_connect_snapshot_from_parts(&state, 0.0, 180.0, 1_000);
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+
+    // Local PromoteToManual(3) moves "e3" ahead of the first upcoming endless track ("e1" at index 1).
+    let promote = PlayerCommand::PromoteToManual(3);
+    slots.observe_local(&state, &promote);
+    state.apply_local_command(&promote, &mut 0.0, &mut 0.0);
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "e3", "e1", "e2"]
+    );
+
+    // A deferred remote JumpToQueueIndex(3) (targeting original "e3") must now translate to index 1.
+    let translated = slots
+        .translate(&state, PlayerCommand::SelectQueueIndex(3))
+        .expect("promoted slot must still translate");
+    assert!(matches!(translated, PlayerCommand::SelectQueueIndex(1)));
 }

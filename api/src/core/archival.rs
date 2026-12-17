@@ -577,7 +577,6 @@ async fn preserve_album_membership(
         if let Some(ext) = imported_path.extension().and_then(|e| e.to_str()) {
             let desired = album_dir.join(format!("{orig_stem}.{ext}"));
             if desired != imported_path && imported_path.is_file() && !desired.exists() {
-                let _ = queue.forget(folder_root, &imported_path).await;
                 let src_move = imported_path.clone();
                 let dst_move = desired.clone();
                 let stem_owned = orig_stem.to_string();
@@ -595,6 +594,7 @@ async fn preserve_album_membership(
 
                 match move_res {
                     Ok(()) => {
+                        let _ = queue.forget(folder_root, &imported_path).await;
                         final_path = std::fs::canonicalize(&desired).unwrap_or(desired);
                         moved = true;
                     }
@@ -4686,6 +4686,50 @@ mod tests {
                 album_dir.join("01 Intro.flac"),
                 album_dir.join("05 Wake Up.flac"),
             ]
+        );
+
+        // When atomic_move_file fails (e.g. target album directory does not exist),
+        // `imported_path` must remain registered in beets (never forgotten before move).
+        let move_fail_importer = Arc::new(FailingBatchImporter {
+            forgets: Mutex::new(Vec::new()),
+            batch_calls: Mutex::new(Vec::new()),
+            fallback_registers: Mutex::new(Vec::new()),
+            batch_outcome: imported().outcome,
+        });
+        let db3 = test_db::migrated().await;
+        let move_fail_queue = ImportQueue::new(Arc::new(LocalQueueDeps {
+            db: db3,
+            importer: move_fail_importer.clone(),
+            listeners: Arc::new(FakeNavidrome::default()),
+        }));
+        let single_dir = folder_root.join("Kowloon/Single");
+        std::fs::create_dir_all(&single_dir).unwrap();
+        let single_file = single_dir.join("Wake Up.flac");
+        std::fs::write(&single_file, b"upgraded-flac").unwrap();
+        // A regular file occupying the target album directory path forces atomic_move_file to fail.
+        let blocking_path = folder_root.join("Kowloon/NotADir");
+        std::fs::write(&blocking_path, b"not-a-directory").unwrap();
+        let move_fail_item = ImportedItem {
+            path: "Kowloon/Single/Wake Up.flac".into(),
+            ..skip_item
+        };
+        let blocked_album_ctx = ArchivalAlbumMembership {
+            existing_path: Some(blocking_path.join("05 Wake Up.opus")),
+            ..album_ctx
+        };
+        let moved_res = preserve_album_membership(
+            &move_fail_queue,
+            &folder_root,
+            &move_fail_item,
+            &blocked_album_ctx,
+        )
+        .await
+        .expect("blocked album dir skips re-registration after failed move");
+        assert_eq!(moved_res, None);
+        assert!(single_file.exists());
+        assert!(
+            move_fail_importer.forgets.lock().unwrap().is_empty(),
+            "imported_path must not be forgotten when atomic_move_file fails"
         );
     }
 

@@ -1735,14 +1735,16 @@ mod tests {
         }
     }
 
-    async fn mark_offline(pool: &SqlitePool, track_id: &str) {
+    async fn mark_offline(pool: &SqlitePool, dir: &Path, track_id: &str) {
         let now = db::now_unix();
+        let file_path = dir.join(format!("{track_id}.flac"));
+        tokio::fs::write(&file_path, vec![0u8; 1000]).await.unwrap();
         sqlx::query(
             "INSERT INTO offline_downloads (track_id, local_path, format, size_bytes, pinned, downloaded_at, last_accessed_at) \
              VALUES (?, ?, 'flac', 1000, 1, ?, ?)",
         )
         .bind(track_id)
-        .bind(format!("/tmp/{track_id}.flac"))
+        .bind(file_path.to_string_lossy().as_ref())
         .bind(now)
         .bind(now)
         .execute(pool)
@@ -1924,6 +1926,7 @@ mod tests {
 
     #[tokio::test]
     async fn offline_only_strictly_returns_cached_downloads_only() {
+        let dir = tempfile::TempDir::new().unwrap();
         let pool = setup_pool().await;
         for (id, artist, cached) in [
             ("seed", "Artist0", true),
@@ -1935,7 +1938,7 @@ mod tests {
             let t = make_track(id, id, artist, id, Some("Ambient"), Some(2021));
             db::upsert_track(&pool, &t, false).await.unwrap();
             if cached {
-                mark_offline(&pool, id).await;
+                mark_offline(&pool, dir.path(), id).await;
             }
         }
 
@@ -2142,11 +2145,12 @@ mod tests {
 
     #[tokio::test]
     async fn start_radio_honors_an_empty_online_station_despite_a_stale_local_seed() {
+        let dir = tempfile::TempDir::new().unwrap();
         let pool = setup_pool().await;
         let mut seed = make_track("seed", "First", "Band", "LP", None, None);
         seed.user_rating = 5;
         db::upsert_track(&pool, &seed, false).await.unwrap();
-        mark_offline(&pool, "seed").await;
+        mark_offline(&pool, dir.path(), "seed").await;
 
         // The listener has since given the only song one star on another device.
         let app = Router::new().route(
@@ -2186,6 +2190,7 @@ mod tests {
 
     #[tokio::test]
     async fn start_radio_offline_fallback_by_song_id_and_by_artist_name() {
+        let dir = tempfile::TempDir::new().unwrap();
         let pool = setup_pool().await;
         let mut ar1 = make_track("a1", "A1", "Boards of Canada", "MHTRTC", Some("IDM"), Some(1998));
         ar1.starred = true;
@@ -2197,9 +2202,9 @@ mod tests {
         for t in [ar1, ar2, other, remote_only] {
             db::upsert_track(&pool, &t, false).await.unwrap();
         }
-        mark_offline(&pool, "a1").await;
-        mark_offline(&pool, "a2").await;
-        mark_offline(&pool, "b1").await;
+        mark_offline(&pool, dir.path(), "a1").await;
+        mark_offline(&pool, dir.path(), "a2").await;
+        mark_offline(&pool, dir.path(), "b1").await;
 
         let engine = EndlessEngine::new(
             pool.clone(),
@@ -2368,7 +2373,8 @@ mod tests {
         assert!(online_resp.used_sonic);
 
         // Offline mode bypasses server and runs locally.
-        mark_offline(&pool, "local-1").await;
+        let dir = tempfile::TempDir::new().unwrap();
+        mark_offline(&pool, dir.path(), "local-1").await;
         let offline_resp = engine
             .endless_next(
                 EndlessRequest {

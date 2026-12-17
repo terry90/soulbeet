@@ -55,9 +55,6 @@ impl ConnectQueueEdits {
     }
 
     pub fn defer_local(&mut self, generation: u64, cmd: &PlayerCommand) -> bool {
-        if self.generation != generation || !self.loading {
-            return false;
-        }
         if !matches!(
             cmd,
             PlayerCommand::EnqueueNext(_)
@@ -67,8 +64,36 @@ impl ConnectQueueEdits {
         ) {
             return false;
         }
-        self.push(Some(cmd.clone()));
+        self.defer_command(generation, cmd.clone())
+    }
+
+    pub fn defer_command(&mut self, generation: u64, cmd: PlayerCommand) -> bool {
+        if self.generation != generation || !self.loading {
+            return false;
+        }
+        self.push(Some(cmd));
         true
+    }
+
+    pub fn cancel_deferred_navigation(&mut self, generation: u64) {
+        if self.generation != generation || !self.loading {
+            return;
+        }
+        self.pending.retain(|(_, cmd)| {
+            !matches!(
+                cmd,
+                Some(
+                    PlayerCommand::Next
+                        | PlayerCommand::Previous
+                        | PlayerCommand::TrackEnded
+                        | PlayerCommand::SelectQueueIndex(_)
+                )
+            )
+        });
+    }
+
+    pub fn has_pending(&self, generation: u64) -> bool {
+        self.generation == generation && !self.pending.is_empty()
     }
 
     pub fn complete(

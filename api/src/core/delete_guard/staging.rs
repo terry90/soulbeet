@@ -118,6 +118,14 @@ pub(crate) async fn remove_claimed_with_mbid_in(
         warn!("Could not mark '{}' removed: {e}", track.title);
     }
     if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Err(e) =
+            DiscoveryTrackRow::prune_discovery_rating_origin_in(db, &track.folder_id, song_id).await
+        {
+            warn!(
+                "Could not prune discovery rating origin for '{}': {e}",
+                track.title
+            );
+        }
         crate::core::sonic::SONIC
             .remove_song_ids_in(db, &[song_id.to_string()])
             .await;

@@ -364,13 +364,88 @@ impl DiscoveryTrackRow {
         id: &str,
         status: &DiscoveryStatus,
     ) -> Result<(), String> {
-        sqlx::query("UPDATE discovery_tracks SET status = ? WHERE id = ?")
-            .bind(status.to_string())
-            .bind(id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
+        let updated = sqlx::query_as::<_, (String, Option<String>)>(
+            "UPDATE discovery_tracks SET status = ? WHERE id = ? RETURNING folder_id, song_id",
+        )
+        .bind(status.to_string())
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if matches!(status, DiscoveryStatus::Promoted | DiscoveryStatus::Removed) {
+            if let Some((folder_id, Some(song_id))) = updated {
+                if let Err(e) =
+                    Self::prune_discovery_rating_origin_in(db, &folder_id, &song_id).await
+                {
+                    tracing::warn!(
+                        "Could not prune discovery rating origin for folder {folder_id} song {song_id}: {e}"
+                    );
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Deletes `(folder_id, song_id)` from `discovery_rating_origins` (cascading to
+    /// `pending_discovery_ratings`) only when no remaining active (`Pending`, `Promoting`,
+    /// `Removing`) `discovery_tracks` row in `folder_id` references `song_id` or has an
+    /// unset/empty `song_id` (so active scan-gap tracks are never disturbed).
+    pub(crate) async fn prune_discovery_rating_origin_in(
+        db: &sqlx::SqlitePool,
+        folder_id: &str,
+        song_id: &str,
+    ) -> Result<u64, String> {
+        let song_id = song_id.trim();
+        if song_id.is_empty() {
+            return Ok(0);
+        }
+        let result = sqlx::query(
+            "DELETE FROM discovery_rating_origins \
+             WHERE folder_id = ?1 AND song_id = ?2 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM discovery_tracks \
+                   WHERE folder_id = ?1 \
+                     AND status IN ('Pending', 'Promoting', 'Removing') \
+                     AND (song_id = ?2 OR NULLIF(song_id, '') IS NULL) \
+               )",
+        )
+        .bind(folder_id)
+        .bind(song_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(result.rows_affected())
+    }
+
+    /// Removes stale `discovery_rating_origins` rows (cascading to `pending_discovery_ratings`)
+    /// in `folder_id` that no active (`Pending`, `Promoting`, `Removing`) track references,
+    /// skipping the folder entirely whenever any active track in `folder_id` has an unset/empty
+    /// `song_id` (scan gap).
+    pub(crate) async fn sweep_orphan_discovery_rating_origins_in(
+        db: &sqlx::SqlitePool,
+        folder_id: &str,
+    ) -> Result<u64, String> {
+        let result = sqlx::query(
+            "DELETE FROM discovery_rating_origins \
+             WHERE folder_id = ?1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM discovery_tracks \
+                   WHERE folder_id = ?1 \
+                     AND status IN ('Pending', 'Promoting', 'Removing') \
+                     AND NULLIF(song_id, '') IS NULL \
+               ) \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM discovery_tracks t \
+                   WHERE t.folder_id = discovery_rating_origins.folder_id \
+                     AND t.song_id = discovery_rating_origins.song_id \
+                     AND t.status IN ('Pending', 'Promoting', 'Removing') \
+               )",
+        )
+        .bind(folder_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(result.rows_affected())
     }
 
     pub async fn update_rating(id: &str, rating: Option<u8>) -> Result<(), String> {

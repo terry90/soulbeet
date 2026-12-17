@@ -107,6 +107,7 @@ impl SoulbeetCore {
             config.cache_policy.clone(),
             navidrome.clone(),
         );
+        cache.reconcile_legacy_pin_origins(config.platform).await?;
         cache.sweep_orphaned_parts().await;
         let sync = SyncEngine::new(
             pool.clone(),

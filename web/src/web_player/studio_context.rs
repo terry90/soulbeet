@@ -128,11 +128,15 @@ pub struct WebStudioContext {
     pub sound_profile_req_id: Signal<u64>,
     pub vibe_initial_filter: Signal<Option<VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<ContextualMixDefinition>>,
+    /// Monotonic queue/endless revision solely to wake Connect snapshot publishing.
+    pub connect_queue_rev: Signal<u64>,
+    /// Connect hydration/edit generation token invalidated only by superseding intents.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub transfer_gen: Signal<u64>,
     /// A pending Connect replacement owns the queue until it finishes or a new command wins.
     pub connect_hydration_gen: Signal<Option<u64>>,
-    /// Full incoming queue while the audio engine already plays just its active song.
+    /// Full incoming queue while the audio engine already plays just its active song,
+    /// or active slot translation state while pre-install edits wait behind a pending enqueue.
     pub(super) pending_connect_transfer: Signal<Option<super::connect::PendingConnectTransfer>>,
     pub connect_queue_edits: Signal<ui::ConnectQueueEdits>,
     pub radio_req_gen: Signal<u64>,

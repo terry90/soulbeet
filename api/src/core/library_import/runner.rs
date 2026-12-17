@@ -3297,7 +3297,7 @@ mod tests {
         );
         navi.answer_when(
             "/api/playlist/pl-fav/tracks",
-            "id=1&id=4",
+            "id=4&id=1",
             200,
             crate::test_navidrome::OK,
         );
@@ -3406,8 +3406,8 @@ mod tests {
         assert!(
             requests
                 .iter()
-                .any(|url| url == "/api/playlist/pl-fav/tracks?id=1&id=4"),
-            "expected removal by native playlist positions 1 and 4, got {requests:?}",
+                .any(|url| url == "/api/playlist/pl-fav/tracks?id=4&id=1"),
+            "expected removal by native playlist positions 4 and 1, got {requests:?}",
         );
     }
 

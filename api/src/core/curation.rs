@@ -220,7 +220,11 @@ pub(crate) async fn record_discovery_rating(
     .map_err(failed)?
     .ok_or_else(track_not_pending)?;
     let unconfirmed = matches!(write, RatingWrite::Attempt);
-    let alternate = if unconfirmed { previous } else { None };
+    let alternate = if unconfirmed {
+        Some(previous.unwrap_or(0))
+    } else {
+        None
+    };
     sqlx::query(
         "INSERT INTO discovery_rating_origins \
             (folder_id, song_id, rating, unconfirmed, alternate_rating) VALUES (?, ?, ?, ?, ?) \

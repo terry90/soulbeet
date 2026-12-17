@@ -13,6 +13,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   # A called run gets its caller's github context, so the workflow name keeps
   # it from cancelling this workflow's own run for the same push, or being

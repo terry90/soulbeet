@@ -578,3 +578,243 @@ async fn car_endless_can_require_downloads_without_changing_the_phone_or_contact
     assert!(handle.endless_next(req).await.unwrap().tracks.is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn enforce_budget_releases_db_during_shared_remove_and_evicts_missing_documents() {
+    struct InterleavingStorage {
+        db_path: std::path::PathBuf,
+        runtime: tokio::runtime::Handle,
+        files: Mutex<HashMap<String, Vec<u8>>>,
+        removed: Mutex<Vec<String>>,
+        interleaved_writes: AtomicUsize,
+    }
+
+    impl SharedAudioStorage for InterleavingStorage {
+        fn destination(&self) -> Option<String> {
+            Some(TREE.into())
+        }
+
+        fn publish(
+            &self,
+            destination: String,
+            source_path: String,
+            _artist: String,
+            _title: String,
+            _format: String,
+        ) -> Option<String> {
+            let bytes = std::fs::read(source_path).ok()?;
+            let mut files = self.files.lock().unwrap();
+            let uri = format!("{destination}/document/{}", files.len());
+            files.insert(uri.clone(), bytes);
+            Some(uri)
+        }
+
+        fn sizes(&self, uris: Vec<String>) -> Vec<i64> {
+            let files = self.files.lock().unwrap();
+            uris.iter()
+                .map(|uri| files.get(uri).map_or(-1, |b| b.len() as i64))
+                .collect()
+        }
+
+        fn remove(&self, uri: String) -> bool {
+            // Perform a real SQLite write from a separate connection with a tiny busy_timeout.
+            // If enforce_budget_locked held an open write transaction across remove(), this
+            // would immediately fail with SQLITE_BUSY ("database is locked").
+            let db_path = self.db_path.clone();
+            let write_result = self.runtime.block_on(async move {
+                let conn_pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(
+                        sqlx::sqlite::SqliteConnectOptions::new()
+                            .filename(&db_path)
+                            .busy_timeout(std::time::Duration::from_millis(50)),
+                    )
+                    .await
+                    .unwrap();
+                let res = sqlx::query(
+                    "INSERT INTO sync_cursor (key, value, updated_at)
+                     VALUES ('interleaved_during_remove', 'ok', 1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .execute(&conn_pool)
+                .await;
+                conn_pool.close().await;
+                res
+            });
+            assert!(
+                write_result.is_ok(),
+                "concurrent SQLite write during SharedAudioStorage::remove must not hit SQLITE_BUSY: {:?}",
+                write_result.err()
+            );
+            self.interleaved_writes.fetch_add(1, Ordering::SeqCst);
+            self.removed.lock().unwrap().push(uri.clone());
+            self.files.lock().unwrap().remove(&uri);
+            true
+        }
+    }
+
+    let (url, _) = start_mock_server().await;
+    let tmp = TempDir::new().unwrap();
+    let cfg = test_config(&tmp, Some(url), false);
+    let db_path = std::path::PathBuf::from(&cfg.db_path);
+    let handle = SoulbeetCoreHandle::open(cfg).await.unwrap();
+    let storage = Arc::new(InterleavingStorage {
+        db_path,
+        runtime: tokio::runtime::Handle::current(),
+        files: Mutex::new(HashMap::new()),
+        removed: Mutex::new(Vec::new()),
+        interleaved_writes: AtomicUsize::new(0),
+    });
+
+    struct ArcStorage(Arc<InterleavingStorage>);
+    impl SharedAudioStorage for ArcStorage {
+        fn destination(&self) -> Option<String> {
+            self.0.destination()
+        }
+        fn publish(
+            &self,
+            destination: String,
+            source_path: String,
+            artist: String,
+            title: String,
+            format: String,
+        ) -> Option<String> {
+            self.0.publish(destination, source_path, artist, title, format)
+        }
+        fn sizes(&self, uris: Vec<String>) -> Vec<i64> {
+            self.0.sizes(uris)
+        }
+        fn remove(&self, uri: String) -> bool {
+            self.0.remove(uri)
+        }
+    }
+
+    handle.set_shared_audio_storage(Box::new(ArcStorage(storage.clone())));
+    seed_sample_library(&handle).await;
+
+    let first = handle
+        .download_track("trk-1".into(), FLAC, false, None)
+        .await
+        .unwrap();
+    let second = handle
+        .download_track("trk-2".into(), FLAC, false, None)
+        .await
+        .unwrap();
+
+    // Mark the older track's SAF document as externally missing, while keeping the second present.
+    storage.files.lock().unwrap().remove(&first.local_path);
+    // Ensure deterministic LRU order: trk-1 oldest, trk-2 second.
+    sqlx::query("UPDATE offline_downloads SET last_accessed_at = 10 WHERE track_id = 'trk-1'")
+        .execute(handle.core().pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE offline_downloads SET last_accessed_at = 20 WHERE track_id = 'trk-2'")
+        .execute(handle.core().pool())
+        .await
+        .unwrap();
+
+    handle
+        .set_cache_policy(FfiCachePolicy {
+            max_bytes: 0,
+            auto_pin_drive_mix: false,
+            ..default_cache_policy()
+        })
+        .await
+        .unwrap();
+
+    // Both rows must be evicted: trk-1 directly as already-missing (no remove call),
+    // and trk-2 via remove() without holding an open DB transaction.
+    assert!(handle.core().list_offline_tracks().await.unwrap().is_empty());
+    assert_eq!(storage.removed.lock().unwrap().as_slice(), [second.local_path]);
+    assert_eq!(storage.interleaved_writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn shared_publish_sanitizes_punctuation_and_overlong_formats() {
+    let app = Router::new()
+        .route(
+            "/rest/stream",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/octet-stream")],
+                    b"OPAQUEAUDIOBYTES1234567890".to_vec(),
+                )
+            }),
+        )
+        .route(
+            "/rest/download",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/octet-stream")],
+                    b"OPAQUEAUDIOBYTES1234567890".to_vec(),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    #[derive(Clone, Default)]
+    struct FormatCaptureStorage(Arc<Mutex<Vec<String>>>);
+    impl SharedAudioStorage for FormatCaptureStorage {
+        fn destination(&self) -> Option<String> {
+            Some(TREE.into())
+        }
+        fn publish(
+            &self,
+            destination: String,
+            source_path: String,
+            _artist: String,
+            _title: String,
+            format: String,
+        ) -> Option<String> {
+            let _ = std::fs::read(source_path).ok()?;
+            let mut formats = self.0.lock().unwrap();
+            let idx = formats.len();
+            formats.push(format);
+            Some(format!("{destination}/document/{idx}"))
+        }
+        fn sizes(&self, uris: Vec<String>) -> Vec<i64> {
+            vec![b"OPAQUEAUDIOBYTES1234567890".len() as i64; uris.len()]
+        }
+        fn remove(&self, _uri: String) -> bool {
+            true
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(url), false))
+        .await
+        .unwrap();
+    let storage = FormatCaptureStorage::default();
+    handle.set_shared_audio_storage(Box::new(storage.clone()));
+    seed_sample_library(&handle).await;
+
+    for (raw_format, expected) in [
+        (".flac", "flac"),
+        ("ogg-vorbis", "oggvorbis"),
+        ("super-long-format-name", "superlongf"),
+    ] {
+        handle
+            .download_track(
+                "trk-1".into(),
+                FfiAudioQualityProfile::CustomTranscode {
+                    format: raw_format.into(),
+                    max_bit_rate: 192,
+                },
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let captured = storage.0.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(captured, expected);
+        assert!(
+            !captured.is_empty()
+                && captured.len() <= 10
+                && captured.chars().all(|c| c.is_ascii_alphanumeric())
+        );
+    }
+}

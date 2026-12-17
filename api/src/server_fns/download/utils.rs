@@ -183,19 +183,22 @@ fn resolve_in_folder(
     let names = landing_names(remote_name);
 
     let mut excluded = false;
-    let mut usable = |path: &PathBuf| {
-        match (is_inside(path, base) && is_inside(path, folder))
-            .then(|| file_id(path))
-            .flatten()
-        {
+    let mut usable = |path: PathBuf| -> Option<PathBuf> {
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        if !regular || !is_inside(&path, base) || !is_inside(&path, folder) {
+            return None;
+        }
+        let canonical = std::fs::canonicalize(&path).ok()?;
+        match file_id(&canonical) {
             Some(id) if exclude.contains(&id) => {
                 excluded = true;
-                false
+                None
             }
-            id => id.is_some(),
+            Some(_) => Some(canonical),
+            None => None,
         }
     };
-    if let Some(plain) = names.iter().map(|n| folder.join(n)).find(&mut usable) {
+    if let Some(plain) = names.iter().map(|n| folder.join(n)).find_map(&mut usable) {
         return Ok(plain);
     }
 
@@ -212,7 +215,7 @@ fn resolve_in_folder(
         .collect();
     // Equal-width ticks, so name order is age order.
     copies.sort();
-    let copy = copies.into_iter().find(&mut usable);
+    let copy = copies.into_iter().find_map(&mut usable);
     match (copy, excluded) {
         (Some(copy), _) => Ok(copy),
         (None, true) => Err(Unresolved::Claimed),
@@ -231,7 +234,7 @@ mod tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&base).unwrap();
-        base
+        std::fs::canonicalize(&base).unwrap()
     }
 
     #[test]
@@ -359,11 +362,11 @@ mod tests {
 
         let mut claimed = HashSet::new();
         let plain = resolve_in_destination(remote, root.path(), "F", &claimed).unwrap();
-        assert_eq!(plain, folder.join(&names[0]));
+        assert_eq!(plain, std::fs::canonicalize(folder.join(&names[0])).unwrap());
         claimed.insert(file_id(&plain).unwrap());
         assert_eq!(
             resolve_in_destination(remote, root.path(), "F", &claimed),
-            Ok(folder.join(copy))
+            Ok(std::fs::canonicalize(folder.join(copy)).unwrap())
         );
     }
 
@@ -441,12 +444,12 @@ mod tests {
         std::fs::write(base.join("Live/01 - Intro.flac"), b"mine").unwrap();
         assert_eq!(
             resolve_adopted(r"music\Live\01 - Intro.flac", &base, &none),
-            Ok(base.join("Live/01 - Intro.flac"))
+            Ok(std::fs::canonicalize(base.join("Live/01 - Intro.flac")).unwrap())
         );
         std::fs::write(base.join("03.flac"), b"x").unwrap();
         assert_eq!(
             resolve_adopted("03.flac", &base, &none),
-            Ok(base.join("").join("03.flac"))
+            Ok(std::fs::canonicalize(base.join("03.flac")).unwrap())
         );
     }
 
@@ -470,7 +473,7 @@ mod tests {
             &claimed,
         )
         .unwrap();
-        assert_eq!(first, cd1.join("01.flac"));
+        assert_eq!(first, std::fs::canonicalize(cd1.join("01.flac")).unwrap());
         claimed.insert(file_id(&first).unwrap());
 
         let second = resolve_in_destination(
@@ -480,7 +483,7 @@ mod tests {
             &claimed,
         )
         .unwrap();
-        assert_eq!(second, cd2.join("01.flac"));
+        assert_eq!(second, std::fs::canonicalize(cd2.join("01.flac")).unwrap());
         assert_ne!(first, second);
         claimed.insert(file_id(&second).unwrap());
 
@@ -503,7 +506,10 @@ mod tests {
             &HashSet::new(),
         )
         .unwrap();
-        assert_eq!(flat_resolved, flat_dir.join("01.flac"));
+        assert_eq!(
+            flat_resolved,
+            std::fs::canonicalize(flat_dir.join("01.flac")).unwrap()
+        );
     }
 
     #[test]
@@ -544,6 +550,34 @@ mod tests {
         // Destination stepping outside `base` via `..` is refused.
         assert_eq!(
             resolve_in_destination("secret.flac", &base, "../outside", &none),
+            Err(Unresolved::NotOnDisk)
+        );
+    }
+
+    #[test]
+    fn resolve_in_folder_canonicalizes_symlinked_ancestor_and_still_rejects_file_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let real_base = root.path().join("real_downloads");
+        let batch = real_base.join("Batch");
+        std::fs::create_dir_all(&batch).unwrap();
+        let real_file = batch.join("01.flac");
+        std::fs::write(&real_file, b"audio").unwrap();
+
+        // Symlinked ancestor simulating e.g. `/home -> /var/home` or `/downloads -> /mnt/downloads`.
+        let symlink_base = root.path().join("linked_downloads");
+        std::os::unix::fs::symlink(&real_base, &symlink_base).unwrap();
+
+        let none = HashSet::new();
+        let resolved =
+            resolve_in_destination("01.flac", &symlink_base, "Batch", &none).unwrap();
+        let expected = std::fs::canonicalize(&real_file).unwrap();
+        assert_eq!(resolved, expected);
+        assert_eq!(std::fs::canonicalize(&resolved).unwrap(), resolved);
+
+        // A symlinked file inside the batch folder (even pointing inside `real_base`) is still rejected.
+        std::os::unix::fs::symlink(&real_file, batch.join("02.flac")).unwrap();
+        assert_eq!(
+            resolve_in_destination("02.flac", &symlink_base, "Batch", &none),
             Err(Unresolved::NotOnDisk)
         );
     }

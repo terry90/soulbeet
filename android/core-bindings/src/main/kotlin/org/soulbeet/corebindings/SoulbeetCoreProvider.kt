@@ -147,8 +147,8 @@ object SoulbeetCoreProvider {
             instance?.let { return it }
             val created = UniFFiCoreClient(SoulbeetCoreHandle.openSync(config))
             storage?.let(created::setSharedAudioStorage)
-            instance = created
             explicitlyUnconfigured = false
+            instance = created
             created to readyDeferred
         }
         deferred.complete(result)
@@ -169,8 +169,8 @@ object SoulbeetCoreProvider {
                 discardNew = true
                 existing to readyDeferred
             } else {
-                instance = opened
                 explicitlyUnconfigured = false
+                instance = opened
                 opened to readyDeferred
             }
         }
@@ -187,8 +187,8 @@ object SoulbeetCoreProvider {
      */
     fun install(client: CoreClient) {
         val deferred = synchronized(lock) {
-            instance = client
             explicitlyUnconfigured = false
+            instance = client
             readyDeferred
         }
         deferred.complete(client)
@@ -196,15 +196,24 @@ object SoulbeetCoreProvider {
 
     /**
      * Clears the active [CoreClient] reference, optionally closing it, and resets cold-start state.
+     *
+     * When [markUnconfigured] is `true`, marks the provider explicitly unconfigured BEFORE emitting
+     * `null` on [clients] so collectors synchronously observe `isExplicitlyUnconfigured() == true`.
      */
-    fun clear(closeExisting: Boolean = false) {
-        val previous = synchronized(lock) {
+    fun clear(closeExisting: Boolean = false, markUnconfigured: Boolean = false) {
+        val (previous, previousDeferred) = synchronized(lock) {
             val prev = instance
-            instance = null
+            val prevDeferred = readyDeferred
+            explicitlyUnconfigured = markUnconfigured
             initializer = null
-            explicitlyUnconfigured = false
-            readyDeferred = CompletableDeferred()
-            prev
+            readyDeferred = CompletableDeferred<CoreClient?>().apply {
+                if (markUnconfigured) complete(null)
+            }
+            instance = null
+            prev to prevDeferred
+        }
+        if (markUnconfigured) {
+            previousDeferred.complete(null)
         }
         if (closeExisting && previous != null) {
             runCatching { previous.close() }

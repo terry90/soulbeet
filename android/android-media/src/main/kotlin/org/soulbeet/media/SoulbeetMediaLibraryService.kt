@@ -52,7 +52,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -143,6 +145,33 @@ internal fun deduplicateUpcomingItems(
  * sequential shuffle order (`0 until items.size`) when shuffle is enabled so multi-track shared
  * albums retain exact track order.
  */
+internal fun isTrackActionCurrent(
+    action: String,
+    displayed: TrackActionBindings,
+    activeButtons: TrackActionBindings,
+    activeContextGeneration: Long,
+    currentTrackId: String?,
+    transportIntent: TransportIntent,
+    radioRequest: Long,
+): Boolean {
+    val target = displayed.context ?: return false
+    if (displayed !== activeButtons || !displayed.active || displayed.generation != activeContextGeneration) {
+        return false
+    }
+    if (action == AutoCustomActions.ACTION_START_RADIO && !transportIntent.isCurrent(radioRequest)) {
+        return false
+    }
+    return currentTrackId == target.trackId
+}
+
+internal fun canEnqueueTrackAction(
+    action: String,
+    displayed: TrackActionBindings,
+    transportIntent: TransportIntent,
+    radioRequest: Long,
+): Boolean = displayed.active &&
+    (action != AutoCustomActions.ACTION_START_RADIO || transportIntent.isCurrent(radioRequest))
+
 @OptIn(UnstableApi::class)
 internal fun enqueueNextOnPlayer(
     player: Player,
@@ -824,6 +853,7 @@ internal object MediaLibraryResolver {
                     fallbackLabel = single.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL),
                     artAuthority = artAuthority,
                     offlineOnly = offlineOnly,
+                    preserveExactPositions = contextual.position != null,
                 )
                 val tappedIdx = contextual.position
                     ?: containerItems.indexOfFirst { it.mediaId == contextual.trackId }
@@ -1236,6 +1266,7 @@ internal object MediaLibraryResolver {
         fallbackLabel: String?,
         artAuthority: String,
         offlineOnly: Boolean,
+        preserveExactPositions: Boolean = false,
     ): List<MediaItem> {
         val childNodes = runCatching { core.autoChildrenWithOffline(containerId, offlineOnly) }.getOrDefault(emptyList())
         val trackIds = childNodes
@@ -1250,13 +1281,16 @@ internal object MediaLibraryResolver {
             .associateBy { it.id }
 
         // A missing row or evicted file between browsing and hydration invalidates
-        // playlist positions. Do not silently shift the selected occurrence.
-        if (trackIds.any { it !in tracksById || (offlineOnly && it !in offlineIds) }) return emptyList()
+        // ordered playlist positions. Do not silently shift the selected occurrence.
+        if (preserveExactPositions && trackIds.any { it !in tracksById || (offlineOnly && it !in offlineIds) }) {
+            return emptyList()
+        }
         val isAlbumContainer = containerId.startsWith(AutoBrowseTree.PREFIX_ALBUM)
         val artPaths = childNodes.associate { it.coverArtId to it.coverArtLocalPath }
         val cachedArt = HashMap<String?, Boolean>()
-        return trackIds.map { id ->
-            val track = tracksById.getValue(id)
+        return trackIds.mapNotNull { id ->
+            val track = tracksById[id] ?: return@mapNotNull null
+            if (offlineOnly && id !in offlineIds) return@mapNotNull null
             AutoBrowseTree.mapTrack(
                 track = track,
                 artAuthority = artAuthority,
@@ -1398,6 +1432,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val sessionHistoryIds: LinkedHashSet<String> = LinkedHashSet()
     private val queueGeneration = AtomicLong(0L)
     private val transportIntent = TransportIntent()
+    private val queueCommandMutex = Mutex()
     private var endlessJob: Job? = null
     private var endlessEnabled: Boolean = true
     private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
@@ -1440,6 +1475,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private fun coreOrNull(): CoreClient? = SoulbeetCoreProvider.getOrNull()
 
     private suspend fun awaitCore(): CoreClient? = SoulbeetCoreProvider.awaitOrNull()
+
+    private suspend fun resolveCore(): CoreClient? =
+        coreOrNull() ?: withContext(Dispatchers.IO) { awaitCore() }
 
     override fun onCreate() {
         super.onCreate()
@@ -1546,6 +1584,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             exoPlayer,
             currentController = { mediaLibrarySession?.controllerForCurrentRequest },
             onIdlePause = { supersedePlayback() },
+            onQueueCleared = { supersedePlayback(queueReplaced = true) },
         )
         val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
@@ -1900,13 +1939,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =
             serviceScope.future(Dispatchers.Main.immediate) {
-                val request = transportIntent.generation
+                val request = transportIntent.queueReplacementGeneration
                 val offline = isOfflineBrowser(controller)
                 val items = withContext(Dispatchers.IO) {
-                    val core = awaitCore() ?: return@withContext emptyList<MediaItem>()
+                    val core = coreOrNull() ?: awaitCore() ?: return@withContext emptyList<MediaItem>()
                     MediaLibraryResolver.hydrateMediaItems(core, mediaItems, artAuthority, offlineScope = offline)
                 }
-                if (!transportIntent.isCurrent(request)) throw UnsupportedOperationException("Queue changed")
+                if (!transportIntent.isQueueCurrent(request)) throw UnsupportedOperationException("Queue changed")
                 items.toMutableList()
             }
 
@@ -1918,8 +1957,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             playerCommand: Int,
         ): Int {
             when (playerCommand) {
+                Player.COMMAND_SET_MEDIA_ITEM -> supersedePlayback(queueReplaced = true)
                 Player.COMMAND_STOP,
-                Player.COMMAND_SET_MEDIA_ITEM,
                 Player.COMMAND_CHANGE_MEDIA_ITEMS,
                 -> supersedePlayback()
             }
@@ -1934,7 +1973,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             serviceScope.future(Dispatchers.Main.immediate) {
-                val request = supersedePlayback()
+                val request = supersedePlayback(queueReplaced = true)
                 sessionPlayer.finishInteraction(controller)
                 val offline = isOfflineBrowser(controller)
                 val preparedPin = pendingPinnedShuffleStart?.takeIf { it.generation == queueGeneration.get() }
@@ -2087,17 +2126,23 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 return@future handleSleepTimerCustomCommand(action, args, customCommand.customExtras)
             }
             if (isQueueCustomAction(action)) {
-                val request = if (action == AutoCustomActions.ACTION_REPLACE_UPCOMING) {
-                    supersedePlayback()
+                val isReplace = action == AutoCustomActions.ACTION_REPLACE_UPCOMING
+                val request = if (isReplace) {
+                    supersedePlayback(queueReplaced = true)
                 } else {
-                    transportIntent.generation
+                    transportIntent.queueReplacementGeneration
                 }
-                val core = withContext(Dispatchers.IO) { awaitCore() }
-                if (!transportIntent.isCurrent(request)) return@future SessionResult(SessionError.ERROR_INVALID_STATE)
-                return@future handleQueueCustomCommand(action, args, customCommand.customExtras, core, request)
+                return@future queueCommandMutex.withLock {
+                    fun isRequestCurrent(): Boolean =
+                        if (isReplace) transportIntent.isCurrent(request) else transportIntent.isQueueCurrent(request)
+                    if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
+                    val core = resolveCore()
+                    if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
+                    handleQueueCustomCommand(action, args, customCommand.customExtras, core, request)
+                }
             }
             if (isEndlessCustomAction(action)) {
-                val core = withContext(Dispatchers.IO) { awaitCore() }
+                val core = resolveCore()
                 return@future handleEndlessCustomCommand(action, args, customCommand.customExtras, core)
             }
 
@@ -2125,14 +2170,20 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     ): SessionResult {
         val target = displayed.context ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
-        val request = if (action == AutoCustomActions.ACTION_START_RADIO) {
-            supersedePlayback()
+        val radioRequest = if (action == AutoCustomActions.ACTION_START_RADIO) {
+            supersedePlayback(queueReplaced = true)
         } else {
-            transportIntent.generation
+            0L
         }
-        fun isCurrent() = displayed === trackButtons && displayed.generation == trackContextGeneration &&
-            player === currentPlayer && transportIntent.isCurrent(request) &&
-            currentPlayer.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) } == target.trackId
+        fun isCurrent() = player === currentPlayer && isTrackActionCurrent(
+            action = action,
+            displayed = displayed,
+            activeButtons = trackButtons,
+            activeContextGeneration = trackContextGeneration,
+            currentTrackId = currentPlayer.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) },
+            transportIntent = transportIntent,
+            radioRequest = radioRequest,
+        )
 
         if (!isCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
         fun skip(): Boolean {
@@ -2148,7 +2199,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             skip()
             return SessionResult(SessionResult.RESULT_SUCCESS)
         }
-        val core = withContext(Dispatchers.IO) { awaitCore() }
+        val core = resolveCore()
         if (!isCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
         if (core == null) {
             val error = AutoLibraryState.unavailable()
@@ -2162,7 +2213,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             secondaryLibraryActionProvider = { repository.playbackState.value.librarySecondaryAction },
             currentTrackContextProvider = { currentTrackContext },
             isCurrent = ::isCurrent,
-            canEnqueue = { displayed.active && transportIntent.isCurrent(request) },
+            canEnqueue = { canEnqueueTrackAction(action, displayed, transportIntent, radioRequest) },
             onUpdateTrackContext = { updated ->
                 trackContextGeneration++
                 currentTrackContext = updated
@@ -2181,7 +2232,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             },
             onSkipToNext = ::skip,
             onStartTrackRadio = { seedTrackId ->
-                startArtistRadioForTrack(core, seedTrackId, request)
+                startArtistRadioForTrack(core, seedTrackId, radioRequest)
             },
             onMutationEnqueued = {
                 runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(applicationContext) }
@@ -2315,7 +2366,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
             syncRepositoryQueueFromPlayer(currentPlayer)
             if (currentPlayer.mediaItemCount == 0) {
-                supersedePlayback()
+                supersedePlayback(queueReplaced = true)
                 queueGeneration.incrementAndGet()
                 cancelEndlessJob()
                 pendingAutoResumeOnEndlessAppend = false
@@ -3404,7 +3455,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
             AutoCustomActions.ACTION_ENQUEUE_NEXT -> {
                 val items = resolveBundledItems(extractMediaItemsFromBundle(args, commandExtras), core)
-                if (!transportIntent.isCurrent(request)) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                if (!transportIntent.isQueueCurrent(request)) return SessionResult(SessionError.ERROR_INVALID_STATE)
                 if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
                 isMutatingEndlessTail = true
                 try {
@@ -3420,7 +3471,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
             AutoCustomActions.ACTION_ENQUEUE_LAST -> {
                 val items = resolveBundledItems(extractMediaItemsFromBundle(args, commandExtras), core)
-                if (!transportIntent.isCurrent(request)) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                if (!transportIntent.isQueueCurrent(request)) return SessionResult(SessionError.ERROR_INVALID_STATE)
                 if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
                 isMutatingEndlessTail = true
                 try {
@@ -3868,10 +3919,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private fun supersedePlayback(transitionReason: Int? = null): Long {
+    private fun supersedePlayback(
+        transitionReason: Int? = null,
+        queueReplaced: Boolean = false,
+    ): Long {
         resetTransientRetryState()
         pendingAutoResumeOnEndlessAppend = false
-        return transportIntent.advance(transitionReason)
+        return transportIntent.advance(transitionReason, queueReplaced = queueReplaced)
     }
 
     private fun resetTransientRetryState() {

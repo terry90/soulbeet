@@ -18,8 +18,8 @@ use crate::audio_storage::{is_document, AudioStorage, Availability};
 use crate::db::now_unix;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AudioQualityProfile, CachePolicy, CacheStats, NavidromeCredentials, OfflineTrackEntry,
-    PinRecord, PinTarget, PlaybackSource,
+    AudioQualityProfile, CachePolicy, CacheStats, DevicePlatform, NavidromeCredentials,
+    OfflineTrackEntry, PinRecord, PinTarget, PlaybackSource,
 };
 use crate::subsonic::{
     is_subsonic_error_content_type, parse_subsonic_error_bytes, SubsonicClient,
@@ -287,6 +287,42 @@ impl CacheManager {
             verified_cover_art_paths: Arc::new(StdMutex::new(HashSet::new())),
             cover_art_in_flight: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Resolves pre-migration dynamic pins (`is_manual = -1`) once on startup using the
+    /// client platform and active cache policy. Desktop has no auto-cache rules, so every
+    /// pre-existing pin stays manual (`1`). On Android/AndroidAuto, each dynamic target is
+    /// classified as automatic (`0`) only when its corresponding `auto_pin_*` rule is enabled,
+    /// preserving manually pinned dynamic collections when auto-pinning was off.
+    pub(crate) async fn reconcile_legacy_pin_origins(
+        &self,
+        platform: DevicePlatform,
+    ) -> CoreResult<()> {
+        let _guard = self.cache_lock.lock().await;
+        let policy = self.policy.read().await.clone();
+        let all_manual = !matches!(platform, DevicePlatform::Android | DevicePlatform::AndroidAuto);
+        sqlx::query(
+            r#"
+            UPDATE offline_pins
+            SET is_manual = CASE
+                WHEN ? THEN 1
+                WHEN target_kind = 'starred' AND ? THEN 0
+                WHEN target_kind = 'weekly_radar' AND ? THEN 0
+                WHEN target_kind = 'seasonal_pack' AND ? THEN 0
+                WHEN target_kind = 'drive_mix' AND ? THEN 0
+                ELSE 1
+            END
+            WHERE is_manual = -1
+            "#,
+        )
+        .bind(all_manual)
+        .bind(policy.auto_pin_starred)
+        .bind(policy.auto_pin_weekly_radar)
+        .bind(policy.auto_pin_active_seasonal)
+        .bind(policy.auto_pin_drive_mix)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Removes orphaned `*.part` temporary files left behind by prior crashes or aborts,
@@ -699,6 +735,7 @@ impl CacheManager {
         }
 
         let (format, bit_rate) = source.media_info(profile, content_type.as_deref(), &header);
+        let safe_format = sanitize_extension(&format);
         // Copy to the provider outside the cache lock so slow storage does not
         // block unrelated playback. Both destinations create a fresh object.
         let final_path = if let Some(tree) = destination {
@@ -715,12 +752,12 @@ impl CacheManager {
                     part_path.display().to_string(),
                     artist,
                     title,
-                    format.clone(),
+                    safe_format,
                     size_bytes,
                 )
                 .await?
         } else {
-            let path = part_path.with_extension(sanitize_extension(&format));
+            let path = part_path.with_extension(&safe_format);
             tokio::fs::rename(&part_path, &path).await?;
             part_guard.disarm();
             path.display().to_string()
@@ -951,9 +988,15 @@ impl CacheManager {
             if state == Some(Availability::Inaccessible) {
                 continue;
             }
-            // Guard eviction delete against concurrent pin or access touch; only unlink the
-            // backing file when this delete actually claimed the row.
-            let mut tx = self.pool.begin().await?;
+            // We already hold `cache_lock` across all `offline_downloads` writers, so
+            // remove the backing file before touching SQLite rather than holding a write
+            // transaction open across blocking Android SAF IPC.
+            if state != Some(Availability::Missing)
+                && !self.audio_storage.remove(&local_path).await
+            {
+                // Grants can disappear between checking the size and deleting.
+                continue;
+            }
             let res = sqlx::query(
                 "DELETE FROM offline_downloads WHERE track_id = ? AND pinned = 0
                  AND last_accessed_at = ? AND local_path = ?",
@@ -961,20 +1004,12 @@ impl CacheManager {
             .bind(&track_id)
             .bind(last_accessed_at)
             .bind(&local_path)
-            .execute(&mut *tx)
+            .execute(&self.pool)
             .await?;
             if res.rows_affected() > 0 {
-                if state != Some(Availability::Missing)
-                    && !self.audio_storage.remove(&local_path).await
-                {
-                    // Grants can disappear between checking the size and deleting.
-                    tx.rollback().await?;
-                    continue;
-                }
                 total = (total - size_bytes).max(0);
                 evicted += 1;
             }
-            tx.commit().await?;
         }
 
         Ok(evicted)
@@ -1978,13 +2013,15 @@ fn encode_filename_key(raw: &str) -> String {
     out
 }
 
-/// Strips all non-alphanumeric characters from a file extension to prevent path traversal
-/// (e.g. from `AudioQualityProfile::CustomTranscode`).
+/// Strips all non-alphanumeric characters from a file extension and clamps it to 10
+/// ASCII alphanumeric characters to prevent path traversal and satisfy Android's
+/// `DeviceAudioStorage.audioName` `[a-zA-Z0-9]{1,10}` invariant.
 fn sanitize_extension(raw: &str) -> String {
     let ext: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
+        .take(10)
         .collect();
     if ext.is_empty() {
         "bin".to_string()
@@ -2313,6 +2350,29 @@ mod tests {
     use super::*;
     use image::{ImageFormat, Rgba};
     use std::f32::consts::PI;
+
+    #[test]
+    fn sanitize_extension_strips_punctuation_and_clamps_to_ten_chars() {
+        assert_eq!(sanitize_extension(".flac"), "flac");
+        assert_eq!(sanitize_extension("FLAC"), "flac");
+        assert_eq!(sanitize_extension("ogg-vorbis"), "oggvorbis");
+        assert_eq!(sanitize_extension("super-long-format-name"), "superlongf");
+        assert_eq!(sanitize_extension("../../etc/passwd"), "etcpasswd");
+        assert_eq!(sanitize_extension("..."), "bin");
+        assert_eq!(sanitize_extension(""), "bin");
+        for sample in [
+            ".flac",
+            "ogg-vorbis",
+            "super-long-format-name",
+            "audio/x-mpeg-4-alac",
+            "...",
+            "",
+        ] {
+            let out = sanitize_extension(sample);
+            assert!(!out.is_empty() && out.len() <= 10);
+            assert!(out.chars().all(|c| c.is_ascii_alphanumeric()));
+        }
+    }
 
     #[test]
     fn download_format_uses_bytes_before_mime_or_requested_profile() {

@@ -88,8 +88,8 @@ impl AudioStorage {
     }
 
     /// One batch per offline request, shared by every query in that request.
-    /// SQL excludes unavailable documents before counting, ranking or paging.
-    /// None means an unrestricted online query.
+    /// SQL excludes unavailable documents and missing or truncated private files
+    /// before counting, ranking or paging. None means an unrestricted online query.
     pub(crate) async fn offline_exclusions(
         &self,
         pool: &SqlitePool,
@@ -98,11 +98,20 @@ impl AudioStorage {
         if !offline_only {
             return Ok(None);
         }
-        let excluded: Vec<_> = self
-            .document_states(pool)
-            .await?
+        let rows = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT track_id, local_path, size_bytes FROM offline_downloads",
+        )
+        .fetch_all(pool)
+        .await?;
+        let (ids, files): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .filter_map(|(id, _, state)| (state != Availability::Complete).then_some(id))
+            .map(|(id, path, size)| (id, (path, size)))
+            .unzip();
+        let states = self.inspect(files).await?;
+        let excluded: Vec<_> = ids
+            .into_iter()
+            .zip(states)
+            .filter_map(|(id, state)| (state != Availability::Complete).then_some(id))
             .collect();
         Ok(Some(serde_json::to_string(&excluded)?))
     }

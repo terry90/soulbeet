@@ -4854,12 +4854,15 @@ async fn list_tracks_sorts_filters_and_paginates_accurately() {
         upsert_track(core.pool(), track, false).await.unwrap();
     }
 
-    // Mark t2 and t3 as cached offline
+    // Mark t2 and t3 as cached offline with real backing files matching size_bytes.
     for tid in ["t2", "t3"] {
+        let cached_path = dir.path().join(format!("{tid}.flac"));
+        tokio::fs::write(&cached_path, vec![0u8; 1000]).await.unwrap();
         sqlx::query(
-            "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES (?, '/tmp/f.flac', 'flac', 900, 1000, 1, 'test', 100, 100)",
+            "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES (?, ?, 'flac', 900, 1000, 1, 'test', 100, 100)",
         )
         .bind(tid)
+        .bind(cached_path.to_string_lossy().as_ref())
         .execute(core.pool())
         .await
         .unwrap();
@@ -11118,4 +11121,323 @@ async fn auto_catalog_indexes_existing_rows_and_keeps_all_names_reachable() {
         assert_eq!(rows[0].title, "The Écho 51");
         assert!(rows[0].is_offline_ready);
     }
+}
+
+async fn seed_pre_manual_pins_db(db_path: &std::path::Path) {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(db_path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261206000000_client_core_schema.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO tracks (
+            id, title, artist_name, album_name, duration_secs, starred, user_rating, play_count, updated_at
+        ) VALUES
+            ('trk-star', 'Starred Song', 'Artist A', 'Album A', 200, 1, 5, 10, 100),
+            ('trk-radar', 'Radar Song', 'Artist B', 'Album B', 210, 0, 4, 5, 100),
+            ('trk-season', 'Seasonal Song', 'Artist C', 'Album C', 220, 0, 4, 3, 100),
+            ('trk-drive', 'Drive Song', 'Artist D', 'Album D', 230, 0, 5, 12, 100);
+
+        INSERT INTO playlists (id, name, kind, slug, song_count, duration_secs, updated_at) VALUES
+            ('pl-radar', 'Weekly Radar', 'radar', 'weekly-radar', 1, 210, 100),
+            ('pl-season', 'Winter Pack', 'seasonal', 'winter-pack', 1, 220, 100);
+
+        INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES
+            ('pl-radar', 0, 'trk-radar'),
+            ('pl-season', 0, 'trk-season');
+
+        INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES
+            ('starred', 'starred', 100),
+            ('weekly_radar', 'weekly_radar', 100),
+            ('seasonal_pack', 'winter-pack', 100),
+            ('drive_mix', 'drive_mix', 100);
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn manual_pins_migration_preserves_desktop_dynamic_pins() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir, None, 10_000_000);
+    assert_eq!(cfg.platform, DevicePlatform::Desktop);
+    // Desktop passes CachePolicy::default() where auto_pin_* flags are all true,
+    // even though Desktop never runs auto-cache rules.
+    assert!(cfg.cache_policy.auto_pin_starred);
+    assert!(cfg.cache_policy.auto_pin_weekly_radar);
+    assert!(cfg.cache_policy.auto_pin_active_seasonal);
+    assert!(cfg.cache_policy.auto_pin_drive_mix);
+
+    seed_pre_manual_pins_db(&cfg.db_path).await;
+
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    for kind in ["starred", "weekly_radar", "seasonal_pack", "drive_mix"] {
+        let is_manual: i64 = sqlx::query_scalar(
+            "SELECT is_manual FROM offline_pins WHERE target_kind = ?",
+        )
+        .bind(kind)
+        .fetch_one(core.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            is_manual, 1,
+            "Desktop upgrade must preserve pre-existing {kind} pin as manual"
+        );
+    }
+
+    assert_eq!(
+        core.cache()
+            .pending_manual_pin_tracks(&PinTarget::Starred)
+            .await
+            .unwrap(),
+        vec!["trk-star".to_string()]
+    );
+    assert_eq!(
+        core.cache()
+            .pending_manual_pin_tracks(&PinTarget::WeeklyRadar)
+            .await
+            .unwrap(),
+        vec!["trk-radar".to_string()]
+    );
+    assert_eq!(
+        core.cache()
+            .pending_manual_pin_tracks(&PinTarget::SeasonalPack("winter-pack".into()))
+            .await
+            .unwrap(),
+        vec!["trk-season".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn manual_pins_migration_respects_android_auto_pin_policy_and_is_one_shot() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, None, 10_000_000);
+    cfg.platform = DevicePlatform::Android;
+    cfg.cache_policy.auto_pin_starred = false;
+    cfg.cache_policy.auto_pin_weekly_radar = false;
+    cfg.cache_policy.auto_pin_active_seasonal = true;
+    cfg.cache_policy.auto_pin_drive_mix = true;
+
+    seed_pre_manual_pins_db(&cfg.db_path).await;
+
+    let core = SoulbeetCore::init(cfg.clone()).await.unwrap();
+
+    let starred_manual: i64 =
+        sqlx::query_scalar("SELECT is_manual FROM offline_pins WHERE target_kind = 'starred'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    let radar_manual: i64 = sqlx::query_scalar(
+        "SELECT is_manual FROM offline_pins WHERE target_kind = 'weekly_radar'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    let seasonal_manual: i64 = sqlx::query_scalar(
+        "SELECT is_manual FROM offline_pins WHERE target_kind = 'seasonal_pack'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    let drive_manual: i64 =
+        sqlx::query_scalar("SELECT is_manual FROM offline_pins WHERE target_kind = 'drive_mix'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+
+    assert_eq!(starred_manual, 1, "starred with auto_pin_starred=false must stay manual");
+    assert_eq!(radar_manual, 1, "weekly_radar with auto_pin_weekly_radar=false must stay manual");
+    assert_eq!(seasonal_manual, 0, "seasonal_pack with auto_pin_active_seasonal=true must be automatic");
+    assert_eq!(drive_manual, 0, "drive_mix with auto_pin_drive_mix=true must be automatic");
+
+    // Manual pins remain eligible for pending_manual_pin_tracks; automatic ones do not.
+    assert_eq!(
+        core.cache()
+            .pending_manual_pin_tracks(&PinTarget::Starred)
+            .await
+            .unwrap(),
+        vec!["trk-star".to_string()]
+    );
+    assert!(core
+        .cache()
+        .pending_manual_pin_tracks(&PinTarget::DriveMix)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Disabling auto_pin_drive_mix removes the automatic drive_mix pin while leaving manual pins intact.
+    let mut updated_policy = cfg.cache_policy.clone();
+    updated_policy.auto_pin_drive_mix = false;
+    core.set_cache_policy(updated_policy).await.unwrap();
+    let remaining_drive: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM offline_pins WHERE target_kind = 'drive_mix'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining_drive, 0);
+
+    // Manually pinning SeasonalPack upgrades it to is_manual = 1, and reopening with
+    // auto_pin_active_seasonal = true must NOT downgrade it again.
+    core.pin(&PinTarget::SeasonalPack("winter-pack".into()))
+        .await
+        .unwrap();
+    drop(core);
+
+    let reopened = SoulbeetCore::init(cfg).await.unwrap();
+    let seasonal_after_reopen: i64 = sqlx::query_scalar(
+        "SELECT is_manual FROM offline_pins WHERE target_kind = 'seasonal_pack'",
+    )
+    .fetch_one(reopened.pool())
+    .await
+    .unwrap();
+    assert_eq!(seasonal_after_reopen, 1);
+}
+
+#[tokio::test]
+async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files() {
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+
+    for (id, title) in [
+        ("trk-ok", "Nebula One"),
+        ("trk-deleted", "Nebula Two"),
+        ("trk-truncated", "Nebula Three"),
+    ] {
+        upsert_track(
+            core.pool(),
+            &LocalTrack {
+                id: id.into(),
+                title: title.into(),
+                artist_id: Some(format!("ar-{id}")),
+                artist_name: format!("Artist {id}"),
+                album_id: Some(format!("al-{id}")),
+                album_name: "Nebula LP".into(),
+                track_number: Some(1),
+                disc_number: Some(1),
+                duration_secs: 200,
+                year: Some(2023),
+                genre: Some("Electronic".into()),
+                bit_rate: Some(900),
+                suffix: Some("flac".into()),
+                content_type: Some("audio/flac".into()),
+                size_bytes: Some(2048),
+                cover_art_id: None,
+                path: Some(format!("/music/{id}.flac")),
+                starred: true,
+                user_rating: 5,
+                play_count: 10,
+                last_played_at: None,
+                musicbrainz_id: None,
+                is_discovery: false,
+                created_at: None,
+                rg_track_gain: None,
+                rg_album_gain: None,
+                rg_track_peak: None,
+                rg_album_peak: None,
+                updated_at: 100,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+
+        let file_path = dir.path().join("audio").join(format!("{id}.flac"));
+        tokio::fs::create_dir_all(file_path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&file_path, vec![0x55u8; 2048])
+            .await
+            .unwrap();
+        core.cache()
+            .register_cached_file(id, &file_path, "flac", Some(900), 2048, false, None, 100)
+            .await
+            .unwrap();
+    }
+
+    // Baseline: all three private cached files are present and valid.
+    let page_before = core
+        .list_tracks(&TrackListQuery {
+            offline_only: true,
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page_before.total_count, 3);
+
+    // Externally delete one private cached file and truncate another.
+    tokio::fs::remove_file(dir.path().join("audio").join("trk-deleted.flac"))
+        .await
+        .unwrap();
+    tokio::fs::write(
+        dir.path().join("audio").join("trk-truncated.flac"),
+        vec![0x55u8; 1024],
+    )
+    .await
+    .unwrap();
+
+    // 1. list_tracks(offline_only = true) excludes both deleted and truncated private files.
+    let page_after = core
+        .list_tracks(&TrackListQuery {
+            offline_only: true,
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page_after.total_count, 1);
+    assert_eq!(
+        page_after.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["trk-ok"]
+    );
+
+    // 2. search_local(offline_only = true) excludes both deleted and truncated private files.
+    core.set_offline_only(true);
+    let search = core.search_local("Nebula", 10).await.unwrap();
+    assert_eq!(
+        search
+            .local_tracks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["trk-ok"]
+    );
+    core.set_offline_only(false);
+
+    // 3. endless_next_with_offline(..., true) excludes both deleted and truncated private files.
+    let endless = core
+        .endless_next_with_offline(
+            client_core::EndlessRequest {
+                recent_played_ids: vec![],
+                count: Some(10),
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        endless
+            .tracks
+            .iter()
+            .map(|t| t.song_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["trk-ok"]
+    );
 }

@@ -9,6 +9,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.session.SessionError
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -326,5 +330,73 @@ class AutoQueueTest {
         assertEquals("Your library is empty", empty.mediaMetadata.title)
         assertEquals("No downloads yet", downloads.mediaMetadata.title)
         assertFalse(downloads.mediaMetadata.isPlayable == true)
+    }
+
+    @Test
+    fun oneStalePrivateCacheFileDoesNotBreakOfflineDownloadsTapOrVoicePlayMusicFallback() = runTest {
+        val ids = listOf("stale", "valid-1", "valid-2")
+        val staleFile = download("stale")
+        download("valid-1")
+        download("valid-2")
+        for (id in ids) {
+            core.tracksById[id] = FakeCoreClient.sampleTrack(id, coverArtId = null)
+        }
+        core.childrenByParent[AutoBrowseTree.LIB_OFFLINE] = ids.map { id ->
+            FakeCoreClient.browseNode("track:$id", "Song $id", FfiAutoNodeKind.TRACK, isOfflineReady = true)
+        }
+        core.childrenByParent[playlist] = ids.map { id ->
+            FakeCoreClient.browseNode("track:$id", "Song $id", FfiAutoNodeKind.TRACK, isOfflineReady = true)
+        }
+
+        // Delete one private cached file while SQLite still lists it.
+        assertTrue(staleFile.delete())
+
+        // Tapping another valid track in lib:offline must still succeed and skip only the missing track.
+        val offlineRows = AutoBrowseTree.loadChildren(core, AutoBrowseTree.LIB_OFFLINE, 0, 10, authority, offlineOnly = true)
+        val validTwoRow = offlineRows.last()
+        val offlineQueue = MediaLibraryResolver.resolveSetMediaItems(
+            core, listOf(validTwoRow), C.INDEX_UNSET, C.TIME_UNSET, authority, offlineScope = true,
+        )
+        assertEquals(listOf("valid-1", "valid-2"), offlineQueue.items.map { it.mediaId })
+        assertEquals(1, offlineQueue.startIndex)
+
+        // Generic voice "play music" offline fallback must also succeed with the valid tracks.
+        val genericOffline = MediaLibraryResolver.resolveSetMediaItems(
+            core, listOf(MediaItem.Builder().setMediaId("").build()), C.INDEX_UNSET, C.TIME_UNSET, authority, offlineScope = true,
+        )
+        assertEquals(listOf("valid-1", "valid-2"), genericOffline.items.map { it.mediaId })
+        assertEquals(0, genericOffline.startIndex)
+
+        // Positioned playlist tap MUST still reject when an earlier track is missing so it never shifts occurrences.
+        val playlistRows = AutoBrowseTree.loadChildren(core, playlist, 0, 10, authority, offlineOnly = true)
+        val positionedTap = playlistRows[2]
+        val rejected = MediaLibraryResolver.resolveSetMediaItems(
+            core, listOf(positionedTap), C.INDEX_UNSET, C.TIME_UNSET, authority, offlineScope = true,
+        )
+        assertTrue(rejected.items.isEmpty())
+    }
+
+    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun signOutClearMarksUnconfiguredBeforeClientsEmitsNull() = runTest {
+        SoulbeetCoreProvider.install(core)
+        val observedUnconfigured = mutableListOf<Boolean>()
+        val observedSupportsSearch = mutableListOf<Boolean>()
+
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            SoulbeetCoreProvider.clients.drop(1).collect { client ->
+                if (client == null) {
+                    observedUnconfigured.add(SoulbeetCoreProvider.isExplicitlyUnconfigured())
+                    observedSupportsSearch.add(AutoLibraryState.supportsSearch())
+                }
+            }
+        }
+        try {
+            SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
+            assertEquals(listOf(true), observedUnconfigured)
+            assertEquals(listOf(false), observedSupportsSearch)
+        } finally {
+            job.cancel()
+        }
     }
 }

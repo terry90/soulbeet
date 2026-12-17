@@ -489,4 +489,183 @@ class AutoCustomActionsTest {
         )
         assertEquals(SessionResult.RESULT_SUCCESS, okHandler.handle(AutoCustomActions.ACTION_START_RADIO).resultCode)
     }
+
+    @Test
+    fun starKeepAndDislikeSurvivePauseAndFocusLossWhileRadioAndRetiredOccurrenceAbort() = runTest {
+        // 1. Star toggle completes and refreshes layout even if paused or focus is lost mid-mutation.
+        run {
+            val intent = TransportIntent()
+            val core = FakeCoreClient().apply {
+                onEnqueueMutationCallback = { intent.advance() } // pause or transient audio-focus loss
+            }
+            var activeContext: TrackActionContext? = TrackActionContext(
+                trackId = "lib-1",
+                isPendingDiscovery = false,
+                isStarred = false,
+            )
+            var contextGeneration = 1L
+            val displayed = TrackActionBindings(activeContext, LibrarySecondaryAction.DISLIKE_SKIP, contextGeneration)
+            var refreshed = 0
+            val handler = AutoCustomActions.ActionHandler(
+                core = core,
+                ioDispatcher = Dispatchers.Unconfined,
+                secondaryLibraryActionProvider = { LibrarySecondaryAction.DISLIKE_SKIP },
+                currentTrackContextProvider = { activeContext },
+                isCurrent = {
+                    isTrackActionCurrent(
+                        action = AutoCustomActions.ACTION_STAR_TOGGLE,
+                        displayed = displayed,
+                        activeButtons = displayed,
+                        activeContextGeneration = contextGeneration,
+                        currentTrackId = "lib-1",
+                        transportIntent = intent,
+                        radioRequest = 0L,
+                    )
+                },
+                canEnqueue = {
+                    canEnqueueTrackAction(AutoCustomActions.ACTION_STAR_TOGGLE, displayed, intent, 0L)
+                },
+                onUpdateTrackContext = {
+                    contextGeneration++
+                    activeContext = it
+                },
+                onRefreshCustomLayout = { refreshed++ },
+                onSkipToNext = { error("Star must not skip") },
+            )
+            // Pause before enqueue + transient focus loss during enqueue.
+            intent.advance()
+            assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_STAR_TOGGLE).resultCode)
+            assertTrue(activeContext!!.isStarred)
+            assertEquals(1, refreshed)
+            assertEquals(listOf(FfiOutboxMutation.Star("lib-1", null)), core.enqueuedMutations)
+        }
+
+        // 2. Keep completes and refreshes layout when paused / transient audio-focus loss.
+        run {
+            val intent = TransportIntent()
+            val core = FakeCoreClient().apply {
+                onEnqueueMutationCallback = { intent.advance() }
+            }
+            var activeContext: TrackActionContext? = TrackActionContext(
+                trackId = "disc-1",
+                isPendingDiscovery = true,
+                isStarred = false,
+                discoveryTrackId = "dt-1",
+            )
+            var contextGeneration = 2L
+            val displayed = TrackActionBindings(activeContext, LibrarySecondaryAction.START_RADIO, contextGeneration)
+            var refreshed = 0
+            val handler = AutoCustomActions.ActionHandler(
+                core = core,
+                ioDispatcher = Dispatchers.Unconfined,
+                currentTrackContextProvider = { activeContext },
+                isCurrent = {
+                    isTrackActionCurrent(
+                        action = AutoCustomActions.ACTION_KEEP_DISCOVERY,
+                        displayed = displayed,
+                        activeButtons = displayed,
+                        activeContextGeneration = contextGeneration,
+                        currentTrackId = "disc-1",
+                        transportIntent = intent,
+                        radioRequest = 0L,
+                    )
+                },
+                canEnqueue = {
+                    canEnqueueTrackAction(AutoCustomActions.ACTION_KEEP_DISCOVERY, displayed, intent, 0L)
+                },
+                onUpdateTrackContext = {
+                    contextGeneration++
+                    activeContext = it
+                },
+                onRefreshCustomLayout = { refreshed++ },
+                onSkipToNext = { error("Keep must not skip") },
+            )
+            intent.advance()
+            assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_KEEP_DISCOVERY).resultCode)
+            assertFalse(activeContext!!.isPendingDiscovery)
+            assertEquals(1, refreshed)
+            assertEquals(listOf(FfiOutboxMutation.Keep("disc-1", "dt-1", null)), core.enqueuedMutations)
+        }
+
+        // 3. Dislike & Skip completes, updates context, refreshes layout, and skips when paused / focus lost.
+        run {
+            val intent = TransportIntent()
+            val core = FakeCoreClient().apply {
+                onEnqueueMutationCallback = { intent.advance() }
+            }
+            var activeContext: TrackActionContext? = TrackActionContext(
+                trackId = "lib-2",
+                isPendingDiscovery = false,
+                isStarred = false,
+            )
+            var contextGeneration = 3L
+            val displayed = TrackActionBindings(activeContext, LibrarySecondaryAction.DISLIKE_SKIP, contextGeneration)
+            var refreshed = 0
+            var skipped = 0
+            val handler = AutoCustomActions.ActionHandler(
+                core = core,
+                ioDispatcher = Dispatchers.Unconfined,
+                secondaryLibraryActionProvider = { LibrarySecondaryAction.DISLIKE_SKIP },
+                currentTrackContextProvider = { activeContext },
+                isCurrent = {
+                    isTrackActionCurrent(
+                        action = AutoCustomActions.ACTION_DISLIKE_SKIP,
+                        displayed = displayed,
+                        activeButtons = displayed,
+                        activeContextGeneration = contextGeneration,
+                        currentTrackId = "lib-2",
+                        transportIntent = intent,
+                        radioRequest = 0L,
+                    )
+                },
+                canEnqueue = {
+                    canEnqueueTrackAction(AutoCustomActions.ACTION_DISLIKE_SKIP, displayed, intent, 0L)
+                },
+                onUpdateTrackContext = {
+                    contextGeneration++
+                    activeContext = it
+                },
+                onRefreshCustomLayout = { refreshed++ },
+                onSkipToNext = {
+                    skipped++
+                    true
+                },
+            )
+            intent.advance()
+            assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_DISLIKE_SKIP).resultCode)
+            assertEquals(1, activeContext!!.userRating)
+            assertEquals(1, refreshed)
+            assertEquals(1, skipped)
+            assertEquals(listOf(FfiOutboxMutation.Rate("lib-2", 1u, null)), core.enqueuedMutations)
+        }
+
+        // 4. Start Radio still aborts on pause/focus loss, and retired bindings still abort Star.
+        run {
+            val intent = TransportIntent()
+            val ctx = TrackActionContext("lib-3", isPendingDiscovery = false, isStarred = false)
+            val displayed = TrackActionBindings(ctx, LibrarySecondaryAction.START_RADIO, 4L)
+            val radioRequest = intent.advance(queueReplaced = true)
+            assertTrue(
+                isTrackActionCurrent(
+                    AutoCustomActions.ACTION_START_RADIO, displayed, displayed, 4L, "lib-3", intent, radioRequest,
+                ),
+            )
+            intent.advance() // pause/focus loss
+            assertFalse(
+                isTrackActionCurrent(
+                    AutoCustomActions.ACTION_START_RADIO, displayed, displayed, 4L, "lib-3", intent, radioRequest,
+                ),
+            )
+            assertFalse(canEnqueueTrackAction(AutoCustomActions.ACTION_START_RADIO, displayed, intent, radioRequest))
+
+            // Retiring the track occurrence still aborts Star.
+            displayed.retire()
+            assertFalse(
+                isTrackActionCurrent(
+                    AutoCustomActions.ACTION_STAR_TOGGLE, displayed, displayed, 4L, "lib-3", intent, 0L,
+                ),
+            )
+            assertFalse(canEnqueueTrackAction(AutoCustomActions.ACTION_STAR_TOGGLE, displayed, intent, 0L))
+        }
+    }
 }

@@ -610,26 +610,40 @@ impl NavidromeClient {
     /// Native deleteFromPlaylist removes the named rows in one transaction
     /// before renumbering. Subsonic updatePlaylist would instead apply the
     /// positions to a filtered list that excludes missing files.
+    ///
+    /// Deduplicates and sorts positions descending before chunking so
+    /// Navidrome's renumbering after each batch never shifts lower remaining
+    /// positions, and URL query strings stay bounded.
     pub async fn remove_playlist_tracks(&self, id: &str, indexes: &[usize]) -> Result<bool> {
+        const MAX_PLAYLIST_DELETE_BATCH: usize = 200;
+
         let url = self.playlist_tracks_url(id)?;
         if indexes.is_empty() {
             return Err(NavidromeError::Parse("No playlist positions given".into()));
         }
-        let params = indexes
-            .iter()
-            .map(|&i| Self::playlist_row(i).map(|row| ("id", row)))
+        let mut sorted: Vec<usize> = indexes.to_vec();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        sorted.dedup();
+        let rows = sorted
+            .into_iter()
+            .map(Self::playlist_row)
             .collect::<Result<Vec<_>>>()?;
-        let resp = self.native_request(self.client.delete(url).query(&params)).await?;
-        if !resp.status().is_success() {
-            let error = native_failure("Remove playlist entries", resp).await;
-            return match &error {
-                NavidromeError::Http {
-                    status: 404,
-                    raw: Some(raw),
-                    ..
-                } if raw == "not found\n" => Ok(false),
-                _ => Err(error),
-            };
+        for chunk in rows.chunks(MAX_PLAYLIST_DELETE_BATCH) {
+            let params: Vec<(&str, &str)> = chunk.iter().map(|row| ("id", row.as_str())).collect();
+            let resp = self
+                .native_request(self.client.delete(url.clone()).query(&params))
+                .await?;
+            if !resp.status().is_success() {
+                let error = native_failure("Remove playlist entries", resp).await;
+                return match &error {
+                    NavidromeError::Http {
+                        status: 404,
+                        raw: Some(raw),
+                        ..
+                    } if raw == "not found\n" => Ok(false),
+                    _ => Err(error),
+                };
+            }
         }
         Ok(true)
     }
@@ -2918,11 +2932,40 @@ mod tests {
         assert!(!c.remove_playlist_tracks("gone", &[0]).await.unwrap());
         let seen = seen.lock().unwrap();
         assert_eq!(seen[1].method, "DELETE");
-        assert_eq!(seen[1].target, format!("/api/playlist/{ADVENT}/tracks?id=1&id=3"));
+        assert_eq!(seen[1].target, format!("/api/playlist/{ADVENT}/tracks?id=3&id=1"));
         assert_eq!(
             form_values(&seen[2].body, "songIdToAdd"),
             vec!["0bF4hJ7kL2zX9cV5nM1qWe"]
         );
+    }
+
+    #[tokio::test]
+    async fn remove_playlist_tracks_chunks_deduplicated_positions_descending() {
+        let (url, seen) = serve(vec![reply(LOGIN), reply("[]"), reply("[]")]);
+        let c = client(&url);
+        let mut indexes: Vec<usize> = (0..250).collect();
+        // Mix order and include duplicates to verify dedup + descending sort.
+        indexes.extend([0, 42, 249, 100]);
+        assert!(c.remove_playlist_tracks(ADVENT, &indexes).await.unwrap());
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "login + 2 DELETE batches");
+        assert_eq!(seen[1].method, "DELETE");
+        assert_eq!(seen[2].method, "DELETE");
+
+        let parse_ids = |target: &str| -> Vec<usize> {
+            let full = Url::parse(&format!("http://example.invalid{target}")).unwrap();
+            full.query_pairs()
+                .filter(|(k, _)| k == "id")
+                .map(|(_, v)| v.parse::<usize>().unwrap())
+                .collect()
+        };
+        let batch1 = parse_ids(&seen[1].target);
+        let batch2 = parse_ids(&seen[2].target);
+        let expected_batch1: Vec<usize> = (51..=250).rev().collect();
+        let expected_batch2: Vec<usize> = (1..=50).rev().collect();
+        assert_eq!(batch1, expected_batch1);
+        assert_eq!(batch2, expected_batch2);
     }
 
     #[tokio::test]

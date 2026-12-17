@@ -25,15 +25,24 @@ internal class TransportIntent {
     // seed radio and retries), but the listener's pending queue choice still stands.
     private var selectionGeneration = 0L
 
-    fun advance(transitionReason: Int? = null): Long {
+    // Only explicit queue replacements or clears retire pending additive/reorder queue edits.
+    // Natural auto-advance, pause, focus loss, or seeding an empty queue must not drop them.
+    @Volatile
+    var queueReplacementGeneration: Long = 0
+        private set
+
+    fun advance(transitionReason: Int? = null, queueReplaced: Boolean = false): Long {
         generation++
         if (transitionReason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
             transitionReason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
         ) selectionGeneration = generation
+        if (queueReplaced) queueReplacementGeneration++
         return generation
     }
 
     fun isCurrent(request: Long): Boolean = request == generation
+
+    fun isQueueCurrent(queueGeneration: Long): Boolean = queueGeneration == queueReplacementGeneration
 
     fun canResume(request: Long, player: Player): Boolean =
         isCurrent(request) && player.playWhenReady &&
@@ -105,6 +114,7 @@ internal class SessionTransportPlayer(
     player: Player,
     private val currentController: () -> MediaSession.ControllerInfo?,
     private val onIdlePause: () -> Unit,
+    private val onQueueCleared: () -> Unit = {},
 ) : ForwardingPlayer(player) {
     private val rejected = mutableSetOf<MediaSession.ControllerInfo>()
     private var handlingFailedResumption = false
@@ -148,6 +158,11 @@ internal class SessionTransportPlayer(
         if (blocked()) return
         if (!playWhenReady && !this.playWhenReady) onIdlePause()
         super.setPlayWhenReady(playWhenReady)
+    }
+
+    override fun clearMediaItems() {
+        onQueueCleared()
+        super.clearMediaItems()
     }
 
     // Media3 1.5.1 calls handlePlayButtonAction even from onPlaybackResumption's

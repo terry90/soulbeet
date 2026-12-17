@@ -25,10 +25,11 @@ class ManualPinDownloadsTest {
         val missing = (1..size).map { "song-$it" }.toMutableSet()
         val downloaded = mutableListOf<String>()
         var active = true
+        var pinnedAt = 42L
         var beforeDownload: (String) -> Unit = {}
 
         override suspend fun listPinnedTargets(): List<FfiPinState> =
-            if (active) listOf(FfiPinState(target, 42L)) else emptyList()
+            if (active) listOf(FfiPinState(target, pinnedAt)) else emptyList()
 
         override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> =
             if (active && target == this.target) missing.toList() else emptyList()
@@ -174,5 +175,39 @@ class ManualPinDownloadsTest {
         }
         repeat(3) { SoulbeetWorkScheduler.drainAndSchedule(core) { deadlines.add(it) } }
         assertEquals(listOf(120L), deadlines)
+    }
+
+    @Test
+    fun repinningTargetWithNewTimestampDuringTransferDoesNotAbortDownload() = runTest {
+        val core = SavedPlaylist(9)
+        core.beforeDownload = { trackId ->
+            if (trackId == "song-1") {
+                core.pinnedAt = 999L
+            }
+        }
+        assertFalse(core.reconcile())
+        assertEquals(9, core.downloaded.distinct().size)
+        assertTrue(core.missing.isEmpty())
+        assertNull(ManualPinDownloads.progress.value[core.target])
+    }
+
+    @Test
+    fun restoreTransitionsIncompletePinBackToQueuedWhenFolderRecoversWithMissingTracks() = runTest {
+        val core = object : SavedPlaylist(3) {
+            var revoked = true
+            override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> {
+                if (revoked) throw FfiException.Offline("Save folder unavailable")
+                return super.pendingManualPinTracks(target)
+            }
+        }
+        assertFalse(ManualPinDownloads.restore(core))
+        assertEquals(PinDownloadPhase.INCOMPLETE, ManualPinDownloads.progress.value[core.target]?.phase)
+
+        core.revoked = false
+        assertTrue(ManualPinDownloads.restore(core))
+        val restored = ManualPinDownloads.progress.value[core.target]
+        assertEquals(PinDownloadPhase.QUEUED, restored?.phase)
+        assertEquals(3, restored?.total)
+        assertEquals(0, restored?.completed)
     }
 }

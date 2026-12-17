@@ -61,6 +61,7 @@ test('links the admin, streams the first import and signs back in through Navidr
         const stream = await streamAs(user, track!.id);
         expect(stream.status).toBe(200);
         expect(stream.contentType).toMatch(/^audio\//);
+        expect(stream.bytes).toBeGreaterThan(0);
       }).toPass({ timeout: 90_000, intervals: [2_000, 5_000] });
     });
 

@@ -1788,14 +1788,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         opened.fetchBootstrap()
                     } catch (e: Exception) {
                         runCatching { opened.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                         throw e
                     }
                     if (boot == null) {
                         runCatching { opened.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                         throw IllegalStateException("Could not load your library details from the server. Try again.")
                     }
                     boot.navidrome?.let { opened.setNavidromeCredentials(it) }
@@ -1828,8 +1826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: Exception) {
                     withContext(Dispatchers.IO) {
                         runCatching { core.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                     }
                     throw e
                 }
@@ -2073,8 +2070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { core.disconnectTransfersWs() }
                     runCatching { core.shutdown() }
                 }
-                SoulbeetCoreProvider.clear(closeExisting = true)
-                SoulbeetCoreProvider.markUnconfigured()
+                SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
 
                 // 3. Cancel scheduled background sync, auto-cache, and share notification jobs
                 runCatching {

@@ -604,6 +604,20 @@ impl Guard<'_> {
         if let Some((importer, library)) = in_worker {
             warnings.extend(forget_in_worker(importer, library, &path, &folder, left).await);
         }
+        if left == Left::Nothing {
+            if let Err(e) = sqlx::query(
+                "DELETE FROM library_import_annotation_restores WHERE destination = ?",
+            )
+            .bind(path.to_string_lossy().as_ref())
+            .execute(self.db)
+            .await
+            {
+                warn!(
+                    "Could not prune pending import annotations for deleted file {}: {e}",
+                    path.display()
+                );
+            }
+        }
         crate::core::sonic::SONIC
             .remove_song_ids_in(self.db, std::slice::from_ref(&record.song_id))
             .await;
@@ -3680,5 +3694,46 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err_starred.code, FailureCode::DeleteBlockedByOtherUser);
+    }
+
+    #[tokio::test]
+    async fn carry_out_prunes_pending_import_annotation_restores_for_deleted_file() {
+        let lib = Library::new().await;
+        let checked = checked(&lib).await;
+        let target_path = checked.path.clone();
+        let folder = checked.folder.clone();
+
+        sqlx::query(
+            "INSERT INTO library_import_annotation_restores (user_id, destination, restore_json)
+             VALUES ('alice', ?, '{}')",
+        )
+        .bind(target_path.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let stub = StubImporter::new();
+        lib.guard()
+            .carry_out(
+                &lib.alice(),
+                checked,
+                DeletionReason::Disliked,
+                &Origin::Auto,
+                ForgetVia::Worker {
+                    importer: &stub,
+                    library: &folder,
+                },
+            )
+            .await
+            .unwrap();
+
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM library_import_annotation_restores WHERE destination = ?",
+        )
+        .bind(target_path.to_string_lossy().as_ref())
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

@@ -1978,7 +1978,7 @@ mod tests {
                 "[]",
             ],
         );
-        navi.answer_when(&tracks_of(ADVENT), "id=1&id=2&id=3", 200, r#"["1","2","3"]"#);
+        navi.answer_when(&tracks_of(ADVENT), "id=3&id=2&id=1", 200, r#"["3","2","1"]"#);
         navi.answer(
             &native_of(ADVENT),
             &[
@@ -2029,7 +2029,7 @@ mod tests {
             ]
         );
         assert!(navi.asked_with_queries().contains(&format!(
-            "{}?id=1&id=2&id=3", tracks_of(ADVENT)
+            "{}?id=3&id=2&id=1", tracks_of(ADVENT)
         )));
         assert!(navi.posted("/rest/updatePlaylist").is_empty());
     }

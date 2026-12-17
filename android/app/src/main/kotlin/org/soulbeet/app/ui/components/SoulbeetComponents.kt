@@ -1484,6 +1484,7 @@ fun OfflineDownloadActionButton(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val isIncomplete = downloadProgress?.phase == PinDownloadPhase.INCOMPLETE
     val isActive = downloadProgress != null || isPinned
     OutlinedButton(
         onClick = onClick,
@@ -1493,13 +1494,23 @@ fun OfflineDownloadActionButton(
             1.dp,
             when {
                 !enabled -> colors.borderSubtle
+                isIncomplete -> colors.crimsonText.copy(alpha = 0.5f)
                 isActive -> colors.leafText.copy(alpha = 0.5f)
                 else -> colors.borderDefault
             },
         ),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (isActive && enabled) colors.leafSurface else Color.Transparent,
-            contentColor = if (isActive) colors.leafText else colors.textPrimary,
+            containerColor = when {
+                !enabled -> Color.Transparent
+                isIncomplete -> colors.crimsonSurface
+                isActive -> colors.leafSurface
+                else -> Color.Transparent
+            },
+            contentColor = when {
+                isIncomplete -> colors.crimsonText
+                isActive -> colors.leafText
+                else -> colors.textPrimary
+            },
             disabledContainerColor = Color.Transparent,
             disabledContentColor = colors.textDisabled,
         ),
@@ -1508,7 +1519,11 @@ fun OfflineDownloadActionButton(
         when {
             downloadProgress != null && downloadProgress.phase != PinDownloadPhase.DOWNLOADING -> {
                 val queued = downloadProgress.phase == PinDownloadPhase.QUEUED
-                val tint = if (queued) colors.leafText else colors.crimsonText
+                val tint = when {
+                    !enabled -> colors.textDisabled
+                    queued -> colors.leafText
+                    else -> colors.crimsonText
+                }
                 Icon(
                     imageVector = if (queued) Icons.Rounded.Schedule else Icons.Filled.ErrorOutline,
                     contentDescription = if (queued) "Cancel download" else "Remove download",
@@ -1521,24 +1536,27 @@ fun OfflineDownloadActionButton(
                     style = type.bodySm,
                     color = tint,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
             downloadProgress != null -> {
+                val progressTint = if (enabled) colors.leafText else colors.textDisabled
                 val fraction = downloadProgress.fraction
                 if (fraction != null) {
                     CircularProgressIndicator(
                         progress = { fraction },
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = colors.leafText,
+                        color = progressTint,
                         trackColor = colors.surfaceHighest,
                     )
                 } else {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = colors.leafText,
+                        color = progressTint,
                         trackColor = colors.surfaceHighest,
                     )
                 }
@@ -1550,7 +1568,7 @@ fun OfflineDownloadActionButton(
                         "Downloading..."
                     },
                     style = type.bodySm,
-                    color = colors.leafText,
+                    color = progressTint,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,

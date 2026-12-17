@@ -219,6 +219,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let sound_profile_req_id = use_signal(|| 0u64);
     let vibe_initial_filter = use_signal(|| None::<VibeFilter>);
     let vibe_editing_mix = use_signal(|| None::<ContextualMixDefinition>);
+    let connect_queue_rev = use_signal(|| 0u64);
     let transfer_gen = use_signal(|| 0u64);
     let connect_hydration_gen = use_signal(|| None::<u64>);
     let pending_connect_transfer = use_signal(|| None);
@@ -339,6 +340,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         sound_profile_req_id,
         vibe_initial_filter,
         vibe_editing_mix,
+        connect_queue_rev,
         transfer_gen,
         connect_hydration_gen,
         pending_connect_transfer,

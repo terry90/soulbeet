@@ -1392,13 +1392,19 @@ fn AudioAnalysisPanel() -> Element {
                                     div { class: "flex flex-wrap items-center justify-between gap-2",
                                         div { class: "flex flex-wrap items-center gap-2",
                                             SettingBadge { label: pill_label, tone: pill_tone, dot: true }
-                                            if is_paused {
-                                                span { "Saved matches still work. Analysis stays paused after a restart until you resume or analyze the library again." }
-                                            }
                                             if status.state == SonicIndexerState::Yielding {
                                                 if let Some(ref reason) = status.yield_reason {
                                                     span { class: "text-[12px] text-beet-text-secondary", "({reason})" }
                                                 }
+                                            }
+                                        }
+                                    }
+                                    if is_paused {
+                                        p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
+                                            if is_admin {
+                                                "Saved matches still work. Analysis stays paused after a restart until you resume or analyze the library again."
+                                            } else {
+                                                "Saved matches still work. Analysis stays paused until an admin resumes it."
                                             }
                                         }
                                     }
@@ -1440,46 +1446,48 @@ fn AudioAnalysisPanel() -> Element {
                                 }
 
                                 if is_admin {
-                                    SettingRow {
-                                        div { class: "flex flex-wrap items-center gap-2",
-                                            button {
-                                                r#type: "button",
-                                                disabled: control_busy(),
-                                                class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    send_control.call(if is_paused {
-                                                        SonicControlAction::Resume
-                                                    } else {
-                                                        SonicControlAction::Pause
-                                                    });
-                                                },
-                                                if is_paused { "Resume" } else { "Pause" }
+                                    SettingRow { stack: true,
+                                        div { class: "flex flex-wrap items-center justify-between gap-3",
+                                            div { class: "flex flex-wrap items-center gap-2",
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: control_busy(),
+                                                    class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
+                                                    onclick: move |_| {
+                                                        send_control.call(if is_paused {
+                                                            SonicControlAction::Resume
+                                                        } else {
+                                                            SonicControlAction::Pause
+                                                        });
+                                                    },
+                                                    if is_paused { "Resume" } else { "Pause" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: control_busy(),
+                                                    class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
+                                                    onclick: move |_| send_control.call(SonicControlAction::Rescan),
+                                                    "Analyze Library Again"
+                                                }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                disabled: control_busy(),
-                                                class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
-                                                onclick: move |_| send_control.call(SonicControlAction::Rescan),
-                                                "Analyze Library Again"
-                                            }
-                                        }
 
-                                        div { class: "flex items-center gap-3",
-                                            span { class: "text-[12.5px] font-medium text-beet-text-secondary", "Tracks at a time" }
-                                            SegmentedControl {
-                                                aria_label: "Tracks to analyze at a time",
-                                                value: status.workers.to_string(),
-                                                disabled: control_busy(),
-                                                options: (1u8..=4u8)
-                                                    .map(|w| SegmentOption::new(w.to_string(), w.to_string()))
-                                                    .collect(),
-                                                on_change: move |val: String| {
-                                                    if let Ok(w) = val.parse::<u8>() {
-                                                        if status.workers != w {
-                                                            send_control.call(SonicControlAction::SetWorkers { workers: w });
+                                            div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
+                                                span { class: "text-[12.5px] font-medium text-beet-text-secondary whitespace-nowrap", "Tracks at a time" }
+                                                SegmentedControl {
+                                                    aria_label: "Tracks to analyze at a time",
+                                                    value: status.workers.to_string(),
+                                                    disabled: control_busy(),
+                                                    options: (1u8..=4u8)
+                                                        .map(|w| SegmentOption::new(w.to_string(), w.to_string()))
+                                                        .collect(),
+                                                    on_change: move |val: String| {
+                                                        if let Ok(w) = val.parse::<u8>() {
+                                                            if status.workers != w {
+                                                                send_control.call(SonicControlAction::SetWorkers { workers: w });
+                                                            }
                                                         }
-                                                    }
-                                                },
+                                                    },
+                                                }
                                             }
                                         }
                                     }

@@ -1061,7 +1061,10 @@ pub(super) fn dispatch_local_player_command(
     let mut endless_empty_key = playback.endless_empty_key;
     #[cfg(feature = "web")]
     let bootstrap = studio.bootstrap;
+    let mut connect_queue_rev = studio.connect_queue_rev;
     let mut transfer_gen = studio.transfer_gen;
+    #[cfg(any(feature = "web", test))]
+    let mut pending_connect_transfer = studio.pending_connect_transfer;
 
     // Normalize incoming tracks against pending discovery IDs (handles ReportRealPath=false).
     match &mut cmd {
@@ -1099,6 +1102,18 @@ pub(super) fn dispatch_local_player_command(
     let mut pos = *position_secs.peek();
     let mut dur = *duration_secs.peek();
     let (prev_pos, prev_dur) = (pos, dur);
+
+    #[cfg(any(feature = "web", test))]
+    if !super::connect::supersedes_connect_hydration(&cmd) {
+        let current_gen = *transfer_gen.peek();
+        if let Some(slots) = pending_connect_transfer
+            .write()
+            .as_mut()
+            .and_then(|transfer| transfer.slots_mut(current_gen))
+        {
+            slots.observe_local(&player_state.peek(), &cmd);
+        }
+    }
 
     player_state
         .write()
@@ -1174,42 +1189,12 @@ pub(super) fn dispatch_local_player_command(
         let next = seek_revision.peek().wrapping_add(1);
         seek_revision.set(next);
     }
-    if matches!(
-        cmd,
-        PlayerCommand::PlayTrack(_)
-            | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::LoadQueue { .. }
-            | PlayerCommand::SelectQueueIndex(_)
-            | PlayerCommand::PlayQueueShuffled { .. }
-            | PlayerCommand::ReplaceUpcoming { .. }
-            | PlayerCommand::ClearQueue
-            | PlayerCommand::RemoveFromQueue(_)
-            | PlayerCommand::MoveQueueItem { .. }
-            | PlayerCommand::RemoveTrackFromQueue(_)
-            | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
-            | PlayerCommand::EnqueueNext(_)
-            | PlayerCommand::EnqueueLast(_)
-            | PlayerCommand::EnqueueNextBatch(_)
-            | PlayerCommand::EnqueueLastBatch(_)
-            | PlayerCommand::SetEndless(_)
-            | PlayerCommand::AppendEndless { .. }
-            | PlayerCommand::RefreshEndless
-            | PlayerCommand::PromoteToManual(_)
-    ) {
-        let previous = *transfer_gen.peek();
-        let next = previous.wrapping_add(1);
-        if matches!(
-            cmd,
-            PlayerCommand::EnqueueNext(_)
-                | PlayerCommand::EnqueueLast(_)
-                | PlayerCommand::EnqueueNextBatch(_)
-                | PlayerCommand::EnqueueLastBatch(_)
-        ) {
-            // An additive edit changes the snapshot, but must not invalidate
-            // other enqueues still resolving their metadata.
-            let mut edits = studio.connect_queue_edits;
-            edits.write().rebase(previous, next);
-        }
+    if super::connect::mutates_connect_queue(&cmd) {
+        let next_rev = connect_queue_rev.peek().wrapping_add(1);
+        connect_queue_rev.set(next_rev);
+    }
+    if super::connect::supersedes_connect_hydration(&cmd) {
+        let next = transfer_gen.peek().wrapping_add(1);
         transfer_gen.set(next);
     }
 

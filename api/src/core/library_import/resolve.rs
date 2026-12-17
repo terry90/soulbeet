@@ -40,12 +40,19 @@ struct TempStagingDir(PathBuf);
 
 impl TempStagingDir {
     fn create() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "soulbeet-import-stage-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(parent: &Path) -> std::io::Result<Self> {
+        let raw = parent.join(format!("soulbeet-import-stage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&raw)?;
+        match std::fs::canonicalize(&raw) {
+            Ok(path) => Ok(Self(path)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&raw);
+                Err(e)
+            }
+        }
     }
 
     fn path(&self) -> &Path {
@@ -2210,5 +2217,23 @@ mod tests {
         assert_eq!(dismissed.batch.needs_decision_units, 0);
         assert!(track2.exists(), "Dismiss must never delete audio files");
         assert!(stub.forgets().is_empty());
+    }
+
+    #[test]
+    fn temp_staging_dir_canonicalizes_symlinked_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let real_tmp = root.path().join("real_tmp");
+        std::fs::create_dir_all(&real_tmp).unwrap();
+        let linked_tmp = root.path().join("linked_tmp");
+        std::os::unix::fs::symlink(&real_tmp, &linked_tmp).unwrap();
+
+        let staging = TempStagingDir::create_in(&linked_tmp).unwrap();
+        let canonical = std::fs::canonicalize(staging.path()).unwrap();
+        assert_eq!(staging.path(), canonical.as_path());
+        assert!(staging.path().starts_with(std::fs::canonicalize(&real_tmp).unwrap()));
+
+        let created = staging.path().to_path_buf();
+        drop(staging);
+        assert!(!created.exists());
     }
 }

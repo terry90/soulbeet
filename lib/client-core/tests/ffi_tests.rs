@@ -1390,9 +1390,12 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
         upsert_track(pool, t, false).await.unwrap();
     }
 
+    let cached_t2 = tmp.path().join("t2.mp3");
+    tokio::fs::write(&cached_t2, vec![0u8; 1000]).await.unwrap();
     sqlx::query(
-        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('t2', '/tmp/t2.mp3', 'mp3', 320, 1000, 1, 'test', 100, 100)",
+        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('t2', ?, 'mp3', 320, 1000, 1, 'test', 100, 100)",
     )
+    .bind(cached_t2.to_string_lossy().as_ref())
     .execute(pool)
     .await
     .unwrap();

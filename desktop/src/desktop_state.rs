@@ -2375,6 +2375,36 @@ impl PinDownloads {
     }
 }
 
+/// Active remote track acquisition tracked by server `request_id`, bound to the
+/// Connect device (local `None` or remote `Some(id)`) that initiated the request.
+#[derive(Clone, Debug)]
+pub struct ActiveAcquireRequest {
+    pub row_key: String,
+    pub remote: RemoteCatalogTrack,
+    pub requested_device_id: Option<String>,
+}
+
+fn should_autoplay_acquired_track(
+    requested_device_id: Option<&str>,
+    current_device_id: Option<&str>,
+) -> bool {
+    requested_device_id == current_device_id
+}
+
+fn resolve_mpv_start_position(
+    initial_start_position_secs: Option<f64>,
+    initial_seek_gen: u64,
+    current_seek_gen: u64,
+    current_position_secs: f64,
+) -> Option<f64> {
+    if current_seek_gen != initial_seek_gen && current_position_secs.is_finite() {
+        let clamped = current_position_secs.max(0.0);
+        (clamped > 0.0).then_some(clamped)
+    } else {
+        initial_start_position_secs
+    }
+}
+
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2416,7 +2446,7 @@ pub struct DesktopStudio {
     pub discovery_refresh_error: Signal<Option<String>>,
     pub discovery_poll_gen: Signal<Arc<AtomicU64>>,
     pub acquiring_tracks: Signal<HashMap<String, AcquireStageBadge>>,
-    pub active_acquire_requests: Signal<HashMap<String, (String, RemoteCatalogTrack)>>,
+    pub active_acquire_requests: Signal<HashMap<String, ActiveAcquireRequest>>,
     pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
@@ -2444,6 +2474,7 @@ pub struct DesktopStudio {
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
+    pub seek_gen: Signal<Arc<AtomicU64>>,
     session_writes: Signal<Arc<SessionWrites>>,
     pending_session: Signal<Option<tokio::task::JoinHandle<()>>>,
     pin_downloads: Signal<Arc<PinDownloads>>,
@@ -3262,6 +3293,8 @@ impl DesktopStudio {
         };
         let my_gen = self.load_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
         let load_gen_arc = self.load_gen.peek().clone();
+        let seek_gen_arc = self.seek_gen.peek().clone();
+        let initial_seek_gen = seek_gen_arc.load(Ordering::SeqCst);
         let studio = *self;
         let mpv_tx = self.mpv_cmd_tx.peek().clone();
 
@@ -3303,6 +3336,14 @@ impl DesktopStudio {
                         PlaybackStatus::Playing => false,
                         _ => start_paused,
                     };
+                    // Refresh start position if the user sought while the playback source
+                    // was resolving, while ignoring stale TimePos updates from a prior track.
+                    let start_position_secs = resolve_mpv_start_position(
+                        start_position_secs,
+                        initial_seek_gen,
+                        seek_gen_arc.load(Ordering::SeqCst),
+                        *player.position_signal().peek(),
+                    );
                     let mpv_src = playback_source_to_mpv(source);
                     if let Some(tx) = mpv_tx {
                         let _ = tx.try_send(MpvCommand::LoadTrack {
@@ -3966,6 +4007,7 @@ impl DesktopStudio {
                 {
                     self.send_mpv(MpvCommand::Pause);
                 } else if pos == 0.0 {
+                    self.seek_gen.peek().fetch_add(1, Ordering::SeqCst);
                     self.send_mpv(MpvCommand::Seek(0.0));
                 }
 
@@ -3987,6 +4029,7 @@ impl DesktopStudio {
             }
             PlayerCommand::Seek(secs) => {
                 if secs.is_finite() {
+                    self.seek_gen.peek().fetch_add(1, Ordering::SeqCst);
                     self.send_mpv(MpvCommand::Seek(pos));
                 }
             }
@@ -6066,6 +6109,7 @@ impl DesktopStudio {
             return;
         };
         let row_key = remote_track_acquire_key(&remote);
+        let requested_device_id = self.controlled_device_id.peek().clone();
         let album_opt = (!remote.album.trim().is_empty()).then(|| remote.album.clone());
         let mbid_opt = (!remote.mbid.trim().is_empty()).then(|| remote.mbid.clone());
         let release_mbid_opt = remote
@@ -6151,11 +6195,21 @@ impl DesktopStudio {
                                         ..Default::default()
                                     }
                                 };
-                                player.play_track(track);
-                                studio.status_toast.set(Some(format!(
-                                    "Already in library: playing \"{}\"",
-                                    remote.title
-                                )));
+                                if should_autoplay_acquired_track(
+                                    requested_device_id.as_deref(),
+                                    studio.controlled_device_id.peek().as_deref(),
+                                ) {
+                                    player.play_track(track);
+                                    studio.status_toast.set(Some(format!(
+                                        "Already in library: playing \"{}\"",
+                                        remote.title
+                                    )));
+                                } else {
+                                    studio.status_toast.set(Some(format!(
+                                        "Ready in library: \"{}\"",
+                                        remote.title
+                                    )));
+                                }
                             }
                             AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
                                 let label = backend_ids.first().cloned();
@@ -6165,7 +6219,11 @@ impl DesktopStudio {
                                 );
                                 studio.active_acquire_requests.write().insert(
                                     acq.request_id.clone(),
-                                    (row_key.clone(), remote.clone()),
+                                    ActiveAcquireRequest {
+                                        row_key: row_key.clone(),
+                                        remote: remote.clone(),
+                                        requested_device_id: requested_device_id.clone(),
+                                    },
                                 );
                                 studio.status_toast.set(Some(format!(
                                     "Acquiring \"{}\": tracking live in Activity",
@@ -8386,7 +8444,12 @@ async fn handle_desktop_acquire_event(
         .peek()
         .get(&event.request_id)
         .cloned();
-    let Some((row_key, remote)) = tracked else {
+    let Some(ActiveAcquireRequest {
+        row_key,
+        remote,
+        requested_device_id,
+    }) = tracked
+    else {
         // Fast WS events can arrive before `POST /api/acquire-and-play` returns and registers
         // `request_id` in `active_acquire_requests`. Buffer them in a bounded FIFO queue for
         // immediate replay once registration completes.
@@ -8443,11 +8506,21 @@ async fn handle_desktop_acquire_event(
 
             studio.bump_library();
             if let Some(pt) = resolved_track {
-                player.play_track(pt);
-                if studio.controlled_device_id.peek().is_none() {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Playing \"{}\"", remote.title)));
+                if should_autoplay_acquired_track(
+                    requested_device_id.as_deref(),
+                    studio.controlled_device_id.peek().as_deref(),
+                ) {
+                    player.play_track(pt);
+                    if studio.controlled_device_id.peek().is_none() {
+                        studio
+                            .status_toast
+                            .set(Some(format!("Playing \"{}\"", remote.title)));
+                    }
+                } else {
+                    studio.status_toast.set(Some(format!(
+                        "Ready in library: \"{}\"",
+                        remote.title
+                    )));
                 }
             }
         }
@@ -8894,6 +8967,29 @@ fn finish_connect_load(studio: &mut DesktopStudio, player: PlayerContext, genera
     dispatch_connect_edits(studio, player, edits);
 }
 
+/// Drains ready deferred Connect edits into a freshly hydrated local queue before
+/// checkpointing, loading libmpv, checking Endless refill, or publishing snapshots.
+fn apply_hydrated_connect_edits(
+    edits_store: &mut ui::ConnectQueueEdits,
+    mut player: PlayerContext,
+    generation: u64,
+) {
+    let edits = edits_store.finish_load(generation, generation);
+    if edits.is_empty() {
+        return;
+    }
+    let mut pos = *player.position_signal().peek();
+    let mut dur = *player.duration_signal().peek();
+    {
+        let mut st = player.state_signal();
+        let mut w = st.write();
+        for cmd in &edits {
+            w.apply_local_command(cmd, &mut pos, &mut dur);
+        }
+    }
+    player.set_progress(pos, dur);
+}
+
 fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -9064,6 +9160,11 @@ fn apply_connect_command(
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
+                apply_hydrated_connect_edits(
+                    &mut studio.connect_queue_edits.write(),
+                    player,
+                    my_cmd_gen,
+                );
                 studio.checkpoint_session(player, false);
                 if let Some(track) = current {
                     studio.load_current_track_in_mpv(
@@ -9082,7 +9183,6 @@ fn apply_connect_command(
                 if !autoplay {
                     studio.publish_connect_snapshot(player);
                 }
-                finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
         ConnectCommandDto::TransferPlayback { snapshot, .. } => {
@@ -9175,6 +9275,11 @@ fn apply_connect_command(
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
+                apply_hydrated_connect_edits(
+                    &mut studio.connect_queue_edits.write(),
+                    player,
+                    my_cmd_gen,
+                );
                 studio.checkpoint_session(player, false);
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
@@ -9196,7 +9301,6 @@ fn apply_connect_command(
                 if !snapshot.is_playing {
                     studio.publish_connect_snapshot(player);
                 }
-                finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
         other_sync_cmd => {
@@ -9346,7 +9450,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_refresh_error = use_signal(|| None::<String>);
     let discovery_poll_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let acquiring_tracks = use_signal(HashMap::<String, AcquireStageBadge>::new);
-    let active_acquire_requests = use_signal(HashMap::<String, (String, RemoteCatalogTrack)>::new);
+    let active_acquire_requests = use_signal(HashMap::<String, ActiveAcquireRequest>::new);
     let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
@@ -9368,6 +9472,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let seek_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let session_writes = use_signal(|| Arc::new(SessionWrites::default()));
     let pending_session = use_signal(|| None);
     let pin_downloads = use_signal(|| Arc::new(PinDownloads::default()));
@@ -9529,6 +9634,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mpv_cmd_tx,
         mpv_error,
         load_gen,
+        seek_gen,
         session_writes,
         pending_session,
         pin_downloads,
@@ -11618,5 +11724,64 @@ mod tests {
         let triage_tracks = load_pending_discovery_tracks(&core, false).await;
         assert_eq!(triage_tracks.len(), 1, "discover triage queue must exclude seasonal rows");
         assert_eq!(triage_tracks[0].id, "song-roll");
+    }
+
+    #[test]
+    fn hydrated_connect_edits_drain_before_checkpoint_refill_and_snapshot() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut edits = ui::ConnectQueueEdits::default();
+            edits.begin_load(9);
+            let t1 = edits.reserve(9);
+            assert!(edits.complete(9, t1, true, vec![song("up-next")]).is_empty());
+            assert!(edits.defer_local(9, &PlayerCommand::EnqueueLast(song("tail"))));
+
+            let mut state = PlayerState::default();
+            state.hydrate_restored_session(vec![song("active")], 0, PlaybackStatus::Paused);
+            let player = PlayerContext::new(
+                Signal::new(state),
+                Signal::new(24.0),
+                Signal::new(180.0),
+                Callback::new(|_| ()),
+            );
+
+            apply_hydrated_connect_edits(&mut edits, player, 9);
+
+            let snap_state = player.snapshot();
+            let ids: Vec<_> = snap_state.queue.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, ["active", "up-next", "tail"]);
+            assert_eq!(snap_state.remaining_tracks_after_current(), 2);
+            assert_eq!(*player.position_signal().peek(), 24.0);
+
+            let session = desktop_session(&snap_state, *player.position_signal().peek());
+            assert_eq!(session.queue_track_ids, ["active", "up-next", "tail"]);
+            let connect_snap = build_connect_snapshot_from_state(&snap_state, 24.0, 180.0, 1_000);
+            assert_eq!(connect_snap.queue_song_ids, ["active", "up-next", "tail"]);
+        });
+    }
+
+    #[test]
+    fn acquire_autoplay_respects_requesting_connect_device() {
+        assert!(should_autoplay_acquired_track(None, None));
+        assert!(should_autoplay_acquired_track(Some("phone-1"), Some("phone-1")));
+        assert!(!should_autoplay_acquired_track(None, Some("phone-1")));
+        assert!(!should_autoplay_acquired_track(Some("phone-1"), None));
+        assert!(!should_autoplay_acquired_track(Some("phone-1"), Some("web-2")));
+    }
+
+    #[test]
+    fn mpv_start_position_refreshes_only_when_user_sought_mid_load() {
+        // Without a mid-load seek, stale TimePos from a prior track must not override start position.
+        assert_eq!(resolve_mpv_start_position(None, 5, 5, 91.0), None);
+        assert_eq!(resolve_mpv_start_position(Some(12.5), 5, 5, 91.0), Some(12.5));
+
+        // Mid-load user seek updates the start position passed to libmpv.
+        assert_eq!(resolve_mpv_start_position(None, 5, 6, 48.25), Some(48.25));
+        assert_eq!(
+            resolve_mpv_start_position(Some(12.5), 5, 6, 48.25),
+            Some(48.25)
+        );
+        // Mid-load seek or restart back to 0.0 clears a stale non-zero restore position.
+        assert_eq!(resolve_mpv_start_position(Some(42.0), 5, 6, 0.0), None);
     }
 }

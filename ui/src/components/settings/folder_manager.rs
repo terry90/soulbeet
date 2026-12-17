@@ -1047,7 +1047,7 @@ fn DiscoverySettingsForm(
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Skip live recordings"
+                                "Skip Live Recordings"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                 "Leave live performances out of new Discovery picks and seasonal mixes. Songs you already have stay in place."
@@ -1056,7 +1056,7 @@ fn DiscoverySettingsForm(
                         Toggle {
                             on: skip_live(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Skip live recordings",
+                            aria_label: "Skip Live Recordings",
                             disabled: skip_live_busy(),
                             onclick: move |_| save_toggle_with_callback(
                                 skip_live,
@@ -1549,10 +1549,11 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
 
         assert!(html.contains("Discovery Playlists"), "{html}");
+        assert!(html.contains("Skip Live Recordings"), "{html}");
         assert!(
             html.split("<button").any(|button| {
                 let attrs = button.split('>').next().unwrap_or_default();
-                attrs.contains("aria-label=\"Skip live recordings\"")
+                attrs.contains("aria-label=\"Skip Live Recordings\"")
                     && attrs.contains("aria-checked=\"true\"")
             }),
             "{html}"

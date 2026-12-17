@@ -45,10 +45,12 @@ class SharedAudioPlaybackTest {
         lateinit var file: File
         lateinit var document: Uri
         var revoked = false
+        var invalidUri = false
 
         override fun onCreate() = true
         override fun getType(uri: Uri) = "audio/flac"
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            if (invalidUri) throw IllegalArgumentException("Invalid document URI")
             if (revoked || mode != "r") throw SecurityException("No read permission")
             if (uri != document) throw FileNotFoundException()
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -159,5 +161,33 @@ class SharedAudioPlaybackTest {
         // The core removes inaccessible documents from the available list.
         core.offlineTracks.clear()
         assertNull(PlaybackSessionStore.restoreSession(core, art))
+    }
+
+    @Test
+    fun illegalArgumentFromContentProviderIsHandledAsOfflineMissInOpenAndCanReopen() {
+        // 1. open() catches IllegalArgumentException from ContentDataSource and invalidates pin.
+        val provider = registerDocument()
+        provider.invalidUri = true
+        val openFactory = factory()
+        val openSource = openFactory.createDataSource()
+        assertThrows(OfflineTrackUnavailableException::class.java) { openSource.open(spec) }
+        assertNull(openFactory.isPinnedLocalFile("song"))
+        assertNull(openSource.uri)
+
+        // 2. canReopen() catches IllegalArgumentException on nonzero seek and invalidates pin.
+        provider.invalidUri = false
+        val seekFactory = factory()
+        val seekSource = seekFactory.createDataSource()
+        seekSource.open(spec)
+        seekSource.close()
+        assertEquals(true, seekFactory.isPinnedLocalFile("song"))
+
+        provider.invalidUri = true
+        core.setOfflineOnly(true)
+        core.playbackSourceHandler = { _, _ ->
+            FfiPlaybackSource.StreamUrl("https://music.example.com/song", "flac", null, emptyList())
+        }
+        assertThrows(OfflineTrackUnavailableException::class.java) { seekSource.open(seek) }
+        assertNull(seekFactory.isPinnedLocalFile("song"))
     }
 }

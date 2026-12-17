@@ -17,9 +17,61 @@ use soulbeet::navidrome::models::{NativePlaylist, NativeSong};
 use soulbeet::navidrome::{NavidromeClient, StarTarget};
 use sqlx::{types::Json, SqlitePool};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tracing::warn;
+
+/// Consecutive missing-file observations before pruning a dead row (when the library folder
+/// itself is mounted) or advancing the baseline (when the mount may be unavailable).
+const MAX_MISSING_ATTEMPTS: u32 = 2;
+
+/// Consecutive incomplete or transient-error retries on the same scan before advancing
+/// `saved.baseline` to the current scan checkpoint so stuck rows do not spin every 60s.
+const MAX_INCOMPLETE_ATTEMPTS: u32 = 3;
+
+#[derive(Default)]
+struct RetryTracker {
+    missing: u32,
+    incomplete: u32,
+}
+
+static RETRY_STATE: LazyLock<Mutex<HashMap<(String, PathBuf), RetryTracker>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn record_missing_attempt(user: &UserId, path: &Path) -> u32 {
+    let mut state = RETRY_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = state
+        .entry((user.as_str().to_owned(), path.to_path_buf()))
+        .or_default();
+    entry.missing = entry.missing.saturating_add(1);
+    entry.missing
+}
+
+fn clear_missing_attempt(user: &UserId, path: &Path) {
+    let mut state = RETRY_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (user.as_str().to_owned(), path.to_path_buf());
+    if let Some(entry) = state.get_mut(&key) {
+        entry.missing = 0;
+        if entry.incomplete == 0 {
+            state.remove(&key);
+        }
+    }
+}
+
+fn record_incomplete_attempt(user: &UserId, path: &Path) -> u32 {
+    let mut state = RETRY_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = state
+        .entry((user.as_str().to_owned(), path.to_path_buf()))
+        .or_default();
+    entry.incomplete = entry.incomplete.saturating_add(1);
+    entry.incomplete
+}
+
+fn clear_retry_state(user: &UserId, path: &Path) {
+    let mut state = RETRY_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.remove(&(user.as_str().to_owned(), path.to_path_buf()));
+}
 
 pub(super) fn account(navi: &NavidromeClient) -> [u8; 32] {
     Sha256::new()
@@ -232,13 +284,12 @@ pub(super) async fn retry(
         }
         let rows = load(db, &user).await?;
         let mut ready = Vec::new();
-        for Json(mut entry) in rows {
+        for Json(entry) in rows {
             match entry.saved.baseline {
                 Some(before) if status.ended_after(before) => ready.push(entry),
-                None => {
-                    entry.saved.baseline = Some(status.last_scan);
-                    save(db, &user, &[entry]).await?;
-                }
+                // A row saved without a baseline may already be indexed by `status.last_scan`.
+                // Probe once immediately; `apply` stamps `checkpoint` if it is not yet found.
+                None => ready.push(entry),
                 _ => {}
             }
         }
@@ -292,18 +343,50 @@ async fn apply(
     checkpoint: Option<chrono::DateTime<chrono::Utc>>,
 ) -> sqlx::Result<usize> {
     let mut ready = Vec::new();
+    let mut deferred = Vec::new();
     let account = account(navi);
-    for entry in entries {
-        let path = &entry.new_path;
+    for mut entry in entries {
+        let path = entry.new_path.clone();
         if entry.saved.account != account || !path.starts_with(target) {
+            clear_retry_state(user, &path);
+            if checkpoint.is_some() {
+                entry.saved.baseline = checkpoint;
+                deferred.push(entry);
+            }
             continue;
         }
-        let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
-            continue; // An unavailable mount does not prove replacement.
+        let meta = match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) => {
+                clear_missing_attempt(user, &path);
+                meta
+            }
+            Err(err) => {
+                let misses = record_missing_attempt(user, &path);
+                if misses >= MAX_MISSING_ATTEMPTS {
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && tokio::fs::metadata(target).await.is_ok_and(|m| m.is_dir())
+                    {
+                        warn!(
+                            "Discarding import annotations for missing file {}",
+                            path.display()
+                        );
+                        clear_retry_state(user, &path);
+                        remove(db, user, &path).await?;
+                        continue;
+                    }
+                    if checkpoint.is_some() {
+                        entry.saved.baseline = checkpoint;
+                        clear_retry_state(user, &path);
+                        deferred.push(entry);
+                    }
+                }
+                continue;
+            }
         };
         if !meta.is_file() || FileId::of(&meta) != entry.identity {
             warn!("Discarding stale import annotations for {}", path.display());
-            remove(db, user, path).await?;
+            clear_retry_state(user, &path);
+            remove(db, user, &path).await?;
             continue;
         }
         ready.push(entry);
@@ -320,6 +403,9 @@ async fn apply(
     let mut listed = HashMap::new();
     if !wanted.is_empty() {
         let Ok(songs) = list_all_navidrome_songs(navi).await else {
+            if !deferred.is_empty() {
+                save(db, user, &deferred).await?;
+            }
             return Ok(0);
         };
         for song in songs {
@@ -342,15 +428,15 @@ async fn apply(
         }
     }
     let mut restored = 0;
-    let mut deferred = Vec::new();
     for mut entry in ready {
-        let path = &entry.new_path;
+        let path = entry.new_path.clone();
         let id = match entry.new_id.as_ref() {
             Some(id) => id.clone(),
             None => {
-                let Some((song, _)) = listed.remove(path).flatten().filter(|(song, identity)| {
+                let Some((song, _)) = listed.remove(&path).flatten().filter(|(song, identity)| {
                     *identity == entry.identity && entry.matches_song(song)
                 }) else {
+                    clear_retry_state(user, &path);
                     if checkpoint.is_some() {
                         entry.saved.baseline = checkpoint;
                         deferred.push(entry);
@@ -362,7 +448,8 @@ async fn apply(
         };
         if id == entry.saved.old_song_id {
             // The original ID survived the scan. Its current annotations win.
-            remove(db, user, path).await?;
+            clear_retry_state(user, &path);
+            remove(db, user, &path).await?;
             restored += 1;
             continue;
         }
@@ -370,16 +457,37 @@ async fn apply(
         // Re-read under the same lock as explicit ratings. A rating of zero
         // or a removed star can also be a newer edit, identified by its date.
         let rating = crate::core::curation::lock_song_annotations(user, &id).await;
-        let Ok(Some(song)) = navi.get_native_song(&id).await else {
-            entry.new_id = Some(id);
-            deferred.push(entry);
-            continue;
+        let song = match navi.get_native_song(&id).await {
+            Ok(Some(song)) => song,
+            Ok(None) => {
+                // Definitive 404: unpin the dead ID and advance baseline so a
+                // later scan can re-match by path and inode instead of looping.
+                entry.new_id = None;
+                clear_retry_state(user, &path);
+                if checkpoint.is_some() {
+                    entry.saved.baseline = checkpoint;
+                }
+                deferred.push(entry);
+                continue;
+            }
+            Err(_) => {
+                entry.new_id = Some(id);
+                let attempts = record_incomplete_attempt(user, &path);
+                if checkpoint.is_some() && attempts >= MAX_INCOMPLETE_ATTEMPTS {
+                    entry.saved.baseline = checkpoint;
+                    clear_retry_state(user, &path);
+                }
+                deferred.push(entry);
+                continue;
+            }
         };
         if !entry.matches_song(&song)
             || !local_file_learning(db, &song, music_path, user)
                 .await
-                .is_ok_and(|(local, id)| local == *path && id == entry.identity)
+                .is_ok_and(|(local, id)| local == path && id == entry.identity)
         {
+            entry.new_id = None;
+            clear_retry_state(user, &path);
             if checkpoint.is_some() {
                 entry.saved.baseline = checkpoint;
                 deferred.push(entry);
@@ -421,9 +529,15 @@ async fn apply(
             }
         }
         if saved.rating == 0 && !saved.starred && saved.static_playlists.is_empty() {
-            remove(db, user, path).await?;
+            clear_retry_state(user, &path);
+            remove(db, user, &path).await?;
             restored += 1;
         } else {
+            let attempts = record_incomplete_attempt(user, &path);
+            if checkpoint.is_some() && attempts >= MAX_INCOMPLETE_ATTEMPTS {
+                entry.saved.baseline = checkpoint;
+                clear_retry_state(user, &path);
+            }
             save(db, user, &[entry]).await?;
         }
     }
@@ -590,7 +704,7 @@ mod playlist_tests {
                 (200, &rows(&["A", "new", "B", "new", "C"])),
             ],
         );
-        navi.answer_when(path, "id=2&id=5", 200, OK);
+        navi.answer_when(path, "id=5&id=2", 200, OK);
         assert!(!transfer_membership(&client, "pl", "old", "new", 2, &mut appended).await);
         assert!(!navi
             .asked_with_queries()
@@ -610,7 +724,7 @@ mod playlist_tests {
         assert_eq!(
             navi.asked_with_queries()
                 .iter()
-                .filter(|url| url.ends_with("/tracks?id=2&id=5"))
+                .filter(|url| url.ends_with("/tracks?id=5&id=2"))
                 .count(),
             1
         );
@@ -642,5 +756,332 @@ mod playlist_tests {
             .asked_with_queries()
             .iter()
             .any(|url| url.contains("/tracks?id=")));
+    }
+
+    async fn setup_user_and_lib(root: &Path) -> (SqlitePool, PathBuf, UserId) {
+        let db = crate::db::test_db::migrated().await;
+        let root = std::fs::canonicalize(root).unwrap();
+        let lib = root.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, role) VALUES ('alice', 'alice', 'hash', 'user')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO folder_roots (path) VALUES (?)")
+            .bind(root.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'alice', 'Alice', ?)")
+            .bind(lib.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        (db, lib, UserId::new("alice"))
+    }
+
+    fn make_entry(
+        path: &Path,
+        identity: FileId,
+        acc: [u8; 32],
+        baseline: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> PendingAnnotationRestore {
+        PendingAnnotationRestore {
+            identity,
+            item: soulbeet::ImportedItem {
+                path: path.to_path_buf(),
+                recording_mbid: None,
+                artist: "Artist".into(),
+                title: "Track".into(),
+                album: "Album".into(),
+                beets_id: None,
+                release_mbid: None,
+                match_per_mille: None,
+            },
+            new_id: None,
+            appended: HashSet::new(),
+            new_path: path.to_path_buf(),
+            saved: super::super::SavedAnnotation {
+                account: acc,
+                baseline,
+                old_song_id: "old".into(),
+                rating: 5,
+                starred: true,
+                static_playlists: Vec::new(),
+            },
+        }
+    }
+
+    fn scan_status_body(last_scan: &str) -> String {
+        format!(
+            r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","scanStatus":{{"scanning":false,"count":1,"lastScan":"{last_scan}"}}}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn baseline_none_restores_immediately_when_already_indexed_and_stamps_when_missing() {
+        use crate::test_navidrome::NavidromeFor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, user) = setup_user_and_lib(dir.path()).await;
+        let indexed_path = lib.join("indexed.flac");
+        std::fs::write(&indexed_path, b"one").unwrap();
+        let indexed_id = FileId::of(&std::fs::symlink_metadata(&indexed_path).unwrap());
+
+        let unindexed_path = lib.join("unindexed.flac");
+        std::fs::write(&unindexed_path, b"two").unwrap();
+        let unindexed_id = FileId::of(&std::fs::symlink_metadata(&unindexed_path).unwrap());
+
+        let navi = NavidromeStub::start();
+        let client = NavidromeFor(Ok(navi.client()));
+        let acc = account(&navi.client());
+        let scan_t1 = "2026-11-14T21:05:00Z";
+        navi.answer("/rest/getScanStatus", &[&scan_status_body(scan_t1)]);
+        let song = serde_json::json!({
+            "id": "new-1", "title": "Track", "artist": "Artist",
+            "album": "Album", "albumArtist": "Artist", "path": "indexed.flac",
+            "size": 3, "libraryId": 2, "libraryPath": lib, "missing": false,
+            "updatedAt": scan_t1
+        });
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&serde_json::json!([song]).to_string()]);
+        navi.answer_when(
+            "/api/song",
+            "id=new-1",
+            200,
+            &serde_json::json!([song]).to_string(),
+        );
+
+        save(
+            &db,
+            &user,
+            &[
+                make_entry(&indexed_path, indexed_id, acc, None),
+                make_entry(&unindexed_path, unindexed_id, acc, None),
+            ],
+        )
+        .await
+        .unwrap();
+
+        // First retry probes both immediately: indexed restores, unindexed stamps baseline.
+        retry(&db, &client, None).await.unwrap();
+        assert_eq!(navi.posted("/rest/setRating").len(), 1);
+        assert_eq!(navi.posted("/rest/star").len(), 1);
+
+        let remaining = load(&db, &user).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0.new_path, unindexed_path);
+        assert_eq!(
+            remaining[0].0.saved.baseline,
+            Some(chrono::DateTime::parse_from_rfc3339(scan_t1).unwrap().into())
+        );
+
+        // Second retry with the same scan must not poll /api/song again.
+        let song_calls_before = navi
+            .asked()
+            .iter()
+            .filter(|url| url.as_str() == "/api/song")
+            .count();
+        retry(&db, &client, None).await.unwrap();
+        let song_calls_after = navi
+            .asked()
+            .iter()
+            .filter(|url| url.as_str() == "/api/song")
+            .count();
+        assert_eq!(song_calls_after, song_calls_before);
+    }
+
+    #[tokio::test]
+    async fn pinned_404_new_id_unpins_and_rematches_on_next_scan() {
+        use crate::test_navidrome::NavidromeFor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, user) = setup_user_and_lib(dir.path()).await;
+        let path = lib.join("track.flac");
+        std::fs::write(&path, b"one").unwrap();
+        let id = FileId::of(&std::fs::symlink_metadata(&path).unwrap());
+
+        let navi = NavidromeStub::start();
+        let client = NavidromeFor(Ok(navi.client()));
+        let acc = account(&navi.client());
+        let t0: chrono::DateTime<chrono::Utc> =
+            chrono::DateTime::parse_from_rfc3339("2026-11-14T21:00:00Z")
+                .unwrap()
+                .into();
+        let t1 = "2026-11-14T21:05:00Z";
+        let t2 = "2026-11-14T21:10:00Z";
+
+        let mut entry = make_entry(&path, id, acc, Some(t0));
+        entry.new_id = Some("gone-id".into());
+        save(&db, &user, &[entry]).await.unwrap();
+
+        navi.answer("/rest/getScanStatus", &[&scan_status_body(t1)]);
+        // Definitive 404 / empty result for the pinned ID.
+        navi.answer_when("/api/song", "id=gone-id", 200, "[]");
+
+        retry(&db, &client, None).await.unwrap();
+        retry(&db, &client, None).await.unwrap();
+
+        let gone_calls = navi
+            .asked_with_queries()
+            .iter()
+            .filter(|url| url.contains("id=gone-id"))
+            .count();
+        assert_eq!(gone_calls, 1, "404 must advance baseline and stop spinning");
+
+        let rows = load(&db, &user).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0.new_id, None, "404 must clear pinned new_id");
+        assert_eq!(
+            rows[0].0.saved.baseline,
+            Some(chrono::DateTime::parse_from_rfc3339(t1).unwrap().into())
+        );
+
+        // Next scan re-indexes the file under a new ID and restores annotations cleanly.
+        navi.answer("/rest/getScanStatus", &[&scan_status_body(t2)]);
+        let song = serde_json::json!({
+            "id": "reindexed", "title": "Track", "artist": "Artist",
+            "album": "Album", "albumArtist": "Artist", "path": "track.flac",
+            "size": 3, "libraryId": 2, "libraryPath": lib, "missing": false,
+            "updatedAt": t2
+        });
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&serde_json::json!([song]).to_string()]);
+        navi.answer_when(
+            "/api/song",
+            "id=reindexed",
+            200,
+            &serde_json::json!([song]).to_string(),
+        );
+
+        retry(&db, &client, None).await.unwrap();
+        assert_eq!(navi.posted("/rest/setRating").len(), 1);
+        assert_eq!(navi.posted("/rest/star").len(), 1);
+        assert!(load(&db, &user).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleted_file_is_pruned_and_skipped_entries_advance_baseline() {
+        use crate::test_navidrome::NavidromeFor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, user) = setup_user_and_lib(dir.path()).await;
+        let existing = lib.join("present.flac");
+        std::fs::write(&existing, b"one").unwrap();
+        let existing_id = FileId::of(&std::fs::symlink_metadata(&existing).unwrap());
+
+        let missing = lib.join("deleted.flac");
+        let outside = dir.path().canonicalize().unwrap().join("outside.flac");
+        std::fs::write(&outside, b"two").unwrap();
+        let outside_id = FileId::of(&std::fs::symlink_metadata(&outside).unwrap());
+
+        let navi = NavidromeStub::start();
+        let client = NavidromeFor(Ok(navi.client()));
+        let acc = account(&navi.client());
+        let t0: chrono::DateTime<chrono::Utc> =
+            chrono::DateTime::parse_from_rfc3339("2026-11-14T21:00:00Z")
+                .unwrap()
+                .into();
+        let t1 = "2026-11-14T21:05:00Z";
+        navi.answer("/rest/getScanStatus", &[&scan_status_body(t1)]);
+
+        let wrong_account = make_entry(&existing, existing_id, [9u8; 32], Some(t0));
+        let outside_entry = make_entry(&outside, outside_id, acc, Some(t0));
+        let missing_entry = make_entry(&missing, existing_id, acc, Some(t0));
+        save(&db, &user, &[wrong_account, outside_entry, missing_entry])
+            .await
+            .unwrap();
+
+        for _ in 0..MAX_MISSING_ATTEMPTS {
+            retry(&db, &client, None).await.unwrap();
+        }
+
+        let remaining = load(&db, &user).await.unwrap();
+        let expected_t1: chrono::DateTime<chrono::Utc> =
+            chrono::DateTime::parse_from_rfc3339(t1).unwrap().into();
+        assert_eq!(
+            remaining.len(),
+            2,
+            "missing file row should be pruned while target dir exists"
+        );
+        assert!(remaining.iter().all(|Json(e)| e.new_path != missing));
+        assert!(
+            remaining
+                .iter()
+                .all(|Json(e)| e.saved.baseline == Some(expected_t1)),
+            "account-mismatch and outside-target rows must advance baseline"
+        );
+        assert!(
+            !navi.asked().iter().any(|url| url == "/api/song"),
+            "skipped entries must not query /api/song"
+        );
+    }
+
+    #[tokio::test]
+    async fn stuck_appended_playlist_stops_spinning_after_retry_cap() {
+        use crate::test_navidrome::NavidromeFor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, user) = setup_user_and_lib(dir.path()).await;
+        let path = lib.join("track.flac");
+        std::fs::write(&path, b"one").unwrap();
+        let id = FileId::of(&std::fs::symlink_metadata(&path).unwrap());
+
+        let navi = NavidromeStub::start();
+        let client = NavidromeFor(Ok(navi.client()));
+        let acc = account(&navi.client());
+        let t0: chrono::DateTime<chrono::Utc> =
+            chrono::DateTime::parse_from_rfc3339("2026-11-14T21:00:00Z")
+                .unwrap()
+                .into();
+        let t1 = "2026-11-14T21:05:00Z";
+        navi.answer("/rest/getScanStatus", &[&scan_status_body(t1)]);
+
+        let song = serde_json::json!({
+            "id": "new", "title": "Track", "artist": "Artist",
+            "album": "Album", "albumArtist": "Artist", "path": "track.flac",
+            "size": 3, "libraryId": 2, "libraryPath": lib, "missing": false,
+            "updatedAt": t1
+        });
+        navi.answer_when(
+            "/api/song",
+            "id=new",
+            200,
+            &serde_json::json!([song]).to_string(),
+        );
+        navi.answer(
+            "/api/playlist/pl",
+            &[r#"{"id":"pl","name":"Favorites","ownerName":"alice","songCount":1}"#],
+        );
+        // Listener removed the appended `new` track, leaving only `old`.
+        navi.answer("/api/playlist/pl/tracks", &[&rows(&["old"])]);
+
+        let mut entry = make_entry(&path, id, acc, Some(t0));
+        entry.new_id = Some("new".into());
+        entry.saved.rating = 0;
+        entry.saved.starred = false;
+        entry.saved.static_playlists = vec![("pl".into(), 1)];
+        entry.appended.insert("pl".into());
+        save(&db, &user, &[entry]).await.unwrap();
+
+        for _ in 0..(MAX_INCOMPLETE_ATTEMPTS + 2) {
+            retry(&db, &client, None).await.unwrap();
+        }
+
+        let track_calls = navi
+            .asked()
+            .iter()
+            .filter(|url| url.as_str() == "/api/playlist/pl/tracks")
+            .count();
+        assert_eq!(track_calls, MAX_INCOMPLETE_ATTEMPTS as usize);
+
+        let remaining = load(&db, &user).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[0].0.saved.baseline,
+            Some(chrono::DateTime::parse_from_rfc3339(t1).unwrap().into())
+        );
     }
 }

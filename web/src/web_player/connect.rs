@@ -579,16 +579,86 @@ pub fn build_connect_snapshot(player: PlayerContext) -> PlaybackSnapshot {
     build_connect_snapshot_from_parts(&s, pos, dur, now_epoch_ms())
 }
 
-pub(super) struct PendingConnectTransfer {
-    pub generation: u64,
-    pub snapshot: PlaybackSnapshot,
-    pub deferred: Vec<PlayerCommand>,
+#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
+pub(super) enum PendingConnectTransfer {
+    Hydrating {
+        generation: u64,
+        snapshot: Box<PlaybackSnapshot>,
+    },
+    #[cfg(any(feature = "web", test))]
+    Translating {
+        generation: u64,
+        slots: TransferSlots,
+    },
 }
 
 /// Navigation depends on the full queue. Pausing takes effect immediately and
 /// cancels any queued advances that would restart audio when metadata arrives.
 impl PendingConnectTransfer {
-    pub(super) fn defer(&mut self, command: &PlayerCommand) -> bool {
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn hydrating(generation: u64, snapshot: PlaybackSnapshot) -> Self {
+        Self::Hydrating {
+            generation,
+            snapshot: Box::new(snapshot),
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn translating(generation: u64, slots: TransferSlots) -> Self {
+        Self::Translating { generation, slots }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn generation(&self) -> u64 {
+        match self {
+            Self::Hydrating { generation, .. } => *generation,
+            Self::Translating { generation, .. } => *generation,
+        }
+    }
+
+    pub(super) fn is_hydrating(&self, target_gen: u64) -> bool {
+        matches!(self, Self::Hydrating { generation, .. } if *generation == target_gen)
+    }
+
+    pub(super) fn hydrating_snapshot(&self, target_gen: u64) -> Option<&PlaybackSnapshot> {
+        match self {
+            Self::Hydrating {
+                generation,
+                snapshot,
+            } if *generation == target_gen => Some(snapshot.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn into_snapshot(self) -> Option<PlaybackSnapshot> {
+        match self {
+            Self::Hydrating { snapshot, .. } => Some(*snapshot),
+            Self::Translating { .. } => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn into_slots(self) -> Option<TransferSlots> {
+        match self {
+            Self::Translating { slots, .. } => Some(slots),
+            Self::Hydrating { .. } => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn slots_mut(&mut self, target_gen: u64) -> Option<&mut TransferSlots> {
+        match self {
+            Self::Translating { generation, slots } if *generation == target_gen => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn defer_local(
+        edits: &mut ui::ConnectQueueEdits,
+        generation: u64,
+        command: &PlayerCommand,
+    ) -> bool {
         match command {
             PlayerCommand::Next
             | PlayerCommand::Previous
@@ -598,20 +668,9 @@ impl PendingConnectTransfer {
             | PlayerCommand::EnqueueNext(_)
             | PlayerCommand::EnqueueLast(_)
             | PlayerCommand::EnqueueNextBatch(_)
-            | PlayerCommand::EnqueueLastBatch(_) => {
-                self.deferred.push(command.clone());
-                true
-            }
+            | PlayerCommand::EnqueueLastBatch(_) => edits.defer_command(generation, command.clone()),
             PlayerCommand::TogglePlayPause | PlayerCommand::Seek(_) => {
-                self.deferred.retain(|cmd| {
-                    !matches!(
-                        cmd,
-                        PlayerCommand::Next
-                            | PlayerCommand::Previous
-                            | PlayerCommand::TrackEnded
-                            | PlayerCommand::SelectQueueIndex(_)
-                    )
-                });
+                edits.cancel_deferred_navigation(generation);
                 false
             }
             _ => false,
@@ -619,15 +678,60 @@ impl PendingConnectTransfer {
     }
 
     #[cfg(any(feature = "web", test))]
-    pub(super) fn defer_remote_index(&mut self, command: &ConnectCommand) -> bool {
+    pub(super) fn defer_remote_index(
+        edits: &mut ui::ConnectQueueEdits,
+        generation: u64,
+        command: &ConnectCommand,
+    ) -> bool {
         let cmd = match command {
             ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
             ConnectCommand::RemoveFromQueue { index } => PlayerCommand::RemoveFromQueue(*index),
             _ => return false,
         };
-        self.deferred.push(cmd);
-        true
+        edits.defer_command(generation, cmd)
     }
+}
+
+/// Commands that mutate the local queue or Endless state and require publishing a fresh
+/// Connect snapshot.
+pub(super) fn mutates_connect_queue(cmd: &PlayerCommand) -> bool {
+    matches!(
+        cmd,
+        PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::SelectQueueIndex(_)
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::ReplaceUpcoming { .. }
+            | PlayerCommand::ClearQueue
+            | PlayerCommand::RemoveFromQueue(_)
+            | PlayerCommand::MoveQueueItem { .. }
+            | PlayerCommand::RemoveTrackFromQueue(_)
+            | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
+            | PlayerCommand::EnqueueNext(_)
+            | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_)
+            | PlayerCommand::SetEndless(_)
+            | PlayerCommand::AppendEndless { .. }
+            | PlayerCommand::RefreshEndless
+            | PlayerCommand::PromoteToManual(_)
+    )
+}
+
+/// Commands that replace or clear the queue and therefore supersede any in-flight Connect
+/// hydration or pending `ConnectQueueEdits`. Non-superseding queue/Endless edits only bump
+/// `connect_queue_rev` so snapshot publishing wakes without dropping pending remote edits.
+pub(super) fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
+    matches!(
+        cmd,
+        PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::ReplaceUpcoming { .. }
+            | PlayerCommand::ClearQueue
+    )
 }
 
 /// Map each hydrated row back to its original position, including repeated songs.
@@ -638,14 +742,17 @@ pub(super) struct TransferSlots(Vec<Option<usize>>);
 #[cfg(any(feature = "web", test))]
 impl TransferSlots {
     pub(super) fn new(snapshot: &PlaybackSnapshot, tracks: &[PlayerTrack]) -> Self {
-        let mut source = snapshot.queue_song_ids.iter().enumerate();
+        let mut next_source_idx = 0usize;
         Self(
             tracks
                 .iter()
                 .map(|track| {
-                    source
-                        .find(|(_, id)| **id == track.id)
-                        .and_then(|(i, _)| snapshot.queue_window_start.checked_add(i))
+                    let rel = snapshot.queue_song_ids[next_source_idx..]
+                        .iter()
+                        .position(|id| id == &track.id)?;
+                    let source_idx = next_source_idx + rel;
+                    next_source_idx = source_idx + 1;
+                    snapshot.queue_window_start.checked_add(source_idx)
                 })
                 .collect(),
         )
@@ -697,6 +804,119 @@ impl TransferSlots {
         }
         Some(cmd)
     }
+
+    /// Keep slot positions aligned when a non-superseding local command mutates the queue
+    /// while deferred transfer edits are still waiting behind an unresolved remote enqueue.
+    pub(super) fn observe_local(&mut self, state: &PlayerState, cmd: &PlayerCommand) {
+        let slots = &mut self.0;
+        if slots.len() != state.queue.len() {
+            return;
+        }
+        match cmd {
+            PlayerCommand::EnqueueNext(_) => slots.insert(state.enqueue_next_index(), None),
+            PlayerCommand::EnqueueLast(t) => {
+                slots.insert(
+                    state.enqueue_last_index(t.origin == QueueItemOrigin::Endless),
+                    None,
+                );
+            }
+            PlayerCommand::EnqueueNextBatch(tracks) | PlayerCommand::EnqueueLastBatch(tracks) => {
+                let count = tracks.len();
+                if count == 0 {
+                    return;
+                }
+                let all_endless = tracks.iter().all(|t| t.origin == QueueItemOrigin::Endless);
+                let at = if matches!(cmd, PlayerCommand::EnqueueNextBatch(_)) {
+                    state.enqueue_next_index()
+                } else {
+                    state.enqueue_last_index(all_endless)
+                };
+                slots.splice(at..at, std::iter::repeat_n(None, count));
+            }
+            PlayerCommand::RemoveFromQueue(idx) => {
+                if *idx < slots.len() {
+                    slots.remove(*idx);
+                }
+            }
+            PlayerCommand::MoveQueueItem { from, to } => {
+                if !state.is_shuffle_order_active()
+                    && *from < slots.len()
+                    && *to < slots.len()
+                    && from != to
+                {
+                    let item = slots.remove(*from);
+                    slots.insert(*to, item);
+                }
+            }
+            PlayerCommand::PromoteToManual(idx) => {
+                if !state.is_shuffle_order_active()
+                    && *idx < slots.len()
+                    && state.queue_index.is_none_or(|cur| *idx > cur)
+                {
+                    let upcoming_start = state.queue_index.map_or(0, |cur| cur + 1);
+                    if let Some(first_endless) = state.queue[upcoming_start..*idx]
+                        .iter()
+                        .position(|t| t.origin == QueueItemOrigin::Endless)
+                        .map(|offset| upcoming_start + offset)
+                    {
+                        let item = slots.remove(*idx);
+                        slots.insert(first_endless, item);
+                    }
+                }
+            }
+            PlayerCommand::SetEndless(false) | PlayerCommand::RefreshEndless => {
+                for i in state.unplayed_endless_indices().into_iter().rev() {
+                    slots.remove(i);
+                }
+            }
+            PlayerCommand::AppendEndless {
+                tracks,
+                expected_generation,
+            } => {
+                if state.endless
+                    && state.queue_generation == *expected_generation
+                    && !tracks.is_empty()
+                {
+                    slots.extend(std::iter::repeat_n(None, tracks.len()));
+                }
+            }
+            PlayerCommand::RemoveTrackFromQueue(id) => {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    for i in (0..state.queue.len()).rev() {
+                        let t = &state.queue[i];
+                        if (!t.id.is_empty() && t.id == trimmed)
+                            || t.discovery_track_id
+                                .as_deref()
+                                .is_some_and(|did| !did.is_empty() && did == trimmed)
+                        {
+                            slots.remove(i);
+                        }
+                    }
+                }
+            }
+            PlayerCommand::RemoveUpcomingTrackFromQueue(id) => {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    let cur = state.queue_index;
+                    for i in (0..state.queue.len()).rev() {
+                        if Some(i) == cur {
+                            continue;
+                        }
+                        let t = &state.queue[i];
+                        if (!t.id.is_empty() && t.id == trimmed)
+                            || t.discovery_track_id
+                                .as_deref()
+                                .is_some_and(|did| !did.is_empty() && did == trimmed)
+                        {
+                            slots.remove(i);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// An unapplied LoadQueue must never resume playback over a newer transport
@@ -706,13 +926,17 @@ pub(super) fn route_hydrating_command(mut studio: WebStudioContext, cmd: &Player
     if *studio.connect_hydration_gen.peek() != Some(generation) {
         return false;
     }
-    if let Some(transfer) = studio
+    if studio
         .pending_connect_transfer
-        .write()
-        .as_mut()
-        .filter(|transfer| transfer.generation == generation)
+        .peek()
+        .as_ref()
+        .is_some_and(|transfer| transfer.is_hydrating(generation))
     {
-        return transfer.defer(cmd);
+        return PendingConnectTransfer::defer_local(
+            &mut studio.connect_queue_edits.write(),
+            generation,
+            cmd,
+        );
     }
     if studio
         .connect_queue_edits
@@ -727,6 +951,7 @@ pub(super) fn route_hydrating_command(mut studio: WebStudioContext, cmd: &Player
             | PlayerCommand::Next
             | PlayerCommand::Previous
             | PlayerCommand::Seek(_)
+            | PlayerCommand::SelectQueueIndex(_)
     ) {
         studio.transfer_gen.set(generation.wrapping_add(1));
     }
@@ -740,9 +965,11 @@ pub(super) fn preserve_pending_transfer_queue(
     generation: u64,
     pending: Option<&PendingConnectTransfer>,
 ) {
-    let Some(transfer) = pending else { return };
-    let accepted = &transfer.snapshot;
-    if transfer.generation != generation || live.song_id != accepted.song_id {
+    let Some(accepted) = pending.and_then(|transfer| transfer.hydrating_snapshot(generation))
+    else {
+        return;
+    };
+    if live.song_id != accepted.song_id {
         return;
     }
     live.queue_song_ids.clone_from(&accepted.queue_song_ids);
@@ -1479,6 +1706,7 @@ pub(super) fn use_connect_state_push_effects(
     let controlled_device_id = connect.controlled_device_id;
     #[cfg_attr(not(feature = "web"), allow(unused_mut, unused_variables))]
     let mut local_vol_publish_gen = connect.local_vol_publish_gen;
+    let connect_queue_rev = studio.connect_queue_rev;
     let transfer_gen = studio.transfer_gen;
 
     // Push state snapshots to Soulbeet Connect on track, status, seek, mute, shuffle, repeat,
@@ -1489,13 +1717,17 @@ pub(super) fn use_connect_state_push_effects(
     use_effect(move || {
         let st = player_ctx.snapshot();
         let seek_rev = seek_revision();
-        let queue_rev = transfer_gen();
+        let queue_rev = connect_queue_rev();
+        let cmd_gen = transfer_gen();
         if controlled_device_id.peek().is_some()
             || st.remote_device_id.is_some()
-            || ((studio.connect_hydration_gen)() == Some(queue_rev)
+            || ((studio.connect_hydration_gen)() == Some(cmd_gen)
                 && (st.status.is_busy()
-                    || studio.pending_connect_transfer.peek().as_ref()
-                        .is_none_or(|transfer| transfer.generation != queue_rev)))
+                    || studio
+                        .pending_connect_transfer
+                        .peek()
+                        .as_ref()
+                        .is_none_or(|transfer| !transfer.is_hydrating(cmd_gen))))
         {
             return;
         }
@@ -2379,6 +2611,45 @@ fn finish_connect_hydration(studio: &mut WebStudioContext, generation: u64) -> b
 }
 
 #[cfg(feature = "web")]
+fn dispatch_connect_edits(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    generation: u64,
+    edits: Vec<PlayerCommand>,
+    initial_slots: Option<TransferSlots>,
+) {
+    let mut slots = initial_slots.or_else(|| {
+        studio
+            .pending_connect_transfer
+            .write()
+            .take_if(|t| t.generation() == generation)
+            .and_then(|t| t.into_slots())
+    });
+    for cmd in edits {
+        if *studio.transfer_gen.peek() != generation {
+            return;
+        }
+        let translated = if let Some(ref mut active_slots) = slots {
+            active_slots.translate(&player.state_signal().peek(), cmd)
+        } else {
+            Some(cmd)
+        };
+        if let Some(cmd) = translated {
+            player.dispatch(cmd);
+        }
+    }
+    if let Some(active_slots) = slots {
+        if *studio.transfer_gen.peek() == generation
+            && studio.connect_queue_edits.peek().has_pending(generation)
+        {
+            studio.pending_connect_transfer.set(Some(
+                PendingConnectTransfer::translating(generation, active_slots),
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "web")]
 fn complete_connect_edit(
     mut studio: WebStudioContext,
     player: PlayerContext,
@@ -2391,9 +2662,7 @@ fn complete_connect_edit(
         .connect_queue_edits
         .write()
         .complete(generation, ticket, next, tracks);
-    for cmd in edits {
-        player.dispatch(cmd);
-    }
+    dispatch_connect_edits(studio, player, generation, edits, None);
 }
 
 /// A failed load leaves the prior queue in place. In both cases subsequent
@@ -2418,8 +2687,8 @@ fn finish_connect_load(
         .connect_queue_edits
         .write()
         .finish_load(generation, current);
-    for cmd in edits {
-        player.dispatch(cmd);
+    if !edits.is_empty() {
+        dispatch_connect_edits(studio, player, current, edits, None);
     }
 }
 
@@ -2478,9 +2747,17 @@ fn apply_remote_connect_command(
 
     // The local queue may still consist of just the playing track. Clamping a remote
     // index against it would jump to (or remove) that track instead of the selected row.
-    if studio.pending_connect_transfer.write().as_mut()
-        .filter(|transfer| transfer.generation == *studio.transfer_gen.peek())
-        .is_some_and(|transfer| transfer.defer_remote_index(&command))
+    let current_gen = *studio.transfer_gen.peek();
+    if studio
+        .pending_connect_transfer
+        .peek()
+        .as_ref()
+        .is_some_and(|transfer| transfer.is_hydrating(current_gen))
+        && PendingConnectTransfer::defer_remote_index(
+            &mut studio.connect_queue_edits.write(),
+            current_gen,
+            &command,
+        )
     {
         return;
     }
@@ -2730,12 +3007,11 @@ fn apply_remote_connect_command(
                     let controlled_id = *controlled_device_id;
                     let mut backup = *local_backup;
                     studio.connect_hydration_gen.set(Some(my_gen));
+                    studio.connect_queue_edits.write().begin_load(my_gen);
                     let origins = snapshot.queue_endless.clone();
-                    studio.pending_connect_transfer.set(Some(PendingConnectTransfer {
-                        generation: my_gen,
-                        snapshot,
-                        deferred: Vec::new(),
-                    }));
+                    studio
+                        .pending_connect_transfer
+                        .set(Some(PendingConnectTransfer::hydrating(my_gen, snapshot)));
                     spawn(async move {
                         let (tracks, cursor) = resolve_song_ids_with_cache(
                             studio,
@@ -2750,8 +3026,27 @@ fn apply_remote_connect_command(
                         let pending = studio
                             .pending_connect_transfer
                             .write()
-                            .take_if(|transfer| transfer.generation == my_gen);
-                        if !finish_connect_hydration(&mut studio, my_gen) || tracks.is_empty() {
+                            .take_if(|transfer| transfer.generation() == my_gen);
+                        if !finish_connect_hydration(&mut studio, my_gen) {
+                            return;
+                        }
+                        if tracks.is_empty() {
+                            if controlled_id.peek().is_none()
+                                && player.state_signal().peek().remote_device_id.is_none()
+                            {
+                                let slots = pending
+                                    .and_then(|transfer| transfer.into_snapshot())
+                                    .map(|snapshot| {
+                                        TransferSlots::new(&snapshot, &player.state_signal().peek().queue)
+                                    });
+                                let edits = studio
+                                    .connect_queue_edits
+                                    .write()
+                                    .finish_load(my_gen, my_gen);
+                                dispatch_connect_edits(studio, player, my_gen, edits, slots);
+                            } else {
+                                studio.connect_queue_edits.write().cancel();
+                            }
                             return;
                         }
                         let install = |state: &mut PlayerState| {
@@ -2771,26 +3066,29 @@ fn apply_remote_connect_command(
                             if let Some(saved) = backup.write().as_mut() {
                                 install(&mut saved.state);
                             }
+                            studio.connect_queue_edits.write().cancel();
                             return;
                         }
                         if player.state_signal().peek().remote_device_id.is_some() {
+                            studio.connect_queue_edits.write().cancel();
                             return;
                         }
                         let installed = install(&mut player.state_signal().write());
                         if installed {
-                            studio.transfer_gen.set(my_gen.wrapping_add(1));
-                            if let Some(transfer) = pending.filter(|p| !p.deferred.is_empty()) {
-                                let state = player.state_signal();
-                                let mut slots = TransferSlots::new(&transfer.snapshot, &state.peek().queue);
-                                for cmd in transfer.deferred {
-                                    let translated = slots.translate(&state.peek(), cmd);
-                                    if let Some(cmd) = translated {
-                                        player.dispatch(cmd);
-                                    }
-                                }
-                            }
-                            let current = *studio.transfer_gen.peek();
-                            studio.connect_queue_edits.write().rebase(my_gen, current);
+                            let next_rev = studio.connect_queue_rev.peek().wrapping_add(1);
+                            studio.connect_queue_rev.set(next_rev);
+                            let slots = pending
+                                .and_then(|transfer| transfer.into_snapshot())
+                                .map(|snapshot| {
+                                    TransferSlots::new(&snapshot, &player.state_signal().peek().queue)
+                                });
+                            let edits = studio
+                                .connect_queue_edits
+                                .write()
+                                .finish_load(my_gen, my_gen);
+                            dispatch_connect_edits(studio, player, my_gen, edits, slots);
+                        } else {
+                            studio.connect_queue_edits.write().cancel();
                         }
                     });
                 }

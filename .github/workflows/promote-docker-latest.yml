@@ -8,6 +8,8 @@ on:
         required: true
         type: string
 
+permissions: {}
+
 env:
   REGISTRY: docker.io
   IMAGE_NAME: docccccc/soulbeet

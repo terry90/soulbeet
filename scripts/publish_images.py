@@ -5,12 +5,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 
 from release_version import latest_version, version_code
 
 TIERS = ("light", "medium", "full")
 ARCHES = ("amd64", "arm64")
 MASTER = "refs/heads/master"
+NOT_FOUND_MARKERS = ("not found", "manifest unknown", "no such manifest")
 
 
 def read_digests(directory, commit):
@@ -28,16 +31,34 @@ def read_digests(directory, commit):
 
 def published_code(image):
     """Read the actual :latest version while holding the promotion lock."""
-    data = json.loads(subprocess.check_output(
+    result = subprocess.run(
         ["docker", "buildx", "imagetools", "inspect", f"{image}:latest",
-         "--format", "{{json .Image}}"], text=True
-    ))
+         "--format", "{{json .Image}}"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        stderr_lower = (result.stderr or "").lower()
+        if any(marker in stderr_lower for marker in NOT_FOUND_MARKERS):
+            return 0
+        raise subprocess.CalledProcessError(
+            result.returncode, result.args,
+            output=result.stdout, stderr=result.stderr,
+        )
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict):
+        raise ValueError(f"Unexpected :latest image metadata: {data!r}")
     # Buildx returns one config for single-platform images, or a platform map.
-    configs = [data] if "config" in data else data.values()
-    versions = {
-        config["config"]["Labels"]["org.opencontainers.image.version"]
-        for config in configs
-    }
+    configs = [data] if "config" in data else list(data.values())
+    if not configs:
+        raise ValueError("Missing :latest image config")
+    versions = set()
+    for config in configs:
+        inner = config.get("config") if isinstance(config, dict) else None
+        labels = inner.get("Labels") if isinstance(inner, dict) else None
+        version = labels.get("org.opencontainers.image.version") if isinstance(labels, dict) else None
+        if not isinstance(version, str) or not version:
+            raise ValueError("Missing org.opencontainers.image.version label on :latest")
+        versions.add(version)
     if len(versions) != 1:
         raise ValueError(f"Inconsistent :latest versions: {versions}")
     version, = versions
@@ -47,6 +68,31 @@ def published_code(image):
     if not code:
         raise ValueError(f"Unknown :latest version: {version}")
     return code
+
+
+def ls_remote_command(ref):
+    """Build a narrowed git ls-remote command for freshness checks."""
+    targets = [MASTER, ref, f"{ref}^{{}}"] if ref.startswith("refs/tags/") else [MASTER, ref]
+    return ["git", "ls-remote", "origin", *targets]
+
+
+def run_with_retry(command, attempts=3, base_delay=2.0, sleep=None):
+    """Run a registry command with bounded retries for transient failures."""
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    sleeper = time.sleep if sleep is None else sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            return subprocess.run(command, check=True)
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+            delay = base_delay * attempt
+            print(
+                f"Command failed (attempt {attempt}/{attempts}); retrying in {delay:g}s",
+                file=sys.stderr,
+            )
+            sleeper(delay)
 
 
 def promotion_commands(image, digests, names, rolling, ref, commit, remote):
@@ -68,7 +114,7 @@ def promotion_commands(image, digests, names, rolling, ref, commit, remote):
 
     # Releases still publish their version tags if master has advanced,
     # but must not roll the master-following tiers backwards.
-    rolling = rolling and remote[MASTER] == commit
+    rolling = rolling and remote.get(MASTER) == commit
     commands = []
     for tier in TIERS:
         tags = [f"{name}-{tier}" for name in names]
@@ -100,9 +146,7 @@ if __name__ == "__main__":
     ref = os.environ["TARGET_REF"]
     if not ref.startswith("refs/"):
         ref = MASTER if ref == "master" else f"refs/tags/{ref}"
-    refs = subprocess.check_output(
-        ["git", "ls-remote", "origin", MASTER, ref, "refs/tags/v*"], text=True
-    )
+    refs = subprocess.check_output(ls_remote_command(ref), text=True)
     remote = {name: sha for sha, name in (line.split() for line in refs.splitlines())}
     commands = promotion_commands(
         os.environ["IMAGE_NAME"], digests, os.environ["TAG_NAMES_CSV"].split(","),
@@ -111,6 +155,6 @@ if __name__ == "__main__":
     if not commands:
         print(f"::notice::Skipping superseded build of {ref} at {commit}")
     for command in commands:
-        subprocess.run(command, check=True)
+        run_with_retry(command)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"light_digest={digests['light', 'amd64']}", file=output)

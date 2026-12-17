@@ -99,27 +99,14 @@ internal class DeviceAudioStorage(
                 if (indices.size == 1) {
                     val index = indices.first()
                     val file = Uri.parse(uris[index])
-                    val stamp = fileStamp(file)
+                    val stamp = runCatching { fileStamp(file) }.getOrNull()
                     if (stamp != null) {
                         result[index] = stamp.size
                         continue
                     }
                 }
-                if (!canWrite(resolver, folder)) continue
-                val children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    folder, DocumentsContract.getTreeDocumentId(folder),
-                )
                 val ids = indices.groupBy { DocumentsContract.getDocumentId(Uri.parse(uris[it])) }
-                val sizes = mutableMapOf<String, Long>()
-                resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_SIZE), null, null, null)
-                    ?.use { cursor ->
-                        check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING))
-                        check(!cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR))
-                        while (cursor.moveToNext()) {
-                            val id = cursor.getString(0)
-                            if (id in ids) sizes[id] = if (cursor.isNull(1)) INACCESSIBLE else cursor.getLong(1)
-                        }
-                    } ?: continue
+                val sizes = queryFolderSizes(folder, ids.keys) ?: continue
                 ids.forEach { (id, matches) ->
                     matches.forEach { index -> result[index] = sizes[id] ?: MISSING }
                 }
@@ -135,14 +122,40 @@ internal class DeviceAudioStorage(
         return try {
             val expected = owned.getString(uri, null) ?: return false
             val document = Uri.parse(uri)
-            val actual = fileStamp(document)
-            if (actual?.key != expected) return false
+            val actual = runCatching { fileStamp(document) }.getOrNull()
+            if (actual == null) {
+                val folder = folderDocument(document)
+                val targetId = DocumentsContract.getDocumentId(document)
+                val sizes = queryFolderSizes(folder, setOf(targetId)) ?: return false
+                if (targetId in sizes) return false
+                owned.edit().remove(uri).apply()
+                return true
+            }
+            if (actual.key != expected) return false
             if (!DocumentsContract.deleteDocument(resolver, document)) return false
             owned.edit().remove(uri).apply()
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun queryFolderSizes(folder: Uri, targetIds: Set<String>): Map<String, Long>? {
+        if (!canRead(resolver, folder)) return null
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            folder, DocumentsContract.getTreeDocumentId(folder),
+        )
+        val sizes = mutableMapOf<String, Long>()
+        return resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_SIZE), null, null, null)
+            ?.use { cursor ->
+                check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING))
+                check(!cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR))
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0)
+                    if (id in targetIds) sizes[id] = if (cursor.isNull(1)) INACCESSIBLE else cursor.getLong(1)
+                }
+                sizes
+            }
     }
 
     private data class Stamp(val size: Long, val modified: Long) {
@@ -173,16 +186,25 @@ internal class DeviceAudioStorage(
             return DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         }
 
-        fun canWrite(resolver: ContentResolver, tree: Uri): Boolean = try {
+        private fun folderFlags(resolver: ContentResolver, tree: Uri): Int? = try {
             resolver.query(
                 folderDocument(tree), arrayOf(Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS), null, null, null,
             )?.use { cursor ->
-                cursor.moveToFirst() && cursor.getString(0) == Document.MIME_TYPE_DIR &&
-                    cursor.getInt(1) and Document.FLAG_DIR_SUPPORTS_CREATE != 0
-            } == true
+                if (cursor.moveToFirst() && cursor.getString(0) == Document.MIME_TYPE_DIR) {
+                    cursor.getInt(1)
+                } else {
+                    null
+                }
+            }
         } catch (_: Exception) {
-            false
+            null
         }
+
+        fun canRead(resolver: ContentResolver, tree: Uri): Boolean =
+            folderFlags(resolver, tree) != null
+
+        fun canWrite(resolver: ContentResolver, tree: Uri): Boolean =
+            folderFlags(resolver, tree)?.let { it and Document.FLAG_DIR_SUPPORTS_CREATE != 0 } == true
 
         fun audioName(artist: String, title: String, format: String, id: String): String {
             require(format.matches(Regex("[a-zA-Z0-9]{1,10}")))
