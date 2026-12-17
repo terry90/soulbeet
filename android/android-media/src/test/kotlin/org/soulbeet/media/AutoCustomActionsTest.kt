@@ -25,7 +25,7 @@ import org.soulbeet.core.FfiOutboxMutation
 class AutoCustomActionsTest {
 
     @Test
-    fun pendingDiscoveryShowsKeepAndDropTwoSlotLayout() {
+    fun pendingDiscoveryShowsKeepAndReversibleSkip() {
         val layout = AutoCustomActions.buildCustomLayout(
             TrackActionContext(
                 trackId = "disc-1",
@@ -37,8 +37,142 @@ class AutoCustomActionsTest {
         assertEquals(2, layout.size)
         assertEquals(AutoCustomActions.ACTION_KEEP_DISCOVERY, layout[0].sessionCommand?.customAction)
         assertEquals(R.drawable.ic_soulbeet_keep, layout[0].iconResId)
-        assertEquals(AutoCustomActions.ACTION_DROP_DISCOVERY, layout[1].sessionCommand?.customAction)
-        assertEquals(R.drawable.ic_soulbeet_drop, layout[1].iconResId)
+        assertEquals(AutoCustomActions.ACTION_SKIP_DISCOVERY, layout[1].sessionCommand?.customAction)
+        assertEquals(CommandButton.ICON_NEXT, layout[1].icon)
+        assertEquals("Skip", layout[1].displayName)
+    }
+
+    @Test
+    fun discoverySkipLeavesSongAndRatingAlone() = runTest {
+        val core = FakeCoreClient()
+        val pending = TrackActionContext("a", isPendingDiscovery = true, isStarred = false)
+        var skips = 0
+        val handler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { pending },
+            onUpdateTrackContext = { error("Skip must leave the track unchanged") },
+            onRefreshCustomLayout = { error("The next track owns its layout") },
+            onSkipToNext = { skips++; true },
+        )
+        assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_SKIP_DISCOVERY).resultCode)
+        assertEquals(1, skips)
+        assertTrue(core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun commandsAreBoundToOneOccurrenceAndRejectStaleOrDuplicateTaps() {
+        val pending = TrackActionContext("a", isPendingDiscovery = true, isStarred = false)
+        val first = TrackActionBindings(pending, LibrarySecondaryAction.START_RADIO, 1)
+        val keep = first.layout.first().sessionCommand!!.customAction
+        val second = TrackActionBindings(pending.copy(trackId = "b"), LibrarySecondaryAction.START_RADIO, 2)
+        val repeated = TrackActionBindings(pending, LibrarySecondaryAction.START_RADIO, 3)
+
+        assertNull(second.claim(keep, null))
+        assertNull(repeated.claim(keep, null))
+        assertNull(first.claim(AutoCustomActions.ACTION_DROP_DISCOVERY, "a"))
+        assertNull(first.claim(AutoCustomActions.ACTION_KEEP_DISCOVERY, null))
+        assertNull(first.claim(AutoCustomActions.ACTION_KEEP_DISCOVERY, "b"))
+        assertEquals(AutoCustomActions.ACTION_KEEP_DISCOVERY, first.claim(keep, null))
+        assertNull(first.claim(keep, null))
+        first.release()
+        assertEquals(AutoCustomActions.ACTION_KEEP_DISCOVERY, first.claim(keep, null))
+        first.retire()
+        first.release()
+        assertNull(first.claim(keep, null))
+    }
+
+    @Test
+    fun offlineLibraryButtonsHideRadioAndRespectExplicitRatingPreference() {
+        val song = TrackActionContext("a", isPendingDiscovery = false, isStarred = false)
+        val offline = TrackActionBindings(song, LibrarySecondaryAction.START_RADIO, 1, allowRadio = false)
+        assertEquals(listOf("Star"), offline.layout.map { it.displayName })
+        val rating = TrackActionBindings(song, LibrarySecondaryAction.DISLIKE_SKIP, 2, allowRadio = false)
+        assertEquals(listOf("Star", "1★ & Skip"), rating.layout.map { it.displayName })
+    }
+
+    @Test
+    fun aRetiredOccurrenceCannotWriteWhenTheIoThreadBecomesAvailable() = runTest {
+        val core = FakeCoreClient()
+        val song = TrackActionContext("a", isPendingDiscovery = false, isStarred = false)
+        val handler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { song },
+            canEnqueue = { false },
+            onUpdateTrackContext = { error("Stale action") },
+            onRefreshCustomLayout = { error("Stale action") },
+            onSkipToNext = { error("Stale action") },
+        )
+        val result = handler.handle(AutoCustomActions.ACTION_DISLIKE_SKIP)
+        assertEquals(SessionError.ERROR_INVALID_STATE, result.resultCode)
+        assertTrue(core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun receivingTheDiscoveryIdDoesNotCancelKeep() = runTest {
+        var current = TrackActionContext("a", isPendingDiscovery = true, isStarred = false)
+        val core = FakeCoreClient().apply {
+            onEnqueueMutationCallback = { current = current.copy(discoveryTrackId = "row") }
+        }
+        val handler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { current },
+            onUpdateTrackContext = { current = requireNotNull(it) },
+            onRefreshCustomLayout = {},
+            onSkipToNext = { error("Keep should preserve playback") },
+        )
+        assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_KEEP_DISCOVERY).resultCode)
+        assertFalse(current.isPendingDiscovery)
+        assertEquals("row", current.discoveryTrackId)
+        assertEquals(1, core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun savingRefreshesAlbumAndButtonsWithoutReplacingTheStream() {
+        val item = AutoBrowseTree.mapTrack(
+            track = FakeCoreClient.sampleTrack("a", album = "Discovery", isDiscovery = true),
+            artAuthority = "org.soulbeet.art",
+            mediaUri = SoulbeetDataSourceFactory.trackUri("a"),
+            sourceLabel = "Weekly Radar",
+            isOfflineCached = true,
+        )
+        val pending = AutoCustomActions.contextFromMediaItem(item)!!
+        val saved = pending.copy(isPendingDiscovery = false)
+        val updated = AutoCustomActions.withTrackContext(item, saved)
+        assertEquals(item.mediaId, updated.mediaId)
+        assertEquals(item.localConfiguration, updated.localConfiguration)
+        assertEquals("Discovery", updated.mediaMetadata.albumTitle)
+        assertEquals(saved, AutoCustomActions.contextFromMediaItem(updated))
+        assertTrue(updated.mediaMetadata.extras!!.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED))
+        assertEquals(pending, AutoCustomActions.contextFromMediaItem(item))
+        val layout = AutoCustomActions.buildCustomLayout(saved)
+        assertEquals(listOf("Star", "Track Radio"), layout.map { it.displayName })
+    }
+
+    @Test
+    fun transitionDuringDiscoveryLookupCancelsTheWriteEvenForTheSameRecording() = runTest {
+        var generation = 1
+        val core = object : FakeCoreClient() {
+            override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> {
+                generation++
+                return emptyList()
+            }
+        }
+        val pending = TrackActionContext("a", isPendingDiscovery = true, isStarred = false)
+        val handler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { pending },
+            isCurrent = { generation == 1 },
+            onUpdateTrackContext = { error("Wrong occurrence") },
+            onRefreshCustomLayout = { error("Wrong occurrence") },
+            onSkipToNext = { error("Wrong occurrence") },
+        )
+        val result = handler.handle(AutoCustomActions.ACTION_KEEP_DISCOVERY)
+        assertEquals(SessionError.ERROR_INVALID_STATE, result.resultCode)
+        assertTrue(core.enqueuedMutations.isEmpty())
     }
 
     @Test
@@ -278,7 +412,7 @@ class AutoCustomActionsTest {
     }
 
     @Test
-    fun dropDiscoveryRemovesTrackFromQueueEvenIfTrackAdvancedMidEnqueue() = runTest {
+    fun dropAlreadyEnqueuedNeverRemovesOrSkipsTheNewQueue() = runTest {
         val core = FakeCoreClient()
         var activeContext: TrackActionContext? = TrackActionContext(
             trackId = "song-disc-drop",
@@ -286,24 +420,16 @@ class AutoCustomActionsTest {
             isStarred = false,
             discoveryTrackId = "dt-drop-1",
         )
+        core.onEnqueueMutationCallback = {
+            activeContext = TrackActionContext("song-next", isPendingDiscovery = false, isStarred = false)
+        }
         val removedFromQueue = mutableListOf<String>()
         var skipCalled = false
 
         val handler = AutoCustomActions.ActionHandler(
             core = core,
             ioDispatcher = Dispatchers.Unconfined,
-            currentTrackContextProvider = {
-                val snap = activeContext
-                // Simulate the player advancing to a different track right after capture.
-                if (snap?.trackId == "song-disc-drop") {
-                    activeContext = TrackActionContext(
-                        trackId = "song-next",
-                        isPendingDiscovery = false,
-                        isStarred = false,
-                    )
-                }
-                snap
-            },
+            currentTrackContextProvider = { activeContext },
             onUpdateTrackContext = { activeContext = it },
             onRefreshCustomLayout = {},
             onSkipToNext = {
@@ -320,7 +446,11 @@ class AutoCustomActionsTest {
 
         assertEquals(SessionResult.RESULT_SUCCESS, res.resultCode)
         assertFalse("Should not skip the newly active track", skipCalled)
-        assertEquals(listOf("song-disc-drop"), removedFromQueue)
+        assertTrue(removedFromQueue.isEmpty())
+        assertEquals(
+            listOf(FfiOutboxMutation.Drop("song-disc-drop", "dt-drop-1", confirmDelete = false)),
+            core.enqueuedMutations,
+        )
         assertEquals("song-next", activeContext?.trackId)
     }
 

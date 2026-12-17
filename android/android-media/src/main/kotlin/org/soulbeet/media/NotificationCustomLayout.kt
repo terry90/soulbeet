@@ -1,7 +1,6 @@
 package org.soulbeet.media
 
 import android.content.Context
-import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -10,85 +9,27 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 
-/**
- * Builds the 2-slot context-aware custom layout for Android Lockscreen and Quick Settings media
- * notifications across API 26-36 without affecting Android Auto's [AutoCustomActions.buildCustomLayout].
- *
- * - **Pending Discovery track:** Slot 1 = `Keep`, Slot 2 = `Drop`.
- * - **Permanent Library track:** Slot 1 = `Star` / `Unstar`, Slot 2 = configured secondary action
- *   (`1★ & Skip` or `Track Radio`).
- *
- * On API 26-32, compact view indices are intentionally omitted on custom buttons so compact
- * notification view preserves `[Previous, Play/Pause, Next]` while expanded view and Android 13-15
- * SystemUI Media Controls display both context-aware custom actions cleanly.
- */
+/** The framework layout is shared with older Android Auto hosts. Keep its actions reversible. */
 @OptIn(UnstableApi::class)
 object NotificationCustomLayout {
 
     fun buildNotificationCustomLayout(
         trackContext: TrackActionContext?,
-        secondaryLibraryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
-    ): List<CommandButton> {
-        if (trackContext == null) return emptyList()
+        secondaryLibraryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
+    ): List<CommandButton> = AutoCustomActions.buildCustomLayout(trackContext, secondaryLibraryAction)
 
-        return if (trackContext.isPendingDiscovery) {
-            listOf(
-                CommandButton.Builder()
-                    .setDisplayName("Keep")
-                    .setIconResId(R.drawable.ic_soulbeet_keep)
-                    .setSessionCommand(AutoCustomActions.COMMAND_KEEP_DISCOVERY)
-                    .setEnabled(true)
-                    .setExtras(Bundle.EMPTY)
-                    .build(),
-                CommandButton.Builder()
-                    .setDisplayName("Drop")
-                    .setIconResId(R.drawable.ic_soulbeet_drop)
-                    .setSessionCommand(AutoCustomActions.COMMAND_DROP_DISCOVERY)
-                    .setEnabled(true)
-                    .setExtras(Bundle.EMPTY)
-                    .build(),
-            )
-        } else {
-            val starButton = CommandButton.Builder()
-                .setDisplayName(if (trackContext.isStarred) "Unstar" else "Star")
-                .setIconResId(
-                    if (trackContext.isStarred) {
-                        R.drawable.ic_soulbeet_star_filled
-                    } else {
-                        R.drawable.ic_soulbeet_star_outline
-                    },
-                )
-                .setSessionCommand(AutoCustomActions.COMMAND_STAR_TOGGLE)
-                .setEnabled(true)
-                .setExtras(Bundle.EMPTY)
-                .build()
-
-            val secondaryButton = when (secondaryLibraryAction) {
-                LibrarySecondaryAction.DISLIKE_SKIP -> CommandButton.Builder()
-                    .setDisplayName("Dislike & Skip")
-                    .setIconResId(R.drawable.ic_soulbeet_thumb_down)
-                    .setSessionCommand(AutoCustomActions.COMMAND_DISLIKE_SKIP)
-                    .setEnabled(true)
-                    .setExtras(Bundle.EMPTY)
-                    .build()
-
-                LibrarySecondaryAction.START_RADIO -> CommandButton.Builder()
-                    .setDisplayName("Track Radio")
-                    .setIconResId(R.drawable.ic_soulbeet_radio)
-                    .setSessionCommand(AutoCustomActions.COMMAND_START_RADIO)
-                    .setEnabled(true)
-                    .setExtras(Bundle.EMPTY)
-                    .build()
-            }
-
-            listOf(starButton, secondaryButton)
-        }
+    /** Expanded phone notifications already provide Next whenever the player can advance. */
+    internal fun notificationButtons(
+        buttons: ImmutableList<CommandButton>,
+        commands: Player.Commands,
+    ): ImmutableList<CommandButton> {
+        if (!commands.contains(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) &&
+            !commands.contains(Player.COMMAND_SEEK_TO_NEXT)
+        ) return buttons
+        return ImmutableList.copyOf(buttons.filterNot { it.icon == CommandButton.ICON_NEXT })
     }
 
-    /**
-     * Identifies Android Auto / Automotive head unit controllers so they continue receiving the
-     * dedicated [AutoCustomActions.buildCustomLayout] without interference.
-     */
+    /** Identifies Android Auto and Automotive controllers. */
     fun isAndroidAutoController(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
@@ -109,7 +50,7 @@ object NotificationCustomLayout {
 
 /**
  * Custom [DefaultMediaNotificationProvider] configuring Soulbeet's monochrome notification icon
- * and ensuring up to 2 context-aware custom actions (`Keep / Drop` or `Star / Secondary`) appear
+ * and ensuring up to 2 context-aware custom actions (`Keep / Skip` or `Star / Secondary`) appear
  * cleanly alongside standard transport controls in Lockscreen and Quick Settings media cards.
  */
 @OptIn(UnstableApi::class)
@@ -127,17 +68,18 @@ class SoulbeetMediaNotificationProvider(
         customLayout: ImmutableList<CommandButton>,
         showPauseButton: Boolean,
     ): ImmutableList<CommandButton> {
+        val notificationLayout = NotificationCustomLayout.notificationButtons(customLayout, playerCommands)
         val baseButtons = super.getMediaButtons(
             session,
             playerCommands,
-            customLayout,
+            notificationLayout,
             showPauseButton,
         )
-        if (customLayout.isEmpty()) return baseButtons
+        if (notificationLayout.isEmpty()) return baseButtons
 
         // Verify custom buttons from customLayout are preserved alongside standard transport buttons.
         val existingActions = baseButtons.mapNotNull { it.sessionCommand?.customAction }.toSet()
-        val missingCustom = customLayout.filter { btn ->
+        val missingCustom = notificationLayout.filter { btn ->
             val action = btn.sessionCommand?.customAction
             action != null && action !in existingActions && btn.isEnabled
         }

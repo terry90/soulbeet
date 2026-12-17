@@ -16,6 +16,21 @@ import kotlin.random.Random
  */
 @OptIn(UnstableApi::class)
 internal object ShuffleOrderHelper {
+    /** Walk forward once, never retrying the failed occurrence even with repeat enabled. */
+    fun nextCachedIndex(player: Player, cachedIds: Set<String>): Int? {
+        val timeline = player.currentTimeline
+        val count = player.mediaItemCount
+        var index = player.currentMediaItemIndex
+        if (cachedIds.isEmpty() || index !in 0 until count || timeline.windowCount != count) return null
+        val visited = hashSetOf(index)
+        while (visited.size < count) {
+            index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+            if (index !in 0 until count || !visited.add(index)) return null
+            if (AutoBrowseTree.resolveTrackId(player.getMediaItemAt(index)) in cachedIds) return index
+        }
+        return null
+    }
+
 
     /**
      * Walks [player]'s active timeline in shuffle order from first window to last window,

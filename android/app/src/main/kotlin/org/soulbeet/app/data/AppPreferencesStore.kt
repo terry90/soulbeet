@@ -58,7 +58,7 @@ data class PersistedAppConfig(
     val oledMode: Boolean = false,
     val offlineOnly: Boolean = false,
     val liveWeatherLocationEnabled: Boolean = false,
-    val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
+    val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_AUTO,
     val replayGainMode: String = ReplayGainMode.TRACK.storageKey,
     val replayGainPreampDb: Float = 0.0f,
@@ -155,8 +155,8 @@ class AppPreferencesStore(private val context: Context) {
         }
         val authToken = SecretCipher.decrypt(prefs[KEY_AUTH_TOKEN].orEmpty())
         val secondaryAction = when (prefs[KEY_AUTO_SECONDARY_ACTION]) {
-            LibrarySecondaryAction.START_RADIO.name -> LibrarySecondaryAction.START_RADIO
-            else -> LibrarySecondaryAction.DISLIKE_SKIP
+            LibrarySecondaryAction.DISLIKE_SKIP.name -> LibrarySecondaryAction.DISLIKE_SKIP
+            else -> LibrarySecondaryAction.START_RADIO
         }
         val recentRaw = prefs[KEY_RECENT_SEARCHES].orEmpty()
         val recentList = if (recentRaw.isBlank()) {

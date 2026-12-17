@@ -207,10 +207,26 @@ open class FakeCoreClient : CoreClient {
 
     override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = voiceSearchHandler(query)
 
+    val voiceSearchCalls = mutableListOf<Pair<String, Boolean>>()
+    override suspend fun voiceSearchWithOffline(query: String, offlineOnly: Boolean): FfiVoiceMatchResult? {
+        voiceSearchCalls.add(query to offlineOnly)
+        return voiceSearchHandler(query)
+    }
+
     override suspend fun resolvePlaybackSource(
         trackId: String,
         profile: FfiAudioQualityProfile,
     ): FfiPlaybackSource = playbackSourceHandler(trackId, profile)
+
+    val playbackSourceCalls = mutableListOf<Pair<String, Boolean>>()
+    override suspend fun resolvePlaybackSourceWithOffline(
+        trackId: String,
+        profile: FfiAudioQualityProfile,
+        offlineOnly: Boolean,
+    ): FfiPlaybackSource {
+        playbackSourceCalls.add(trackId to offlineOnly)
+        return playbackSourceHandler(trackId, profile)
+    }
 
     override fun close() = Unit
 
@@ -240,7 +256,7 @@ open class FakeCoreClient : CoreClient {
         pinned: Boolean,
         pinSource: String?,
     ): FfiDownloadOutcome = throw UnsupportedOperationException()
-    override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL)
+    override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)
     override suspend fun enforceCacheBudget(): ULong = 0uL
     override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
     override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
@@ -351,6 +367,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
     override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
+    override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
     override suspend fun prefetchQueue(
         queueTrackIds: List<String>,
         currentIndex: UInt,

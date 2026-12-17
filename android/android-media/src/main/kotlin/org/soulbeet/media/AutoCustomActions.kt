@@ -14,13 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.CoreClient
+import java.util.UUID
 
-/**
- * Configures the second custom action slot on Android Auto when playing a permanent Library track.
- *
- * Defaults to [DISLIKE_SKIP] (`1★ & Skip`) per Soulbeet's driving-triage design, and can be
- * switched to [START_RADIO] in mobile Settings.
- */
+/** Track Radio is the default. Listeners can opt into a one-star rating and skip in Settings. */
 enum class LibrarySecondaryAction {
     DISLIKE_SKIP,
     START_RADIO,
@@ -37,16 +33,60 @@ data class TrackActionContext(
     val discoveryTrackId: String? = null,
 )
 
+/** Late catalog IDs refine the write target without changing the displayed action. */
+internal fun TrackActionContext.sameControls(other: TrackActionContext?): Boolean =
+    other != null && copy(discoveryTrackId = other.discoveryTrackId) == other
+
 /**
- * Context-aware 2-slot custom action bar for Android Auto (`CAR.VALIDATOR` compliant):
- *
- * - **Pending Discovery track:** Slot 1 = `Keep`, Slot 2 = `Drop & Skip`.
- * - **Permanent Library track:** Slot 1 = `Star` / `Unstar`, Slot 2 = `1★ & Skip` (or `Track Radio`).
+ * Legacy controllers replay the custom action string without the command's extras. Give each
+ * displayed occurrence its own command IDs, including repeats of the same recording. The same
+ * bindings feed the notification and Auto because older car hosts use the framework layout.
  */
+@OptIn(UnstableApi::class)
+internal class TrackActionBindings(
+    val context: TrackActionContext?,
+    val secondary: LibrarySecondaryAction,
+    val generation: Long,
+    val allowRadio: Boolean = true,
+) {
+    private val id = UUID.randomUUID()
+    private val actions = mutableMapOf<String, String>()
+    private var pending = false
+
+    @Volatile
+    var active = true
+        private set
+
+    fun retire() {
+        active = false
+    }
+
+    val layout = AutoCustomActions.buildCustomLayout(context, secondary, allowRadio) { command ->
+        val key = "${command.customAction}/$id"
+        actions[key] = command.customAction
+        SessionCommand(key, Bundle.EMPTY)
+    }
+
+    /** Claim before any suspension, including waiting for the core to start. */
+    fun claim(command: String, localTrackId: String?): String? {
+        if (!active || context == null || pending) return null
+        val action = actions[command] ?: command.takeIf {
+            localTrackId == context.trackId && AutoCustomActions.PHONE_COMMANDS.any { it.customAction == command }
+        } ?: return null
+        pending = true
+        return action
+    }
+
+    fun release() {
+        pending = false
+    }
+}
+
 @OptIn(UnstableApi::class)
 object AutoCustomActions {
 
     const val ACTION_KEEP_DISCOVERY: String = "org.soulbeet.media.action.KEEP_DISCOVERY"
+    const val ACTION_SKIP_DISCOVERY: String = "org.soulbeet.media.action.SKIP_DISCOVERY"
     const val ACTION_DROP_DISCOVERY: String = "org.soulbeet.media.action.DROP_DISCOVERY"
     const val ACTION_STAR_TOGGLE: String = "org.soulbeet.media.action.STAR_TOGGLE"
     const val ACTION_DISLIKE_SKIP: String = "org.soulbeet.media.action.DISLIKE_SKIP"
@@ -80,7 +120,7 @@ object AutoCustomActions {
     const val EXTRA_SLEEP_END_OF_TRACK: String = "org.soulbeet.extra.SLEEP_END_OF_TRACK"
 
     val COMMAND_KEEP_DISCOVERY: SessionCommand = SessionCommand(ACTION_KEEP_DISCOVERY, Bundle.EMPTY)
-    val COMMAND_DROP_DISCOVERY: SessionCommand = SessionCommand(ACTION_DROP_DISCOVERY, Bundle.EMPTY)
+    val COMMAND_SKIP_DISCOVERY: SessionCommand = SessionCommand(ACTION_SKIP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_STAR_TOGGLE: SessionCommand = SessionCommand(ACTION_STAR_TOGGLE, Bundle.EMPTY)
     val COMMAND_DISLIKE_SKIP: SessionCommand = SessionCommand(ACTION_DISLIKE_SKIP, Bundle.EMPTY)
     val COMMAND_START_RADIO: SessionCommand = SessionCommand(ACTION_START_RADIO, Bundle.EMPTY)
@@ -97,12 +137,9 @@ object AutoCustomActions {
     val COMMAND_EXTEND_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
     val COMMAND_CANCEL_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
 
-    val ALL_SESSION_COMMANDS: List<SessionCommand> = listOf(
-        COMMAND_KEEP_DISCOVERY,
-        COMMAND_DROP_DISCOVERY,
-        COMMAND_STAR_TOGGLE,
-        COMMAND_DISLIKE_SKIP,
-        COMMAND_START_RADIO,
+    val PHONE_COMMANDS = listOf(COMMAND_KEEP_DISCOVERY, COMMAND_STAR_TOGGLE, COMMAND_START_RADIO)
+
+    val QUEUE_AND_TIMER_COMMANDS: List<SessionCommand> = listOf(
         COMMAND_SET_ENDLESS,
         COMMAND_SET_ENDLESS_FEEL,
         COMMAND_REFRESH_ENDLESS,
@@ -118,12 +155,13 @@ object AutoCustomActions {
     )
 
     /**
-     * Pure builder returning the exact 2-slot custom layout for [trackContext] (or empty when no
-     * track is active).
+     * Offer at most two actions. A downloads-only queue cannot start Track Radio.
      */
     fun buildCustomLayout(
         trackContext: TrackActionContext?,
-        secondaryLibraryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
+        secondaryLibraryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
+        allowRadio: Boolean = true,
+        bind: (SessionCommand) -> SessionCommand = { it },
     ): List<CommandButton> {
         if (trackContext == null) return emptyList()
 
@@ -132,13 +170,12 @@ object AutoCustomActions {
                 CommandButton.Builder()
                     .setDisplayName("Keep")
                     .setIconResId(R.drawable.ic_soulbeet_keep)
-                    .setSessionCommand(COMMAND_KEEP_DISCOVERY)
+                    .setSessionCommand(bind(COMMAND_KEEP_DISCOVERY))
                     .setEnabled(true)
                     .build(),
-                CommandButton.Builder()
-                    .setDisplayName("Drop & Skip")
-                    .setIconResId(R.drawable.ic_soulbeet_drop)
-                    .setSessionCommand(COMMAND_DROP_DISCOVERY)
+                CommandButton.Builder(CommandButton.ICON_NEXT)
+                    .setDisplayName("Skip")
+                    .setSessionCommand(bind(COMMAND_SKIP_DISCOVERY))
                     .setEnabled(true)
                     .build(),
             )
@@ -152,22 +189,25 @@ object AutoCustomActions {
                         R.drawable.ic_soulbeet_star_outline
                     },
                 )
-                .setSessionCommand(COMMAND_STAR_TOGGLE)
+                .setSessionCommand(bind(COMMAND_STAR_TOGGLE))
                 .setEnabled(true)
                 .build()
 
+            if (!allowRadio && secondaryLibraryAction == LibrarySecondaryAction.START_RADIO) {
+                return listOf(starButton)
+            }
             val secondaryButton = when (secondaryLibraryAction) {
                 LibrarySecondaryAction.DISLIKE_SKIP -> CommandButton.Builder()
                     .setDisplayName("1★ & Skip")
                     .setIconResId(R.drawable.ic_soulbeet_thumb_down)
-                    .setSessionCommand(COMMAND_DISLIKE_SKIP)
+                    .setSessionCommand(bind(COMMAND_DISLIKE_SKIP))
                     .setEnabled(true)
                     .build()
 
                 LibrarySecondaryAction.START_RADIO -> CommandButton.Builder()
                     .setDisplayName("Track Radio")
                     .setIconResId(R.drawable.ic_soulbeet_radio)
-                    .setSessionCommand(COMMAND_START_RADIO)
+                    .setSessionCommand(bind(COMMAND_START_RADIO))
                     .setEnabled(true)
                     .build()
             }
@@ -195,6 +235,27 @@ object AutoCustomActions {
         )
     }
 
+    /** Rebuild the display line from the raw album, never from an old “Discovery” prefix. */
+    internal fun withTrackContext(item: MediaItem, context: TrackActionContext): MediaItem {
+        val original = contextFromMediaItem(item) ?: return item
+        if (original.trackId != context.trackId || original == context.copy(discoveryTrackId = null)) return item
+        val extras = item.mediaMetadata.extras?.let { Bundle(it) } ?: Bundle()
+        extras.putBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, context.isPendingDiscovery)
+        extras.putBoolean(AutoBrowseTree.EXTRA_IS_STARRED, context.isStarred)
+        extras.putInt(AutoBrowseTree.EXTRA_RATING, context.userRating)
+        val metadata = item.mediaMetadata.buildUpon().setExtras(extras)
+        if (original.isPendingDiscovery != context.isPendingDiscovery) {
+            metadata.setAlbumTitle(
+                AutoBrowseTree.buildNowPlayingContextLine(
+                    albumName = extras.getString(AutoBrowseTree.EXTRA_RAW_ALBUM_NAME).orEmpty(),
+                    sourceLabel = extras.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL),
+                    isDiscovery = context.isPendingDiscovery,
+                ),
+            )
+        }
+        return item.buildUpon().setMediaMetadata(metadata.build()).build()
+    }
+
     /**
      * Executes Android Auto custom actions against [CoreClient]'s offline-first outbox.
      *
@@ -203,14 +264,13 @@ object AutoCustomActions {
      *   and outbox scheduling run on [ioDispatcher].
      * - Mutations are durably enqueued into SQLite **before** mutating in-memory context or
      *   refreshing the MediaSession custom layout, preventing UI desync if persistence fails.
-     * - `onSkipToNext` returns `true` if playback advanced to a next item, or `false` if playback
-     *   stopped at the end of the queue (in which case the custom layout is cleared cleanly).
+     * - `onSkipToNext` returns `true` if playback advanced or `false` at the end of the queue.
      */
     class ActionHandler(
         private val core: CoreClient,
         private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         private val secondaryLibraryActionProvider: () -> LibrarySecondaryAction = {
-            LibrarySecondaryAction.DISLIKE_SKIP
+            LibrarySecondaryAction.START_RADIO
         },
         private val currentTrackContextProvider: () -> TrackActionContext?,
         private val onUpdateTrackContext: (TrackActionContext?) -> Unit,
@@ -219,30 +279,44 @@ object AutoCustomActions {
         private val onRemoveTrackFromQueue: ((String) -> Boolean)? = null,
         private val onStartTrackRadio: suspend (String) -> Boolean = { true },
         private val onMutationEnqueued: () -> Unit = {},
+        private val isCurrent: () -> Boolean = { true },
+        private val canEnqueue: () -> Boolean = { true },
     ) {
         suspend fun handle(action: String): SessionResult {
             val current = currentTrackContextProvider()
                 ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
 
+            fun stillCurrent() = isCurrent() && current.sameControls(currentTrackContextProvider())
+            if (!stillCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
+            if ((action == ACTION_KEEP_DISCOVERY || action == ACTION_DROP_DISCOVERY ||
+                    action == ACTION_SKIP_DISCOVERY) && !current.isPendingDiscovery
+            ) {
+                return SessionResult(SessionError.ERROR_INVALID_STATE)
+            }
             return when (action) {
+                ACTION_SKIP_DISCOVERY -> {
+                    onSkipToNext()
+                    SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+
                 ACTION_KEEP_DISCOVERY -> {
                     val discoveryId = withContext(ioDispatcher) {
                         resolveDiscoveryTrackId(current)
                     }
-                    val enqueued = enqueueSafely(
+                    if (!stillCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                    enqueueSafely(
                         FfiOutboxMutation.Keep(
                             songId = current.trackId,
                             discoveryTrackId = discoveryId,
                             targetFolderId = null,
                         ),
-                    )
-                    if (!enqueued) return SessionResult(SessionError.ERROR_IO)
+                    )?.let { return it }
 
                     val updated = current.copy(
                         isPendingDiscovery = false,
-                        discoveryTrackId = discoveryId,
+                        discoveryTrackId = discoveryId ?: currentTrackContextProvider()?.discoveryTrackId,
                     )
-                    if (currentTrackContextProvider()?.trackId == current.trackId) {
+                    if (stillCurrent()) {
                         onUpdateTrackContext(updated)
                         onRefreshCustomLayout(
                             buildCustomLayout(updated, secondaryLibraryActionProvider()),
@@ -256,25 +330,23 @@ object AutoCustomActions {
                     val discoveryId = withContext(ioDispatcher) {
                         resolveDiscoveryTrackId(current)
                     }
-                    val enqueued = enqueueSafely(
+                    if (!stillCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                    enqueueSafely(
                         FfiOutboxMutation.Drop(
                             songId = current.trackId,
                             discoveryTrackId = discoveryId,
                             confirmDelete = false,
                         ),
-                    )
-                    if (!enqueued) return SessionResult(SessionError.ERROR_IO)
+                    )?.let { return it }
 
                     notifyMutationEnqueued()
-                    if (currentTrackContextProvider()?.trackId == current.trackId) {
+                    if (stillCurrent()) {
                         val advanced = onRemoveTrackFromQueue?.invoke(current.trackId)
                             ?: onSkipToNext()
                         if (!advanced) {
                             onUpdateTrackContext(null)
                             onRefreshCustomLayout(emptyList())
                         }
-                    } else {
-                        onRemoveTrackFromQueue?.invoke(current.trackId)
                     }
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
@@ -297,14 +369,15 @@ object AutoCustomActions {
                             discoveryTrackId = discoveryId,
                         )
                     }
-                    if (!enqueueSafely(mutation)) return SessionResult(SessionError.ERROR_IO)
+                    if (!stillCurrent()) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                    enqueueSafely(mutation)?.let { return it }
 
                     val updated = current.copy(
                         isStarred = newStarred,
                         isPendingDiscovery = if (newStarred) false else current.isPendingDiscovery,
-                        discoveryTrackId = discoveryId,
+                        discoveryTrackId = discoveryId ?: currentTrackContextProvider()?.discoveryTrackId,
                     )
-                    if (currentTrackContextProvider()?.trackId == current.trackId) {
+                    if (stillCurrent()) {
                         onUpdateTrackContext(updated)
                         onRefreshCustomLayout(
                             buildCustomLayout(updated, secondaryLibraryActionProvider()),
@@ -315,24 +388,21 @@ object AutoCustomActions {
                 }
 
                 ACTION_DISLIKE_SKIP -> {
-                    val enqueued = enqueueSafely(
+                    if (current.isPendingDiscovery) return SessionResult(SessionError.ERROR_INVALID_STATE)
+                    enqueueSafely(
                         FfiOutboxMutation.Rate(
                             songId = current.trackId,
                             rating = 1u,
                             discoveryTrackId = current.discoveryTrackId,
                         ),
-                    )
-                    if (!enqueued) return SessionResult(SessionError.ERROR_IO)
+                    )?.let { return it }
 
                     notifyMutationEnqueued()
-                    if (currentTrackContextProvider()?.trackId == current.trackId) {
+                    if (stillCurrent()) {
                         val updated = current.copy(userRating = 1)
                         onUpdateTrackContext(updated)
-                        val advanced = onSkipToNext()
-                        if (!advanced) {
-                            onUpdateTrackContext(null)
-                            onRefreshCustomLayout(emptyList())
-                        }
+                        onRefreshCustomLayout(buildCustomLayout(updated, secondaryLibraryActionProvider()))
+                        onSkipToNext()
                     }
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
@@ -343,7 +413,7 @@ object AutoCustomActions {
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     } else {
                         val extras = Bundle().apply {
-                            putString(EXTRA_ERROR_MESSAGE, "No similar tracks found for Track Radio")
+                            putString(EXTRA_ERROR_MESSAGE, "I couldn’t find similar songs. Try another song.")
                         }
                         SessionResult(SessionError.ERROR_BAD_VALUE, extras)
                     }
@@ -353,16 +423,19 @@ object AutoCustomActions {
             }
         }
 
-        private suspend fun enqueueSafely(mutation: FfiOutboxMutation): Boolean =
+        /** Return the failure to send to the controller, or null once the write is durable. */
+        private suspend fun enqueueSafely(mutation: FfiOutboxMutation): SessionResult? =
             try {
                 withContext(ioDispatcher) {
+                    // The item may have changed while this work waited for an IO thread.
+                    if (!canEnqueue()) return@withContext SessionResult(SessionError.ERROR_INVALID_STATE)
                     core.enqueueMutation(mutation)
+                    null
                 }
-                true
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                false
+                SessionResult(SessionError.ERROR_IO)
             }
 
         private suspend fun notifyMutationEnqueued() {

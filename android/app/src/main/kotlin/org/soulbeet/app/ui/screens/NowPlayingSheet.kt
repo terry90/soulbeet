@@ -1480,19 +1480,8 @@ private fun UpNextQueueSheet(
             val endlessFeel = state.playback.endlessFeel
             val endlessLoading = !isRemote && state.playback.endlessLoading
             val repeatMode = state.effectiveRepeatMode
-            val manualEntries = remember(entries, activeDisplayIndex, isRemote) {
-                if (isRemote) {
-                    entries
-                } else {
-                    entries.filter { it.displayIndex <= activeDisplayIndex || !it.isEndless }
-                }
-            }
-            val endlessEntries = remember(entries, activeDisplayIndex, isRemote) {
-                if (isRemote) {
-                    emptyList()
-                } else {
-                    entries.filter { it.displayIndex > activeDisplayIndex && it.isEndless }
-                }
+            val (endlessEntries, manualEntries) = remember(entries, activeDisplayIndex) {
+                entries.partition { it.displayIndex > activeDisplayIndex && it.isEndless }
             }
             val lastManualDisplayIndex = remember(manualEntries, entries) {
                 manualEntries.lastOrNull()?.displayIndex ?: entries.lastIndex
@@ -1701,7 +1690,7 @@ private fun UpNextQueueSheet(
                             )
                         }
 
-                        if (!isRemote && endlessEnabled) {
+                        if (endlessEnabled) {
                             items(
                                 items = endlessEntries,
                                 key = { entry -> "endless_${entry.index}_${entry.track.id}" },
@@ -1709,9 +1698,9 @@ private fun UpNextQueueSheet(
                                 EndlessQueueTrackRow(
                                     entry = entry,
                                     artAuthority = artAuthority,
-                                    isOfflineCached = state.offlineTrackIds.contains(entry.track.id),
+                                    isOfflineCached = !isRemote && state.offlineTrackIds.contains(entry.track.id),
                                     onPlay = { onPlayIndex(entry.index) },
-                                    onPromote = { onPromoteEndlessItem(entry.index) },
+                                    onPromote = if (isRemote) null else ({ onPromoteEndlessItem(entry.index) }),
                                     onRemove = { onRemoveIndex(entry.index) },
                                 )
                             }
@@ -1908,7 +1897,7 @@ private fun EndlessQueueTrackRow(
     artAuthority: String,
     isOfflineCached: Boolean = false,
     onPlay: () -> Unit,
-    onPromote: () -> Unit,
+    onPromote: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -2011,24 +2000,26 @@ private fun EndlessQueueTrackRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(
-                onClick = onPromote,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.ArrowUpward,
-                    contentDescription = "Promote to Up Next",
-                    tint = colors.leafText,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (onPromote != null) {
+                IconButton(
+                    onClick = onPromote,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = "Add ${track.title} to Up Next",
+                        tint = colors.leafText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = "Remove from queue",
+                    contentDescription = "Remove ${track.title} from queue",
                     tint = colors.textMuted,
                     modifier = Modifier.size(18.dp),
                 )

@@ -568,11 +568,12 @@ class MediaControllerBridge(
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
         isAlbumContext: Boolean = false,
+        queueEndless: List<Boolean> = emptyList(),
     ) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val safePos = startPositionMs.coerceAtLeast(0L)
-        val mediaItems = tracks.map { track ->
+        val mediaItems = tracks.mapIndexed { slot, track ->
             AutoBrowseTree.mapTrack(
                 track = track,
                 artAuthority = artAuthority,
@@ -580,6 +581,7 @@ class MediaControllerBridge(
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = sourceLabel,
                 isAlbumContext = isAlbumContext,
+                isEndless = queueEndless.getOrNull(slot) == true,
             )
         }
         withControllerOrQueue { active ->
@@ -1072,9 +1074,11 @@ class MediaControllerBridge(
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 
-    fun sendCustomAction(action: String): ListenableFuture<SessionResult>? {
+    private fun sendCustomAction(action: String, trackId: String): ListenableFuture<SessionResult>? {
         val active = controller ?: return null
-        return active.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY)
+        if (currentTrackIdOf(active) != trackId) return null
+        val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, trackId) }
+        return active.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -1116,8 +1120,8 @@ class MediaControllerBridge(
      * Returns `true` if the session handled the command with `RESULT_SUCCESS`, or `false` if no
      * controller is connected or the command returned an error.
      */
-    suspend fun sendCustomActionAndAwait(action: String): Boolean {
-        val future = sendCustomAction(action) ?: return false
+    suspend fun sendCustomActionAndAwait(action: String, trackId: String): Boolean {
+        val future = sendCustomAction(action, trackId) ?: return false
         return runCatching {
             future.await().resultCode == SessionResult.RESULT_SUCCESS
         }.getOrDefault(false)

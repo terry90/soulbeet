@@ -914,7 +914,7 @@ class ShareViewModelTest {
         override suspend fun disconnectWs() = Unit
         override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
-        override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL)
+        override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)
         override suspend fun enforceCacheBudget(): ULong = 0uL
         override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = 0L
         override suspend fun enqueueMutationWithKey(mutation: FfiOutboxMutation, idempotencyKey: String): Long = 0L
@@ -943,9 +943,15 @@ class ShareViewModelTest {
         override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
         override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
+        override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
         override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
+        override suspend fun resolvePlaybackSourceWithOffline(
+            trackId: String,
+            profile: FfiAudioQualityProfile,
+            offlineOnly: Boolean,
+        ): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun retryDeadLetters(): ULong = 0uL
         override suspend fun runAutoCacheRules(profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
         override suspend fun savePlaybackSession(session: FfiPersistedPlaybackSession) = Unit
@@ -972,6 +978,7 @@ class ShareViewModelTest {
         )
         override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
         override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
+        override suspend fun voiceSearchWithOffline(query: String, offlineOnly: Boolean): FfiVoiceMatchResult? = null
         override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
         override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
             FfiEndlessResponse(tracks = emptyList(), feel = req.feel ?: FfiEndlessFeel.BALANCED, usedSonic = false)

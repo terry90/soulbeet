@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -61,7 +62,7 @@ class ShareNotificationsViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun TestScope.newViewModel(
+    private suspend fun TestScope.newViewModel(
         core: ShareBatchFakeCoreClient = ShareBatchFakeCoreClient(),
         storeFileName: String = "vm_share_notif.preferences_pb",
     ): Pair<MainViewModel, ShareNotificationStateStore> {
@@ -75,6 +76,8 @@ class ShareNotificationsViewModelTest {
         vm.shareNotificationStateStore = store
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        // The preferences read runs on a real IO dispatcher. Finish boot before injecting account state.
+        vm.uiState.first { !it.isBooting }
         return vm to store
     }
 

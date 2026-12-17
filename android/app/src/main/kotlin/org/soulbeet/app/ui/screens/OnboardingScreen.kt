@@ -149,7 +149,7 @@ fun OnboardingScreen(
                 color = colors.textPrimary,
             )
             Text(
-                text = "Pair with your home music server in seconds to stream, cache offline, and curate your library.",
+                text = "Connect to your home music server to play your songs and save favorites for offline listening.",
                 style = type.bodySm,
                 color = colors.textSecondary,
             )
@@ -185,7 +185,7 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Fastest Way to Connect",
+                    text = "Link from Your Computer",
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )

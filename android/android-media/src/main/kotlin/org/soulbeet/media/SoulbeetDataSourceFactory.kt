@@ -135,6 +135,7 @@ class SoulbeetDataSourceFactory(
     companion object {
         const val SCHEME_SOULBEET: String = "soulbeet"
         const val HOST_TRACK: String = "track"
+        internal const val PARAM_OFFLINE: String = "offline"
         private const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 15_000
         private const val DEFAULT_READ_TIMEOUT_MS: Int = 60_000
         private const val MAX_PINNED_SOURCES: Int = 16
@@ -232,9 +233,11 @@ internal class SoulbeetDataSource(
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
 
+        val offlineOnly = dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
         val pinned = if (dataSpec.position > 0L) {
             getPinnedSource(trackId)?.takeUnless { candidate ->
-                candidate is FfiPlaybackSource.LocalFile && !File(candidate.path).isFile
+                (candidate is FfiPlaybackSource.LocalFile && !File(candidate.path).isFile) ||
+                    (offlineOnly && candidate is FfiPlaybackSource.StreamUrl)
             }
         } else {
             null
@@ -257,7 +260,7 @@ internal class SoulbeetDataSource(
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
-                        core.resolvePlaybackSource(trackId, qualityProfileProvider())
+                        core.resolvePlaybackSourceWithOffline(trackId, qualityProfileProvider(), offlineOnly)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -274,6 +277,10 @@ internal class SoulbeetDataSource(
                 throw IOException("Failed to resolve playback source for track '$trackId': ${e.message}", e)
             } ?: throw IOException("Timed out resolving playback source for track '$trackId'")
 
+            // The download may have been evicted after the head unit built its queue.
+            if (offlineOnly && resolved is FfiPlaybackSource.StreamUrl) {
+                throw OfflineTrackUnavailableException("Download no longer available for '$trackId'")
+            }
             putPinnedSource(trackId, resolved)
             resolved
         }

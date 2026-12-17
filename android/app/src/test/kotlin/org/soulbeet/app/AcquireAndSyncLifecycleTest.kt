@@ -161,6 +161,7 @@ class AcquireAndSyncLifecycleTest {
         positionMs = positionMs,
         durationMs = 240_000uL,
         queueSongIds = listOfNotNull(songId),
+        queueEndless = emptyList(),
         queueIndex = 0u,
         queueWindowStart = 0u,
         volume = 1.0f,
@@ -206,6 +207,7 @@ class AcquireAndSyncLifecycleTest {
             shuffle: Boolean?,
             repeatMode: Int?,
             isAlbumContext: Boolean,
+            queueEndless: List<Boolean>,
         ) = Unit
     }
 

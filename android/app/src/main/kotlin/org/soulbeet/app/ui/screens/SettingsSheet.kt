@@ -791,9 +791,9 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
                     Column {
-                        Text("Android Auto Secondary Button", style = type.body, color = colors.textPrimary)
+                        Text("Android Auto controls", style = type.body, color = colors.textPrimary)
                         Text(
-                            "Slot 2 action when playing permanent Library tracks",
+                            "Choose the button next to Star for songs in your library.",
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )

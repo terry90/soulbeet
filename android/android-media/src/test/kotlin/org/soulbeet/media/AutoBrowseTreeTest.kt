@@ -138,8 +138,8 @@ class AutoBrowseTreeTest {
         assertEquals(2, items.size)
 
         val item1 = items[0]
-        assertEquals("ctx:playlist:p1|track:s1", item1.mediaId)
-        assertEquals(ContextualTrackRef("playlist:p1", "s1"), AutoBrowseTree.parseContextualTrackId(item1.mediaId))
+        assertEquals("ctx:0:playlist:p1|track:s1", item1.mediaId)
+        assertEquals(ContextualTrackRef("playlist:p1", "s1", 0), AutoBrowseTree.parseContextualTrackId(item1.mediaId))
         assertEquals("s1", AutoBrowseTree.extractTrackId(item1.mediaId))
         assertEquals(MediaMetadata.MEDIA_TYPE_MUSIC, item1.mediaMetadata.mediaType)
         assertEquals(
@@ -265,7 +265,7 @@ class AutoBrowseTreeTest {
     }
 
     @Test
-    fun offlineOnlyFiltersOutUncachedTracksAndUncachedPlayableContainers() = runTest {
+    fun offlineOnlyKeepsPartiallyAvailableContainersWithoutAFullDownloadBadge() = runTest {
         val core = FakeCoreClient()
         core.childrenByParent[AutoBrowseTree.TAB_PLAYLISTS] = listOf(
             FakeCoreClient.browseNode(
@@ -277,8 +277,8 @@ class AutoBrowseTreeTest {
                 isOfflineReady = true,
             ),
             FakeCoreClient.browseNode(
-                id = "playlist:remote-pl",
-                title = "Remote Only Mix",
+                id = "playlist:partial-pl",
+                title = "Partly Downloaded",
                 kind = FfiAutoNodeKind.PLAYLIST,
                 playable = true,
                 browsable = true,
@@ -303,7 +303,12 @@ class AutoBrowseTreeTest {
             offlineOnly = true,
         )
 
-        assertEquals(listOf("playlist:offline-pl", "az:a-d"), items.map { it.mediaId })
+        assertEquals(
+            listOf("offline:playlist:offline-pl", "offline:playlist:partial-pl", "offline:az:a-d"),
+            items.map { it.mediaId },
+        )
+        assertEquals(listOf(AutoBrowseTree.TAB_PLAYLISTS to true), core.autoChildrenWithOfflineCalls)
+        assertFalse(items[1].mediaMetadata.extras!!.containsKey(AutoBrowseTree.EXTRAS_KEY_DOWNLOAD_STATUS))
     }
 
     @Test
@@ -340,7 +345,7 @@ class AutoBrowseTreeTest {
             artAuthority = authority,
         )
         assertEquals(1, recent.size)
-        assertEquals("t2", recent[0].mediaId)
+        assertEquals("for_you:resume:t2", recent[0].mediaId)
         assertEquals("Resumed Track", recent[0].mediaMetadata.title?.toString())
     }
 
