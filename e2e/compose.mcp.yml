@@ -5,6 +5,10 @@
 # `down -v`. Navidrome is reached through the stubs' proxy, which the suite
 # can take down.
 services:
+  # The acceptance fixtures seed tracks shared by several listeners.
+  navidrome:
+    environment:
+      - ND_MUSICFOLDER=/music
   soulbeet-mcp:
     image: ${SOULBEET_IMAGE:-soulbeet:e2e}
     ports:

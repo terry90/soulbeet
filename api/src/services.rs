@@ -1063,6 +1063,37 @@ pub async fn is_slskd_configured() -> bool {
     matches!((url, api_key), (Some(u), Some(k)) if !u.is_empty() && !k.is_empty())
 }
 
+/// Serialize first setup against other requests and settings edits. Existing installs
+/// keep their settings. A new install commits both fields and the marker together.
+#[cfg(feature = "server")]
+async fn begin_env_bootstrap(
+    db: &sqlx::SqlitePool,
+    primary: &str,
+    marker: &str,
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Sqlite>>, String> {
+    // Bootstrap also runs on ordinary reads. Avoid a writer lock after first setup.
+    if AppConfig::get_in(db, marker).await?.as_deref() == Some("true") {
+        return Ok(None);
+    }
+
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    if AppConfig::get_in(&mut *tx, marker).await?.as_deref() == Some("true") {
+        return Ok(None);
+    }
+    if AppConfig::get_in(&mut *tx, primary)
+        .await?
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        AppConfig::set_in(&mut *tx, marker, "true").await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    Ok(Some(tx))
+}
+
 /// Sentinel key tracking whether `SLSKD_URL` / `SLSKD_API_KEY` env bootstrap has run.
 #[cfg(feature = "server")]
 pub(crate) const SLSKD_ENV_BOOTSTRAPPED_KEY: &str = "slskd_env_bootstrapped";
@@ -1100,32 +1131,21 @@ pub(crate) async fn bootstrap_slskd_from_env_in(
         return Ok(false);
     };
 
-    let existing_url = AppConfig::get_in(db, keys::SLSKD_URL).await?;
-    if existing_url.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-        if AppConfig::get_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY)
-            .await?
-            .as_deref()
-            != Some("true")
-        {
-            AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
-        }
+    let Some(mut tx) = begin_env_bootstrap(db, keys::SLSKD_URL, SLSKD_ENV_BOOTSTRAPPED_KEY).await?
+    else {
         return Ok(false);
-    }
+    };
 
-    let already_bootstrapped = AppConfig::get_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY).await?;
-    if already_bootstrapped.as_deref() == Some("true") {
-        return Ok(false);
-    }
-
-    AppConfig::set_in(db, keys::SLSKD_URL, url).await?;
+    AppConfig::set_in(&mut *tx, keys::SLSKD_URL, url).await?;
     if let Some(key) = api_key {
-        let existing_key = AppConfig::get_in(db, keys::SLSKD_API_KEY).await?;
+        let existing_key = AppConfig::get_in(&mut *tx, keys::SLSKD_API_KEY).await?;
         if existing_key.as_deref().is_none_or(|v| v.trim().is_empty()) {
             let encrypted = crate::crypto::encrypt(secret_key, key)?;
-            AppConfig::set_in(db, keys::SLSKD_API_KEY, &encrypted).await?;
+            AppConfig::set_in(&mut *tx, keys::SLSKD_API_KEY, &encrypted).await?;
         }
     }
-    AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    AppConfig::set_in(&mut *tx, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     tracing::info!(
         "Bootstrapped slskd connection from SLSKD_URL environment variable (editable in Settings > Config > Connections)"
     );
@@ -1169,30 +1189,21 @@ pub(crate) async fn bootstrap_navidrome_admin_from_env_in(
         return Ok(false);
     };
 
-    let existing_user = AppConfig::get_in(db, keys::NAVIDROME_ADMIN_USERNAME).await?;
-    if existing_user
-        .as_deref()
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        if AppConfig::get_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY)
-            .await?
-            .as_deref()
-            != Some("true")
-        {
-            AppConfig::set_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
-        }
+    let Some(mut tx) = begin_env_bootstrap(
+        db,
+        keys::NAVIDROME_ADMIN_USERNAME,
+        NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY,
+    )
+    .await?
+    else {
         return Ok(false);
-    }
-
-    let already_bootstrapped = AppConfig::get_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY).await?;
-    if already_bootstrapped.as_deref() == Some("true") {
-        return Ok(false);
-    }
+    };
 
     let encrypted = crate::crypto::encrypt(key, password)?;
-    AppConfig::set_in(db, keys::NAVIDROME_ADMIN_USERNAME, user).await?;
-    AppConfig::set_in(db, keys::NAVIDROME_ADMIN_PASSWORD, &encrypted).await?;
-    AppConfig::set_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    AppConfig::set_in(&mut *tx, keys::NAVIDROME_ADMIN_USERNAME, user).await?;
+    AppConfig::set_in(&mut *tx, keys::NAVIDROME_ADMIN_PASSWORD, &encrypted).await?;
+    AppConfig::set_in(&mut *tx, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     tracing::info!(
         "Bootstrapped Navidrome admin service account '{user}' from NAVIDROME_ADMIN_USER environment variable (editable in Settings > Library)"
     );
@@ -3069,6 +3080,67 @@ mod tests {
             ]
         );
         cell.stop().await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_env_bootstrap_rolls_back_both_fields_and_retries() {
+        let secret = crate::secret_key::SecretKey::new("k".repeat(32));
+        for (primary, encrypted, marker) in [
+            (
+                keys::SLSKD_URL,
+                keys::SLSKD_API_KEY,
+                SLSKD_ENV_BOOTSTRAPPED_KEY,
+            ),
+            (
+                keys::NAVIDROME_ADMIN_USERNAME,
+                keys::NAVIDROME_ADMIN_PASSWORD,
+                NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY,
+            ),
+        ] {
+            for rejected in [encrypted, marker] {
+                let db = test_db::migrated().await;
+                let bootstrap = || async {
+                    if primary == keys::SLSKD_URL {
+                        bootstrap_slskd_from_env_in(
+                            &db,
+                            &secret,
+                            Some("http://slskd"),
+                            Some("test"),
+                        )
+                        .await
+                    } else {
+                        bootstrap_navidrome_admin_from_env_in(
+                            &db,
+                            &secret,
+                            Some("svc"),
+                            Some("test"),
+                        )
+                        .await
+                    }
+                };
+                sqlx::query(&format!(
+                    "CREATE TRIGGER interrupt_setup BEFORE INSERT ON app_config
+                     WHEN NEW.key = '{rejected}' BEGIN SELECT RAISE(FAIL, 'interrupted'); END"
+                ))
+                .execute(&db)
+                .await
+                .unwrap();
+                assert!(bootstrap().await.unwrap_err().contains("interrupted"));
+                for key in [primary, encrypted, marker] {
+                    assert_eq!(AppConfig::get_in(&db, key).await.unwrap(), None, "{key}");
+                }
+
+                sqlx::query("DROP TRIGGER interrupt_setup")
+                    .execute(&db)
+                    .await
+                    .unwrap();
+                assert_eq!(bootstrap().await, Ok(true));
+                assert!(AppConfig::get_in(&db, primary).await.unwrap().is_some());
+                let value = AppConfig::get_in(&db, encrypted).await.unwrap().unwrap();
+                assert_eq!(crate::crypto::decrypt(&secret, &value).unwrap(), "test");
+                assert_eq!(bootstrap().await, Ok(false));
+            }
+        }
     }
 
     #[tokio::test]

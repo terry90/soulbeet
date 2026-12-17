@@ -194,10 +194,7 @@ pub async fn create_user_folder(
         }
     };
 
-    let uid = auth.0.user_id.clone();
-    tokio::spawn(async move {
-        crate::core::navidrome_libraries::sync_single_user_library_best_effort(&uid).await;
-    });
+    crate::core::navidrome_libraries::request_library_sync();
     crate::events::notify_user(
         &auth.0.id(),
         &[shared::events::StateDomain::Settings],
@@ -359,10 +356,7 @@ pub async fn update_folder(
         return Err(err);
     }
 
-    let uid = auth.0.user_id.clone();
-    tokio::spawn(async move {
-        crate::core::navidrome_libraries::sync_single_user_library_best_effort(&uid).await;
-    });
+    crate::core::navidrome_libraries::request_library_sync();
     crate::events::notify_user(
         &auth.0.id(),
         &[shared::events::StateDomain::Settings],

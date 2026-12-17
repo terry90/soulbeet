@@ -163,25 +163,26 @@ pub(crate) async fn save_app_config_in(
         None => None,
     };
 
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     if let Some(url_update) = validated_url {
         match url_update {
-            Some(url) => AppConfig::set_in(db, keys::SLSKD_URL, &url).await?,
-            None => AppConfig::delete_in(db, keys::SLSKD_URL).await?,
+            Some(url) => AppConfig::set_in(&mut *tx, keys::SLSKD_URL, &url).await?,
+            None => AppConfig::delete_in(&mut *tx, keys::SLSKD_URL).await?,
         }
-        AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+        AppConfig::set_in(&mut *tx, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
     }
 
     if config.clear_slskd_api_key {
-        AppConfig::delete_in(db, keys::SLSKD_API_KEY).await?;
+        AppConfig::delete_in(&mut *tx, keys::SLSKD_API_KEY).await?;
     } else if let Some(v) = &config.slskd_api_key {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
             let encrypted = crate::crypto::encrypt(key, trimmed)?;
-            AppConfig::set_in(db, keys::SLSKD_API_KEY, &encrypted).await?;
+            AppConfig::set_in(&mut *tx, keys::SLSKD_API_KEY, &encrypted).await?;
         }
     }
 
-    Ok(())
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 #[cfg(all(test, feature = "server"))]

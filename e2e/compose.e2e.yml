@@ -99,7 +99,9 @@ services:
     ports:
       - "4533:4533"
     environment:
-      - ND_MUSICFOLDER=/music
+      # Match the production layout. A folder under /music is playable only
+      # after the application has provisioned its own Navidrome library.
+      - ND_MUSICFOLDER=/music/_default
       - ND_DATAFOLDER=/data
       - ND_SCANSCHEDULE=15s
       - ND_LOGLEVEL=info

@@ -189,14 +189,11 @@ pub(crate) async fn seed_default_root_in(db: &SqlitePool) {
 
 /// Ensures `user` has their single personal library folder at `<root>/<username>`
 /// (creating the directory on disk if needed). When a new folder is provisioned,
-/// spawns a best-effort Navidrome library sync in the background.
+/// requests a Navidrome library sync in the background.
 pub async fn ensure_user_folder(user: &User) -> Option<Folder> {
     let (folder, created) = ensure_user_folder_tracked_in(&DB, user).await?;
     if created {
-        let uid = user.id.clone();
-        tokio::spawn(async move {
-            crate::core::navidrome_libraries::sync_single_user_library_best_effort(&uid).await;
-        });
+        crate::core::navidrome_libraries::request_library_sync();
     }
     Some(folder)
 }
