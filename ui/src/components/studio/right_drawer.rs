@@ -6,11 +6,11 @@ use shared::endless::EndlessFeel;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile};
 
 use crate::{
-    classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
-    use_player, CoverArtMode, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo,
-    IconListMusic, IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio,
-    IconRefreshCw, IconShare2, IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown,
-    IconTrash2, IconX, PlayerTrack, RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
+    classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
+    GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
+    IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2,
+    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
+    RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -972,19 +972,19 @@ fn InspectorTabBody(
             // Discovery Provenance Card
             if track.is_discovery || track.reason_label.is_some() {
                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 p-3.5 space-y-2",
-                    div { class: "flex items-center justify-between gap-2",
-                        span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
-                            IconSparkles { size: 12 }
-                            "Why Recommended"
+                    div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+                        span { class: "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-beet-accent-text",
+                            IconSparkles { size: 14 }
+                            "Why this song?"
                         }
                         if track.is_discovery {
-                            span { class: "px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                "{format_discovery_badge(track.days_remaining)}"
+                            span { class: "shrink-0 whitespace-nowrap rounded-full bg-beet-accent-surface px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text tabular-nums",
+                                "{inspector_discovery_badge(track.days_remaining)}"
                             }
                         }
                     }
-                    p { class: "text-[13px] text-beet-text-primary leading-relaxed",
-                        {track.reason_label.as_deref().unwrap_or("Picked for you by Soulbeet Discovery to try out.")}
+                    p { class: "text-[13px] text-beet-text-primary leading-relaxed wrap-anywhere",
+                        {track.reason_label.as_deref().unwrap_or("A pick from Discovery. Keep it to add it to your library.")}
                     }
                 }
             }
@@ -1139,11 +1139,29 @@ fn InspectorTabBody(
     }
 }
 
+fn inspector_discovery_badge(days_remaining: Option<u32>) -> String {
+    match days_remaining {
+        Some(0) => "Expires today".into(),
+        Some(1) => "1 day left".into(),
+        Some(days) if days <= crate::URGENT_DISCOVERY_EXPIRY_DAYS => format!("{days} days left"),
+        _ => "Discovery".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{PlaybackStatus, PlayerCommand, PlayerProvider, PlayerState};
     use shared::endless::QueueItemOrigin;
+
+    #[test]
+    fn inspector_shows_only_urgent_discovery_deadlines() {
+        assert_eq!(inspector_discovery_badge(Some(0)), "Expires today");
+        assert_eq!(inspector_discovery_badge(Some(1)), "1 day left");
+        assert_eq!(inspector_discovery_badge(Some(3)), "3 days left");
+        assert_eq!(inspector_discovery_badge(Some(4)), "Discovery");
+        assert_eq!(inspector_discovery_badge(None), "Discovery");
+    }
 
     fn sample_track(id: &str, title: &str) -> PlayerTrack {
         PlayerTrack {
