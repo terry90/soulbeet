@@ -13,7 +13,7 @@ use ui::{
     PlayerTrack, StudioMenu, TrackRow, TrackRowState,
 };
 
-use super::detail_views::{DetailBackPill, DetailPageSkeleton};
+use super::detail_views::{use_detail_route, DetailBackPill, DetailPageSkeleton};
 use crate::auth::use_auth;
 use crate::web_player::{is_player_track_hidden_by_pending_drop, use_studio};
 use crate::Route;
@@ -25,25 +25,19 @@ pub fn MixDetailPage(slug: String) -> Element {
     let mut studio = use_studio();
     let nav = use_navigator();
 
-    let mut target_slug = use_signal(|| slug.clone());
-    let route_just_changed = *target_slug.peek() != slug;
-    if route_just_changed {
-        target_slug.set(slug.clone());
-    }
+    let route = use_detail_route(&slug);
 
     let mut playlist = use_signal(|| None::<ContextualMixPlaylist>);
     let mut loading = use_signal(|| true);
-    let mut last_loaded_slug = use_signal(|| None::<String>);
     let mut refreshing = use_signal(|| false);
     let mut steering_busy = use_signal(|| false);
     let mut mix_menu_open = use_signal(|| false);
     let mut mix_menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut error = use_signal(|| None::<String>);
-    let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
     let mut last_seen_mix_refresh_tick = use_signal(|| *studio.mix_refresh_tick.peek());
     let mut last_observed_summary_count = use_signal(|| {
-        let target = target_slug.peek().clone();
+        let target = route.target.peek().clone();
         studio
             .contextual_mixes
             .peek()
@@ -53,13 +47,9 @@ pub fn MixDetailPage(slug: String) -> Element {
     });
 
     use_effect(move || {
-        let target = target_slug();
+        let (target, _) = route.start_load();
         let _tick = reload_tick();
-        if last_loaded_slug.peek().as_deref() != Some(target.as_str()) {
-            last_loaded_slug.set(Some(target.clone()));
-        }
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
+        let next_req = route.next_request();
         mix_menu_open.set(false);
         playlist.set(None);
         error.set(None);
@@ -72,7 +62,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                 .await
             {
                 Ok(data) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         let summary = data.summary.clone();
                         playlist.set(Some(data));
                         loading.set(false);
@@ -85,7 +75,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     }
                 }
                 Err(err) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         error.set(Some(friendly_error(&err)));
                         loading.set(false);
                     }
@@ -104,6 +94,14 @@ pub fn MixDetailPage(slug: String) -> Element {
             return;
         }
         last_seen_mix_refresh_tick.set(tick);
+
+        // A silent refresh ignores failures. While navigating, keep the full
+        // load responsible for showing either the new mix or its error.
+        if *loading.peek() || playlist.peek().is_none() {
+            let next_tick = reload_tick.peek().wrapping_add(1);
+            reload_tick.set(next_tick);
+            return;
+        }
 
         // Immediately prune committed drops from the local playlist snapshot so unhiding
         // them in `pending_drops` never flashes a dropped row back before refetch returns.
@@ -133,9 +131,8 @@ pub fn MixDetailPage(slug: String) -> Element {
             }
         }
 
-        let target = target_slug.peek().clone();
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
+        let target = route.target.peek().clone();
+        let next_req = route.next_request();
         refreshing.set(false);
         steering_busy.set(false);
         spawn(async move {
@@ -143,7 +140,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                 .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
                 .await
             {
-                if *req_id.peek() == next_req && *target_slug.peek() == target {
+                if route.is_current(next_req) {
                     let summary = data.summary.clone();
                     playlist.set(Some(data));
                     loading.set(false);
@@ -171,15 +168,14 @@ pub fn MixDetailPage(slug: String) -> Element {
         {
             return;
         }
-        let target = target_slug.peek().clone();
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
+        let target = route.target.peek().clone();
+        let next_req = route.next_request();
         spawn(async move {
             if let Ok(data) = auth
                 .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
                 .await
             {
-                if *req_id.peek() == next_req && *target_slug.peek() == target {
+                if route.is_current(next_req) {
                     let unchanged = playlist.peek().as_ref().is_some_and(|cur| {
                         cur.summary.same_display_content(&data.summary)
                             && cur.tracks == data.tracks
@@ -195,7 +191,7 @@ pub fn MixDetailPage(slug: String) -> Element {
     // React when root-scoped `contextual_mixes` reports an updated track count for this
     // slug (for example after a background discovery generation or auto-refill completes).
     use_effect(move || {
-        let target = target_slug();
+        let target = (route.target)();
         let summary_count = studio
             .contextual_mixes
             .read()
@@ -220,14 +216,13 @@ pub fn MixDetailPage(slug: String) -> Element {
             && !*refreshing.peek()
             && !*steering_busy.peek()
         {
-            let next_req = req_id.peek().wrapping_add(1);
-            req_id.set(next_req);
+            let next_req = route.next_request();
             spawn(async move {
                 if let Ok(data) = auth
                     .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
                     .await
                 {
-                    if *req_id.peek() == next_req && *target_slug.peek() == target {
+                    if route.is_current(next_req) {
                         playlist.set(Some(data));
                     }
                 }
@@ -239,16 +234,15 @@ pub fn MixDetailPage(slug: String) -> Element {
         if refreshing() {
             return;
         }
-        let target = target_slug.peek().clone();
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
+        let target = route.target.peek().clone();
+        let next_req = route.next_request();
         refreshing.set(true);
         steering_busy.set(false);
         error.set(None);
         spawn(async move {
             match auth.call(api::refresh_contextual_mix(target.clone())).await {
                 Ok(data) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         let summary = data.summary.clone();
                         playlist.set(Some(data));
                         studio.show_toast("Mix refreshed");
@@ -262,7 +256,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     }
                 }
                 Err(err) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         studio.show_toast(format!("Refresh failed: {}", friendly_error(&err)));
                         refreshing.set(false);
                     }
@@ -278,8 +272,6 @@ pub fn MixDetailPage(slug: String) -> Element {
         .unwrap_or("LOCAL")
         .to_ascii_uppercase();
 
-    let is_stale = route_just_changed || last_loaded_slug.read().as_deref() != Some(slug.as_str());
-
     rsx! {
         div { class: "space-y-6",
             // Back bar
@@ -290,7 +282,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                 }
             }
 
-            if is_stale || loading() {
+            if route.show_placeholder(loading()) {
                 DetailPageSkeleton { label: "Loading mix tracklist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
@@ -627,8 +619,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                             if steering_busy() {
                                                                 return;
                                                             }
-                                                            let next_req = req_id.peek().wrapping_add(1);
-                                                            req_id.set(next_req);
+                                                            let next_req = route.next_request();
                                                             steering_busy.set(true);
                                                             refreshing.set(false);
                                                             let target = steer_slug.clone();
@@ -641,7 +632,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                     .await
                                                                 {
                                                                     Ok(updated) => {
-                                                                        if *req_id.peek() == next_req {
+                                                                        if route.is_current(next_req) {
                                                                             {
                                                                                 let mut mixes = studio.contextual_mixes.write();
                                                                                 if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
@@ -652,19 +643,19 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                                 .call(api::get_contextual_mix_playlist(target, Some(false)))
                                                                                 .await
                                                                             {
-                                                                                if *req_id.peek() == next_req {
+                                                                                if route.is_current(next_req) {
                                                                                     playlist.set(Some(fresh));
                                                                                 }
                                                                             }
                                                                         }
                                                                     }
                                                                     Err(err) => {
-                                                                        if *req_id.peek() == next_req {
+                                                                        if route.is_current(next_req) {
                                                                             studio.show_toast(format!("Steering failed: {}", friendly_error(&err)));
                                                                         }
                                                                     }
                                                                 }
-                                                                if *req_id.peek() == next_req {
+                                                                if route.is_current(next_req) {
                                                                     steering_busy.set(false);
                                                                 }
                                                             });

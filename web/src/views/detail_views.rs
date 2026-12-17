@@ -28,6 +28,56 @@ use crate::views::search::AlbumEditionsPickerModal;
 use crate::web_player::use_studio;
 use crate::Route;
 
+/// Dioxus reuses a detail component when only its route parameter changes.
+#[derive(Clone, Copy)]
+pub(super) struct DetailRoute {
+    pub(super) target: Signal<String>,
+    started: Signal<Option<String>>,
+    request: Signal<u64>,
+}
+
+pub(super) fn use_detail_route(id: &str) -> DetailRoute {
+    let mut route = DetailRoute {
+        target: use_signal(|| id.to_owned()),
+        started: use_signal(|| None),
+        request: use_signal(|| 0),
+    };
+    if route.target.peek().as_str() != id {
+        // Invalidate the previous fetch before the new route's effect runs.
+        route.next_request();
+        route.target.set(id.to_owned());
+    }
+    route
+}
+
+impl DetailRoute {
+    /// Subscribe the load effect to navigation and distinguish it from a refresh.
+    pub(super) fn start_load(mut self) -> (String, bool) {
+        let target = (self.target)();
+        let changed = self.started.peek().as_deref() != Some(target.as_str());
+        if changed {
+            self.started.set(Some(target.clone()));
+        }
+        (target, changed)
+    }
+
+    pub(super) fn show_placeholder(self, loading: bool) -> bool {
+        // Read both the loading state (at the call site) and the effect's target
+        // on every render. Short-circuiting either can strand the placeholder.
+        self.started.read().as_deref() != Some(self.target.peek().as_str()) || loading
+    }
+
+    pub(super) fn next_request(mut self) -> u64 {
+        let next = self.request.peek().wrapping_add(1);
+        self.request.set(next);
+        next
+    }
+
+    pub(super) fn is_current(self, request: u64) -> bool {
+        *self.request.peek() == request
+    }
+}
+
 /// History-aware Back pill for detail views: navigates back through browser history when
 /// the user arrived from another in-app view, and falls back to `fallback_route`
 /// (defaulting to `Route::LibraryPage`) when opened via a direct deep link.
@@ -127,11 +177,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let mut studio = use_studio();
     let nav = use_navigator();
 
-    let mut target_id = use_signal(|| id.clone());
-    let route_just_changed = *target_id.peek() != id;
-    if route_just_changed {
-        target_id.set(id.clone());
-    }
+    let route = use_detail_route(&id);
 
     let mut summary = use_signal(|| None::<SubsonicPlaylistSummary>);
     let mut tracks = use_signal(Vec::<PlayerTrack>::new);
@@ -141,23 +187,19 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut confirm_delete_open = use_signal(|| false);
     let mut busy_mutation = use_signal(|| false);
-    let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
-    let mut last_loaded_id = use_signal(|| None::<String>);
 
     use_effect(move || {
-        let pid = target_id();
+        let (pid, route_changed) = route.start_load();
         let _tick = reload_tick();
         let _pl_rev = (studio.playlists_rev)();
         let _lib_rev = (studio.library_rev)();
-        let route_changed = last_loaded_id.peek().as_deref() != Some(pid.as_str());
         // A pending edit will request a fresh read when it settles.
         if !route_changed && *busy_mutation.peek() {
             return;
         }
         let has_existing = !route_changed && summary.peek().is_some();
         if route_changed {
-            last_loaded_id.set(Some(pid.clone()));
             summary.set(None);
             tracks.set(Vec::new());
             error.set(None);
@@ -165,6 +207,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             confirm_delete_open.set(false);
             busy_mutation.set(false);
         }
+        let next_req = route.next_request();
         let boot = studio.bootstrap.read().clone();
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
@@ -181,8 +224,6 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             return;
         };
         let Some(info) = boot.navidrome else {
-            let next_req = req_id.peek().wrapping_add(1);
-            req_id.set(next_req);
             summary.set(None);
             tracks.set(Vec::new());
             error.set(Some(
@@ -191,8 +232,6 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             loading.set(false);
             return;
         };
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
         if !has_existing {
             loading.set(true);
             error.set(None);
@@ -200,7 +239,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         spawn(async move {
             match fetch_playlist_detail(&info, &pid).await {
                 Ok(Some((mut pl, list))) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         let mixes = studio.contextual_mixes.peek().clone();
                         pl.category = ui::classify_playlist_category(
                             &pl.id,
@@ -224,7 +263,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     }
                 }
                 Ok(None) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         summary.set(None);
                         tracks.set(Vec::new());
                         error.set(Some("Playlist not found.".to_string()));
@@ -232,7 +271,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     }
                 }
                 Err(e) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         if !has_existing {
                             error.set(Some(e));
                         }
@@ -275,21 +314,26 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             return;
         }
         busy_mutation.set(true);
-        let pid = target_id.peek().clone();
+        let pid = route.target.peek().clone();
+        let request = route.next_request();
         spawn(async move {
             match auth.call(api::delete_playlist(pid.clone())).await {
                 Ok(()) => {
-                    confirm_delete_open.set(false);
                     studio.playlists.write().retain(|p| p.id != pid);
                     studio.refresh_playlists();
                     studio.show_toast("Playlist deleted");
-                    nav.push(Route::LibraryPage { tab: None });
+                    if route.is_current(request) {
+                        confirm_delete_open.set(false);
+                        nav.push(Route::LibraryPage { tab: None });
+                    }
                 }
                 Err(err) => {
                     studio.show_toast(format!("Could not delete playlist: {}", friendly_error(&err)));
                 }
             }
-            busy_mutation.set(false);
+            if route.is_current(request) {
+                busy_mutation.set(false);
+            }
         });
     };
 
@@ -313,7 +357,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let shown = display_tracks.clone();
     let shown_id = id.clone();
     let edit_entry = use_callback(move |(from, to): (usize, Option<usize>)| {
-        if *busy_mutation.peek() || *target_id.peek() != shown_id {
+        if *busy_mutation.peek() || *route.target.peek() != shown_id {
             return;
         }
         let expected: Vec<_> = shown.iter().map(|t| t.id.clone()).collect();
@@ -333,8 +377,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         } else {
             Some(next.remove(from).title)
         };
-        let request = req_id.peek().wrapping_add(1);
-        req_id.set(request);
+        let request = route.next_request();
         busy_mutation.set(true);
         tracks.set(next);
         let pid = shown_id.clone();
@@ -342,7 +385,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             let result = auth
                 .call(api::edit_playlist_entry(pid.clone(), expected, from, to))
                 .await;
-            let still_here = *target_id.peek() == pid && *req_id.peek() == request;
+            let still_here = route.is_current(request);
             match result {
                 Ok(updated) => {
                     studio.sync_playlist_count(&pid, updated.song_count);
@@ -365,15 +408,13 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         });
     });
 
-    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
-
     rsx! {
         div { class: "space-y-6",
             div { class: "flex items-center justify-between gap-2",
                 DetailBackPill {}
             }
 
-            if is_stale || (loading() && summary.read().is_none()) {
+            if route.show_placeholder(loading() && summary.read().is_none()) {
                 DetailPageSkeleton { label: "Loading playlist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -571,6 +612,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                             return;
                                                         }
                                                         busy_mutation.set(true);
+                                                        let request = route.next_request();
                                                         let copy_name = format!("{} (Copy)", pl_for_dup.name);
                                                         let copy_comment = (!pl_for_dup.comment.is_empty()).then(|| pl_for_dup.comment.clone());
                                                         let ids = dup_song_ids.clone();
@@ -587,13 +629,17 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                                 Ok(created) => {
                                                                     studio.refresh_playlists();
                                                                     studio.show_toast(format!("Duplicated as \"{}\"", created.name));
-                                                                    nav.push(Route::PlaylistDetailPage { id: created.id });
+                                                                    if route.is_current(request) {
+                                                                        nav.push(Route::PlaylistDetailPage { id: created.id });
+                                                                    }
                                                                 }
                                                                 Err(err) => {
                                                                     studio.show_toast(format!("Duplicate failed: {}", friendly_error(&err)));
                                                                 }
                                                             }
-                                                            busy_mutation.set(false);
+                                                            if route.is_current(request) {
+                                                                busy_mutation.set(false);
+                                                            }
                                                         });
                                                     },
                                                     IconCopy { size: 14, class: "text-beet-text-secondary".to_string() }
@@ -741,11 +787,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut studio = use_studio();
     let nav = use_navigator();
 
-    let mut target_id = use_signal(|| id.clone());
-    let route_just_changed = *target_id.peek() != id;
-    if route_just_changed {
-        target_id.set(id.clone());
-    }
+    let route = use_detail_route(&id);
 
     let mut album = use_signal(|| None::<SubsonicAlbumSummary>);
     let mut tracks = use_signal(Vec::<PlayerTrack>::new);
@@ -754,8 +796,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut art_failed = use_signal(|| false);
     let mut album_menu_open = use_signal(|| false);
     let mut album_menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
-    let mut req_id = use_signal(|| 0u64);
-    let mut last_loaded_id = use_signal(|| None::<String>);
 
     // Release-group Editions Picker & switched-edition tracklist preview
     let mut editions_open = use_signal(|| false);
@@ -773,12 +813,10 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut edition_downloading = use_signal(|| false);
 
     use_effect(move || {
-        let aid = target_id();
+        let (aid, route_changed) = route.start_load();
         let _lib_rev = (studio.library_rev)();
-        let route_changed = last_loaded_id.peek().as_deref() != Some(aid.as_str());
         let has_existing = !route_changed && album.peek().is_some();
         if route_changed {
-            last_loaded_id.set(Some(aid.clone()));
             album.set(None);
             tracks.set(Vec::new());
             error.set(None);
@@ -799,6 +837,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
             let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
             edition_detail_req_id.set(next_ed_det);
         }
+        let next_req = route.next_request();
         let boot = studio.bootstrap.read().clone();
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
@@ -815,8 +854,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
             return;
         };
         let Some(info) = boot.navidrome else {
-            let next_req = req_id.peek().wrapping_add(1);
-            req_id.set(next_req);
             album.set(None);
             tracks.set(Vec::new());
             error.set(Some(
@@ -825,8 +862,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
             loading.set(false);
             return;
         };
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
         if !has_existing {
             loading.set(true);
             error.set(None);
@@ -834,7 +869,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
         spawn(async move {
             match fetch_album_detail(&info, &aid).await {
                 Ok(Some((alb, list))) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         if album.peek().as_ref() != Some(&alb) {
                             album.set(Some(alb));
                         }
@@ -850,7 +885,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                     }
                 }
                 Ok(None) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         album.set(None);
                         tracks.set(Vec::new());
                         error.set(Some("Album not found.".to_string()));
@@ -858,7 +893,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                     }
                 }
                 Err(e) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         if !has_existing {
                             error.set(Some(e));
                         }
@@ -906,7 +941,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     );
 
     use_effect(move || {
-        let current_album = target_id();
+        let current_album = (route.target)();
         let deleted = studio.deleted_album_ids.read();
         if deleted.iter().any(|d| d == &current_album) {
             nav.replace(Route::LibraryPage { tab: None });
@@ -926,13 +961,11 @@ pub fn AlbumDetailPage(id: String) -> Element {
         })
         .collect();
 
-    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
-
     rsx! {
         div { class: "space-y-6",
             DetailBackPill {}
 
-            if is_stale || (loading() && album.read().is_none()) {
+            if route.show_placeholder(loading() && album.read().is_none()) {
                 DetailPageSkeleton { label: "Loading album".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -1445,11 +1478,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let mut studio = use_studio();
     let nav = use_navigator();
 
-    let mut target_id = use_signal(|| id.clone());
-    let route_just_changed = *target_id.peek() != id;
-    if route_just_changed {
-        target_id.set(id.clone());
-    }
+    let route = use_detail_route(&id);
 
     let mut artist = use_signal(|| None::<SubsonicArtistSummary>);
     let mut albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
@@ -1457,18 +1486,14 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let mut radio_busy = use_signal(|| false);
     let mut art_failed = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut req_id = use_signal(|| 0u64);
-    let mut last_loaded_id = use_signal(|| None::<String>);
     let mut open_album_menu = use_signal(|| None::<String>);
     let mut album_menu_triggers = use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
 
     use_effect(move || {
-        let artist_id = target_id();
+        let (artist_id, route_changed) = route.start_load();
         let _lib_rev = (studio.library_rev)();
-        let route_changed = last_loaded_id.peek().as_deref() != Some(artist_id.as_str());
         let has_existing = !route_changed && artist.peek().is_some();
         if route_changed {
-            last_loaded_id.set(Some(artist_id.clone()));
             artist.set(None);
             albums.set(Vec::new());
             error.set(None);
@@ -1476,6 +1501,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
             radio_busy.set(false);
             open_album_menu.set(None);
         }
+        let next_req = route.next_request();
         let boot = studio.bootstrap.read().clone();
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
@@ -1492,8 +1518,6 @@ pub fn ArtistDetailPage(id: String) -> Element {
             return;
         };
         let Some(info) = boot.navidrome else {
-            let next_req = req_id.peek().wrapping_add(1);
-            req_id.set(next_req);
             artist.set(None);
             albums.set(Vec::new());
             error.set(Some(
@@ -1502,8 +1526,6 @@ pub fn ArtistDetailPage(id: String) -> Element {
             loading.set(false);
             return;
         };
-        let next_req = req_id.peek().wrapping_add(1);
-        req_id.set(next_req);
         if !has_existing {
             loading.set(true);
             error.set(None);
@@ -1511,7 +1533,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
         spawn(async move {
             match fetch_artist_detail(&info, &artist_id).await {
                 Ok(Some((art, list))) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         if artist.peek().as_ref() != Some(&art) {
                             artist.set(Some(art));
                         }
@@ -1527,7 +1549,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                     }
                 }
                 Ok(None) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         artist.set(None);
                         albums.set(Vec::new());
                         error.set(Some("Artist not found.".to_string()));
@@ -1535,7 +1557,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                     }
                 }
                 Err(e) => {
-                    if *req_id.peek() == next_req {
+                    if route.is_current(next_req) {
                         if !has_existing {
                             error.set(Some(e));
                         }
@@ -1566,13 +1588,11 @@ pub fn ArtistDetailPage(id: String) -> Element {
         });
     });
 
-    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
-
     rsx! {
         div { class: "space-y-6",
             DetailBackPill {}
 
-            if is_stale || (loading() && artist.read().is_none()) {
+            if route.show_placeholder(loading() && artist.read().is_none()) {
                 DetailPageSkeleton {
                     round_art: true,
                     label: "Loading artist".to_string(),
@@ -1902,5 +1922,96 @@ pub fn ArtistDetailPage(id: String) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::channel::oneshot;
+    use std::cell::{Cell, RefCell};
+
+    type Reply = oneshot::Sender<&'static str>;
+    type Requests = Rc<RefCell<Vec<(String, Reply)>>>;
+
+    #[component]
+    fn DetailHarness(id: String) -> Element {
+        let route = use_detail_route(&id);
+        let requests = use_context::<Requests>();
+        let rendered = use_context::<Rc<Cell<&'static str>>>();
+        let mut loading = use_signal(|| true);
+        let mut content = use_signal(|| "");
+        use_effect(move || {
+            let (target, _) = route.start_load();
+            let request = route.next_request();
+            loading.set(true);
+            let (send, receive) = oneshot::channel();
+            requests.borrow_mut().push((target, send));
+            spawn(async move {
+                let result = receive.await.unwrap();
+                if route.is_current(request) {
+                    content.set(result);
+                    loading.set(false);
+                }
+            });
+        });
+
+        let shown = if route.show_placeholder(loading()) {
+            "loading"
+        } else {
+            content()
+        };
+        rendered.set(shown);
+        rsx! { p { "{shown}" } }
+    }
+
+    fn settle(dom: &mut VirtualDom) {
+        // Flush the prop update, its queued effect and the resulting render.
+        for _ in 0..3 {
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+    }
+
+    #[test]
+    fn switching_detail_routes_releases_the_placeholder_and_ignores_old_replies() {
+        let mut dom = VirtualDom::new(|| {
+            let id = use_context::<Signal<String>>();
+            rsx! { DetailHarness { id: id() } }
+        });
+        let mut id = dom.in_scope(ScopeId::ROOT, || Signal::new("one".to_owned()));
+        let requests = Requests::default();
+        let rendered = Rc::new(Cell::new(""));
+        dom.provide_root_context(id);
+        dom.provide_root_context(requests.clone());
+        dom.provide_root_context(rendered.clone());
+        dom.rebuild_in_place();
+
+        let mut visit = |dom: &mut VirtualDom, target: &str| {
+            dom.in_scope(ScopeId::ROOT, || id.set(target.to_owned()));
+            settle(dom);
+            assert_eq!(rendered.get(), "loading");
+            let (requested, reply) = requests.borrow_mut().pop().unwrap();
+            assert_eq!(requested, target);
+            assert!(requests.borrow().is_empty());
+            reply
+        };
+
+        // No playback ticks or other unrelated changes to wake the component.
+        for target in ["one", "two"] {
+            visit(&mut dom, target).send(target).unwrap();
+            settle(&mut dom);
+            assert_eq!(rendered.get(), target);
+        }
+
+        // Even a previous visit to the same route must not replace its new data.
+        let old = visit(&mut dom, "three");
+        let intermediate = visit(&mut dom, "four");
+        visit(&mut dom, "three").send("latest").unwrap();
+        settle(&mut dom);
+        assert_eq!(rendered.get(), "latest");
+        old.send("outdated").unwrap();
+        intermediate.send("failed").unwrap();
+        settle(&mut dom);
+        assert_eq!(rendered.get(), "latest");
     }
 }
