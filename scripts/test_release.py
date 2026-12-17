@@ -1,16 +1,32 @@
 """Release regression checks. No registry, signing keys or Android SDK needed."""
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from publish_images import ARCHES, MASTER, TIERS, promotion_commands, read_digests
+from publish_images import ARCHES, MASTER, TIERS, promotion_commands, published_code, read_digests
 from release_version import next_code, version_code
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_only_tag_creations_and_manual_bumps_start_a_release(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        release = (workflows / "release.yml").read_text()
+        bump, builds = release.split("  build-and-push:", 1)
+        # A forced tag update is neither deleted nor created. Only a
+        # creation can legitimately exclude the pushed tag from the floor.
+        self.assertIn("if: github.event_name == 'workflow_dispatch' || github.event.created\n", bump)
+        self.assertLess(bump.index('git tag "v${NEW_VERSION}"'), bump.index("id: revision"))
+        self.assertIn("commit: ${{ needs.bump-version.outputs.commit }}", builds)
+        for checkout in builds.split("uses: actions/checkout@")[1:]:
+            self.assertIn("ref: ${{ needs.bump-version.outputs.commit }}", checkout.split("\n\n")[0])
+        images = (workflows / "image-build-push.yml").read_text()
+        self.assertIn("ref: ${{ inputs.commit || inputs.ref || github.sha }}", images)
+
     def test_existing_build_codes_and_channel_boundaries(self):
         expected = {
             "v1.0.0-alpha-0": 1000002,
@@ -55,6 +71,10 @@ class ReleaseVersionTest(unittest.TestCase):
 
 class ImagePromotionTest(unittest.TestCase):
     def setUp(self):
+        # Even a failed expectation must never contact the registry.
+        inspect = patch("publish_images.subprocess.check_output")
+        self.inspect = inspect.start()
+        self.addCleanup(inspect.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
@@ -124,10 +144,54 @@ class ImagePromotionTest(unittest.TestCase):
             for arch in ARCHES:
                 self.record("a", tier, arch)
         digests = read_digests(self.root / "a", "a")
+        self.inspect.return_value = json.dumps({
+            "config": {"Labels": {"org.opencontainers.image.version": "1.1.0"}}
+        })
         commands = promotion_commands("app", digests, ["1.0.0", "latest"], True, ref, "a", remote)
         aliases = [arg for cmd in commands for arg in cmd if arg.startswith("app:")]
         self.assertIn("app:1.0.0", aliases)
         self.assertTrue(all(arg.startswith("app:1.0.0") for arg in aliases))
+
+    def test_queued_prerelease_does_not_block_stable_but_promoted_one_does(self):
+        ref = "refs/tags/v1.0.0"
+        remote = {ref: "a", "refs/tags/v1.1.0-beta-0": "b", MASTER: "a"}
+        for tier in TIERS:
+            for arch in ARCHES:
+                self.record("a", tier, arch)
+        digests = read_digests(self.root / "a", "a")
+        for current, promote in (("v0.10.0", True), ("1.0.0", True), ("v1.1.0-beta-0", False)):
+            with self.subTest(current=current):
+                self.inspect.return_value = json.dumps({
+                    f"linux/{arch}": {"config": {"Labels": {"org.opencontainers.image.version": current}}}
+                    for arch in ARCHES
+                })
+                commands = promotion_commands(
+                    "app", digests, ["v1.0.0", "latest"], True, ref, "a", remote
+                )
+                self.assertIn("app:latest", self.inspect.call_args.args[0])
+                aliases = {arg for cmd in commands for arg in cmd if arg.startswith("app:")}
+                self.assertIn("app:v1.0.0", aliases)
+                self.assertEqual("app:latest" in aliases, promote)
+                self.assertEqual("app:latest-full-arm64" in aliases, promote)
+                self.assertEqual("app:light" in aliases, promote)
+
+        # An explicit promotion of the newest prerelease includes :latest,
+        # but prerelease tags never move the master-following tiers.
+        commands = promotion_commands(
+            "app", digests, ["v1.1.0-beta-0", "latest"], False, "refs/tags/v1.1.0-beta-0",
+            "b", {**remote, MASTER: "b"},
+        )
+        self.assertTrue(any("app:latest" in cmd for cmd in commands))
+        self.assertFalse(any("app:light" in cmd for cmd in commands))
+
+    def test_inconsistent_or_unrecognized_latest_cannot_be_overwritten(self):
+        for versions in (("1.0.0", "1.1.0"), ("unknown", "unknown")):
+            self.inspect.return_value = json.dumps({
+                f"linux/{arch}": {"config": {"Labels": {"org.opencontainers.image.version": version}}}
+                for arch, version in zip(ARCHES, versions)
+            })
+            with self.subTest(versions=versions), self.assertRaises(ValueError):
+                published_code("app")
 
 
 class BuildContextTest(unittest.TestCase):

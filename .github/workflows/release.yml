@@ -54,12 +54,15 @@ concurrency:
 
 jobs:
   bump-version:
-    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    # Only a new tag may be excluded from its own versionCode comparison.
+    # Force-updating a published tag must never rebuild the same version.
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: ubuntu-latest
     outputs:
       tag: v${{ steps.bump.outputs.new_version }}
       version: ${{ steps.bump.outputs.new_version }}
       version_code: ${{ steps.bump.outputs.version_code }}
+      commit: ${{ steps.revision.outputs.commit }}
     permissions:
       contents: write
     steps:
@@ -111,11 +114,17 @@ jobs:
           git tag "v${NEW_VERSION}"
           git push origin "v${NEW_VERSION}"
 
+      # For a dispatch the release commit was created above, after checkout.
+      - name: Record validated release commit
+        id: revision
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build-and-push:
     needs: bump-version
     uses: ./.github/workflows/image-build-push.yml
     with:
       ref: ${{ needs.bump-version.outputs.tag }}
+      commit: ${{ needs.bump-version.outputs.commit }}
       tags: |
         type=raw,value=${{ needs.bump-version.outputs.tag }}
         type=raw,value=${{ needs.bump-version.outputs.version }}
@@ -138,7 +147,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -271,7 +280,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Install desktop, GTK/WebKitGTK bundling, and audio-only libmpv dependencies
         run: >
@@ -356,7 +365,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Install Flatpak toolchain
         run: >
@@ -407,7 +416,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Set up MSVC developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
@@ -566,7 +575,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Download client release artifacts
         uses: actions/download-artifact@v8
@@ -598,6 +607,12 @@ jobs:
           RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
           PROMOTE_LATEST: ${{ inputs.promote_latest == true }}
         run: |
+          # A release job can be retried after the image job checked the tag.
+          git fetch --depth=1 origin "refs/tags/$RELEASE_TAG"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release tag $RELEASE_TAG no longer points to the validated commit"
+            exit 1
+          fi
           flags=()
           # v1.2.3-rc-1 and the like are test builds, not the latest release,
           # unless promote_latest was explicitly requested via workflow_dispatch.
@@ -607,6 +622,7 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" \
+            --verify-tag \
             --title "$RELEASE_TAG" \
             --generate-notes \
             "${flags[@]}" \
@@ -642,7 +658,7 @@ jobs:
         if: steps.check-sa.outputs.configured == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Download Android App Bundle (AAB)
         if: steps.check-sa.outputs.configured == 'true'

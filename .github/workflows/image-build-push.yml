@@ -7,7 +7,11 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Git reference to checkout"
+        description: "Git reference to publish"
+        required: false
+        type: string
+      commit:
+        description: "Validated commit to test and build for a release"
         required: false
         type: string
       tags:
@@ -47,7 +51,7 @@ jobs:
         id: checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.commit || inputs.ref || github.sha }}
 
       - name: Extract metadata (tags, labels)
         id: meta

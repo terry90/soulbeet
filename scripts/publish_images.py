@@ -1,11 +1,12 @@
 """Promote a complete set of smoke-tested Docker digests under the CI lock."""
 
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 
-from release_version import latest_version
+from release_version import latest_version, version_code
 
 TIERS = ("light", "medium", "full")
 ARCHES = ("amd64", "arm64")
@@ -25,6 +26,29 @@ def read_digests(directory, commit):
     return digests
 
 
+def published_code(image):
+    """Read the actual :latest version while holding the promotion lock."""
+    data = json.loads(subprocess.check_output(
+        ["docker", "buildx", "imagetools", "inspect", f"{image}:latest",
+         "--format", "{{json .Image}}"], text=True
+    ))
+    # Buildx returns one config for single-platform images, or a platform map.
+    configs = [data] if "config" in data else data.values()
+    versions = {
+        config["config"]["Labels"]["org.opencontainers.image.version"]
+        for config in configs
+    }
+    if len(versions) != 1:
+        raise ValueError(f"Inconsistent :latest versions: {versions}")
+    version, = versions
+    # metadata-action uses bare semver on tag pushes and v-prefixed raw
+    # names on dispatch. Historical releases also used dotted prereleases.
+    code, _ = latest_version(["v" + version.removeprefix("v")])
+    if not code:
+        raise ValueError(f"Unknown :latest version: {version}")
+    return code
+
+
 def promotion_commands(image, digests, names, rolling, ref, commit, remote):
     # Check freshness after the queue, including the peeled commit of an
     # annotated tag. A superseded branch must not move any of its aliases.
@@ -34,13 +58,14 @@ def promotion_commands(image, digests, names, rolling, ref, commit, remote):
             raise ValueError(f"Release tag {ref} has moved or been deleted")
         return []
 
-    # A tag build may be rerun after a newer release. Only an explicit
-    # manual promotion may move :latest back to an older version.
-    if ref.startswith("refs/tags/"):
-        _, newest = latest_version(
+    # A newer Git tag can be queued, failed, or an unpromoted prerelease.
+    # Only a newer image already at :latest supersedes this promotion.
+    if ref.startswith("refs/tags/") and "latest" in names:
+        candidate = version_code(ref.removeprefix("refs/tags/"))
+        newest, _ = latest_version(
             name.removeprefix("refs/tags/") for name in remote if name.startswith("refs/tags/v")
         )
-        if ref != f"refs/tags/{newest}":
+        if newest > candidate and published_code(image) > candidate:
             names = [name for name in names if name != "latest"]
             rolling = False
 
