@@ -41,16 +41,20 @@ internal class TransportIntent {
 
     /**
      * A successful empty result instructs Media3 to clear the queue. Only a deliberate clear may
-     * return one. Fail the future for misses, reporting the failure once to the requesting host.
+     * return one. Rejections need a controller state refresh even when they were silently
+     * superseded by a newer request (null error).
      */
     suspend fun resolveSelection(
         request: Long,
         clear: Boolean,
-        onError: (SessionError) -> Unit,
+        onRejected: (SessionError?) -> Unit,
         resolve: suspend () -> HydratedQueueResult?,
     ): HydratedQueueResult {
         fun requireCurrent() {
-            if (!isCurrent(request)) throw UnsupportedOperationException("Selection superseded")
+            if (!isCurrent(request)) {
+                onRejected(null)
+                throw UnsupportedOperationException("Selection superseded")
+            }
         }
         requireCurrent()
         if (clear) return HydratedQueueResult(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
@@ -61,7 +65,7 @@ internal class TransportIntent {
         } catch (e: Exception) {
             requireCurrent()
             val error = SessionError(SessionError.ERROR_IO, "I couldn’t reach your library. Try again in a moment.")
-            onError(error)
+            onRejected(error)
             throw UnsupportedOperationException(error.message, e)
         }
         requireCurrent()
@@ -71,7 +75,7 @@ internal class TransportIntent {
         } else {
             SessionError(SessionError.ERROR_BAD_VALUE, "I couldn’t find that song.")
         }
-        onError(error)
+        onRejected(error)
         throw UnsupportedOperationException(error.message)
     }
 }

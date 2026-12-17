@@ -42,7 +42,7 @@ class TransportIntentTest {
                 MediaItem.RequestMetadata.Builder().setSearchQuery("Play something absent").build(),
             ).build()
             val result = runCatching {
-                val resolved = intent.resolveSelection(intent.advance(), clear = false, onError = { messages.add(it.message) }) {
+                val resolved = intent.resolveSelection(intent.advance(), clear = false, onRejected = { messages.add(requireNotNull(it).message) }) {
                     MediaLibraryResolver.resolveSetMediaItems(
                         FakeCoreClient(), listOf(requested), C.INDEX_UNSET, C.TIME_UNSET, "org.soulbeet.art",
                     )
@@ -66,11 +66,11 @@ class TransportIntentTest {
         val intent = TransportIntent()
         val messages = mutableListOf<String>()
         val failed = runCatching {
-            intent.resolveSelection(intent.advance(), clear = false, onError = { messages.add(it.message) }) { null }
+            intent.resolveSelection(intent.advance(), clear = false, onRejected = { messages.add(requireNotNull(it).message) }) { null }
         }
         assertTrue(failed.isFailure)
         assertEquals(1, messages.size)
-        val cleared = intent.resolveSelection(intent.advance(), clear = true, onError = { error(it) }) {
+        val cleared = intent.resolveSelection(intent.advance(), clear = true, onRejected = { error("Unexpected rejection: $it") }) {
             error("A clear must not wait for the library")
         }
         assertTrue(cleared.items.isEmpty())
@@ -81,18 +81,21 @@ class TransportIntentTest {
         for (clear in listOf(false, true)) {
             val intent = TransportIntent()
             val station = CompletableDeferred<HydratedQueueResult>()
+            val rejected = mutableListOf<String?>()
             val stale = async(start = CoroutineStart.UNDISPATCHED) {
                 runCatching {
-                    intent.resolveSelection(intent.advance(), clear = false, onError = { error(it) }) {
+                    intent.resolveSelection(intent.advance(), clear = false, onRejected = { rejected.add(it?.message) }) {
                         station.await()
                     }
                 }
             }
-            val latest = intent.resolveSelection(intent.advance(), clear, onError = { error(it) }) {
+            val latest = intent.resolveSelection(intent.advance(), clear, onRejected = { error("Unexpected rejection: $it") }) {
                 HydratedQueueResult(listOf(song("b")), 0, 0)
             }
             station.complete(HydratedQueueResult(listOf(song("a")), 0, 0))
             assertTrue(stale.await().exceptionOrNull() is UnsupportedOperationException)
+            // A stale requester still needs its optimistic queue refreshed, without an error toast.
+            assertEquals(listOf<String?>(null), rejected)
             assertEquals(if (clear) emptyList() else listOf("b"), latest.items.map { it.mediaId })
         }
     }

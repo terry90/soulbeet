@@ -1495,9 +1495,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val count = if (client == null) 1 else AutoBrowseTree.MAX_ROOT_TABS
                 val session = mediaLibrarySession ?: return@collect
                 for (controller in session.connectedControllers) {
-                    session.setAvailableCommands(
-                        controller, controllerCommands(controller), MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
-                    )
+                    refreshControllerCommands(session, controller)
                 }
                 session.notifyChildrenChanged(AutoBrowseTree.ROOT_ID, count, null)
                 session.notifyChildrenChanged(AutoBrowseTree.offlineId(AutoBrowseTree.ROOT_ID), count, null)
@@ -1862,7 +1860,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val resolved = transportIntent.resolveSelection(
                     request = request,
                     clear = mediaItems.isEmpty(),
-                    onError = { error -> mediaSession.sendError(controller, error) },
+                    onRejected = { error ->
+                        if (error != null) mediaSession.sendError(controller, error)
+                        // Media3 controllers optimistically show the requested queue. Reapplying
+                        // the current commands republishes PlayerInfo after the failed request
+                        // is acknowledged, without changing the player's position or play state.
+                        refreshControllerCommands(mediaSession, controller)
+                    },
                 ) {
                     withContext(Dispatchers.IO) {
                         val core = awaitCore() ?: return@withContext null
@@ -2941,6 +2945,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         if (updated !== item) active.replaceMediaItem(active.currentMediaItemIndex, updated)
     }
 
+    private fun refreshControllerCommands(session: MediaSession, controller: MediaSession.ControllerInfo) {
+        session.setAvailableCommands(
+            controller,
+            controllerCommands(controller),
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+        )
+    }
+
     private fun controllerCommands(controller: MediaSession.ControllerInfo): SessionCommands =
         MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().apply {
             // Legacy browsers derive SEARCH_SUPPORTED from commands, ignoring the root extras.
@@ -2968,11 +2980,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val session = mediaLibrarySession ?: return
         val controllers = session.connectedControllers
         for (controller in controllers) {
-            session.setAvailableCommands(
-                controller,
-                controllerCommands(controller),
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
-            )
+            refreshControllerCommands(session, controller)
         }
         session.setCustomLayout(trackButtons.layout)
         // The targeted notification update also republishes framework playback controls.
