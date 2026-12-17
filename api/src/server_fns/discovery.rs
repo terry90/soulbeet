@@ -2658,6 +2658,7 @@ pub async fn generate_discovery_playlist_for_profiles(
 
                 let outcome = IMPORT_QUEUE
                     .submit(ImportJob {
+                        stamps: None,
                         sources: vec![src.clone()],
                         files: vec![src.clone()],
                         target: discovery_target.clone(),
@@ -3694,6 +3695,7 @@ async fn generate_seasonal_packs_with_work(
 
                 let outcome = IMPORT_QUEUE
                     .submit(ImportJob {
+                        stamps: None,
                         sources: vec![src.clone()],
                         files: vec![src.clone()],
                         target: seasonal_dir.clone(),

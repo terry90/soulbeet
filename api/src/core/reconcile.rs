@@ -79,6 +79,16 @@ pub(crate) fn import_lost() -> Failure {
     )
 }
 
+/// Imports recorded before file identities were saved cannot safely resume by path.
+pub(crate) fn unconfirmed_import() -> Failure {
+    Failure::new(
+        FailureCode::ServerRestarted,
+        Stage::Import,
+        RetryAdvice::NeedsUser,
+        "The original download could not be confirmed after restart. Check your library and download any missing tracks again.",
+    )
+}
+
 /// The candidate `record`'s current pick started at: the attempts before it are an earlier
 /// pick's.
 fn current_pick(record: &SlotRecord) -> Option<&DownloadableItem> {
@@ -513,7 +523,8 @@ fn share(
 ) {
     match imports
         .iter_mut()
-        .find(|i| i.import.sources == import.sources)
+        // Different selections can share the same album directory.
+        .find(|i| &i.user == user && i.import == import)
     {
         Some(shared) => shared.rows.push(row),
         None => imports.push(Interrupted {
@@ -950,7 +961,11 @@ pub(crate) async fn resume_unfinished(
         {
             let rows = rows
                 .into_iter()
-                .map(|row| row.failed_with(refusal.failure.clone()))
+                .map(|mut row| {
+                    row.retryable = false;
+                    row.local_path = None;
+                    row.failed_with(refusal.failure.clone())
+                })
                 .collect();
             fail_rows(ledger, &user, rows).await;
         }
@@ -967,12 +982,7 @@ pub(crate) async fn resume_unfinished(
         // download. Keep the saved identities through the queue's final
         // check, including if this process stops again before dispatch.
         let failure = match (original, import.file_stamps().await) {
-            (None, _) => Failure::new(
-                FailureCode::ServerRestarted,
-                Stage::Import,
-                RetryAdvice::NeedsUser,
-                "The original download could not be confirmed after restart. Check your library and download any missing tracks again.",
-            ),
+            (None, _) => unconfirmed_import(),
             (_, None) => import_lost(),
             (Some(original), Some(current)) if !original.is_empty() && original == current => {
                 queue.submit_verified(import, original).await;
@@ -2227,7 +2237,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let started = Started::on(StubBackend::new(vec![]));
         let queue = queue();
-        for (id, present) in [("kept", true), ("kept-gone", false)] {
+        for id in ["kept", "kept-gone", "kept-replaced", "kept-legacy"] {
             job_of(
                 &ledger,
                 &db,
@@ -2238,8 +2248,13 @@ mod tests {
             )
             .await;
             let source = tmp.path().join(id).join("01.flac");
-            if present {
-                std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::write(&source, b"flac").unwrap();
+            let stamps = (id != "kept-legacy").then(|| vec![FileStamp::read(&source).unwrap()]);
+            if id == "kept-gone" || id == "kept-replaced" {
+                std::fs::rename(&source, source.with_extension("old")).unwrap();
+            }
+            if id == "kept-replaced" {
                 std::fs::write(&source, b"flac").unwrap();
             }
             let slot = JobSlot {
@@ -2254,7 +2269,7 @@ mod tests {
             )
             .with_job(slot.clone());
             let import = StoredImport {
-                stamps: None,
+                stamps,
                 sources: vec![source.clone()],
                 files: vec![source],
                 target: tmp.path().join("lib"),
@@ -2292,6 +2307,16 @@ mod tests {
             store::job_state(&db, "kept-gone").await,
             Some(JobState::Failed)
         );
+        for id in ["kept-replaced", "kept-legacy"] {
+            assert_eq!(store::job_state(&db, id).await, Some(JobState::Failed));
+            assert!(queue
+                .kept(&UserId::new("alice"), &format!("{id}/01.flac"))
+                .is_err());
+            assert_eq!(
+                std::fs::read(tmp.path().join(id).join("01.flac")).unwrap(),
+                b"flac"
+            );
+        }
         let row: String =
             sqlx::query_scalar("SELECT last_row FROM job_tracks WHERE job_id = 'kept-gone'")
                 .fetch_one(&db)

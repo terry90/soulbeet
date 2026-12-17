@@ -1155,7 +1155,7 @@ pub(crate) async fn kept_album_job(
         let row = row.with_state(DownloadState::ImportQueued(1));
         let slot = row.job.clone().unwrap();
         let import = StoredImport {
-            stamps: None,
+            stamps: crate::server_fns::download::monitor::FileStamp::read(source).map(|s| vec![s]),
             sources: vec![source.to_path_buf()],
             files: vec![source.to_path_buf()],
             target: std::env::temp_dir(),

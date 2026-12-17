@@ -11,9 +11,7 @@ mod rows;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use choice::{
-    files_gone, musicbrainz_id, nothing_to_retry, validate_tag_overrides_for_mode,
-};
+pub(crate) use choice::{musicbrainz_id, nothing_to_retry, validate_tag_overrides_for_mode};
 pub use prune::start_library_prune;
 pub use reaper::{reap_orphaned_downloads_in, start_orphan_reaper, ReapReport};
 pub(crate) use retry::stamp_tags_on_files;
@@ -27,6 +25,7 @@ use crate::auth::UserId;
 use crate::core::acquire::discard_files_with_stamps;
 use crate::core::delete_guard::{Guard, Origin, ReplaceSet};
 use crate::core::discovery::Replace;
+use crate::core::library_import::tag_edits::PendingTagEdits;
 use crate::core::tracks::cow::FolderMutationLocks;
 use crate::ledger::{
     self, ArchivalTarget, DuplicateRule, ImportDone, IndexWait, JobEvent, Replacement, SlotResult,
@@ -74,6 +73,9 @@ pub struct ImportJob {
     /// album's rows' files. Never the rest of an album's folder: with slskd's default layout,
     /// downloads from remote folders of one name share it, across jobs and users.
     pub files: Vec<PathBuf>,
+    /// Ordered like `files`. A kept job must carry the same identities through
+    /// every retry, including retries scheduled after a restart.
+    pub(crate) stamps: Option<Vec<FileStamp>>,
     pub target: PathBuf,
     pub mode: ImportMode,
     /// None for discovery and promote, which have no rows.
@@ -198,7 +200,7 @@ impl ImportJob {
     pub fn stored(&self) -> Option<StoredImport> {
         let owner = self.owner.as_ref()?;
         Some(StoredImport {
-            stamps: None,
+            stamps: self.stamps.clone(),
             sources: self.sources.clone(),
             files: self.files.clone(),
             target: self.target.clone(),
@@ -233,6 +235,7 @@ impl ImportJob {
     pub fn from_stored(stored: StoredImport, user: UserId) -> ImportJob {
         ImportJob {
             duplicates: Duplicates::of(&stored.duplicates, &user),
+            stamps: stored.stamps,
             sources: stored.sources,
             files: stored.files,
             target: stored.target,
@@ -274,8 +277,7 @@ impl ImportJob {
         count_audio_files(&sources).await > 0
     }
 
-    /// For an existing library or an explicit retry, capture the files as
-    /// submitted. Fresh downloads carry their original verification stamps.
+    /// Check the current files against the identities saved at handoff.
     pub(crate) async fn file_stamps(&self) -> Option<Vec<FileStamp>> {
         let files = self.files.clone();
         let root = self.cleanup_root.clone();
@@ -292,6 +294,23 @@ impl ImportJob {
         })
         .await
         .ok()?
+    }
+
+    fn originals(&self) -> HashMap<PathBuf, FileStamp> {
+        self.files
+            .iter()
+            .cloned()
+            .zip(self.stamps.iter().flatten().copied())
+            .collect()
+    }
+
+    /// Never discard a replacement by name, even if an old record has no stamps.
+    async fn discard_staged(
+        &self,
+        files: &[PathBuf],
+        root: &Path,
+    ) -> Vec<(PathBuf, std::io::Error)> {
+        discard_files_with_stamps(files, root, Some(&self.originals())).await
     }
 }
 
@@ -378,7 +397,6 @@ pub trait QueueDeps: Send + Sync {
 
 struct Waiting {
     job: ImportJob,
-    stamps: Option<Vec<FileStamp>>,
     state: watch::Sender<JobState>,
 }
 
@@ -604,29 +622,29 @@ impl ImportQueue {
         }
     }
 
-    pub async fn submit(&self, job: ImportJob) -> ImportHandle {
-        let stamps = if matches!(job.placement, ImportPlacement::CopyOnly | ImportPlacement::MoveInPlace) {
-            job.file_stamps().await
-        } else {
-            None
-        };
-        self.submit_with_stamps(job, stamps).await
+    /// Only a new submission can capture its inputs by path. Retries and
+    /// recovered imports go directly to submit_captured.
+    pub async fn submit(&self, mut job: ImportJob) -> ImportHandle {
+        if job.stamps.is_none()
+            && (job.owner.is_some()
+                || matches!(job.placement, ImportPlacement::CopyOnly | ImportPlacement::MoveInPlace))
+        {
+            job.stamps = job.file_stamps().await;
+        }
+        self.submit_captured(job).await
     }
 
     pub(crate) async fn submit_verified(
         &self,
-        job: ImportJob,
+        mut job: ImportJob,
         stamps: Vec<FileStamp>,
     ) -> ImportHandle {
         debug_assert_eq!(job.placement, ImportPlacement::CopyOnly);
-        self.submit_with_stamps(job, Some(stamps)).await
+        job.stamps = Some(stamps);
+        self.submit_captured(job).await
     }
 
-    async fn submit_with_stamps(
-        &self,
-        job: ImportJob,
-        stamps: Option<Vec<FileStamp>>,
-    ) -> ImportHandle {
+    async fn submit_captured(&self, job: ImportJob) -> ImportHandle {
         let key = match canonical_target(&job.target).await {
             Ok(key) => key,
             Err(e) => {
@@ -637,7 +655,7 @@ impl ImportQueue {
                 let (state, rx) = watch::channel(JobState::Running);
                 // A failure, so no index wait reads the library.
                 self.shared
-                    .finish(&job.target, &job, JobOutcome::of(result), &state, stamps)
+                    .finish(&job.target, &job, JobOutcome::of(result), &state)
                     .await;
                 return ImportHandle { rx };
             }
@@ -645,7 +663,7 @@ impl ImportQueue {
 
         let owner = job.owner.clone();
         let (state, rx) = watch::channel(JobState::Queued { position: 0 });
-        self.enqueue(key, Work::Import(Box::new(Waiting { job, stamps, state })));
+        self.enqueue(key, Work::Import(Box::new(Waiting { job, state })));
 
         if let Some(owner) = owner {
             let _emit = self.shared.emit_lock.lock().await;
@@ -938,7 +956,6 @@ impl ImportQueue {
                 // Under the targets lock, so it reaches the ledger before anything
                 // the worker records for this job.
                 if let Some(mut import) = waiting.job.stored() {
-                    import.stamps.clone_from(&waiting.stamps);
                     for (_, row) in &mut import.rows {
                         *row = row_with_state(row.clone(), DownloadState::ImportQueued(position));
                     }
@@ -1009,12 +1026,8 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
         }
         match item {
             Work::Import(waiting) => {
-                let Waiting {
-                    mut job,
-                    stamps,
-                    state,
-                } = *waiting;
-                let outcome = AssertUnwindSafe(shared.execute(&key, &job, stamps.as_deref()))
+                let Waiting { mut job, state } = *waiting;
+                let outcome = AssertUnwindSafe(shared.execute(&key, &job))
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| {
@@ -1070,14 +1083,14 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                             tokio::time::sleep(wait).await;
                             retry_queue.enqueue(
                                 retry_key,
-                                Work::Import(Box::new(Waiting { job, stamps, state })),
+                                Work::Import(Box::new(Waiting { job, state })),
                             );
                             drop(delayed_guard);
                         });
                         continue;
                     }
                 }
-                shared.finish(&key, &job, outcome, &state, stamps).await;
+                shared.finish(&key, &job, outcome, &state).await;
             }
             Work::Forget { file, done } => {
                 let outcome = AssertUnwindSafe(shared.forget(&key, &file))
@@ -1167,12 +1180,8 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 } else {
                     None
                 };
-                let Some(sources) = sources.checked().await else {
-                    let _ = done.send(library_files_changed());
-                    continue;
-                };
                 let outcome = AssertUnwindSafe(
-                    shared.rematch_in_place(&key, &sources, mode, &choice, pretend),
+                    shared.rematch_in_place(&key, sources, mode, &choice, pretend),
                 )
                 .catch_unwind()
                 .await
@@ -1252,27 +1261,15 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 done,
             } => {
                 let _write_guard = shared.folder_locks.write(&key).await;
-                let Some(sources) = sources.checked().await else {
-                    let _ = done.send(library_files_changed());
-                    continue;
-                };
-                let cow_err = break_hardlinks_in_sources(&sources).await.err();
-                let outcome = if let Some(e) = cow_err {
-                    ImportResult::failed(
-                        FailKind::Beets,
-                        format!("Could not isolate shared file before in-place import: {e}"),
-                    )
-                } else {
-                    AssertUnwindSafe(shared.import_in_place(
-                        &key, &sources, mode, &choice, duplicates,
-                    ))
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| {
-                        warn!("In-place import in {} panicked", key.display());
-                        ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
-                    })
-                };
+                let outcome = AssertUnwindSafe(shared.import_in_place(
+                    &key, sources, mode, &choice, duplicates,
+                ))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    warn!("In-place import in {} panicked", key.display());
+                    ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
+                });
                 drop(_write_guard);
                 let _ = done.send(outcome);
             }
@@ -1404,7 +1401,7 @@ impl Shared {
     async fn rematch_in_place(
         &self,
         library: &Path,
-        sources: &[PathBuf],
+        sources: LibrarySources,
         mode: ImportMode,
         choice: &DriverChoice,
         pretend: bool,
@@ -1417,17 +1414,24 @@ impl Shared {
             if let Some(issue) = crate::importer_health::refusal(importer.as_ref()).await {
                 return importer.refused(issue);
             }
-            if let Err(e) = break_hardlinks_in_sources(sources).await {
-                return ImportResult::failed(
-                    FailKind::Beets,
-                    format!("Could not isolate shared file before re-matching: {e}"),
-                );
-            }
         }
+        let Some(sources) = sources.checked().await else {
+            return library_files_changed();
+        };
+        let isolated = if pretend {
+            PendingTagEdits::default()
+        } else {
+            match break_hardlinks_in_sources(&sources).await {
+                Ok(edits) => edits,
+                Err(failure) => return failure,
+            }
+        };
         let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
-        importer
+        let result = importer
             .rematch_in_place(&refs, library, mode, choice, pretend)
-            .await
+            .await;
+        isolated.finish_isolation(&result).await;
+        result
     }
 
     async fn relocate_file(&self, library: &Path, file: &Path) -> Relocation {
@@ -1482,7 +1486,7 @@ impl Shared {
     async fn import_in_place(
         &self,
         library: &Path,
-        sources: &[PathBuf],
+        sources: LibrarySources,
         mode: ImportMode,
         choice: &DriverChoice,
         duplicates: DuplicateRun,
@@ -1494,8 +1498,15 @@ impl Shared {
         if let Some(issue) = crate::importer_health::refusal(importer.as_ref()).await {
             return importer.refused(issue);
         }
+        let Some(sources) = sources.checked().await else {
+            return library_files_changed();
+        };
+        let isolated = match break_hardlinks_in_sources(&sources).await {
+            Ok(edits) => edits,
+            Err(failure) => return failure,
+        };
         let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
-        importer
+        let result = importer
             .import_with_placement(
                 &refs,
                 library,
@@ -1504,15 +1515,13 @@ impl Shared {
                 duplicates,
                 ImportPlacement::InPlaceNoMove,
             )
-            .await
+            .await;
+        isolated.finish_isolation(&result).await;
+        result
     }
 
-    async fn execute(
-        &self,
-        target: &Path,
-        job: &ImportJob,
-        stamps: Option<&[FileStamp]>,
-    ) -> JobOutcome {
+    async fn execute(&self, target: &Path, job: &ImportJob) -> JobOutcome {
+        let stamps = job.stamps.as_deref();
         if job.placement == ImportPlacement::Default && !job.holds_audio().await {
             return JobOutcome::of(ImportResult::nothing_to_import());
         }
@@ -1521,19 +1530,6 @@ impl Shared {
         } else {
             None
         };
-        if job.placement == ImportPlacement::MoveInPlace
-            && (stamps.is_none() || job.file_stamps().await.as_deref() != stamps)
-        {
-            return JobOutcome::of(library_files_changed());
-        }
-        if job.placement != ImportPlacement::CopyOnly {
-            if let Err(e) = break_hardlinks_in_sources(job.driver_sources()).await {
-                return JobOutcome::of(ImportResult::failed(
-                    FailKind::Beets,
-                    format!("Could not isolate shared file before import: {e}"),
-                ));
-            }
-        }
         let sources: Vec<&Path> = job.driver_sources().iter().map(PathBuf::as_path).collect();
         let importer = match self.deps.importer().await {
             Ok(importer) => importer,
@@ -1568,6 +1564,19 @@ impl Shared {
                 return JobOutcome::of(ImportResult::nothing_to_import());
             }
         }
+        let isolated = if job.placement == ImportPlacement::CopyOnly {
+            PendingTagEdits::default()
+        } else {
+            if job.placement == ImportPlacement::MoveInPlace
+                && (stamps.is_none() || job.file_stamps().await.as_deref() != stamps)
+            {
+                return JobOutcome::of(library_files_changed());
+            }
+            match break_hardlinks_in_sources(job.driver_sources()).await {
+                Ok(edits) => edits,
+                Err(failure) => return JobOutcome::of(failure),
+            }
+        };
         let result = importer
             .import_with_placement(
                 &sources,
@@ -1578,6 +1587,7 @@ impl Shared {
                 job.placement,
             )
             .await;
+        isolated.finish_isolation(&result).await;
         drop(_write_guard);
         let removals = match &job.duplicates {
             Duplicates::Guarded { actor, origin } => Some((actor, Removals::Guarded(origin))),
@@ -1674,7 +1684,7 @@ impl Shared {
             if to_delete.is_empty() {
                 continue;
             }
-            for (path, e) in crate::core::acquire::discard_files(&to_delete, root).await {
+            for (path, e) in job.discard_staged(&to_delete, root).await {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     warn!(
                         "Could not delete evicted staged file {}: {e}",
@@ -1695,9 +1705,7 @@ impl Shared {
         job: &ImportJob,
         mut outcome: JobOutcome,
         state: &watch::Sender<JobState>,
-        stamps: Option<Vec<FileStamp>>,
     ) {
-        let originals = stamps.map(|stamps| job.files.iter().cloned().zip(stamps).collect());
         match &outcome.result.outcome {
             ImportOutcome::Imported { .. } => {
                 info!(
@@ -1714,7 +1722,7 @@ impl Shared {
                 outcome.result
             ),
         }
-        let partial = soulbeet::beets::is_partial_import(&outcome.result);
+        let partial = partial_files(job, &outcome.result);
         let keep = !outcome.input_changed && keeps_retry(&outcome.result.outcome, &job.duplicates);
         outcome.retry_in = lock_retry_wait(job, &outcome.result, keep, &self.lock_waits);
         // An automatic run of the importer finds what can be picked. A chosen
@@ -1747,11 +1755,20 @@ impl Shared {
             false => job.last_run.clone(),
         };
 
-        if partial {
-            let (imported_files, remaining_files) =
-                partition_partial_files(job, &outcome.result);
+        if let Some((imported_files, remaining_files)) = partial {
+            let originals = job.originals();
+            let stamps_for = |files: &[PathBuf]| -> Option<Vec<FileStamp>> {
+                files.iter().map(|p| originals.get(p).copied()).collect()
+            };
             let remaining_sources = sources_for_remaining(job, &remaining_files, &imported_files);
             let has_remaining = !remaining_files.is_empty() || job.holds_audio().await;
+            let mut last_run = last_run;
+            if let Some(run) = &mut last_run {
+                let remaining = canonical_path_set(&remaining_files);
+                Arc::make_mut(run)
+                    .files
+                    .retain(|file| path_in_set(&file.path, &remaining));
+            }
 
             // If tracked files match rows 1-to-1 and partitioned cleanly, settle
             // imported rows as Imported/Indexing and skipped rows as ImportSkipped/NeedsDecision.
@@ -1789,6 +1806,7 @@ impl Shared {
                     partitioned_rows
                 {
                     let settled_job = ImportJob {
+                        stamps: stamps_for(&imported_files),
                         files: imported_files.clone(),
                         owner: Some(JobOwner {
                             user_id: user_id.clone(),
@@ -1800,6 +1818,7 @@ impl Shared {
                     };
                     let kept_job = Arc::new(ImportJob {
                         sources: remaining_sources,
+                        stamps: stamps_for(&remaining_files),
                         files: remaining_files.clone(),
                         owner: Some(JobOwner {
                             user_id: user_id.clone(),
@@ -1855,13 +1874,15 @@ impl Shared {
                     }
                     (evicted, dropped)
                 } else {
+                    let files = if remaining_files.is_empty() {
+                        job.files.clone()
+                    } else {
+                        remaining_files.clone()
+                    };
                     let kept_job = Arc::new(ImportJob {
                         sources: remaining_sources,
-                        files: if remaining_files.is_empty() {
-                            job.files.clone()
-                        } else {
-                            remaining_files.clone()
-                        },
+                        stamps: stamps_for(&files),
+                        files,
                         choices,
                         last_run,
                         ..job.clone()
@@ -1917,7 +1938,7 @@ impl Shared {
             if let Some(root) = &job.cleanup_root {
                 if job.placement == ImportPlacement::CopyOnly && !imported_files.is_empty() {
                     for (path, e) in
-                        discard_files_with_stamps(&imported_files, root, originals.as_ref()).await
+                        discard_files_with_stamps(&imported_files, root, Some(&originals)).await
                     {
                         if e.kind() != std::io::ErrorKind::NotFound {
                             warn!(
@@ -2000,18 +2021,14 @@ impl Shared {
         if let Some(root) = &job.cleanup_root {
             if skipped_duplicate(&outcome.result.outcome, &job.duplicates) {
                 // No retry imports what the library has: the copy is Soulful's own download.
-                for (path, e) in
-                    discard_files_with_stamps(&job.files, root, originals.as_ref()).await
-                {
+                for (path, e) in job.discard_staged(&job.files, root).await {
                     warn!("Could not delete the duplicate {}: {e}", path.display());
                 }
             } else if copy_only_imported {
                 // Crash-safe CopyOnly: wait until ImportDone commits to SQLite,
                 // delete staged download files, and ONLY THEN emit Imported.
                 self.deps.ledger_applied().await;
-                for (path, e) in
-                    discard_files_with_stamps(&job.files, root, originals.as_ref()).await
-                {
+                for (path, e) in job.discard_staged(&job.files, root).await {
                     if e.kind() != std::io::ErrorKind::NotFound {
                         warn!(
                             "Could not delete staged file {} after import: {e}",
@@ -2062,7 +2079,11 @@ fn partial_skipped_rows(
     kept_job: &ImportJob,
     done: &JobOutcome,
 ) -> Vec<DownloadProgress> {
-    let text = done.result.to_string();
+    let text = if soulbeet::beets::is_partial_import(&done.result) {
+        done.result.to_string()
+    } else {
+        "This track was left out of the album. You can import it separately.".to_string()
+    };
     let local_path = kept_job.sources.first().and_then(|source| {
         let dir = match kept_job.mode {
             ImportMode::Album => Some(source.as_path()),
@@ -2103,6 +2124,9 @@ fn canonical_path_set(paths: &[PathBuf]) -> HashSet<PathBuf> {
 }
 
 fn path_in_set(file: &Path, set: &HashSet<PathBuf>) -> bool {
+    if set.is_empty() {
+        return false;
+    }
     if set.contains(file) {
         return true;
     }
@@ -2121,14 +2145,28 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Partitions `job.files` into `(imported_files, remaining_files)` after a
-/// partial multi-task import. Never drops a file that cannot be confidently
-/// identified as imported.
-fn partition_partial_files(job: &ImportJob, result: &ImportResult) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// A successful album task may omit tracks. With an explicit source report,
+/// only confirmed files can be removed from a downloaded album. An unreadable
+/// track may be absent from both lists.
+fn partial_files(job: &ImportJob, result: &ImportResult) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     let items = match &result.outcome {
         ImportOutcome::Imported { items, .. } => items.as_slice(),
-        _ => &[],
+        _ => return None,
     };
+    if job.placement == ImportPlacement::CopyOnly
+        && job.owner.is_some()
+        && (!result.imported_source_paths.is_empty() || !result.skipped_source_paths.is_empty())
+    {
+        let imported = canonical_path_set(&result.imported_source_paths);
+        let skipped = canonical_path_set(&result.skipped_source_paths);
+        let (confirmed, remaining): (Vec<_>, Vec<_>) = job.files.iter().cloned().partition(|p| {
+            path_in_set(p, &imported) && !path_in_set(p, &skipped)
+        });
+        return (!remaining.is_empty()).then_some((confirmed, remaining));
+    }
+    if !soulbeet::beets::is_partial_import(result) {
+        return None;
+    }
     let mut imported = Vec::new();
     let mut remaining = Vec::new();
     let mut existing = Vec::new();
@@ -2174,7 +2212,7 @@ fn partition_partial_files(job: &ImportJob, result: &ImportResult) -> (Vec<PathB
         }
     }
 
-    (imported, remaining)
+    Some((imported, remaining))
 }
 
 fn norm_meta(s: &str) -> String {
@@ -2438,7 +2476,7 @@ async fn existing_key(library: &Path) -> Result<PathBuf, String> {
 
 /// Breaks shared hardlinks (`st_nlink > 1`) on every audio file among `sources`
 /// (recursing into album directories without following symlinks) before in-place mutations.
-async fn break_hardlinks_in_sources(sources: &[PathBuf]) -> std::io::Result<()> {
+async fn break_hardlinks_in_sources(sources: &[PathBuf]) -> Result<PendingTagEdits, ImportResult> {
     let files = if sources.iter().all(|p| is_audio_path(p)) {
         // Never reinterpret a selected file as an album if its path was
         // replaced by a directory during the queue wait.
@@ -2447,17 +2485,16 @@ async fn break_hardlinks_in_sources(sources: &[PathBuf]) -> std::io::Result<()> 
         let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
         collect_audio_files(&refs).await
     };
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        for file in &files {
-            if !std::fs::symlink_metadata(file)?.is_file() || file.canonicalize()? != *file {
-                return Err(std::io::Error::other("The selected file changed before import"));
-            }
-            crate::core::tracks::cow::break_hardlink_if_shared(file)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| std::io::Error::other(e.to_string()))?
+    tokio::task::spawn_blocking(move || PendingTagEdits::isolate_shared(&files))
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result)
+        .map_err(|e| {
+            ImportResult::failed(
+                FailKind::Beets,
+                format!("Could not isolate shared file before import: {e}"),
+            )
+        })
 }
 
 /// Imports one file into a library folder and waits for it (promote), treating an earlier
@@ -2470,6 +2507,7 @@ pub async fn import_to_library(
 ) -> Result<(), Failure> {
     let outcome = IMPORT_QUEUE
         .submit(ImportJob {
+            stamps: None,
             sources: vec![src.to_path_buf()],
             files: vec![src.to_path_buf()],
             target: target.to_path_buf(),
@@ -2573,6 +2611,7 @@ mod tests {
 
     pub(super) fn job(source: PathBuf, target: &Path) -> ImportJob {
         ImportJob {
+            stamps: None,
             sources: vec![source.clone()],
             files: vec![source],
             target: target.to_path_buf(),
@@ -3235,11 +3274,12 @@ mod tests {
     async fn a_kept_import_restored_after_a_restart_can_be_retried() {
         let tmp = tempfile::tempdir().unwrap();
         let (queue, stub, _) = queue(StubImporter::new());
-        let kept = owned(
+        let mut kept = owned(
             job(file(tmp.path(), "dl/a.flac"), &tmp.path().join("lib")),
             &alice(),
             &["a"],
         );
+        kept.stamps = kept.file_stamps().await;
         let stored = kept.stored().expect("an owned job is stored");
         assert_eq!(
             queue
@@ -3512,6 +3552,7 @@ mod tests {
         let source = file(tmp.path(), "dl/a.flac");
         let mut job = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
         job.duplicates = Duplicates::Skip;
+        job.stamps = job.file_stamps().await;
         let stored = job.stored().unwrap();
         assert_eq!(stored.duplicates, DuplicateRule::Skip);
         // What the restore after a restart does with the stored row.
@@ -3885,6 +3926,13 @@ mod tests {
         assert_eq!(queue.import_choices(&alice(), "cd1"), Err(nothing_to_retry()));
         assert_eq!(queue.import_choices(&alice(), "cd2"), Ok(skipped_choices));
         let kept = queue.kept(&alice(), "cd2").unwrap();
+        let stamps = kept.file_stamps().await.unwrap();
+        assert_eq!(kept.stamps.as_ref(), Some(&stamps));
+        let saved = import_dones
+            .iter()
+            .find(|d| d.next == ledger::JobState::NeedsDecision)
+            .unwrap();
+        assert_eq!(saved.import.stamps.as_ref(), Some(&stamps));
         assert_eq!(kept.files, vec![skipped_file]);
         assert_eq!(kept.sources, vec![batch.join("CD2")]);
     }
@@ -3996,6 +4044,72 @@ mod tests {
                 case == "allowed",
                 "{case}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn one_successful_album_task_keeps_only_the_unmatched_track_after_restart() {
+        for explicit_skip in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dl = tmp.path().join("dl");
+            let folder = dl.join("Album");
+            let first = file(&folder, "01.flac");
+            let second = file(&folder, "02.flac");
+            let (before, stub, deps) = queue(StubImporter::new());
+            let mut album = owned(
+                job(folder, &tmp.path().join("lib")),
+                &alice(),
+                &["first", "second"],
+            );
+            album.files = vec![first.clone(), second.clone()];
+            album.mode = ImportMode::Album;
+            album.placement = ImportPlacement::CopyOnly;
+            album.cleanup_root = Some(dl);
+            let mut report = imported(); // One completed task, one accepted track.
+            report.imported_source_paths.push(first.clone());
+            if explicit_skip {
+                report.skipped_source_paths.push(second.clone());
+            }
+            stub.script(report);
+            finish(before.submit(album).await).await;
+
+            assert!(!first.exists());
+            assert!(second.exists());
+            assert!(before.kept(&alice(), "first").is_err());
+            let events = deps.ledger_events();
+            assert!(events.iter().any(|e| matches!(e, JobEvent::ImportDone(done)
+                if done.next == ledger::JobState::Indexing
+                    && done.rows.len() == 1 && done.rows[0].item == "first")));
+            let kept = events.into_iter().find_map(|e| match e {
+                JobEvent::ImportDone(done) if done.next == ledger::JobState::NeedsDecision => {
+                    Some(*done)
+                }
+                _ => None,
+            }).unwrap();
+            assert_eq!(kept.import.files, vec![second.clone()]);
+            assert_eq!(kept.rows.len(), 1);
+            assert_eq!(kept.rows[0].item, "second");
+            assert_eq!(kept.rows[0].state, DownloadState::ImportSkipped);
+            assert!(kept.rows[0].retryable);
+
+            // A new download reuses the first track's name before recovery.
+            std::fs::write(&first, b"another download").unwrap();
+            let (after, importer, _) = queue(StubImporter::new());
+            let saved = serde_json::to_string(&kept.import).unwrap();
+            let restored = ImportJob::from_stored(serde_json::from_str(&saved).unwrap(), alice());
+            after.restore(restored, &kept.rows).await.unwrap();
+            assert!(after.kept(&alice(), "first").is_err());
+            after.retry(&alice(), "second", ImportChoice::AsSingletons).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while second.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("retried track imported and cleaned up");
+            assert_eq!(importer.modes(), vec![ImportMode::Singleton]);
+            assert_eq!(importer.seen()[0].0, vec![second]);
+            assert_eq!(std::fs::read(first).unwrap(), b"another download");
         }
     }
 

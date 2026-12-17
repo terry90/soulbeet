@@ -18,7 +18,7 @@ use crate::import_queue::{
 };
 use crate::models::library_import::{
     claim_item_for_resolve_in, dismiss_item_cas_in, get_item_for_user_in, update_item_result_in,
-    update_item_result_with_remaining_in,
+    update_item_result_with_remaining_in, ManifestFile,
 };
 use shared::download::{AsIsTagOverrides, ImportChoice};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -243,7 +243,7 @@ pub(crate) async fn resolve_item_in(
                     if let Some(guard) = edit_guard {
                         match stamp_in_place_tags_with_cow(
                             guard,
-                            &unit_files,
+                            &mut manifest,
                             import_mode,
                             &overrides,
                         )
@@ -251,7 +251,7 @@ pub(crate) async fn resolve_item_in(
                         {
                             Ok(edits) => pending_edits = Some(edits),
                             Err(failure) => {
-                                if let Ok((b, updated)) = update_item_result_in(
+                                if let Ok((b, updated)) = update_item_result_with_remaining_in(
                                     &db_bg,
                                     &batch_bg.id,
                                     &item_bg.id,
@@ -259,6 +259,7 @@ pub(crate) async fn resolve_item_in(
                                     item_bg.skip_kind.as_deref(),
                                     Some(&failure),
                                     item_bg.choices.as_ref(),
+                                    Some(&manifest),
                                 )
                                 .await
                                 {
@@ -317,6 +318,7 @@ pub(crate) async fn resolve_item_in(
                             .submit(ImportJob {
                                 sources: effective_files.clone(),
                                 files: effective_files.clone(),
+                                stamps: None,
                                 target: target_path.clone(),
                                 mode: import_mode,
                                 owner: None,
@@ -590,16 +592,17 @@ fn resolve_choice(
 /// queue can take the same lock while importing.
 async fn stamp_in_place_tags_with_cow(
     write_guard: tokio::sync::OwnedRwLockWriteGuard<()>,
-    files: &[PathBuf],
+    manifest: &mut [ManifestFile],
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
 ) -> Result<PendingTagEdits, Failure> {
-    let files = files.to_owned();
+    let mut files = manifest.to_vec();
     let overrides = overrides.clone();
 
-    tokio::task::spawn_blocking(move || {
+    let (result, files) = tokio::task::spawn_blocking(move || {
         let _write_guard = write_guard;
-        PendingTagEdits::apply(&files, mode, &overrides)
+        let result = PendingTagEdits::apply(&mut files, mode, &overrides);
+        (result, files)
     })
     .await
     .map_err(|e| {
@@ -609,8 +612,9 @@ async fn stamp_in_place_tags_with_cow(
             RetryAdvice::SameSourceLater,
             format!("Tag writer task panicked: {e}"),
         )
-    })?
-    .map_err(|e| {
+    })?;
+    result.map_err(|e| {
+        manifest.clone_from_slice(&files);
         Failure::new(
             FailureCode::ImportChoiceInvalid,
             Stage::Import,
@@ -639,6 +643,9 @@ async fn stage_and_tag_external_item(
         }
         let staging = TempStagingDir::create()
             .map_err(|e| format!("Could not create temporary staging directory: {e}"))?;
+        let merge_staged = |path: &Path, tags: &soulbeet::tags::WantedTags| {
+            soulbeet::tags::merge_tags(path, tags).map_err(|e| e.to_string())
+        };
         match mode {
             ImportMode::Singleton => {
                 let file_name = source
@@ -647,7 +654,12 @@ async fn stage_and_tag_external_item(
                 let staged_path = staging.path().join(file_name);
                 std::fs::copy(&source, &staged_path)
                     .map_err(|e| format!("Could not copy external source file to staging: {e}"))?;
-                stamp_tags_on_files(std::slice::from_ref(&staged_path), mode, &overrides, false)?;
+                stamp_tags_on_files(
+                    std::slice::from_ref(&staged_path),
+                    mode,
+                    &overrides,
+                    merge_staged,
+                )?;
                 Ok((staging, vec![staged_path]))
             }
             ImportMode::Album => {
@@ -672,7 +684,7 @@ async fn stage_and_tag_external_item(
                     })?;
                     staged_files.push(dest);
                 }
-                stamp_tags_on_files(&staged_files, mode, &overrides, false)?;
+                stamp_tags_on_files(&staged_files, mode, &overrides, merge_staged)?;
                 Ok((staging, staged_files))
             }
         }
@@ -700,6 +712,7 @@ async fn stage_and_tag_external_item(
 mod tests {
     use super::*;
     use crate::auth::Role;
+    use crate::core::delete_guard::unlink::FileId;
     use crate::db::test_db;
     use crate::import_queue::test_support::{
         candidate, imported, track_choices, RecordingDeps, StubImporter,
@@ -762,6 +775,16 @@ mod tests {
         frame.extend(crc16.to_be_bytes());
         out.extend(frame);
         out
+    }
+
+    fn manifest_for(files: &[PathBuf]) -> Vec<ManifestFile> {
+        files
+            .iter()
+            .map(|path| ManifestFile {
+                path: path.clone(),
+                identity: FileId::of(&path.symlink_metadata().unwrap()),
+            })
+            .collect()
     }
 
     async fn seed_needs_decision_item(
@@ -945,6 +968,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn early_album_write_failure_updates_only_the_restored_identity() {
+        use crate::core::tracks::cow::FolderMutationLocks;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files = [root.join("01.flac"), root.join("02.flac")];
+        let bytes = minimal_flac();
+        for path in &files {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let mut manifest = manifest_for(&files);
+        let scanned = manifest.clone();
+        // A different, readable track arrives after validation. The first
+        // write succeeds before we detect the replacement on the second.
+        let saved = root.join("saved");
+        std::fs::rename(&files[1], &saved).unwrap();
+        std::fs::write(&files[1], &bytes).unwrap();
+        let replacement = FileId::of(&files[1].metadata().unwrap());
+        let overrides = AsIsTagOverrides {
+            artist: "Burial".into(),
+            title: String::new(),
+            album: Some("Untrue".into()),
+            album_artist: None,
+            year: None,
+        };
+        let locks = FolderMutationLocks::new();
+        assert!(stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest,
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+        assert_ne!(manifest[0].identity, scanned[0].identity);
+        assert_eq!(
+            manifest[0].identity,
+            FileId::of(&files[0].metadata().unwrap())
+        );
+        assert_eq!(manifest[1].identity, scanned[1].identity);
+        assert_eq!(FileId::of(&files[1].metadata().unwrap()), replacement);
+        assert_ne!(manifest[1].identity, replacement);
+
+        std::fs::rename(&saved, &files[1]).unwrap();
+        let edits = stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest,
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .unwrap();
+        drop(edits);
+        assert_eq!(root.read_dir().unwrap().count(), 2);
+    }
+
+    #[tokio::test]
     async fn cancelled_and_partial_album_edits_restore_unaccepted_files() {
         use crate::core::tracks::cow::FolderMutationLocks;
         use soulbeet::tags::{read_tags, write_tags, WantedTags};
@@ -980,7 +1061,7 @@ mod tests {
         let locks = FolderMutationLocks::new();
         let edits = stamp_in_place_tags_with_cow(
             locks.write(&root).await,
-            &files,
+            &mut manifest_for(&files),
             ImportMode::Album,
             &overrides,
         )
@@ -995,7 +1076,7 @@ mod tests {
 
         let edits = stamp_in_place_tags_with_cow(
             locks.write(&root).await,
-            &files,
+            &mut manifest_for(&files),
             ImportMode::Album,
             &overrides,
         )

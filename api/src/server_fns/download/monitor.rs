@@ -540,8 +540,12 @@ pub(crate) struct FileStamp {
 impl FileStamp {
     pub(crate) fn read(path: &std::path::Path) -> Option<Self> {
         let metadata = std::fs::symlink_metadata(path).ok()?;
+        Self::from_metadata(&metadata)
+    }
+
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
         metadata.is_file().then_some(Self {
-            id: FileId::from_metadata(&metadata),
+            id: FileId::from_metadata(metadata),
             len: metadata.len(),
             modified: metadata.modified().ok()?,
         })

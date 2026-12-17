@@ -152,7 +152,7 @@ const ITEM_SELECT: &str = "SELECT id, batch_id, seq, source_path, display_name, 
     is_album_dir, file_count, status, skip_kind, failure_json, choices_json, updated_at \
     FROM library_import_items";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ManifestFile {
     pub path: PathBuf,
     pub identity: FileId,

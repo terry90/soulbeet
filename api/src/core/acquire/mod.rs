@@ -659,7 +659,8 @@ pub(crate) async fn discard_files_with_stamps(
                 let removed = if let Some(stamps) = stamps {
                     let original = stamps.get(file).copied();
                     tokio::task::spawn_blocking(move || {
-                        if original.is_none() || FileStamp::read(&path) != original {
+                        let metadata = std::fs::symlink_metadata(&path)?;
+                        if original.is_none() || FileStamp::from_metadata(&metadata) != original {
                             return Err(std::io::Error::other("Download changed before cleanup"));
                         }
                         std::fs::remove_file(path)

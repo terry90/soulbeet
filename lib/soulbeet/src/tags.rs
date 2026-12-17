@@ -155,16 +155,40 @@ pub fn read_tags(path: &Path) -> Result<ExistingTags, TagError> {
 /// with more than one link are refused, and writes go through a synced sibling temp file and
 /// atomic rename for crash safety and zero in-place TOCTOU.
 pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
-    save_tags(path, tags, false)
+    write_tags_checked(path, tags, |_| true).map(|_| ())
+}
+
+/// Check the opened source and the destination before replacing it. The
+/// returned metadata belongs to the output file, even if its path is reused.
+pub fn write_tags_checked(
+    path: &Path,
+    tags: &WantedTags,
+    check: impl Fn(&std::fs::Metadata) -> bool,
+) -> Result<std::fs::Metadata, TagError> {
+    save_tags(path, tags, false, check)
 }
 
 /// Updates only the supplied fields of an existing track. Empty strings and
 /// absent values leave the original fields, pictures and secondary tags intact.
 pub fn merge_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
-    save_tags(path, tags, true)
+    merge_tags_checked(path, tags, |_| true).map(|_| ())
 }
 
-fn save_tags(path: &Path, tags: &WantedTags, merge: bool) -> Result<(), TagError> {
+/// Like `write_tags_checked`, preserving fields the user did not edit.
+pub fn merge_tags_checked(
+    path: &Path,
+    tags: &WantedTags,
+    check: impl Fn(&std::fs::Metadata) -> bool,
+) -> Result<std::fs::Metadata, TagError> {
+    save_tags(path, tags, true, check)
+}
+
+fn save_tags(
+    path: &Path,
+    tags: &WantedTags,
+    merge: bool,
+    check: impl Fn(&std::fs::Metadata) -> bool,
+) -> Result<std::fs::Metadata, TagError> {
     let shown = || path.display().to_string();
     let meta = std::fs::symlink_metadata(path).map_err(|source| TagError::Stat {
         path: shown(),
@@ -204,7 +228,17 @@ fn save_tags(path: &Path, tags: &WantedTags, merge: bool) -> Result<(), TagError
     };
     let tmp = parent.join(format!(".soulbeet-tag-{}.tmp", uuid::Uuid::new_v4()));
 
-    let res = (|| -> Result<(), TagError> {
+    let unchanged = |current: &std::fs::Metadata| {
+        if current.dev() != meta.dev()
+            || current.ino() != meta.ino()
+            || current.nlink() != 1
+            || !check(current)
+        {
+            return Err(stat(std::io::Error::other("File changed before tagging")));
+        }
+        Ok(())
+    };
+    let res = (|| -> Result<std::fs::Metadata, TagError> {
         let mut tmp_file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -213,6 +247,7 @@ fn save_tags(path: &Path, tags: &WantedTags, merge: bool) -> Result<(), TagError
             .map_err(stat)?;
         {
             let mut src = std::fs::File::open(path).map_err(stat)?;
+            unchanged(&src.metadata().map_err(stat)?)?;
             std::io::copy(&mut src, &mut tmp_file).map_err(stat)?;
         }
 
@@ -279,10 +314,12 @@ fn save_tags(path: &Path, tags: &WantedTags, merge: bool) -> Result<(), TagError
 
         tmp_file.set_permissions(meta.permissions()).map_err(stat)?;
         tmp_file.sync_all().map_err(stat)?;
+        let output = tmp_file.metadata().map_err(stat)?;
         drop(tmp_file);
 
+        unchanged(&std::fs::symlink_metadata(path).map_err(stat)?)?;
         std::fs::rename(&tmp, path).map_err(stat)?;
-        Ok(())
+        Ok(output)
     })();
 
     if res.is_err() {
@@ -686,6 +723,24 @@ mod tests {
         assert!(matches!(err, TagError::Symlink { .. }), "{err}");
         assert_eq!(std::fs::read(&target).unwrap(), before);
         assert_eq!(std::fs::symlink_metadata(&target).unwrap().ino(), ino_before);
+    }
+
+    #[test]
+    fn checked_tag_writes_reject_a_replacement_during_the_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.flac");
+        let original = dir.path().join("original.flac");
+        let bytes = flac_of_silence(1);
+        std::fs::write(&path, &bytes).unwrap();
+        let result = write_tags_checked(&path, &wanted(), |_| {
+            // The input is open, but the path now names another recording.
+            std::fs::rename(&path, &original).unwrap();
+            std::fs::write(&path, b"replacement").unwrap();
+            true
+        });
+        assert!(matches!(result, Err(TagError::Stat { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&original).unwrap(), bytes);
     }
 
     #[test]

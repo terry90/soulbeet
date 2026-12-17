@@ -3,7 +3,10 @@
 //! after a restart the ledger's kept imports are restored.
 
 use super::choice::{files_gone, nothing_to_retry, resolve, validate_tag_overrides_for_mode};
-use super::{Duplicates, ImportHandle, ImportJob, ImportQueue, JobOwner, IMPORT_QUEUE};
+use super::{
+    source_changed, Duplicates, FileStamp, ImportHandle, ImportJob, ImportQueue, JobOwner,
+    IMPORT_QUEUE,
+};
 use crate::auth::UserId;
 use crate::core::discovery::Replace;
 use crate::ledger::{self, JobEvent};
@@ -12,8 +15,8 @@ use shared::download::{
     JobSlot, KeptImport, MatchChoices, MatchKind,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
-use soulbeet::tags::{merge_tags, read_tags, write_tags, WantedTags};
-use soulbeet::{DriverChoice, ImportMode, ImportOutcome, SkipReason};
+use soulbeet::tags::{read_tags, write_tags_checked, WantedTags};
+use soulbeet::{DriverChoice, ImportMode, ImportOutcome, ImportPlacement, SkipReason};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -110,6 +113,28 @@ impl Kept {
 }
 
 impl ImportJob {
+    /// Validate before offering a decision after a restart, splitting an
+    /// album, or allowing edits. The worker checks again after its queue wait.
+    pub(crate) async fn check_kept_input(&self) -> Result<(), ImportRefusal> {
+        if self.placement == ImportPlacement::CopyOnly {
+            let Some(current) = self.file_stamps().await else {
+                return Err(files_gone());
+            };
+            if current.is_empty() || self.stamps.as_ref() != Some(&current) {
+                return Err(ImportRefusal {
+                    failure: match &self.stamps {
+                        None => crate::core::reconcile::unconfirmed_import(),
+                        Some(_) => source_changed(),
+                    },
+                    kept: KeptImport::Gone,
+                });
+            }
+        } else if !self.holds_audio().await {
+            return Err(files_gone());
+        }
+        Ok(())
+    }
+
     /// Whether one of the job's rows is `slot`.
     fn has_slot(&self, slot: &JobSlot) -> bool {
         self.owner
@@ -244,7 +269,10 @@ impl RetryStore {
         let job = kept.job.clone();
         let mut dropped = vec![];
         user.retain(|item, kept| {
-            if kept.job.sources != job.sources {
+            if kept.job.sources != job.sources
+                || kept.job.files != job.files
+                || kept.job.stamps != job.stamps
+            {
                 return true;
             }
             dropped.extend(kept.slot(item).filter(|slot| !job.has_slot(slot)));
@@ -304,6 +332,37 @@ impl RetryStore {
 }
 
 impl ImportQueue {
+    /// A retry has already removed these rows from the store. Settle them
+    /// even when the automatic retry has no caller to show the refusal.
+    async fn check_taken(&self, job: &ImportJob) -> Result<(), ImportRefusal> {
+        let Err(refusal) = job.check_kept_input().await else {
+            return Ok(());
+        };
+        if let Some(owner) = &job.owner {
+            let rows: Vec<_> = owner
+                .rows
+                .iter()
+                .map(|row| {
+                    DownloadProgress {
+                        retryable: false,
+                        local_path: None,
+                        ..row.clone()
+                    }
+                    .failed_with(refusal.failure.clone())
+                })
+                .collect();
+            self.shared.deps.record(JobEvent::Slots {
+                state: ledger::JobState::Failed,
+                rows: rows.clone(),
+            });
+            self.shared
+                .deps
+                .emit(&owner.user_id, DownloadEvent::Progress(rows))
+                .await;
+        }
+        Err(refusal)
+    }
+
     pub async fn retry(
         &self,
         user: &UserId,
@@ -389,21 +448,7 @@ impl ImportQueue {
             self.shared.dismiss(dropped);
             (original, duplicates)
         };
-        if !kept_original.holds_audio().await {
-            let refusal = files_gone();
-            if let Some(owner) = &kept_original.owner {
-                let rows = owner
-                    .rows
-                    .iter()
-                    .map(|row| row.clone().failed_with(refusal.failure.clone()))
-                    .collect();
-                self.shared.deps.record(JobEvent::Slots {
-                    state: ledger::JobState::Failed,
-                    rows,
-                });
-            }
-            return Err(refusal);
-        }
+        self.check_taken(&kept_original).await?;
 
         let per_file_jobs = kept_original
             .owner
@@ -418,7 +463,13 @@ impl ImportQueue {
                     .files
                     .iter()
                     .zip(owner.rows.iter())
-                    .map(|(file, row)| ImportJob {
+                    .enumerate()
+                    .map(|(i, (file, row))| ImportJob {
+                        stamps: kept_original
+                            .stamps
+                            .as_ref()
+                            .and_then(|stamps| stamps.get(i))
+                            .map(|&stamp| vec![stamp]),
                         sources: vec![file.clone()],
                         files: vec![file.clone()],
                         target: kept_original.target.clone(),
@@ -441,7 +492,7 @@ impl ImportQueue {
 
         if let Some(jobs) = per_file_jobs {
             for single_job in jobs {
-                let _ = self.submit(single_job).await;
+                let _ = self.submit_captured(single_job).await;
             }
         } else {
             let sources = if !kept_original.files.is_empty()
@@ -461,7 +512,7 @@ impl ImportQueue {
                 lock_retries: 0,
                 ..(*kept_original).clone()
             };
-            let _ = self.submit(single_job).await;
+            let _ = self.submit_captured(single_job).await;
         }
         Ok(())
     }
@@ -524,33 +575,20 @@ impl ImportQueue {
         &self,
         user: &UserId,
         kept_original: Arc<ImportJob>,
-        job: ImportJob,
+        mut job: ImportJob,
         tag_overrides: Option<AsIsTagOverrides>,
     ) -> Result<(), ImportRefusal> {
-        if !job.holds_audio().await {
-            let refusal = files_gone();
-            // The job is no longer kept, so its slots end as a restart would end them.
-            if let Some(owner) = &job.owner {
-                let rows = owner
-                    .rows
-                    .iter()
-                    .map(|row| row.clone().failed_with(refusal.failure.clone()))
-                    .collect();
-                self.shared.deps.record(JobEvent::Slots {
-                    state: ledger::JobState::Failed,
-                    rows,
-                });
-            }
-            return Err(refusal);
-        }
+        self.check_taken(&job).await?;
         let is_as_is = job.choice == DriverChoice::AsIs;
         let user_id = user.to_string();
         if let Some(ref overrides) = tag_overrides {
             let fallback_root = crate::config::CONFIG.download_path();
             if let Err(err_msg) =
-                stamp_tags_on_job(&job, overrides, Some(fallback_root.as_path())).await
+                stamp_tags_on_job(&mut job, overrides, Some(fallback_root.as_path())).await
             {
-                // Re-keep the job so the user can fix or try another option.
+                // Earlier tracks in an album may already have been retagged.
+                let mut kept_original = kept_original;
+                Arc::make_mut(&mut kept_original).stamps = job.stamps;
                 let evicted = {
                     let _emit = self.shared.emit_lock.lock().await;
                     self.shared
@@ -570,7 +608,7 @@ impl ImportQueue {
                 });
             }
         }
-        let handle = self.submit(job).await;
+        let handle = self.submit_captured(job).await;
         if is_as_is && Arc::ptr_eq(&self.shared, &IMPORT_QUEUE.shared) {
             tokio::spawn(mark_as_is_on_success(handle, user_id, tag_overrides));
         }
@@ -578,8 +616,8 @@ impl ImportQueue {
     }
 
     /// Keeps `job` for its rows' Retry as a finished automatic run would have
-    /// (a kept import read back after a restart), when its sources still hold
-    /// audio; files_gone() otherwise, keeping nothing. When `shown`, the rows
+    /// (a kept import read back after a restart), only while the original
+    /// files are still present and unchanged. When `shown`, the rows
     /// its last run left, say the queue runs it again by itself after its
     /// library database was locked, the queue does, from its first wait.
     pub async fn restore(
@@ -587,9 +625,7 @@ impl ImportQueue {
         job: ImportJob,
         shown: &[DownloadProgress],
     ) -> Result<(), ImportRefusal> {
-        if !job.holds_audio().await {
-            return Err(files_gone());
-        }
+        job.check_kept_input().await?;
         let needs_attention = shown.iter().any(|row| {
             matches!(row.state, DownloadState::ImportSkipped)
                 || row.failure.as_ref().is_some_and(|f| {
@@ -673,7 +709,7 @@ impl ImportQueue {
         };
         let mut files_left = Vec::new();
         if let Some(root) = &job.cleanup_root {
-            for (path, e) in crate::core::acquire::discard_files(&job.files, root).await {
+            for (path, e) in job.discard_staged(&job.files, root).await {
                 warn!(
                     "Could not delete the discarded import {}: {e}",
                     path.display()
@@ -799,25 +835,28 @@ pub(crate) fn infer_disc_from_path(path: &Path) -> Option<u32> {
     None
 }
 
-enum TagTarget {
-    Download,
-    Library { break_hardlinks: bool },
+type LibraryTagWriter<'a> = dyn FnMut(&Path, &WantedTags) -> Result<(), String> + 'a;
+
+enum TagTarget<'a> {
+    Download(&'a mut HashMap<PathBuf, FileStamp>),
+    Library(&'a mut LibraryTagWriter<'a>),
 }
 
-impl TagTarget {
-    fn write(&self, path: &Path, tags: &WantedTags) -> Result<(), String> {
+impl TagTarget<'_> {
+    fn write(&mut self, path: &Path, tags: &WantedTags) -> Result<(), String> {
         match self {
-            Self::Download => write_tags(path, tags),
-            Self::Library { break_hardlinks } => {
-                if *break_hardlinks {
-                    crate::core::tracks::cow::break_hardlink_if_shared(path).map_err(|e| {
-                        format!("Could not isolate shared hardlink before tagging: {e}")
-                    })?;
-                }
-                merge_tags(path, tags)
+            Self::Download(stamps) => {
+                let expected = stamps.get_mut(path).ok_or_else(|| source_changed().message)?;
+                let output = write_tags_checked(path, tags, |metadata| {
+                    FileStamp::from_metadata(metadata) == Some(*expected)
+                })
+                .map_err(|e| e.to_string())?;
+                *expected =
+                    FileStamp::from_metadata(&output).ok_or_else(|| source_changed().message)?;
+                Ok(())
             }
+            Self::Library(write) => write(path, tags),
         }
-        .map_err(|e| e.to_string())
     }
 }
 
@@ -830,32 +869,27 @@ impl TagTarget {
 /// disc totals, and dates (or infers missing track numbers from filenames and
 /// missing disc numbers from `CD1`/`Disc 2` parent folders). Compute missing
 /// totals only from the validated file list and preserve any existing totals.
-/// When `break_hardlinks` is true, detaches any shared hardlinks via CoW before
-/// writing tags.
+/// The caller controls each write so in-place imports can track and roll back
+/// each completed edit, including when a later song fails.
 pub(crate) fn stamp_tags_on_files(
     files: &[PathBuf],
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
-    break_hardlinks: bool,
+    mut write: impl FnMut(&Path, &WantedTags) -> Result<(), String>,
 ) -> Result<(), String> {
-    stamp_tags(
-        files,
-        mode,
-        overrides,
-        TagTarget::Library { break_hardlinks },
-    )
+    stamp_tags(files, mode, overrides, TagTarget::Library(&mut write))
 }
 
 fn stamp_tags(
     files: &[PathBuf],
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
-    target: TagTarget,
+    mut target: TagTarget<'_>,
 ) -> Result<(), String> {
     if files.is_empty() {
         return Err("Refused to write tags: no audio files provided".into());
     }
-    let merging = matches!(target, TagTarget::Library { .. });
+    let merging = matches!(target, TagTarget::Library(_));
     let album_artist = match &overrides.album_artist {
         Some(artist) => artist.clone(),
         None if merging => String::new(),
@@ -1022,7 +1056,7 @@ fn stamp_tags(
 /// optional `year` while preserving existing per-track titles/track numbers/disc
 /// tags or inferring missing ones from filenames and disc folders.
 async fn stamp_tags_on_job(
-    job: &ImportJob,
+    job: &mut ImportJob,
     overrides: &AsIsTagOverrides,
     fallback_root: Option<&Path>,
 ) -> Result<(), String> {
@@ -1045,7 +1079,8 @@ async fn stamp_tags_on_job(
 
     // Validate EVERY file before mutating any file on disk.
     let mut canonical_files = Vec::with_capacity(job.files.len());
-    for path in &job.files {
+    let mut stamps = HashMap::new();
+    for (index, path) in job.files.iter().enumerate() {
         let meta = tokio::fs::symlink_metadata(path)
             .await
             .map_err(|e| format!("Could not inspect file before tagging: {e}"))?;
@@ -1058,16 +1093,36 @@ async fn stamp_tags_on_job(
         if !canonical_file.starts_with(&canonical_root) {
             return Err("Refused to write tags: file is outside the download directory".into());
         }
+        let expected = job
+            .stamps
+            .as_ref()
+            .and_then(|s| s.get(index))
+            .copied()
+            .ok_or_else(|| source_changed().message)?;
+        if FileStamp::from_metadata(&meta) != Some(expected) {
+            return Err(source_changed().message);
+        }
+        stamps.insert(canonical_file.clone(), expected);
         canonical_files.push(canonical_file);
     }
 
     let mode = job.mode;
     let overrides = overrides.clone();
-    tokio::task::spawn_blocking(move || {
-        stamp_tags(&canonical_files, mode, &overrides, TagTarget::Download)
+    let (result, updated) = tokio::task::spawn_blocking(move || {
+        let result = stamp_tags(
+            &canonical_files,
+            mode,
+            &overrides,
+            TagTarget::Download(&mut stamps),
+        );
+        // The album writer can sort tracks differently from the download.
+        let updated = canonical_files.iter().map(|p| stamps[p]).collect();
+        (result, updated)
     })
     .await
-    .map_err(|e| format!("tag writer panicked: {e}"))?
+    .map_err(|e| format!("tag writer panicked: {e}"))?;
+    job.stamps = Some(updated);
+    result
 }
 
 /// Marks matching `fast_acquisitions` rows as `imported_as_is = 1` so background archival
@@ -1556,14 +1611,91 @@ mod tests {
     ) -> (ImportJob, DownloadProgress) {
         let (queue, stub, deps) = locking_queue(waits);
         stub.script(locked());
-        let locking = owned(
+        let mut locking = owned(
             job(file(tmp, "dl/a.flac"), &tmp.join("lib")),
             &alice(),
             &["a"],
         );
-        finish(queue.submit(locking.clone()).await).await;
-        let restored = ImportJob::from_stored(locking.stored().unwrap(), alice());
+        locking.placement = soulbeet::ImportPlacement::CopyOnly;
+        finish(queue.submit(locking).await).await;
+        let Some(JobEvent::ImportDone(done)) = deps.ledger_events().pop() else {
+            panic!("missing locked import");
+        };
+        assert!(done.import.stamps.is_some());
+        let restored = ImportJob::from_stored(done.import, alice());
         (restored, done_row(&deps, "a", 1).await)
+    }
+
+    #[tokio::test]
+    async fn a_lock_retry_never_adopts_a_replacement_after_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let delay = Duration::from_secs(3600);
+        let (restored, shown) = locked_before_a_restart(tmp.path(), vec![delay]).await;
+        let path = restored.files[0].clone();
+        let (queue, stub, deps) = locking_queue(vec![delay]);
+        queue.restore(restored, &[shown]).await.unwrap();
+        let kept = queue.kept(&alice(), "a").unwrap();
+        std::fs::rename(&path, tmp.path().join("original.flac")).unwrap();
+        std::fs::write(&path, b"").unwrap();
+
+        queue.clone().retry_locked(kept, Duration::ZERO).await;
+        let row = done_row(&deps, "a", 1).await;
+        assert_eq!(row.failure.unwrap().code, FailureCode::SourceFileChanged);
+        assert!(!row.retryable);
+        assert_eq!(stub.calls(), 0);
+        assert!(path.exists());
+        assert!(queue.kept(&alice(), "a").is_err());
+    }
+
+    #[tokio::test]
+    async fn replaced_downloads_are_never_retagged_retried_or_discarded() {
+        for action in ["retry", "tag", "discard", "evict", "split"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (queue, stub, _) = queue(StubImporter::new());
+            let root = tmp.path().join("dl");
+            let path = file(&root, "album/a.flac");
+            let mut download = owned(job(path.clone(), &tmp.path().join("lib")), &alice(), &["a"]);
+            download.placement = soulbeet::ImportPlacement::CopyOnly;
+            download.cleanup_root = Some(root);
+            if action == "split" {
+                download.mode = ImportMode::Album;
+                download.sources = vec![path.parent().unwrap().to_path_buf()];
+            }
+            stub.script(no_match(1));
+            finish(queue.submit(download).await).await;
+            std::fs::rename(&path, tmp.path().join("original.flac")).unwrap();
+            let replacement = minimal_flac();
+            std::fs::write(&path, &replacement).unwrap();
+            match action {
+                "discard" => {
+                    let discarded = queue.discard(&alice(), "a").await.unwrap();
+                    assert_eq!(discarded.files_left[0].path, path);
+                }
+                "evict" => {
+                    let evicted = queue.kept(&alice(), "a").unwrap();
+                    queue.forget_retries(&alice(), &["a".into()]);
+                    queue.shared.cleanup_evicted(vec![evicted]).await;
+                }
+                _ => {
+                    let choice = match action {
+                        "tag" => ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                            artist: "Burial".into(),
+                            title: "Archangel".into(),
+                            album: None,
+                            album_artist: None,
+                            year: None,
+                        }),
+                        "split" => ImportChoice::AsSingletons,
+                        _ => ImportChoice::Auto,
+                    };
+                    let refusal = queue.retry(&alice(), "a", choice).await.unwrap_err();
+                    assert_eq!(refusal.failure.code, FailureCode::SourceFileChanged);
+                    assert_eq!(refusal.kept, KeptImport::Gone);
+                }
+            }
+            assert_eq!(stub.calls(), 1);
+            assert_eq!(std::fs::read(path).unwrap(), replacement);
+        }
     }
 
     #[tokio::test]
@@ -1727,6 +1859,7 @@ mod tests {
         use crate::import_queue::test_support::row;
         use crate::import_queue::JobOwner;
         Arc::new(ImportJob {
+            stamps: None,
             sources: vec![std::path::PathBuf::from(format!("/dl/{item}.flac"))],
             files: vec![std::path::PathBuf::from(format!("/dl/{item}.flac"))],
             target: std::path::PathBuf::from("/music"),
@@ -1813,7 +1946,8 @@ mod tests {
         let (queue, _, deps) = queue(StubImporter::new());
         for (id, dir) in [("j1", "dl1"), ("j2", "dl2")] {
             let source = file(tmp.path(), &format!("{dir}/a.flac"));
-            let kept = under(owned(job(source, &lib), &alice(), &["a"]), id);
+            let mut kept = under(owned(job(source, &lib), &alice(), &["a"]), id);
+            kept.stamps = kept.file_stamps().await;
             let restored = ImportJob::from_stored(kept.stored().unwrap(), alice());
             assert_eq!(queue.restore(restored, &[]).await, Ok(()));
         }
@@ -1854,6 +1988,7 @@ mod tests {
         };
         // First job is a 3-track album; when evicted, ALL 3 rows must be evicted together.
         let album_job = Arc::new(ImportJob {
+            stamps: None,
             sources: vec![std::path::PathBuf::from("/dl/album0")],
             files: vec![
                 std::path::PathBuf::from("/dl/album0/01.flac"),
@@ -2029,6 +2164,7 @@ mod tests {
         ));
         let mut failing = owned(job(src.clone(), &tmp.path().join("lib")), &alice(), &["a"]);
         failing.cleanup_root = Some(tmp.path().join("dl"));
+        failing.placement = soulbeet::ImportPlacement::CopyOnly;
         finish(queue.submit(failing).await).await;
 
         let choices = queue.import_choices(&alice(), "a").unwrap();
@@ -2300,7 +2436,7 @@ mod tests {
         );
         outside_job.cleanup_root = Some(dl_root);
         let err = super::stamp_tags_on_job(
-            &outside_job,
+            &mut outside_job,
             &AsIsTagOverrides {
                 artist: "Artist".into(),
                 title: "Title".into(),
@@ -2390,9 +2526,10 @@ mod tests {
         album_job.mode = ImportMode::Album;
         album_job.files = vec![cd1_t1.clone(), cd1_t2.clone(), cd2_t1.clone()];
         album_job.cleanup_root = Some(dl_root.clone());
+        album_job.stamps = album_job.file_stamps().await;
 
         super::stamp_tags_on_job(
-            &album_job,
+            &mut album_job,
             &AsIsTagOverrides {
                 artist: "Boards of Canada".into(),
                 title: String::new(),
@@ -2474,8 +2611,9 @@ mod tests {
         flat_job.mode = ImportMode::Album;
         flat_job.files = vec![f1.clone(), f2.clone()];
         flat_job.cleanup_root = Some(dl_root);
+        flat_job.stamps = flat_job.file_stamps().await;
         super::stamp_tags_on_job(
-            &flat_job,
+            &mut flat_job,
             &AsIsTagOverrides {
                 artist: "Boards of Canada".into(),
                 title: String::new(),
