@@ -1,0 +1,21 @@
+[package]
+name = "soulbeet-i18n"
+version = "1.0.0-beta-1"
+edition = "2021"
+description = "Compile-time verified internationalization catalog and formatting utilities for Soulbeet."
+
+[features]
+default = []
+dioxus = ["dep:dioxus"]
+pseudo-locale = []
+
+[dependencies]
+dioxus = { workspace = true, optional = true }
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

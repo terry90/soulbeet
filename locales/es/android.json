@@ -1,0 +1,12 @@
+{
+  "app_name": "Soulbeet",
+  "share_target_label": "Importar a Soulbeet",
+  "widget_description": "Controles rápidos de reproducción y acciones de descubrimiento",
+  "auto_action_keep": "Guardar",
+  "auto_action_skip": "Omitir",
+  "auto_action_star": "Favorita",
+  "auto_action_unstar": "Quitar favorita",
+  "auto_action_one_star_skip": "1★ y omitir",
+  "auto_action_track_radio": "Radio de canción",
+  "auto_continue_listening": "Seguir escuchando"
+}

@@ -1,0 +1,19 @@
+{
+  "settings.title": "Ajustes",
+  "settings.tab.general": "General y reproducción",
+  "settings.tab.library": "Biblioteca y calidad",
+  "settings.tab.discovery": "Descubrimiento y gustos",
+  "settings.tab.account": "Cuenta y apps",
+  "settings.tab.users": "Usuarios y bibliotecas",
+  "settings.tab.connections": "Conexiones y servicios",
+  "settings.tab.system": "Sistema y estado",
+  "settings.language.section": "Idioma",
+  "settings.language.label": "Idioma de la interfaz",
+  "settings.language.description": "Elige el idioma que se usa en Soulbeet.",
+  "settings.language.auto": "Automático (Sistema)",
+  "settings.language.pseudo": "Pseudolocalización (Dev)",
+  "settings.connected_apps": "Apps conectadas",
+  "settings.save": "Guardar",
+  "settings.saved": "Guardado",
+  "settings.cancel": "Cancelar"
+}

@@ -1,0 +1,12 @@
+{
+  "discover.title": "Entdecken",
+  "discover.by_vibe": "Nach Stimmung",
+  "discover.evolving_mixes": "Dynamische Mixes",
+  "discover.keep": "Behalten",
+  "discover.skip": "Überspringen",
+  "discover.continue_listening": "Weiterhören",
+  "discover.pending_count": {
+    "one": "{count} Titel zum Prüfen",
+    "other": "{count} Titel zum Prüfen"
+  }
+}

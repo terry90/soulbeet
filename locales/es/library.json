@@ -1,0 +1,11 @@
+{
+  "library.title": "Biblioteca",
+  "library.albums": "Álbumes",
+  "library.artists": "Artistas",
+  "library.tracks": "Canciones",
+  "library.playlist": "Playlist",
+  "library.playlists": "Playlists",
+  "library.favorites": "Favoritos",
+  "library.recently_added": "Añadidos recientemente",
+  "library.search_placeholder": "Buscar artistas, álbumes, canciones..."
+}

@@ -55,13 +55,36 @@ impl PartialEq for MiniPlayerProps {
 
 #[component]
 fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
+    let initial_locale = props.bridge.snapshot_rx.borrow().locale;
+    rsx! {
+        ui::LocaleProvider {
+            initial_locale,
+            initial_preference: None,
+            MiniPlayerBody { bridge: props.bridge }
+        }
+    }
+}
+
+#[component]
+fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
     let bridge = props.bridge.clone();
     let generation = bridge.generation;
     let core_for_art = bridge.core.clone();
     use_cover_art_asset_handler(move || core_for_art.clone());
 
+    let mut locale_ctx = ui::use_locale_context();
     let mut snapshot = use_signal(|| bridge.snapshot_rx.borrow().clone());
     let action_tx = bridge.action_tx.clone();
+
+    // Keep Mini-Player WebView <html lang> and <html dir> synchronized with active locale.
+    use_effect(move || {
+        let active = (locale_ctx.locale)();
+        let lang = active.bcp47();
+        let dir = active.dir().as_str();
+        document::eval(&format!(
+            "document.documentElement.lang = {lang:?}; document.documentElement.dir = {dir:?};"
+        ));
+    });
 
     // Emit `Closed(generation)` strictly once on window teardown so rapid close/reopen
     // never races with a newer Mini-Player window.
@@ -72,7 +95,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
         });
     }
 
-    // Live-subscribe to main Studio playback snapshots
+    // Live-subscribe to main Studio playback snapshots (including active locale updates)
     {
         let rx_source = bridge.snapshot_rx.clone();
         use_future(move || {
@@ -80,6 +103,9 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
             async move {
                 while rx.changed().await.is_ok() {
                     let latest: MiniPlayerSnapshot = rx.borrow().clone();
+                    if *locale_ctx.locale.peek() != latest.locale {
+                        locale_ctx.set_override(latest.locale);
+                    }
                     snapshot.set(latest);
                 }
             }

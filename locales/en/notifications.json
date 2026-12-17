@@ -1,0 +1,10 @@
+{
+  "notifications.title": "Notifications",
+  "notifications.empty": "No notifications yet.",
+  "notifications.mark_all_read": "Mark all read",
+  "notifications.unread_count": {
+    "one": "{count} unread notification",
+    "other": "{count} unread notifications"
+  },
+  "notifications.download_complete": "{title} is ready in your library."
+}

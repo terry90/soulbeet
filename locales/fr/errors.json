@@ -1,0 +1,8 @@
+{
+  "errors.generic": "Une erreur est survenue. Veuillez réessayer.",
+  "errors.network": "Impossible de joindre le serveur Soulbeet.",
+  "errors.unauthorized": "Veuillez vous connecter pour continuer.",
+  "errors.not_found": "L'élément demandé est introuvable.",
+  "errors.playback_failed": "Échec de la lecture de {title}.",
+  "errors.retry": "Réessayer"
+}

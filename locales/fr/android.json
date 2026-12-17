@@ -1,0 +1,12 @@
+{
+  "app_name": "Soulbeet",
+  "share_target_label": "Importer dans Soulbeet",
+  "widget_description": "Contrôles de lecture rapide et actions de découverte",
+  "auto_action_keep": "Garder",
+  "auto_action_skip": "Ignorer",
+  "auto_action_star": "Favori",
+  "auto_action_unstar": "Retirer favori",
+  "auto_action_one_star_skip": "1★ et ignorer",
+  "auto_action_track_radio": "Radio du titre",
+  "auto_continue_listening": "Lecture continue"
+}

@@ -33,7 +33,7 @@ use ui::{
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, use_desktop_studio, DesktopStudioProvider,
+    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
 };
 use crate::views::{
     ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
@@ -62,12 +62,40 @@ fn main() {
 
 #[component]
 fn App() -> Element {
+    let (initial_preference, initial_locale) = use_hook(|| {
+        let cfg = DesktopConfig::load_from_disk();
+        let pref = cfg.locale_preference();
+        let effective = ui::LocaleContext::resolve_effective(pref, ui::detect_system_locale());
+        (pref, effective)
+    });
+
     rsx! {
         StudioAssets {}
-        DesktopStudioProvider {
-            DesktopRoot {}
+        ui::LocaleProvider {
+            initial_locale,
+            initial_preference,
+            DesktopLocaleEffects {}
+            DesktopStudioProvider {
+                DesktopRoot {}
+            }
         }
     }
+}
+
+#[component]
+fn DesktopLocaleEffects() -> Element {
+    let locale_ctx = ui::use_locale_context();
+
+    use_effect(move || {
+        let active = (locale_ctx.locale)();
+        let lang = active.bcp47();
+        let dir = active.dir().as_str();
+        document::eval(&format!(
+            "document.documentElement.lang = {lang:?}; document.documentElement.dir = {dir:?};"
+        ));
+    });
+
+    rsx! {}
 }
 
 /// Top-level gate component: strictly obeys Dioxus 0.7 Rules of Hooks by isolating all Studio

@@ -641,10 +641,17 @@ internal object MediaLibraryResolver {
         mediaId: String,
         artAuthority: String,
         packageName: String? = null,
+        context: Context? = null,
     ): MediaItem? {
         val offlineOnly = AutoBrowseTree.isOfflineId(mediaId) || core.isOfflineOnly()
-        val resolved = resolveBrowseItem(core, AutoBrowseTree.unscopedId(mediaId), artAuthority, packageName, offlineOnly)
-            ?: return null
+        val resolved = resolveBrowseItem(
+            core = core,
+            mediaId = AutoBrowseTree.unscopedId(mediaId),
+            artAuthority = artAuthority,
+            packageName = packageName,
+            offlineOnly = offlineOnly,
+            context = context,
+        ) ?: return null
         // onGetItem must round-trip the exact ID even when mapping full track metadata.
         return if (resolved.mediaId == mediaId) resolved else resolved.buildUpon().setMediaId(mediaId).build()
     }
@@ -655,9 +662,10 @@ internal object MediaLibraryResolver {
         artAuthority: String,
         packageName: String?,
         offlineOnly: Boolean,
+        context: Context? = null,
     ): MediaItem? {
         if (mediaId == AutoBrowseTree.ROOT_ID) return AutoBrowseTree.rootMediaItem()
-        if (mediaId == AutoBrowseTree.RECENT_ROOT_ID) return AutoBrowseTree.recentRootMediaItem()
+        if (mediaId == AutoBrowseTree.RECENT_ROOT_ID) return AutoBrowseTree.recentRootMediaItem(context)
 
         core.autoRootTabs().firstOrNull { it.id == mediaId }?.let { tab ->
             return AutoBrowseTree.mapNode(tab, artAuthority, packageName = packageName)
@@ -1463,6 +1471,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val artAuthority: String
         get() = CoverArtContentProvider.authorityFor(applicationContext)
 
+    private fun localizedContext(): Context =
+        LocalizedContext.wrap(this, LocalizedContext.readSavedLocaleTag(this))
+
     // Legacy MediaBrowser and MediaController use different callbacks for the same host.
     private fun isOfflineBrowser(controller: MediaSession.ControllerInfo): Boolean =
         controller in offlineBrowsers ||
@@ -1602,6 +1613,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         // A head unit can stay connected while setup finishes on the phone.
         serviceScope.launch {
             SoulbeetCoreProvider.clients.drop(1).collect { client ->
+                if (client != null) {
+                    client.setActiveLocale(
+                        LocalizedContext.effectiveBcp47(this@SoulbeetMediaLibraryService),
+                    )
+                }
                 searchResultCache.clear()
                 val count = if (client == null) 1 else AutoBrowseTree.MAX_ROOT_TABS
                 val session = mediaLibrarySession ?: return@collect
@@ -1647,6 +1663,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             endlessIncludeDiscovery = initialRepo.endlessIncludeDiscovery
             val core = withContext(Dispatchers.IO) { awaitCore() }
             if (core != null) {
+                core.setActiveLocale(
+                    LocalizedContext.effectiveBcp47(this@SoulbeetMediaLibraryService),
+                )
                 loadEndlessSettingsFromCore(core)
             }
         }
@@ -1679,6 +1698,25 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .drop(1)
                 .collect {
                     notifyAutoMixTabsChanged()
+                }
+        }
+
+        // Refresh custom action labels and browse tree when the app locale changes at runtime.
+        serviceScope.launch {
+            repository.localeVersion
+                .drop(1)
+                .collect {
+                    publishControllerCustomLayouts(
+                        trackContext = currentTrackContext,
+                        secondaryAction = repository.playbackState.value.librarySecondaryAction,
+                        forceRefresh = true,
+                    )
+                    searchResultCache.clear()
+                    val session = mediaLibrarySession ?: return@collect
+                    val count = if (coreOrNull() == null) 1 else AutoBrowseTree.MAX_ROOT_TABS
+                    session.notifyChildrenChanged(AutoBrowseTree.ROOT_ID, count, null)
+                    session.notifyChildrenChanged(AutoBrowseTree.offlineId(AutoBrowseTree.ROOT_ID), count, null)
+                    session.notifyChildrenChanged(AutoBrowseTree.RECENT_ROOT_ID, 1, null)
                 }
         }
     }
@@ -1850,7 +1888,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .setSuggested(params?.isSuggested ?: false)
                 .build()
             val rootItem = if (isRecent) {
-                AutoBrowseTree.recentRootMediaItem()
+                AutoBrowseTree.recentRootMediaItem(localizedContext())
             } else {
                 AutoBrowseTree.rootMediaItem()
             }
@@ -1914,9 +1952,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> =
             serviceScope.future(Dispatchers.IO) {
+                val localizedCtx = localizedContext()
                 val root = when (AutoBrowseTree.unscopedId(mediaId)) {
                     AutoBrowseTree.ROOT_ID -> AutoBrowseTree.rootMediaItem()
-                    AutoBrowseTree.RECENT_ROOT_ID -> AutoBrowseTree.recentRootMediaItem()
+                    AutoBrowseTree.RECENT_ROOT_ID -> AutoBrowseTree.recentRootMediaItem(localizedCtx)
                     else -> null
                 }
                 if (root != null) {
@@ -1929,6 +1968,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     mediaId = mediaId,
                     artAuthority = artAuthority,
                     packageName = applicationContext.packageName,
+                    context = localizedCtx,
                 ) ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 LibraryResult.ofItem(resolved, null)
             }
@@ -2214,6 +2254,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             currentTrackContextProvider = { currentTrackContext },
             isCurrent = ::isCurrent,
             canEnqueue = { canEnqueueTrackAction(action, displayed, transportIntent, radioRequest) },
+            contextProvider = { localizedContext() },
             onUpdateTrackContext = { updated ->
                 trackContextGeneration++
                 currentTrackContext = updated
@@ -3108,15 +3149,28 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private fun publishControllerCustomLayouts(
         trackContext: TrackActionContext?,
         secondaryAction: LibrarySecondaryAction,
+        forceRefresh: Boolean = false,
     ) {
         // A catalog refresh can supply a discovery row ID without changing a single button.
         // Keep the existing binding in that case, including any action already in flight.
         val allowRadio = !offlinePlayback(player)
-        if (trackButtons.generation == trackContextGeneration && trackButtons.secondary == secondaryAction &&
-            trackButtons.allowRadio == allowRadio && trackButtons.context?.sameControls(trackContext) == true
+        val localeTag = LocalizedContext.readSavedLocaleTag(this)
+        if (!forceRefresh && trackButtons.generation == trackContextGeneration &&
+            trackButtons.secondary == secondaryAction &&
+            trackButtons.allowRadio == allowRadio &&
+            trackButtons.localeTag == localeTag &&
+            trackButtons.context?.sameControls(trackContext) == true
         ) return
         trackButtons.retire()
-        trackButtons = TrackActionBindings(trackContext, secondaryAction, trackContextGeneration, allowRadio)
+        val localizedCtx = LocalizedContext.wrap(this, localeTag)
+        trackButtons = TrackActionBindings(
+            context = trackContext,
+            secondary = secondaryAction,
+            generation = trackContextGeneration,
+            allowRadio = allowRadio,
+            resourceContext = localizedCtx,
+            localeTag = localeTag,
+        )
         val session = mediaLibrarySession ?: return
         val controllers = session.connectedControllers
         for (controller in controllers) {

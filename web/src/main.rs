@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 #[cfg(test)]
 use shared::system::NavidromeStatus;
 
-use ui::{HealthProvider, SettingsProvider};
+use ui::{HealthProvider, Locale, LocaleProvider, SettingsProvider};
 #[cfg(test)]
 use views::navidrome_banner;
 use views::{
@@ -77,7 +77,29 @@ pub enum Route {
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
 const MIX_SLEEVE_ANIM_JS: Asset = asset!("/assets/mix_sleeve_animations.js");
-const OLED_PREPAINT_SCRIPT: &str = "try { if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); } catch (_) {}";
+const OLED_PREPAINT_SCRIPT: &str = "try { \
+if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); \
+var sup = { en: 'en', fr: 'fr', de: 'de', es: 'es' }; \
+var norm = function(t, allowPseudo) { \
+if (!t) return null; \
+var s = String(t).trim().replace(/_/g, '-').toLowerCase(); \
+if (!s) return null; \
+if (allowPseudo && (s === 'pseudo' || s === 'en-x-pseudo')) return 'en-x-pseudo'; \
+if (sup[s]) return sup[s]; \
+var p = s.split('-')[0]; \
+return sup[p] || null; \
+}; \
+var lang = null; \
+try { lang = norm(new URLSearchParams(window.location.search).get('lang'), true); } catch (_) {} \
+if (!lang) { try { lang = norm(localStorage.getItem('soulbeet_locale'), false); } catch (_) {} } \
+if (!lang) { \
+var navs = (navigator.languages && navigator.languages.length) ? navigator.languages : (navigator.language ? [navigator.language] : []); \
+for (var i = 0; i < navs.length; i++) { lang = norm(navs[i], false); if (lang) break; } \
+} \
+lang = lang || 'en'; \
+document.documentElement.lang = lang; \
+document.documentElement.dir = /^(ar|he|fa|ur)(-|$)/.test(lang) ? 'rtl' : 'ltr'; \
+} catch (_) {}";
 
 #[cfg(feature = "server")]
 fn pwa_assets_router() -> axum::Router {
@@ -398,14 +420,106 @@ fn App() -> Element {
         document::Script { src: MIX_SLEEVE_ANIM_JS }
         document::Title { "Soulbeet" }
 
-        AuthProvider {
-            SettingsProvider {
-                HealthProvider {
-                    Router::<Route> {}
+        LocaleProvider {
+            initial_locale: Locale::En,
+            initial_preference: None,
+            WebLocaleEffects {}
+            AuthProvider {
+                SettingsProvider {
+                    LocaleSettingsBridge {}
+                    HealthProvider {
+                        Router::<Route> {}
+                    }
                 }
             }
         }
     }
+}
+
+fn apply_web_document_locale(locale: Locale) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(doc_el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
+        let _ = doc_el.set_attribute("lang", locale.bcp47());
+        let _ = doc_el.set_attribute("dir", locale.dir().as_str());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = locale;
+    }
+}
+
+#[component]
+fn WebLocaleEffects() -> Element {
+    let mut locale_ctx = ui::use_locale_context();
+    let mut hydrated = use_signal(|| false);
+
+    // Client-only initial locale hydration after SSR parity: ?lang= -> localStorage -> system.
+    use_effect(move || {
+        if *hydrated.peek() {
+            return;
+        }
+        hydrated.set(true);
+        if let Some(query_loc) = ui::parse_locale_query_param() {
+            locale_ctx.set_override(query_loc);
+        } else if let Some(stored) = ui::read_stored_locale() {
+            locale_ctx.set_preference(Some(stored));
+        } else {
+            locale_ctx.set_preference(None);
+        }
+    });
+
+    // Keep <html lang> and <html dir> synchronized whenever the active locale changes.
+    use_effect(move || {
+        let active = (locale_ctx.locale)();
+        apply_web_document_locale(active);
+    });
+
+    rsx! {}
+}
+
+#[component]
+fn LocaleSettingsBridge() -> Element {
+    let settings = ui::use_settings();
+    let mut locale_ctx = ui::use_locale_context();
+    let mut last_applied = use_signal(|| None::<(String, Option<String>)>);
+
+    use_effect(move || {
+        let Some(user_settings) = settings.get() else {
+            last_applied.set(None);
+            return;
+        };
+        let key = (user_settings.user_id.clone(), user_settings.locale.clone());
+        if last_applied.peek().as_ref() == Some(&key) {
+            return;
+        }
+        last_applied.set(Some(key));
+
+        // Never override an explicit `?lang=` dev/E2E query parameter.
+        if ui::parse_locale_query_param().is_some() {
+            return;
+        }
+
+        match user_settings
+            .locale
+            .as_deref()
+            .and_then(Locale::from_bcp47)
+            .filter(|loc| !loc.is_pseudo())
+        {
+            Some(loc) => {
+                ui::write_stored_locale(Some(loc));
+                locale_ctx.set_preference(Some(loc));
+            }
+            None => {
+                ui::write_stored_locale(None);
+                locale_ctx.set_preference(None);
+            }
+        }
+    });
+
+    rsx! {}
 }
 
 fn is_login_route(route: &Route) -> bool {

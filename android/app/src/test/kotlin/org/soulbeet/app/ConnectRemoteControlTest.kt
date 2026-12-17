@@ -1463,6 +1463,15 @@ class ConnectRemoteControlTest {
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
         val deletedTrackIds = mutableListOf<String>()
         val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
+        var activeLocaleValue: String = "en"
+        var localePreferenceValue: String? = null
+        var localeDirty: Boolean = false
+        val setActiveLocaleCalls = mutableListOf<String>()
+        val setLocalePreferenceCalls = mutableListOf<String?>()
+        var bootstrapResponse: FfiClientBootstrap? = null
+        var fetchBootstrapHandler: (suspend () -> FfiClientBootstrap?)? = null
+        var setLocalePreferenceHandler: (suspend (String?) -> Unit)? = null
+        var onSetActiveLocale: ((String) -> Unit)? = null
 
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> {
             getTracksByIdsCalls++
@@ -1521,7 +1530,41 @@ class ConnectRemoteControlTest {
             return enqueuedMutations.size.toLong()
         }
         override suspend fun enqueueMutationWithKey(mutation: FfiOutboxMutation, idempotencyKey: String): Long = 0L
-        override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
+        override suspend fun fetchBootstrap(): FfiClientBootstrap? {
+            val boot = fetchBootstrapHandler?.invoke() ?: bootstrapResponse
+            if (boot != null && !localeDirty) {
+                val normalized = boot.locale?.trim()?.takeIf {
+                    it.isNotEmpty() && !it.equals("auto", ignoreCase = true)
+                }
+                localePreferenceValue = normalized
+                if (normalized != null) {
+                    activeLocaleValue = normalized
+                }
+            }
+            return boot
+        }
+        override fun getActiveLocale(): String = activeLocaleValue
+        override fun getLocalePreference(): String? = localePreferenceValue
+        override fun setActiveLocale(bcp47: String) {
+            setActiveLocaleCalls.add(bcp47)
+            activeLocaleValue = bcp47
+            onSetActiveLocale?.invoke(bcp47)
+        }
+        override suspend fun setLocalePreference(locale: String?) {
+            setLocalePreferenceCalls.add(locale)
+            val handler = setLocalePreferenceHandler
+            if (handler != null) {
+                handler(locale)
+            } else {
+                val normalized = locale?.trim()?.takeIf {
+                    it.isNotEmpty() && !it.equals("auto", ignoreCase = true)
+                }
+                localePreferenceValue = normalized
+                if (normalized != null) {
+                    activeLocaleValue = normalized
+                }
+            }
+        }
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices = throw UnsupportedOperationException()
         override suspend fun getAcceptShares(): Boolean = true
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null

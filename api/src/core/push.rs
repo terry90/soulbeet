@@ -67,6 +67,19 @@ pub(crate) struct VapidKeypair {
     pub public_key_b64: String,
 }
 
+/// Registration payload for a client Web Push / UnifiedPush subscription.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PushSubscriptionRegistration {
+    pub platform: String,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth_key: String,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedSubscription {
     pub platform: String,
@@ -74,6 +87,33 @@ pub(crate) struct ValidatedSubscription {
     pub p256dh: String,
     pub auth: String,
     pub user_agent: Option<String>,
+    pub locale: Option<String>,
+}
+
+/// Resolves the effective locale for a Web Push notification using the precedence:
+/// `user_settings.locale -> push_subscriptions.locale -> Locale::En`.
+pub fn resolve_push_locale(
+    user_locale: Option<&str>,
+    sub_locale: Option<&str>,
+) -> soulbeet_i18n::Locale {
+    for candidate in [user_locale, sub_locale].into_iter().flatten() {
+        if let Some(locale) = soulbeet_i18n::Locale::from_bcp47(candidate) {
+            if !locale.is_pseudo() {
+                return locale;
+            }
+        }
+    }
+    soulbeet_i18n::Locale::En
+}
+
+fn normalize_subscription_locale(raw: Option<&str>) -> Option<String> {
+    let tag = raw?.trim();
+    if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    soulbeet_i18n::Locale::from_bcp47(tag)
+        .filter(|loc| !loc.is_pseudo())
+        .map(|loc| loc.bcp47().to_string())
 }
 
 /// Decodes a base64url string (accepting optional trailing `=` padding).
@@ -91,6 +131,7 @@ pub(crate) fn validate_subscription(
     p256dh: &str,
     auth: &str,
     user_agent: Option<&str>,
+    locale: Option<&str>,
 ) -> Result<ValidatedSubscription, String> {
     let platform = platform.trim();
     if platform != "web" && platform != "android_unifiedpush" {
@@ -152,12 +193,15 @@ pub(crate) fn validate_subscription(
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, MAX_USER_AGENT_CHARS, false));
 
+    let cleaned_locale = normalize_subscription_locale(locale);
+
     Ok(ValidatedSubscription {
         platform: platform.to_string(),
         endpoint: endpoint.to_string(),
         p256dh: URL_SAFE_NO_PAD.encode(&p256dh_bytes),
         auth: URL_SAFE_NO_PAD.encode(&auth_bytes),
         user_agent: cleaned_ua,
+        locale: cleaned_locale,
     })
 }
 
@@ -897,14 +941,16 @@ mod tests {
         let valid_p256 = secret_key_to_public_b64(&ua_secret);
         let valid_auth = URL_SAFE_NO_PAD.encode([1u8; 16]);
 
-        assert!(validate_subscription(
+        let validated = validate_subscription(
             "web",
             "https://fcm.googleapis.com/fcm/send/token-1",
             &valid_p256,
             &valid_auth,
             Some("Firefox/130"),
+            Some("fr-CA"),
         )
-        .is_ok());
+        .unwrap();
+        assert_eq!(validated.locale.as_deref(), Some("fr"));
 
         for bad_endpoint in [
             "http://fcm.googleapis.com/fcm/send/1",
@@ -920,7 +966,8 @@ mod tests {
             "",
         ] {
             assert!(
-                validate_subscription("web", bad_endpoint, &valid_p256, &valid_auth, None).is_err(),
+                validate_subscription("web", bad_endpoint, &valid_p256, &valid_auth, None, None)
+                    .is_err(),
                 "expected rejection for {bad_endpoint}"
             );
         }
@@ -931,7 +978,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &valid_p256,
             &valid_auth,
-            None
+            None,
+            None,
         )
         .is_err());
         assert!(validate_subscription(
@@ -939,7 +987,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &URL_SAFE_NO_PAD.encode([4u8; 65]),
             &valid_auth,
-            None
+            None,
+            None,
         )
         .is_err());
         assert!(validate_subscription(
@@ -947,7 +996,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &valid_p256,
             &URL_SAFE_NO_PAD.encode([1u8; 12]),
-            None
+            None,
+            None,
         )
         .is_err());
     }
@@ -970,6 +1020,7 @@ mod tests {
             "https://push.example/1",
             &pub_b64,
             &auth_b64,
+            None,
             None,
             100,
         )
@@ -1029,6 +1080,7 @@ mod tests {
             &kp2.public_key_b64,
             &URL_SAFE_NO_PAD.encode([3u8; 16]),
             None,
+            None,
             100,
         )
         .await
@@ -1069,6 +1121,7 @@ mod tests {
                 &pub_b64,
                 &auth_b64,
                 None,
+                None,
                 100,
             )
             .await
@@ -1092,5 +1145,32 @@ mod tests {
         let after = push_subscription::list_for_user_in(&db, "u1").await.unwrap();
         assert_eq!(after.len(), 3);
         assert!(after.iter().all(|s| s.failure_count == 1));
+    }
+
+    #[test]
+    fn resolve_push_locale_precedence_and_dto_default() {
+        use soulbeet_i18n::Locale;
+
+        // user_settings.locale takes priority over subscription.locale.
+        assert_eq!(resolve_push_locale(Some("fr"), Some("de")), Locale::Fr);
+        assert_eq!(resolve_push_locale(Some("es-MX"), Some("de")), Locale::Es);
+        // Falls back to subscription.locale when user_settings.locale is None or invalid/pseudo.
+        assert_eq!(resolve_push_locale(None, Some("de-AT")), Locale::De);
+        assert_eq!(resolve_push_locale(Some("xx"), Some("fr")), Locale::Fr);
+        assert_eq!(
+            resolve_push_locale(Some("en-x-pseudo"), Some("es")),
+            Locale::Es
+        );
+        // Falls back to Locale::En when neither is valid.
+        assert_eq!(resolve_push_locale(None, None), Locale::En);
+        assert_eq!(resolve_push_locale(Some("xx"), Some("pseudo")), Locale::En);
+
+        // Legacy JSON registration DTO without `locale` deserializes cleanly.
+        let legacy: PushSubscriptionRegistration = serde_json::from_str(
+            r#"{"platform":"web","endpoint":"https://push.example/1","p256dh":"k","auth_key":"a"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.locale, None);
+        assert_eq!(legacy.user_agent, None);
     }
 }

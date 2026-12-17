@@ -1,0 +1,12 @@
+{
+  "discover.title": "Discover",
+  "discover.by_vibe": "By vibe",
+  "discover.evolving_mixes": "Evolving mixes",
+  "discover.keep": "Keep",
+  "discover.skip": "Skip",
+  "discover.continue_listening": "Continue listening",
+  "discover.pending_count": {
+    "one": "{count} track to review",
+    "other": "{count} tracks to review"
+  }
+}

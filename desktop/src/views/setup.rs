@@ -169,14 +169,24 @@ pub fn SetupView() -> Element {
         div { class: "flex-1 min-h-0 w-full bg-beet-canvas text-beet-text-primary flex items-start justify-center p-6 overflow-y-auto studio-scrollbar",
             div { class: "w-full max-w-xl my-auto rounded-[18px] bg-beet-surface border border-beet-border-default p-6 sm:p-8 space-y-5 shadow-2xl",
                 // Header
-                div { class: "flex items-center gap-3.5",
-                    Logo { size: 48 }
-                    div { class: "min-w-0",
-                        h1 { class: "text-[23px] font-bold tracking-[-0.025em] text-beet-text-primary leading-tight font-display",
-                            "Connect to your music library"
+                div { class: "flex items-start justify-between gap-3",
+                    div { class: "flex items-center gap-3.5 min-w-0",
+                        Logo { size: 48 }
+                        div { class: "min-w-0",
+                            h1 { class: "text-[23px] font-bold tracking-[-0.025em] text-beet-text-primary leading-tight font-display",
+                                "Connect to your music library"
+                            }
+                            p { class: "text-[13px] text-beet-text-secondary mt-1",
+                                "Sign in with your household browser account or a quick pairing code."
+                            }
                         }
-                        p { class: "text-[13px] text-beet-text-secondary mt-1",
-                            "Sign in with your household browser account or a quick pairing code."
+                    }
+                    div { class: "shrink-0",
+                        ui::CompactLanguagePicker {
+                            align_right: true,
+                            on_select: move |choice: Option<ui::Locale>| {
+                                studio.set_locale_preference(choice, player);
+                            },
                         }
                     }
                 }

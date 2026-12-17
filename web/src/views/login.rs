@@ -303,6 +303,17 @@ fn LoginView(sso_error: Option<String>, return_to: Option<String>) -> Element {
             return_to,
             proxy_login: proxy_auth_enabled.then_some(on_proxy_login),
             proxy_attempting: *proxy_attempting.read(),
+            footer: Some(rsx! {
+                ui::CompactLanguagePicker {
+                    open_upward: true,
+                    on_select: move |choice: Option<ui::Locale>| {
+                        if choice.is_some_and(|loc| loc.is_pseudo()) {
+                            return;
+                        }
+                        ui::write_stored_locale(choice);
+                    },
+                }
+            }),
         }
     }
 }

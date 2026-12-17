@@ -150,12 +150,28 @@ pub async fn subscribe_push(
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
     }
+    let header_locale = headers
+        .get("x-soulbeet-locale")
+        .and_then(|v| v.to_str().ok())
+        .and_then(soulbeet_i18n::Locale::from_bcp47)
+        .filter(|loc| !loc.is_pseudo())
+        .map(|loc| loc.bcp47().to_string())
+        .or_else(|| {
+            headers
+                .get(axum::http::header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|raw| soulbeet_i18n::Locale::from_accept_language(raw).bcp47().to_string())
+        });
+
     let validated = validate_subscription(
         &platform,
         &endpoint,
         &p256dh,
         &auth_key,
         user_agent.as_deref(),
+        header_locale.as_deref(),
     )
     .map_err(refusal_error)?;
 
@@ -173,6 +189,7 @@ pub async fn subscribe_push(
         &validated.p256dh,
         &validated.auth,
         validated.user_agent.as_deref(),
+        validated.locale.as_deref(),
         now,
     )
     .await

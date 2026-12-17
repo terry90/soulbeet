@@ -1,0 +1,26 @@
+{
+  "player.queue_title": "Cola",
+  "player.lyrics": "Letra",
+  "player.devices": "Dispositivos",
+  "player.radio": "Radio",
+  "player.share": "Compartir",
+  "player.inspect": "Inspeccionar",
+  "player.play_here": "Reproducir aquí",
+  "player.local": "Local",
+  "player.lossless": "Lossless",
+  "player.play": "Reproducir",
+  "player.pause": "Pausar",
+  "player.next": "Siguiente",
+  "player.previous": "Anterior",
+  "player.now_playing": "Reproduciendo",
+  "player.playing_on": "Reproduciendo en {device}",
+  "player.track_count": {
+    "one": "{count} canción",
+    "other": "{count} canciones"
+  },
+  "player.queue_summary": {
+    "one": "{count} canción en {playlist}",
+    "other": "{count} canciones en {playlist}"
+  },
+  "player.source_notice": "Reproduciendo en <strong>{quality}</strong> mediante <code>{backend}</code>"
+}

@@ -31,6 +31,9 @@ pub struct Props {
     /// True while an automatic reverse-proxy sign-in attempt is currently in flight.
     #[props(default)]
     proxy_attempting: bool,
+    /// Optional footer element rendered centered below the login card (e.g., compact language picker).
+    #[props(default)]
+    footer: Option<Element>,
 }
 
 #[component]
@@ -249,6 +252,11 @@ pub fn Login(props: Props) -> Element {
                 }
               }
             }
+          }
+        }
+        if let Some(footer) = props.footer {
+          div { class: "mt-4 flex justify-center",
+            {footer}
           }
         }
       }

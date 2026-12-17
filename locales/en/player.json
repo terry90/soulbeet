@@ -1,0 +1,26 @@
+{
+  "player.queue_title": "Queue",
+  "player.lyrics": "Lyrics",
+  "player.devices": "Devices",
+  "player.radio": "Radio",
+  "player.share": "Share",
+  "player.inspect": "Inspect",
+  "player.play_here": "Play here",
+  "player.local": "Local",
+  "player.lossless": "Lossless",
+  "player.play": "Play",
+  "player.pause": "Pause",
+  "player.next": "Next",
+  "player.previous": "Previous",
+  "player.now_playing": "Now playing",
+  "player.playing_on": "Playing on {device}",
+  "player.track_count": {
+    "one": "{count} track",
+    "other": "{count} tracks"
+  },
+  "player.queue_summary": {
+    "one": "{count} track in {playlist}",
+    "other": "{count} tracks in {playlist}"
+  },
+  "player.source_notice": "Streaming in <strong>{quality}</strong> via <code>{backend}</code>"
+}

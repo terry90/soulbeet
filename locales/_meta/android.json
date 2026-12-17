@@ -1,0 +1,64 @@
+{
+  "app_name": {
+    "slot": "android_manifest",
+    "max_chars": 16,
+    "context": "Application name shown in the Android launcher and widgets",
+    "android": "app",
+    "protected_terms": ["Soulbeet"]
+  },
+  "share_target_label": {
+    "slot": "android_manifest",
+    "max_chars": 28,
+    "context": "Android share sheet target label for sending links to Soulbeet",
+    "android": "app",
+    "protected_terms": ["Soulbeet"]
+  },
+  "widget_description": {
+    "slot": "android_widget",
+    "max_chars": 64,
+    "context": "Description of the Soulbeet home screen playback widget",
+    "android": "app"
+  },
+  "auto_action_keep": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to keep a discovery track",
+    "android": "media"
+  },
+  "auto_action_skip": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to skip a discovery track",
+    "android": "media"
+  },
+  "auto_action_star": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to star the current track",
+    "android": "media"
+  },
+  "auto_action_unstar": {
+    "slot": "auto_action",
+    "max_chars": 18,
+    "context": "Android Auto custom action to remove star from the current track",
+    "android": "media"
+  },
+  "auto_action_one_star_skip": {
+    "slot": "auto_action",
+    "max_chars": 18,
+    "context": "Android Auto custom action to rate 1 star and skip",
+    "android": "media"
+  },
+  "auto_action_track_radio": {
+    "slot": "auto_action",
+    "max_chars": 20,
+    "context": "Android Auto custom action to start track radio from current track",
+    "android": "media"
+  },
+  "auto_continue_listening": {
+    "slot": "auto_browse",
+    "max_chars": 24,
+    "context": "Android Auto browse root shelf for resuming listening",
+    "android": "media"
+  }
+}

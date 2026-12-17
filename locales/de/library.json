@@ -1,0 +1,11 @@
+{
+  "library.title": "Mediathek",
+  "library.albums": "Alben",
+  "library.artists": "Künstler",
+  "library.tracks": "Titel",
+  "library.playlist": "Playlist",
+  "library.playlists": "Playlists",
+  "library.favorites": "Favoriten",
+  "library.recently_added": "Zuletzt hinzugefügt",
+  "library.search_placeholder": "Künstler, Alben, Titel suchen..."
+}

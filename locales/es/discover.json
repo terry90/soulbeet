@@ -1,0 +1,12 @@
+{
+  "discover.title": "Explorar",
+  "discover.by_vibe": "Por ambiente",
+  "discover.evolving_mixes": "Mixes evolutivos",
+  "discover.keep": "Guardar",
+  "discover.skip": "Omitir",
+  "discover.continue_listening": "Seguir escuchando",
+  "discover.pending_count": {
+    "one": "{count} canción por revisar",
+    "other": "{count} canciones por revisar"
+  }
+}

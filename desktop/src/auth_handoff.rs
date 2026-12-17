@@ -833,6 +833,7 @@ mod tests {
                 discovery_enabled: true,
                 active_culture_profile: None,
                 active_seasonal_packs: Vec::new(),
+                locale: None,
             },
         };
         let mock_body = serde_json::to_string(&mock_resp).unwrap();

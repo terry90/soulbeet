@@ -1,0 +1,8 @@
+{
+  "errors.generic": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+  "errors.network": "Der Soulbeet-Server konnte nicht erreicht werden.",
+  "errors.unauthorized": "Bitte melde dich an, um fortzufahren.",
+  "errors.not_found": "Der gesuchte Eintrag wurde nicht gefunden.",
+  "errors.playback_failed": "Wiedergabe von {title} fehlgeschlagen.",
+  "errors.retry": "Erneut versuchen"
+}

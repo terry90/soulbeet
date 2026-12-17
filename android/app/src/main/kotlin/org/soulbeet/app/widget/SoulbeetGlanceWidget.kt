@@ -48,6 +48,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.R as MediaR
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
@@ -71,10 +72,11 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
         PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = context, snapshot = snapshot)
+            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot)
         }
     }
 }

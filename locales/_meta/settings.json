@@ -1,0 +1,92 @@
+{
+  "settings.title": {
+    "slot": "page_title",
+    "max_chars": 20,
+    "context": "Settings view heading"
+  },
+  "settings.tab.general": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Settings rail tab for general preferences and playback"
+  },
+  "settings.tab.library": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Settings rail tab for library folders and audio quality"
+  },
+  "settings.tab.discovery": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Settings rail tab for discovery preferences and taste"
+  },
+  "settings.tab.account": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Settings rail tab for account and connected apps"
+  },
+  "settings.tab.users": {
+    "slot": "settings_tab",
+    "max_chars": 30,
+    "context": "Admin settings rail tab for users and libraries"
+  },
+  "settings.tab.connections": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Admin settings rail tab for backend connections"
+  },
+  "settings.tab.system": {
+    "slot": "settings_tab",
+    "max_chars": 28,
+    "context": "Settings rail tab for system health and diagnostics"
+  },
+  "settings.language.section": {
+    "slot": "section_title",
+    "max_chars": 20,
+    "context": "Heading for the language preferences section",
+    "android": "app"
+  },
+  "settings.language.label": {
+    "slot": "setting_label",
+    "max_chars": 28,
+    "context": "Label for the display language selector",
+    "android": "app"
+  },
+  "settings.language.description": {
+    "slot": "setting_description",
+    "max_chars": 72,
+    "context": "Helper text describing the display language preference",
+    "android": "app",
+    "protected_terms": ["Soulbeet"]
+  },
+  "settings.language.auto": {
+    "slot": "select_option",
+    "max_chars": 28,
+    "context": "Option to follow the browser or OS language automatically",
+    "android": "app"
+  },
+  "settings.language.pseudo": {
+    "slot": "select_option",
+    "max_chars": 32,
+    "context": "Developer option to enable pseudo-localization"
+  },
+  "settings.connected_apps": {
+    "slot": "section_title",
+    "max_chars": 24,
+    "context": "Heading for connected external applications and MCP clients"
+  },
+  "settings.save": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Primary save button in settings forms"
+  },
+  "settings.saved": {
+    "slot": "status_chip",
+    "max_chars": 16,
+    "context": "Confirmation label shown after settings are saved"
+  },
+  "settings.cancel": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Secondary cancel button in settings forms"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "notifications.title": {
+    "slot": "panel_title",
+    "max_chars": 24,
+    "context": "Heading for the notifications inbox"
+  },
+  "notifications.empty": {
+    "slot": "empty_state",
+    "max_chars": 56,
+    "context": "Empty state shown when there are no notifications"
+  },
+  "notifications.mark_all_read": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Action to mark all notifications as read"
+  },
+  "notifications.unread_count": {
+    "slot": "metadata_count",
+    "max_chars": 40,
+    "context": "Pluralized count of unread notifications"
+  },
+  "notifications.download_complete": {
+    "slot": "notification_body",
+    "max_chars": 72,
+    "context": "Notification body when a downloaded release finishes importing"
+  }
+}

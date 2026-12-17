@@ -126,6 +126,7 @@ dependencies = [
  "sha2 0.10.9",
  "shared",
  "soulbeet",
+ "soulbeet-i18n",
  "sqlx",
  "tempfile",
  "tokio",
@@ -848,6 +849,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared",
+ "soulbeet-i18n",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",
@@ -1470,6 +1472,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shared",
+ "soulbeet-i18n",
  "souvlaki",
  "sqlx",
  "tempfile",
@@ -3482,6 +3485,14 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
+]
+
+[[package]]
+name = "i18n-sync"
+version = "1.0.0-beta-1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6645,6 +6656,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "soulbeet-i18n"
+version = "1.0.0-beta-1"
+dependencies = [
+ "dioxus",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "soup3"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7924,8 +7944,10 @@ dependencies = [
  "dioxus-ssr",
  "futures",
  "gloo-timers",
+ "js-sys",
  "serde_json",
  "shared",
+ "soulbeet-i18n",
  "tokio",
  "wasm-bindgen",
  "web-sys",
@@ -8368,6 +8390,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared",
+ "soulbeet-i18n",
  "tokio",
  "tower",
  "tower-cookies",

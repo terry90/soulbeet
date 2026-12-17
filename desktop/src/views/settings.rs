@@ -930,6 +930,7 @@ pub fn ActivityView() -> Element {
 
 #[component]
 pub fn SettingsView() -> Element {
+    let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let cfg = studio.config.read().clone();
@@ -1320,6 +1321,21 @@ pub fn SettingsView() -> Element {
                         },
                         if endless_cfg.include_discovery { "Included" } else { "Library Only" }
                     }
+                }
+            }
+
+            // Language Card
+            section {
+                aria_label: "{t.settings_language_section()}",
+                class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                h3 { class: "text-[16px] font-semibold text-beet-text-primary",
+                    "{t.settings_language_section()}"
+                }
+                ui::LanguageSelector {
+                    id: "desktop-settings-language",
+                    on_select: move |choice: Option<ui::Locale>| {
+                        studio.set_locale_preference(choice, player);
+                    },
                 }
             }
 

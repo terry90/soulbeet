@@ -1,6 +1,7 @@
 package org.soulbeet.media
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
@@ -146,9 +147,10 @@ object AutoBrowseTree {
      * Builds the dedicated recent-media root [MediaItem] returned when `params.isRecent == true`
      * (used by Android SystemUI / Android Auto media resumption cards).
      */
-    fun recentRootMediaItem(): MediaItem {
+    fun recentRootMediaItem(context: Context? = null): MediaItem {
+        val title = context?.getString(R.string.auto_continue_listening) ?: "Continue Listening"
         val metadata = MediaMetadata.Builder()
-            .setTitle("Continue Listening")
+            .setTitle(title)
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)

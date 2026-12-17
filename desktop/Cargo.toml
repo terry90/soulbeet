@@ -10,6 +10,7 @@ dioxus-desktop = "0.7.4"
 ui = { workspace = true }
 shared = { workspace = true }
 client-core = { workspace = true }
+soulbeet-i18n = { workspace = true, features = ["dioxus"] }
 libmpv2 = { version = "7.0.1", default-features = false }
 souvlaki = "0.9.3"
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
@@ -39,3 +40,4 @@ tempfile = "3.22.0"
 [features]
 default = ["desktop"]
 desktop = []
+pseudo-locale = ["ui/pseudo-locale", "soulbeet-i18n/pseudo-locale"]

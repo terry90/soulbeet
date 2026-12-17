@@ -1,0 +1,94 @@
+{
+  "player.queue_title": {
+    "slot": "panel_title",
+    "max_chars": 20,
+    "context": "Title for the playback queue drawer or sheet"
+  },
+  "player.lyrics": {
+    "slot": "player_action",
+    "max_chars": 16,
+    "context": "Button label to show track lyrics"
+  },
+  "player.devices": {
+    "slot": "player_action",
+    "max_chars": 16,
+    "context": "Button label to open the remote Connect device picker"
+  },
+  "player.radio": {
+    "slot": "player_action",
+    "max_chars": 16,
+    "context": "Button label to start track radio"
+  },
+  "player.share": {
+    "slot": "player_action",
+    "max_chars": 16,
+    "context": "Button label to share the current track or album"
+  },
+  "player.inspect": {
+    "slot": "player_action",
+    "max_chars": 16,
+    "context": "Button label to inspect audio stream and metadata details"
+  },
+  "player.play_here": {
+    "slot": "device_action",
+    "max_chars": 24,
+    "context": "Action to transfer remote playback back to this device"
+  },
+  "player.local": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Badge indicating audio is playing locally on this device"
+  },
+  "player.lossless": {
+    "slot": "badge",
+    "max_chars": 14,
+    "context": "Audio quality badge for lossless playback",
+    "protected_terms": ["Lossless"]
+  },
+  "player.play": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Play transport button label"
+  },
+  "player.pause": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Pause transport button label"
+  },
+  "player.next": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Next track transport button label"
+  },
+  "player.previous": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Previous track transport button label"
+  },
+  "player.now_playing": {
+    "slot": "panel_title",
+    "max_chars": 24,
+    "context": "Heading for the active playback view"
+  },
+  "player.playing_on": {
+    "slot": "status_banner",
+    "max_chars": 40,
+    "context": "Banner showing which remote Connect device is currently playing"
+  },
+  "player.track_count": {
+    "slot": "metadata_count",
+    "max_chars": 24,
+    "context": "Pluralized track count label"
+  },
+  "player.queue_summary": {
+    "slot": "status_subtitle",
+    "max_chars": 56,
+    "context": "Pluralized summary of tracks queued from a named playlist"
+  },
+  "player.source_notice": {
+    "slot": "inspector_note",
+    "max_chars": 80,
+    "context": "Rich-text audio pipeline notice showing quality and backend",
+    "tags": ["strong", "code"]
+  }
+}

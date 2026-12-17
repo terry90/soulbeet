@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Share
@@ -84,6 +85,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,6 +97,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
@@ -126,6 +129,7 @@ fun SettingsSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onToggleOled: (Boolean) -> Unit,
+    onSelectLocale: (String?) -> Unit = {},
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
     onSelectReplayGainMode: (String) -> Unit,
@@ -327,6 +331,55 @@ fun SettingsSheet(
                         uncheckedTrackColor = colors.surface,
                     ),
                 )
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // 2a. Language
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val selectedLocale = state.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
+                val autoLabel = stringResource(R.string.settings_language_auto)
+                val languageOptions = listOf(
+                    null to autoLabel,
+                    "en" to "English",
+                    "fr" to "Français",
+                    "de" to "Deutsch",
+                    "es" to "Español",
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Language, contentDescription = null, tint = colors.accentText)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_language_label),
+                            style = type.body,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_language_description),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    languageOptions.forEach { (tag, label) ->
+                        SegmentedOptionChip(
+                            label = label,
+                            selected = selectedLocale == tag,
+                            onClick = { onSelectLocale(tag) },
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.widthIn(min = 72.dp),
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(color = colors.borderSubtle)

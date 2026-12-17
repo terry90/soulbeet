@@ -118,6 +118,9 @@ class SoulbeetMediaRepository {
     private val _mixesSyncVersion = MutableStateFlow(0L)
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
+    private val _localeVersion = MutableStateFlow(0L)
+    val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
+
     private val _streamBaseOffsetMs = MutableStateFlow(0L)
     val streamBaseOffsetMs: StateFlow<Long> = _streamBaseOffsetMs.asStateFlow()
 
@@ -127,6 +130,10 @@ class SoulbeetMediaRepository {
 
     fun notifyMixesSynced() {
         _mixesSyncVersion.update { it + 1L }
+    }
+
+    fun notifyLocaleChanged() {
+        _localeVersion.update { it + 1L }
     }
 
     fun setPendingDropTrackIds(ids: Set<String>) {

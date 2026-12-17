@@ -1,0 +1,19 @@
+{
+  "settings.title": "Settings",
+  "settings.tab.general": "General & Playback",
+  "settings.tab.library": "Library & Quality",
+  "settings.tab.discovery": "Discovery & Taste",
+  "settings.tab.account": "Account & Apps",
+  "settings.tab.users": "Users & Libraries",
+  "settings.tab.connections": "Connections & Backends",
+  "settings.tab.system": "System & Health",
+  "settings.language.section": "Language",
+  "settings.language.label": "Display language",
+  "settings.language.description": "Choose the language used across Soulbeet.",
+  "settings.language.auto": "Auto (System)",
+  "settings.language.pseudo": "Pseudo-localization (Dev)",
+  "settings.connected_apps": "Connected apps",
+  "settings.save": "Save",
+  "settings.saved": "Saved",
+  "settings.cancel": "Cancel"
+}

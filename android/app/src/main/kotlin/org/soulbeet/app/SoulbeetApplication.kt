@@ -2,6 +2,7 @@ package org.soulbeet.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.res.Configuration
 import android.os.Bundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,7 @@ import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.ShareNotificationWorkScheduler
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.ManualPinDownloads
@@ -114,6 +116,18 @@ class SoulbeetApplication : Application() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (LocalizedContext.readSavedLocaleTag(this) == null) {
+            val client = SoulbeetCoreProvider.getOrNull() ?: return
+            val next = LocalizedContext.effectiveBcp47(this, null)
+            if (client.getActiveLocale() != next) {
+                client.setActiveLocale(next)
+                SoulbeetMediaRepository.shared.notifyLocaleChanged()
+            }
+        }
+    }
+
     private suspend fun initializeCoreFromPreferences() = runCatching {
         val snapshot = preferencesStore.getSnapshot()
         SoulbeetMediaRepository.shared.setOfflineOnly(snapshot.offlineOnly)
@@ -139,6 +153,7 @@ class SoulbeetApplication : Application() {
         val config = snapshot.toFfiClientConfig(this)
         val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
         client.setOfflineOnly(snapshot.offlineOnly)
+        client.setActiveLocale(LocalizedContext.effectiveBcp47(this, snapshot.localePreference))
 
         val switchedAccount = runCatching {
             shareNotificationStateStore.ensureAccountScope(snapshot.serverUrl, snapshot.username)

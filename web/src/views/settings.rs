@@ -304,6 +304,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                     class: "min-w-0 max-w-[740px] space-y-8",
                     match active {
                         SettingsTab::General => rsx! {
+                            LanguagePanel {}
                             AppearancePanel {}
                             BrowserNotificationsPanel {}
                             PlaybackAudioPanel {}
@@ -484,6 +485,83 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
             circle { cx: "9", cy: "7", r: "4" }
             path { d: "M22 21v-2a4 4 0 0 0-3-3.87" }
             path { d: "M16 3.13a4 4 0 0 1 0 7.75" }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum LanguageSaveFeedback {
+    Saved,
+    Error(String),
+}
+
+/// Display language selector under Settings > General, synced to `user_settings.locale`
+/// and `localStorage['soulbeet_locale']` (dev-only pseudo-localization stays client-local).
+#[component]
+fn LanguagePanel() -> Element {
+    let t = ui::use_i18n();
+    let mut settings = use_settings();
+    let mut feedback = use_signal(|| None::<LanguageSaveFeedback>);
+    let mut save_gen = use_signal(|| 0u64);
+
+    rsx! {
+        SettingsSection {
+            title: t.settings_language_section(),
+            div { class: "bg-beet-surface-low border border-beet-border-subtle rounded-[12px] px-4 sm:px-5 py-4 space-y-2.5",
+                ui::LanguageSelector {
+                    id: "web-settings-language",
+                    on_select: move |choice: Option<ui::Locale>| {
+                        if choice.is_some_and(|loc| loc.is_pseudo()) {
+                            feedback.set(None);
+                            return;
+                        }
+                        ui::write_stored_locale(choice);
+                        let raw_tag = choice
+                            .map(|loc| loc.bcp47().to_string())
+                            .unwrap_or_else(|| "auto".to_string());
+                        let gen = save_gen.peek().wrapping_add(1);
+                        save_gen.set(gen);
+                        feedback.set(None);
+                        spawn(async move {
+                            let res = settings
+                                .update(UpdateUserSettings {
+                                    locale: Some(raw_tag),
+                                    ..Default::default()
+                                })
+                                .await;
+                            if *save_gen.peek() != gen {
+                                return;
+                            }
+                            match res {
+                                Ok(_) => feedback.set(Some(LanguageSaveFeedback::Saved)),
+                                Err(err) => {
+                                    feedback.set(Some(LanguageSaveFeedback::Error(friendly_error(
+                                        &err,
+                                    ))));
+                                }
+                            }
+                        });
+                    },
+                }
+                if let Some(ref state) = feedback() {
+                    match state {
+                        LanguageSaveFeedback::Saved => rsx! {
+                            p {
+                                role: "status",
+                                class: "text-[12px] text-beet-leaf-text",
+                                "{t.settings_saved()}"
+                            }
+                        },
+                        LanguageSaveFeedback::Error(msg) => rsx! {
+                            p {
+                                role: "alert",
+                                class: "text-[12px] text-beet-crimson-text",
+                                "{msg}"
+                            }
+                        },
+                    }
+                }
+            }
         }
     }
 }

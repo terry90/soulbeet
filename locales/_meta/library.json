@@ -1,0 +1,49 @@
+{
+  "library.title": {
+    "slot": "page_title",
+    "max_chars": 20,
+    "context": "Heading for the Library view"
+  },
+  "library.albums": {
+    "slot": "filter_tab",
+    "max_chars": 16,
+    "context": "Albums tab in the library"
+  },
+  "library.artists": {
+    "slot": "filter_tab",
+    "max_chars": 16,
+    "context": "Artists tab in the library"
+  },
+  "library.tracks": {
+    "slot": "filter_tab",
+    "max_chars": 16,
+    "context": "Tracks tab in the library"
+  },
+  "library.playlist": {
+    "slot": "entity_label",
+    "max_chars": 16,
+    "context": "Singular label for a playlist",
+    "protected_terms": ["Playlist"]
+  },
+  "library.playlists": {
+    "slot": "filter_tab",
+    "max_chars": 16,
+    "context": "Playlists tab in the library",
+    "protected_terms": ["Playlists"]
+  },
+  "library.favorites": {
+    "slot": "filter_tab",
+    "max_chars": 16,
+    "context": "Favorites tab in the library"
+  },
+  "library.recently_added": {
+    "slot": "section_title",
+    "max_chars": 24,
+    "context": "Shelf showing recently added albums and tracks"
+  },
+  "library.search_placeholder": {
+    "slot": "input_placeholder",
+    "max_chars": 48,
+    "context": "Placeholder text inside the library search field"
+  }
+}

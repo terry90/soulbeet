@@ -303,6 +303,7 @@ pub struct FfiClientBootstrap {
     pub promote_threshold: u8,
     pub auto_delete_enabled: bool,
     pub discovery_enabled: bool,
+    pub locale: Option<String>,
 }
 
 impl From<ClientBootstrapDto> for FfiClientBootstrap {
@@ -315,6 +316,7 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
             promote_threshold: v.promote_threshold,
             auto_delete_enabled: v.auto_delete_enabled,
             discovery_enabled: v.discovery_enabled,
+            locale: v.locale,
         }
     }
 }
@@ -3665,6 +3667,30 @@ impl SoulbeetCoreHandle {
             Ok(dto.map(Into::into))
         })
         .await
+    }
+
+    // --- Locale Preference & Active Runtime Locale ---
+
+    pub async fn set_locale_preference(&self, locale: Option<String>) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_locale_preference(locale)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub fn get_locale_preference(&self) -> Option<String> {
+        self.core.get_locale_preference()
+    }
+
+    pub fn set_active_locale(&self, bcp47: String) {
+        self.core.set_active_locale(bcp47);
+    }
+
+    pub fn get_active_locale(&self) -> String {
+        self.core.get_active_locale()
     }
 
     // --- Sync ---

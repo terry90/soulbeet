@@ -1,0 +1,53 @@
+{
+  "nav.home": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for the Home dashboard"
+  },
+  "nav.discover": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for music discovery"
+  },
+  "nav.search": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for search"
+  },
+  "nav.library": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for the music library"
+  },
+  "nav.activity": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for activity and downloads"
+  },
+  "nav.settings": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Top-level navigation item for application settings"
+  },
+  "nav.whats_new": {
+    "slot": "nav_action",
+    "max_chars": 20,
+    "context": "Link to open the changelog and release notes modal"
+  },
+  "nav.playlists": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Navigation item for user playlists",
+    "protected_terms": ["Playlists"]
+  },
+  "nav.downloads": {
+    "slot": "nav_tab",
+    "max_chars": 20,
+    "context": "Navigation item for downloads queue and history"
+  },
+  "nav.sign_out": {
+    "slot": "nav_action",
+    "max_chars": 20,
+    "context": "Action to sign out of the current session"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "discover.title": {
+    "slot": "page_title",
+    "max_chars": 20,
+    "context": "Heading for the Discover view"
+  },
+  "discover.by_vibe": {
+    "slot": "section_title",
+    "max_chars": 20,
+    "context": "Discovery lane grouped by mood and sonic vibe"
+  },
+  "discover.evolving_mixes": {
+    "slot": "section_title",
+    "max_chars": 24,
+    "context": "Discovery lane for adaptive evolving mixes"
+  },
+  "discover.keep": {
+    "slot": "triage_action",
+    "max_chars": 14,
+    "context": "Action to keep a discovered track in the library"
+  },
+  "discover.skip": {
+    "slot": "triage_action",
+    "max_chars": 14,
+    "context": "Action to dismiss or skip a discovered track"
+  },
+  "discover.continue_listening": {
+    "slot": "section_title",
+    "max_chars": 24,
+    "context": "Home and discovery shelf for resuming recent sessions"
+  },
+  "discover.pending_count": {
+    "slot": "metadata_count",
+    "max_chars": 32,
+    "context": "Pluralized count of discovery tracks awaiting triage"
+  }
+}

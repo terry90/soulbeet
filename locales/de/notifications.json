@@ -1,0 +1,10 @@
+{
+  "notifications.title": "Benachrichtigungen",
+  "notifications.empty": "Noch keine Benachrichtigungen.",
+  "notifications.mark_all_read": "Alle als gelesen markieren",
+  "notifications.unread_count": {
+    "one": "{count} ungelesene Benachrichtigung",
+    "other": "{count} ungelesene Benachrichtigungen"
+  },
+  "notifications.download_complete": "{title} ist in deiner Mediathek bereit."
+}

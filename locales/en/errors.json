@@ -1,0 +1,8 @@
+{
+  "errors.generic": "Something went wrong. Please try again.",
+  "errors.network": "Could not reach the Soulbeet server.",
+  "errors.unauthorized": "Please sign in to continue.",
+  "errors.not_found": "The requested item could not be found.",
+  "errors.playback_failed": "Playback failed for {title}.",
+  "errors.retry": "Retry"
+}

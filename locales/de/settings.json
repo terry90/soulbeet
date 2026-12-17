@@ -1,0 +1,19 @@
+{
+  "settings.title": "Einstellungen",
+  "settings.tab.general": "Allgemein & Wiedergabe",
+  "settings.tab.library": "Mediathek & Qualität",
+  "settings.tab.discovery": "Entdeckung & Geschmack",
+  "settings.tab.account": "Konto & Apps",
+  "settings.tab.users": "Benutzer & Mediatheken",
+  "settings.tab.connections": "Verbindungen & Backends",
+  "settings.tab.system": "System & Zustand",
+  "settings.language.section": "Sprache",
+  "settings.language.label": "Anzeigesprache",
+  "settings.language.description": "Wähle die Sprache für Soulbeet.",
+  "settings.language.auto": "Automatisch (System)",
+  "settings.language.pseudo": "Pseudolokalisierung (Dev)",
+  "settings.connected_apps": "Verbundene Apps",
+  "settings.save": "Speichern",
+  "settings.saved": "Gespeichert",
+  "settings.cancel": "Abbrechen"
+}

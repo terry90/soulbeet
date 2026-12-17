@@ -104,14 +104,32 @@ fn render_auth_provider(
         }
     });
 
-    // Clear per-tab playback session and local browser push subscription whenever auth
-    // finishes resolving as signed out (explicit sign-out, 401 session expiry, or landing
-    // on login) so another user signing into this browser never inherits the previous
-    // user's playback queue or Web Push alerts.
+    let mut was_logged_in = use_signal(|| false);
+    let mut locale_ctx = ui::try_use_locale_context();
+
+    // Clear per-tab playback session, local browser push subscription, and persisted
+    // browser locale whenever auth resolves as signed out so another user signing into
+    // this browser never inherits the previous user's queue, Web Push alerts, or language.
     use_effect(move || {
-        if *initialized.read() && !auth.is_logged_in() {
-            crate::web_player::clear_persisted_web_session();
-            crate::push_bridge::unsubscribe_local_best_effort();
+        let is_init = *initialized.read();
+        let logged_in = auth.is_logged_in();
+        if !is_init {
+            return;
+        }
+        if logged_in {
+            was_logged_in.set(true);
+            return;
+        }
+        crate::web_player::clear_persisted_web_session();
+        crate::push_bridge::unsubscribe_local_best_effort();
+        if *was_logged_in.peek() {
+            was_logged_in.set(false);
+            ui::clear_stored_locale();
+            if ui::parse_locale_query_param().is_none() {
+                if let Some(ref mut ctx) = locale_ctx {
+                    ctx.set_preference(None);
+                }
+            }
         }
     });
 

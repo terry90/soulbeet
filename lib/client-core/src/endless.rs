@@ -14,6 +14,7 @@ use tokio::sync::RwLock;
 use crate::audio_storage::AudioStorage;
 use crate::db;
 use crate::error::{CoreError, CoreResult};
+use crate::locale::LocaleState;
 use crate::models::{LocalTrack, SoulbeetAuth};
 use crate::sync;
 
@@ -120,6 +121,7 @@ impl ServerEndlessSettingsWire {
 pub struct EndlessEngine {
     pool: SqlitePool,
     audio_storage: AudioStorage,
+    locale: Arc<LocaleState>,
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -135,6 +137,7 @@ impl EndlessEngine {
         Self {
             pool,
             audio_storage: AudioStorage::default(),
+            locale: Arc::new(LocaleState::default()),
             http,
             soulbeet_base_url,
             soulbeet_auth,
@@ -144,6 +147,15 @@ impl EndlessEngine {
     pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
         self.audio_storage = audio_storage;
         self
+    }
+
+    pub(crate) fn with_locale_state(mut self, locale: Arc<LocaleState>) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    pub fn active_locale(&self) -> soulbeet_i18n::Locale {
+        self.locale.active()
     }
 
     fn base_url(&self) -> Option<&str> {

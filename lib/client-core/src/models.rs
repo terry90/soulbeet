@@ -755,6 +755,8 @@ pub struct ClientBootstrapDto {
     pub auto_delete_enabled: bool,
     #[serde(default)]
     pub discovery_enabled: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {

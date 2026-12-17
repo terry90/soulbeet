@@ -1350,6 +1350,9 @@
   .max-w-\[min\(18rem\,90vw\)\] {
     max-width: min(18rem, 90vw);
   }
+  .max-w-\[min\(18rem\,calc\(100vw-2rem\)\)\] {
+    max-width: min(18rem, calc(100vw - 2rem));
+  }
   .max-w-\[min\(22rem\,calc\(100vw-2rem\)\)\] {
     max-width: min(22rem, calc(100vw - 2rem));
   }
@@ -4627,6 +4630,9 @@
     }
     .sm\:w-48 {
       width: calc(var(--spacing) * 48);
+    }
+    .sm\:w-56 {
+      width: calc(var(--spacing) * 56);
     }
     .sm\:w-80 {
       width: calc(var(--spacing) * 80);

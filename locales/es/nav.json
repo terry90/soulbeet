@@ -1,0 +1,12 @@
+{
+  "nav.home": "Inicio",
+  "nav.discover": "Explorar",
+  "nav.search": "Buscar",
+  "nav.library": "Biblioteca",
+  "nav.activity": "Actividad",
+  "nav.settings": "Ajustes",
+  "nav.whats_new": "Novedades",
+  "nav.playlists": "Playlists",
+  "nav.downloads": "Descargas",
+  "nav.sign_out": "Cerrar sesión"
+}

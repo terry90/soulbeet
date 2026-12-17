@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Complete locales are enforced at compile time by lib/i18n and tools/i18n-sync.
+         Ignoring MissingTranslation allows future community locales to fall back to English. -->
+    <issue id="MissingTranslation" severity="ignore" />
+</lint>

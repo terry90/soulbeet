@@ -1,0 +1,12 @@
+{
+  "discover.title": "Découvrir",
+  "discover.by_vibe": "Par ambiance",
+  "discover.evolving_mixes": "Mix évolutifs",
+  "discover.keep": "Garder",
+  "discover.skip": "Ignorer",
+  "discover.continue_listening": "Lecture continue",
+  "discover.pending_count": {
+    "one": "{count} titre à trier",
+    "other": "{count} titres à trier"
+  }
+}

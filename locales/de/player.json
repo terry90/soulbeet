@@ -1,0 +1,26 @@
+{
+  "player.queue_title": "Warteschlange",
+  "player.lyrics": "Songtext",
+  "player.devices": "Geräte",
+  "player.radio": "Radio",
+  "player.share": "Teilen",
+  "player.inspect": "Details",
+  "player.play_here": "Hier abspielen",
+  "player.local": "Lokal",
+  "player.lossless": "Lossless",
+  "player.play": "Abspielen",
+  "player.pause": "Pause",
+  "player.next": "Weiter",
+  "player.previous": "Zurück",
+  "player.now_playing": "Aktuelle Wiedergabe",
+  "player.playing_on": "Wiedergabe auf {device}",
+  "player.track_count": {
+    "one": "{count} Titel",
+    "other": "{count} Titel"
+  },
+  "player.queue_summary": {
+    "one": "{count} Titel in {playlist}",
+    "other": "{count} Titel in {playlist}"
+  },
+  "player.source_notice": "Stream in <strong>{quality}</strong> über <code>{backend}</code>"
+}

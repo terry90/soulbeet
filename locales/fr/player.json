@@ -1,0 +1,26 @@
+{
+  "player.queue_title": "File d'attente",
+  "player.lyrics": "Paroles",
+  "player.devices": "Appareils",
+  "player.radio": "Radio",
+  "player.share": "Partager",
+  "player.inspect": "Inspecter",
+  "player.play_here": "Lire ici",
+  "player.local": "Local",
+  "player.lossless": "Lossless",
+  "player.play": "Lecture",
+  "player.pause": "Pause",
+  "player.next": "Suivant",
+  "player.previous": "Précédent",
+  "player.now_playing": "En cours",
+  "player.playing_on": "Lecture sur {device}",
+  "player.track_count": {
+    "one": "{count} titre",
+    "other": "{count} titres"
+  },
+  "player.queue_summary": {
+    "one": "{count} titre dans {playlist}",
+    "other": "{count} titres dans {playlist}"
+  },
+  "player.source_notice": "Lecture en <strong>{quality}</strong> via <code>{backend}</code>"
+}

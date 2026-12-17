@@ -1,0 +1,12 @@
+{
+  "app_name": "Soulbeet",
+  "share_target_label": "Import to Soulbeet",
+  "widget_description": "Quick playback controls and discovery actions",
+  "auto_action_keep": "Keep",
+  "auto_action_skip": "Skip",
+  "auto_action_star": "Star",
+  "auto_action_unstar": "Unstar",
+  "auto_action_one_star_skip": "1★ & Skip",
+  "auto_action_track_radio": "Track Radio",
+  "auto_continue_listening": "Continue listening"
+}

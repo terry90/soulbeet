@@ -1139,6 +1139,7 @@ mod tests {
             "p256-a1",
             "auth-a1",
             None,
+            None,
             100,
         )
         .await
@@ -1151,6 +1152,7 @@ mod tests {
             "p256-a2",
             "auth-a2",
             None,
+            None,
             101,
         )
         .await
@@ -1162,6 +1164,7 @@ mod tests {
             "https://push.example/bob-1",
             "p256-b1",
             "auth-b1",
+            None,
             None,
             102,
         )
@@ -1192,6 +1195,7 @@ mod tests {
             "https://push.example/alice-3",
             "p256-a3",
             "auth-a3",
+            None,
             None,
             200,
         )

@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.soulbeet.app.MainActivity
+import org.soulbeet.media.LocalizedContext
 
 /**
  * Manages local Android OS notifications for incoming household music shares (`soulbeet_shares`).
@@ -51,7 +52,10 @@ object ShareNotificationManager {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        val nm = localizedCtx.getSystemService(NotificationManager::class.java)
+            ?: context.getSystemService(NotificationManager::class.java)
+            ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
@@ -138,12 +142,13 @@ object ShareNotificationManager {
         val cleanNotifId = notificationId.trim()
         val cleanBatchId = batchId.trim()
         if (cleanNotifId.isEmpty() || cleanBatchId.isEmpty()) return false
-        ensureChannel(context)
-        if (!hasPostNotificationsPermission(context)) return false
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        ensureChannel(localizedCtx)
+        if (!hasPostNotificationsPermission(localizedCtx)) return false
 
-        val intent = buildShareIntent(context, cleanBatchId, cleanNotifId)
+        val intent = buildShareIntent(localizedCtx, cleanBatchId, cleanNotifId)
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            localizedCtx,
             requestCodeFor(cleanNotifId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -152,7 +157,7 @@ object ShareNotificationManager {
             putString(EXTRA_NOTIFICATION_ID, cleanNotifId)
             putString(EXTRA_BATCH_ID, cleanBatchId)
         }
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(localizedCtx, CHANNEL_ID)
             .setSmallIcon(org.soulbeet.media.R.drawable.ic_auto_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -191,12 +196,13 @@ object ShareNotificationManager {
         silent: Boolean = false,
     ): Boolean {
         if (count <= 0) return false
-        ensureChannel(context)
-        if (!hasPostNotificationsPermission(context)) return false
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        ensureChannel(localizedCtx)
+        if (!hasPostNotificationsPermission(localizedCtx)) return false
 
-        val intent = buildNotificationsInboxIntent(context)
+        val intent = buildNotificationsInboxIntent(localizedCtx)
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            localizedCtx,
             SUMMARY_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -215,7 +221,7 @@ object ShareNotificationManager {
             inboxStyle.setSummaryText("+$remaining more")
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(localizedCtx, CHANNEL_ID)
             .setSmallIcon(org.soulbeet.media.R.drawable.ic_auto_notification)
             .setContentTitle(title)
             .setContentText(previewText)

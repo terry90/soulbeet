@@ -8,6 +8,7 @@ dioxus = { workspace = true, features = ["router", "fullstack"] }
 ui = { workspace = true }
 api = { workspace = true }
 shared = { workspace = true }
+soulbeet-i18n = { workspace = true, features = ["dioxus"] }
 futures = "0.3.32"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -52,3 +53,4 @@ tower = { version = "0.5.2", features = ["util"] }
 default = []
 web = ["dioxus/web"]
 server = ["dioxus/server", "ui/server", "dep:tower-cookies", "dep:axum", "dep:tower-http", "dep:tokio"]
+pseudo-locale = ["ui/pseudo-locale", "soulbeet-i18n/pseudo-locale"]

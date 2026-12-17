@@ -45,6 +45,8 @@ COPY web/Cargo.toml web/
 COPY lib/shared/Cargo.toml lib/shared/
 COPY lib/soulbeet/Cargo.toml lib/soulbeet/
 COPY lib/client-core/Cargo.toml lib/client-core/
+COPY lib/i18n/Cargo.toml lib/i18n/
+COPY tools/i18n-sync/Cargo.toml tools/i18n-sync/
 
 # Copy source code
 COPY . .

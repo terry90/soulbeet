@@ -1,0 +1,8 @@
+{
+  "errors.generic": "Algo salió mal. Inténtalo de nuevo.",
+  "errors.network": "No se pudo conectar con el servidor de Soulbeet.",
+  "errors.unauthorized": "Inicia sesión para continuar.",
+  "errors.not_found": "No se encontró el elemento solicitado.",
+  "errors.playback_failed": "No se pudo reproducir {title}.",
+  "errors.retry": "Reintentar"
+}

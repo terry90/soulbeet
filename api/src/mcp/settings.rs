@@ -295,6 +295,7 @@ fn argument_of(setting: Setting) -> &'static str {
         Setting::EndlessTriggerRemaining => "endless_trigger_remaining",
         // Not exposed in MCP `update_settings` (read-only in `get_settings`, managed in Settings UI).
         Setting::ListenBrainzPublishFeedback => "listenbrainz_publish_feedback",
+        Setting::Locale => "locale",
     }
 }
 

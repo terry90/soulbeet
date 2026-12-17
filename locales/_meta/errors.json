@@ -1,0 +1,33 @@
+{
+  "errors.generic": {
+    "slot": "error_banner",
+    "max_chars": 80,
+    "context": "Fallback message for unexpected errors"
+  },
+  "errors.network": {
+    "slot": "error_banner",
+    "max_chars": 80,
+    "context": "Message shown when the Soulbeet server cannot be reached",
+    "protected_terms": ["Soulbeet"]
+  },
+  "errors.unauthorized": {
+    "slot": "error_banner",
+    "max_chars": 64,
+    "context": "Message shown when authentication is required"
+  },
+  "errors.not_found": {
+    "slot": "error_banner",
+    "max_chars": 64,
+    "context": "Message shown when a requested track, album, or page is missing"
+  },
+  "errors.playback_failed": {
+    "slot": "error_toast",
+    "max_chars": 64,
+    "context": "Toast shown when playback fails for a specific track title"
+  },
+  "errors.retry": {
+    "slot": "button",
+    "max_chars": 18,
+    "context": "Button label to retry a failed request"
+  }
+}
