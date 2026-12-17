@@ -2550,6 +2550,34 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_can_update_the_current_track_inside_an_if_let() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let song = track("s1", 180);
+            let player = PlayerContext::new(
+                Signal::new(PlayerState {
+                    current_track: Some(song.clone()),
+                    queue: vec![song],
+                    ..Default::default()
+                }),
+                Signal::new(0.0),
+                Signal::new(180.0),
+                Callback::new(|_| ()),
+            );
+            if let Some(track) = player.current_track() {
+                player.state_signal().write().apply_curation_update(
+                    &track.id,
+                    Some(true),
+                    Some(5),
+                    false,
+                );
+            }
+            assert!(player.current_track().unwrap().starred);
+            assert!(player.state_signal().peek().queue[0].starred);
+        });
+    }
+
+    #[test]
     fn play_queue_clamps_start_index_and_sets_metadata() {
         let mut state = PlayerState::default();
         let (mut pos, mut dur) = (0.0, 0.0);

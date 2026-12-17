@@ -172,14 +172,14 @@ pub fn use_studio_shortcuts() {
                         studio.toggle_drawer(DrawerTab::Inspector);
                     }
                     "s" | "S" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             evt.prevent_default();
                             let next_star = !track.starred;
                             studio.star_track(auth, player, track, next_star);
                         }
                     }
                     "p" | "P" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             if track.is_discovery {
                                 evt.prevent_default();
                                 studio.keep_track(auth, player, track);
@@ -187,19 +187,19 @@ pub fn use_studio_shortcuts() {
                         }
                     }
                     "x" | "X" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             evt.prevent_default();
                             studio.drop_track(auth, player, track);
                         }
                     }
                     "r" | "R" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             evt.prevent_default();
                             studio.start_radio(auth, player, track);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             if let Ok(rating) = key.parse::<u8>() {
                                 evt.prevent_default();
                                 studio.rate_track(auth, player, track, rating);
