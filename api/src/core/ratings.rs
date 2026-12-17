@@ -548,19 +548,35 @@ pub(crate) async fn confirmed_rating(
     {
         return Ok(None);
     }
-    let matches_alternate = alternate == Some(i64::from(native.rating));
-    if unconfirmed || matches_alternate {
-        // A timeout may leave either our last acknowledged rating or the
-        // attempted one visible. Remember a possible delayed write until it
-        // lands. Never adopt an unrelated high rating as a local marker:
-        // that would let expiry delete an external favorite.
-        let live = (native.rating != 0).then_some(native.rating);
-        let (protected, write) = if !unconfirmed || live == track.rating {
+    let live = (native.rating != 0).then_some(native.rating);
+    // Reading the same acknowledged value again is not evidence that a
+    // second outstanding request for that value has also landed.
+    let unchanged = if unconfirmed {
+        alternate == Some(i64::from(native.rating))
+    } else {
+        live == track.rating
+    };
+    let matches_attempt = !unchanged
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pending_discovery_ratings \
+             WHERE folder_id = ? AND song_id = ? AND rating = ?)",
+        )
+        .bind(&track.folder_id)
+        .bind(song_id)
+        .bind(i64::from(native.rating))
+        .fetch_one(guard.db)
+        .await
+        .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    if unconfirmed || matches_attempt {
+        // A timeout can leave the last acknowledged value visible. Never
+        // adopt an unrelated high rating as a local marker: that would let
+        // expiry delete an external favorite.
+        let (protected, write) = if matches_attempt {
             (live, RatingWrite::Confirmed)
-        } else if matches_alternate || native.rating == 1 {
-            (live, RatingWrite::AwaitingLate(track.rating))
+        } else if unchanged || native.rating == 1 {
+            (live, RatingWrite::Reconciled)
         } else {
-            (track.rating, RatingWrite::Confirmed)
+            (track.rating, RatingWrite::Reconciled)
         };
         record_discovery_rating(
             guard.db,
@@ -782,12 +798,17 @@ pub(crate) async fn sync_in(
     let (mut tracks, mut not_pending) = if external_rating_sync {
         expirable.retain(|id| !untold.contains(id));
 
-        // A crash can leave the pending marker equal to the remote rating,
-        // in which case pending_action will never run. Settle these writes
-        // now so a *later* change is recognized as an external rating.
-        let interrupted: HashSet<String> = sqlx::query_scalar(
-            "SELECT id FROM discovery_tracks WHERE rating_unconfirmed = 1 \
-             AND status = 'Pending' AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
+        // A crash can leave an unconfirmed marker equal to the remote rating.
+        // A late neutral score or clear also bypasses pending_action. Settle
+        // these now so a later external change is recognized. NULL matches
+        // any listing for an unconfirmed marker, 0 matches a cleared rating.
+        let interrupted: HashSet<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT t.id, CASE WHEN t.rating_unconfirmed THEN NULL ELSE p.rating END \
+             FROM discovery_tracks t LEFT JOIN pending_discovery_ratings p \
+             ON p.folder_id = t.folder_id AND p.song_id = t.song_id \
+             AND p.rating != COALESCE(t.rating, 0) \
+             WHERE t.status = 'Pending' AND (t.rating_unconfirmed OR p.rating IS NOT NULL) \
+             AND t.folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
         )
         .bind(&ctx.user_id)
         .fetch_all(deps.db)
@@ -800,7 +821,10 @@ pub(crate) async fn sync_in(
                 let Some(track) = pending.get(&song.id) else {
                     continue;
                 };
-                if !interrupted.contains(&track.id) {
+                let listed = i64::from(song.user_rating.unwrap_or(0));
+                if !interrupted.contains(&(track.id.clone(), None))
+                    && !interrupted.contains(&(track.id.clone(), Some(listed)))
+                {
                     continue;
                 }
                 expirable.remove(&track.id);
