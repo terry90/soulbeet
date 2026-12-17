@@ -8,23 +8,25 @@
 use crate::auth::{UserCtx, UserId};
 use crate::config::CONFIG;
 use crate::core::acquire::{
-    alternates_from, backend_of, enqueue_and_watch, fail_job, manual_batch_label, run_search,
-    spawn_monitor, Acquisition, AutoRun, NewBatch, RequestBatch,
+    alternates_from, backend_of, catalog_expected_durations, discard_files,
+    enqueue_and_watch_with_durations, fail_job, manual_batch_label, run_search, spawn_monitor,
+    Acquisition, AutoRun, NewBatch, RequestBatch,
 };
 use crate::core::jobs::runner::{spawn_drive, ACQUIRE};
 use crate::core::sources::{server_restarted_search, view, RECENT_FAILURES_SECS};
 use crate::core::{backend_unavailable, database_failure, sources};
 use crate::globals::{get_or_create_user_channel, send_user_event};
-use crate::import_queue::{ImportJob, ImportQueue, IMPORT_QUEUE};
+use crate::import_queue::{ImportHandle, ImportJob, ImportQueue, IMPORT_QUEUE};
 use crate::ledger::store::{self, SlotRecord, StoredSearch, Unfinished, UnfinishedJob};
 use crate::ledger::{
-    DuplicateRule, JobEvent, JobState, Ledger, NewSearch, StoredImport, LEDGER,
+    DuplicateRule, JobEvent, JobState, Ledger, NewSearch, StoredImport, TransferPolicy, LEDGER,
 };
 use crate::models::folder::Folder;
 use crate::server_fns::download::enqueue::{already_running, held_failure, transfer_key};
 use crate::server_fns::download::failover::{alternates_for, SourcePool, MAX_SOURCES_PER_TRACK};
 use crate::server_fns::download::monitor::{
-    cancelled_on_request, DownloadMonitor, WatchedTransfer,
+    cancelled_on_request, source_changed, verify_with_stamp, DownloadMonitor, FileStamp,
+    WatchedTransfer,
 };
 use crate::server_fns::download::process::{
     find_on_disk, import_job, resolve_on_disk, unresolved_row, Downloaded, ResolvedSlot,
@@ -84,6 +86,27 @@ fn current_pick(record: &SlotRecord) -> Option<&DownloadableItem> {
     record.attempts.get(first)?.as_ref()
 }
 
+/// Earlier jobs and picks interrupted before their first send have no saved policy.
+/// Match those picks as at enqueue: the first slot can be any track on an album.
+fn resume_policy(job: &mut UnfinishedJob, search: Option<&StoredSearch>) -> TransferPolicy {
+    job.transfer_policy.take().unwrap_or_else(|| {
+        let picked: Vec<_> = job
+            .slots
+            .iter()
+            .filter_map(|record| Some((record.slot, current_pick(record)?.clone())))
+            .collect();
+        let query = search
+            .map(|s| &s.query)
+            .filter(|query| !query.tracks.is_empty())
+            .unwrap_or(&job.wanted);
+        TransferPolicy {
+            verify_policy: soulbeet::VerifyPolicy::Standard,
+            duplicates: DuplicateRule::for_job(job.origin, job.options.as_ref()),
+            expected_durations: catalog_expected_durations(&picked, query),
+        }
+    })
+}
+
 /// The sources each slot of `job` may use: its own for an MCP job (D7), the web UI's otherwise.
 fn max_sources(job: &UnfinishedJob) -> usize {
     (job.options.as_ref()).map_or(MAX_SOURCES_PER_TRACK, |o| o.max_sources as usize)
@@ -138,6 +161,10 @@ async fn sent(
         .find(|t| is_from(t, item) && t.request.as_deref() == Some(request))
 }
 
+/// Keep the identity read during verification. The file at this path can be
+/// replaced while other transfers are being recovered.
+type VerifiedSlot = (ResolvedSlot, FileStamp);
+
 /// The downloading slots of one monitor batch, checked against the backend.
 /// Every transfer, path and row carries the JobSlot its slot was given.
 #[derive(Default)]
@@ -146,21 +173,48 @@ pub(crate) struct Resumed {
     /// first poll), or could not be asked about (the monitor's own unreadable-list deadline
     /// decides those).
     pub watch: Vec<WatchedTransfer>,
-    /// Finished files of the batch on disk, with the path found: the transfers the backend no
+    /// Verified files of the batch on disk, with the path found: the transfers the backend no
     /// longer lists, whatever their last row said, whose file is in the batch folder (or
     /// anywhere in the download folder for an adopted one), and the queued files found in the
     /// batch folder.
-    pub finished: Vec<ResolvedSlot>,
+    pub finished: Vec<VerifiedSlot>,
     /// transfer_lost rows for a transfer neither the backend nor the disk has, and
-    /// unresolved_row for a finished transfer whose file is not found.
+    /// unresolved_row for a missing finished file, or the verifier's failure.
     pub failed: Vec<DownloadProgress>,
     /// Rows of the slots whose failover had enqueued their next source when Soulful stopped:
     /// that transfer is the slot's now.
     pub rebound: Vec<DownloadProgress>,
     /// (source, transfer id) of the transfers those slots left, to stop.
     pub abandon: Vec<(String, String)>,
-    /// The queued slots whose file is in the batch folder, among `finished`: not to send again.
+    /// Queued slots found on disk, including rejected files. Never resend a failed pick.
     pub on_disk: Vec<JobSlot>,
+}
+
+impl Resumed {
+    /// A vanished backend row is not evidence that the file is complete. Both
+    /// singleton and album handoffs must receive only verified files.
+    async fn finish(
+        &mut self,
+        file: ResolvedSlot,
+        batch: &BatchRef,
+        base: &Path,
+        expected_duration_s: Option<u32>,
+    ) {
+        match verify_with_stamp(file.path.clone(), batch.verify_policy, expected_duration_s).await {
+            Ok(stamp) => self.finished.push((file, stamp)),
+            Err(failure) => {
+                if failure.code != FailureCode::SourceFileChanged {
+                    for (path, error) in discard_files(&[file.path], base).await {
+                        warn!(
+                            "Could not discard rejected download {}: {error}",
+                            path.display()
+                        );
+                    }
+                }
+                self.failed.push(file.row.failed_with(failure));
+            }
+        }
+    }
 }
 
 /// A transfer the backend no longer lists, to look for on disk: its row and
@@ -168,6 +222,7 @@ pub(crate) struct Resumed {
 struct Lookup {
     row: DownloadProgress,
     destination: Option<String>,
+    expected_duration_s: Option<u32>,
 }
 
 /// Checks each downloading slot of `batch` against `backend`. A slot's
@@ -188,11 +243,18 @@ pub(crate) async fn resume_downloads(
     batch: &BatchRef,
     slots: Vec<(JobSlot, SlotRecord)>,
     queued: Vec<(JobSlot, SlotRecord)>,
+    wanted_durations: &HashMap<JobSlot, u32>,
 ) -> Resumed {
     let mut resumed = Resumed::default();
     let mut unlisted = Vec::new();
+    let expected = |slot: &JobSlot, record: &SlotRecord| {
+        wanted_durations
+            .get(slot)
+            .copied()
+            .or_else(|| current_pick(record).and_then(|pick| pick.duration))
+    };
     for (slot, record) in slots {
-        let expected_duration_s = current_pick(&record).and_then(|p| p.duration);
+        let expected_duration_s = expected(&slot, &record);
         // A slot is downloading only once a row put it there.
         let Some(row) = record.row else {
             continue;
@@ -231,7 +293,11 @@ pub(crate) async fn resume_downloads(
             // A handoff removed the record before the import was queued, or
             // slskd dropped the record of a transfer that finished while
             // Soulful was down: the file says which.
-            Ok(None) => unlisted.push(Lookup { row, destination }),
+            Ok(None) => unlisted.push(Lookup {
+                row,
+                destination,
+                expected_duration_s,
+            }),
         }
     }
 
@@ -240,11 +306,14 @@ pub(crate) async fn resume_downloads(
     for (lookup, path) in unlisted.into_iter().zip(found) {
         match path {
             Ok(path) => {
-                resumed.finished.push(ResolvedSlot {
+                let file = ResolvedSlot {
                     row: lookup.row,
                     path,
                     destination: lookup.destination,
-                });
+                };
+                resumed
+                    .finish(file, batch, base, lookup.expected_duration_s)
+                    .await;
             }
             Err(why) if lookup.row.state == DownloadState::Completed => {
                 resumed.failed.push(unresolved_row(lookup.row, base, why))
@@ -261,12 +330,14 @@ pub(crate) async fn resume_downloads(
         };
         let destination = batch.destination.clone();
         if let Ok(path) = find_on_disk(&row.item, base, Some(&destination), &claimed) {
+            let expected_duration_s = expected(&slot, &record);
             resumed.on_disk.push(slot);
-            resumed.finished.push(ResolvedSlot {
+            let file = ResolvedSlot {
                 row: batch.mark(row),
                 path,
                 destination: Some(destination),
-            });
+            };
+            resumed.finish(file, batch, base, expected_duration_s).await;
         }
     }
     resumed
@@ -301,7 +372,7 @@ pub(crate) trait Resume: Send + Sync {
         batch: BatchRef,
         transfers: Vec<WatchedTransfer>,
         pool: SourcePool,
-        found: Vec<ResolvedSlot>,
+        found: Vec<VerifiedSlot>,
     );
     /// Enqueues `acquisition`'s files into `batch` and watches them.
     async fn enqueue(
@@ -310,6 +381,7 @@ pub(crate) trait Resume: Send + Sync {
         backend: Arc<dyn DownloadBackend>,
         batch: RequestBatch,
         acquisition: Acquisition,
+        expected_durations: HashMap<u32, u32>,
     );
     /// Runs the auto-download pipeline of `run`'s job.
     async fn search(&self, ctx: UserCtx, folder: Folder, query: DownloadQuery, run: AutoRun);
@@ -334,7 +406,7 @@ impl Resume for Live {
         batch: BatchRef,
         transfers: Vec<WatchedTransfer>,
         pool: SourcePool,
-        found: Vec<ResolvedSlot>,
+        found: Vec<VerifiedSlot>,
     ) {
         let _ = get_or_create_user_channel(&ctx.id()).await;
         let target = batch.target.clone();
@@ -348,10 +420,20 @@ impl Resume for Live {
         backend: Arc<dyn DownloadBackend>,
         batch: RequestBatch,
         acquisition: Acquisition,
+        expected_durations: HashMap<u32, u32>,
     ) {
         let job = acquisition.job.clone();
         // Its failures are recorded on the job's slots.
-        if let Err(failure) = enqueue_and_watch(&LEDGER, ctx, backend, batch, acquisition).await {
+        if let Err(failure) = enqueue_and_watch_with_durations(
+            &LEDGER,
+            ctx,
+            backend,
+            batch,
+            acquisition,
+            expected_durations,
+        )
+        .await
+        {
             info!("Resumed job {job} could not enqueue: {}", failure.message);
         }
     }
@@ -452,7 +534,7 @@ struct Downloads {
     /// and the others are sent again into this batch.
     queued: Vec<Queued>,
     pools: HashMap<JobSlot, (Vec<DownloadableItem>, usize, usize)>,
-    /// Wanted track duration per slot from `job.wanted`, preferred over
+    /// Wanted track duration per selected slot, preferred over
     /// peer-reported candidate duration during post-download truncation checks.
     wanted_durations: HashMap<JobSlot, u32>,
 }
@@ -491,6 +573,7 @@ impl Downloads {
 fn batch_of<'a>(
     downloads: &'a mut Vec<Downloads>,
     job: &UnfinishedJob,
+    policy: &TransferPolicy,
     batch_id: &str,
     label: &str,
     backend: &str,
@@ -516,10 +599,14 @@ fn batch_of<'a>(
             downloads.push(Downloads {
                 ctx: job.ctx.clone(),
                 queued: Vec::new(),
-                batch: batch.with_duplicates(
-                    DuplicateRule::for_job(job.origin, job.options.as_ref())
-                        .for_delivery(shared::backends::delivery(backend)),
-                ),
+                batch: batch
+                    .with_duplicates(
+                        policy
+                            .duplicates
+                            .clone()
+                            .for_delivery(shared::backends::delivery(backend)),
+                    )
+                    .with_verify_policy(policy.verify_policy),
                 slots: Vec::new(),
                 pools: HashMap::new(),
                 wanted_durations: HashMap::new(),
@@ -533,6 +620,7 @@ fn batch_of<'a>(
 /// The queued slots of one job, by their first source.
 struct Queued {
     job: UnfinishedJob,
+    policy: TransferPolicy,
     /// The backend its slots' current picks are on.
     backend: String,
     slots: Vec<(JobSlot, SlotRecord)>,
@@ -715,6 +803,15 @@ pub(crate) async fn resume_unfinished(
     let mut queued = Vec::new();
     for mut job in jobs {
         let user = job.ctx.id();
+        if job.legacy_upgrade && matches!(job.state, JobState::Queued | JobState::Downloading) {
+            end_interrupted(
+                ledger,
+                &job.id,
+                Stage::Verify,
+                "we couldn't confirm which copy to replace. Please try the upgrade again",
+            );
+            continue;
+        }
         let search = match &job.search_id {
             Some(id) => stored_search(db, id, &user).await,
             None => None,
@@ -751,6 +848,7 @@ pub(crate) async fn resume_unfinished(
             continue;
         }
 
+        let policy = resume_policy(&mut job, search.as_ref());
         // An MCP job's alternates are its search's candidates as its own view keeps them.
         let candidates = match (search, &job.options, &failures) {
             (Some(search), Some(options), Some(failures)) => {
@@ -814,12 +912,8 @@ pub(crate) async fn resume_unfinished(
                         fail_slots(ledger, &user, &[(slot, record)], &lost).await;
                         continue;
                     };
-                    let wanted_duration_s = job
-                        .wanted
-                        .tracks
-                        .get(record.slot as usize)
-                        .and_then(|t| t.duration_secs());
-                    batch_of(&mut downloads, &job, &batch_id, &label, &backend).add(
+                    let wanted_duration_s = policy.expected_durations.get(&record.slot).copied();
+                    batch_of(&mut downloads, &job, &policy, &batch_id, &label, &backend).add(
                         slot,
                         record,
                         &candidates,
@@ -841,6 +935,7 @@ pub(crate) async fn resume_unfinished(
             Ok(backend) => queued.push(Queued {
                 backend: backend.to_string(),
                 job,
+                policy,
                 slots: waiting,
                 candidates,
             }),
@@ -860,17 +955,36 @@ pub(crate) async fn resume_unfinished(
             fail_rows(ledger, &user, rows).await;
         }
     }
-    for Interrupted { user, import, rows } in importing {
+    for Interrupted {
+        user,
+        mut import,
+        rows,
+    } in importing
+    {
+        let original = import.stamps.take();
         let import = ImportJob::from_stored(import, user.clone());
-        if import.holds_audio().await {
-            queue.submit(import).await;
-        } else {
-            let rows = rows
-                .into_iter()
-                .map(|row| row.failed_with(import_lost()))
-                .collect();
-            fail_rows(ledger, &user, rows).await;
-        }
+        // A valid recording at the same path can belong to a different
+        // download. Keep the saved identities through the queue's final
+        // check, including if this process stops again before dispatch.
+        let failure = match (original, import.file_stamps().await) {
+            (None, _) => Failure::new(
+                FailureCode::ServerRestarted,
+                Stage::Import,
+                RetryAdvice::NeedsUser,
+                "The original download could not be confirmed after restart. Check your library and download any missing tracks again.",
+            ),
+            (_, None) => import_lost(),
+            (Some(original), Some(current)) if !original.is_empty() && original == current => {
+                queue.submit_verified(import, original).await;
+                continue;
+            }
+            _ => source_changed(),
+        };
+        let rows = rows
+            .into_iter()
+            .map(|row| row.failed_with(failure.clone()))
+            .collect();
+        fail_rows(ledger, &user, rows).await;
     }
 
     // A backend that cannot be had fails only the slots of its own batches and jobs.
@@ -953,17 +1067,19 @@ async fn adopt_sent(
             rest.push((slot, record));
             continue;
         };
-        let resumed = batch_of(downloads, &queued.job, &batch_id, &label, &queued.backend);
+        let resumed = batch_of(
+            downloads,
+            &queued.job,
+            &queued.policy,
+            &batch_id,
+            &label,
+            &queued.backend,
+        );
         let row = resumed.batch.mark(transfer).with_job(slot.clone());
         rows.push(row.clone());
         record.row = Some(row);
         record.state = JobState::Downloading;
-        let wanted_duration_s = queued
-            .job
-            .wanted
-            .tracks
-            .get(record.slot as usize)
-            .and_then(|t| t.duration_secs());
+        let wanted_duration_s = queued.policy.expected_durations.get(&record.slot).copied();
         resumed.add(slot, record, &queued.candidates, cap, wanted_duration_s);
     }
     if !rows.is_empty() {
@@ -987,10 +1103,38 @@ async fn adopt_sent(
         return None;
     }
     queued.slots = rest;
-    batch_of(downloads, &queued.job, &batch_id, &label, &queued.backend)
-        .queued
-        .push(queued);
+    let resumed = batch_of(
+        downloads,
+        &queued.job,
+        &queued.policy,
+        &batch_id,
+        &label,
+        &queued.backend,
+    );
+    for (slot, _) in &queued.slots {
+        if let Some(&duration) = queued.policy.expected_durations.get(&slot.slot) {
+            resumed.wanted_durations.insert(slot.clone(), duration);
+        }
+    }
+    resumed.queued.push(queued);
     None
+}
+
+async fn submit_singleton(
+    queue: &ImportQueue,
+    batch: &BatchRef,
+    base: &Path,
+    (file, stamp): VerifiedSlot,
+) -> ImportHandle {
+    let import = import_job(
+        Downloaded::File(file.path),
+        vec![file.row],
+        &batch.target,
+        &batch.owner.user_id,
+        &batch.duplicates,
+        base,
+    );
+    queue.submit_verified(import, vec![stamp]).await
 }
 
 /// Resumes one monitor batch: fails the transfers slskd lost, watches the
@@ -1027,25 +1171,28 @@ async fn resume_batch(
         .flat_map(|q| q.slots.iter().cloned())
         .collect();
     let Resumed {
-        mut watch,
+        watch,
         finished,
         failed: lost,
         rebound,
         abandon,
         on_disk,
-    } = resume_downloads(&backend, download_base, &batch, slots, waiting).await;
-    for w in &mut watch {
-        if let Some(&dur) = wanted_durations.get(&w.job) {
-            w.expected_duration_s = Some(dur);
-        }
-    }
-    fail_rows(ledger, &user, lost).await;
+    } = resume_downloads(
+        &backend,
+        download_base,
+        &batch,
+        slots,
+        waiting,
+        &wanted_durations,
+    )
+    .await;
     if !rebound.is_empty() {
         ledger.record(JobEvent::Slots {
             state: JobState::Downloading,
             rows: rebound,
         });
     }
+    fail_rows(ledger, &user, lost).await;
     // As the failover would have once its next source was enqueued.
     for (source, id) in abandon {
         if let Err(e) = backend.cancel_download(&source, &id, false).await {
@@ -1058,16 +1205,8 @@ async fn resume_batch(
     let found = match batch.import_mode {
         ImportMode::Album => finished,
         ImportMode::Singleton => {
-            for f in finished {
-                let import = import_job(
-                    Downloaded::File(f.path),
-                    vec![f.row],
-                    &batch.target,
-                    &user,
-                    &batch.duplicates,
-                    download_base,
-                );
-                queue.submit(import).await;
+            for file in finished {
+                submit_singleton(queue, &batch, download_base, file).await;
             }
             Vec::new()
         }
@@ -1137,10 +1276,20 @@ async fn resume_batch(
         .watch(&ctx, batch.clone(), watched, pool, found)
         .await;
     futures::future::join_all(joining.into_iter().map(|(q, reservation)| {
-        let (job, acquisition) = q.acquisition();
+        let (job, acquisition, policy) = q.acquisition();
         let into = RequestBatch::Running(batch.clone(), reservation);
         let backend = backend.clone();
-        async move { resume.enqueue(&job.ctx, backend, into, acquisition).await }
+        async move {
+            resume
+                .enqueue(
+                    &job.ctx,
+                    backend,
+                    into,
+                    acquisition,
+                    policy.expected_durations,
+                )
+                .await
+        }
     }))
     .await;
 }
@@ -1148,9 +1297,10 @@ async fn resume_batch(
 impl Queued {
     /// Its job, and what sending its slots again asks for: each by its current
     /// pick, the search's other candidates standing by as alternates.
-    fn acquisition(self) -> (UnfinishedJob, Acquisition) {
+    fn acquisition(self) -> (UnfinishedJob, Acquisition, TransferPolicy) {
         let Queued {
             job,
+            policy,
             slots,
             candidates,
             ..
@@ -1166,7 +1316,7 @@ impl Queued {
             items,
             max_sources: max_sources(&job),
         };
-        (job, acquisition)
+        (job, acquisition, policy)
     }
 }
 
@@ -1174,13 +1324,14 @@ impl Queued {
 /// on `backend`, its picks' own, importing in the job's mode.
 async fn enqueue_anew(resume: &dyn Resume, backend: Arc<dyn DownloadBackend>, queued: Queued) {
     let id = queued.backend.clone();
-    let (job, acquisition) = queued.acquisition();
+    let (job, acquisition, policy) = queued.acquisition();
     let picked: Vec<DownloadableItem> = acquisition
         .items
         .iter()
         .map(|(_, item)| item.clone())
         .collect();
-    let duplicates = DuplicateRule::for_job(job.origin, job.options.as_ref())
+    let duplicates = policy
+        .duplicates
         .for_delivery(shared::backends::delivery(&id));
     let fresh = NewBatch {
         batch_id: uuid::Uuid::new_v4().to_string(),
@@ -1189,10 +1340,16 @@ async fn enqueue_anew(resume: &dyn Resume, backend: Arc<dyn DownloadBackend>, qu
         target: PathBuf::from(&job.folder.path),
         import_mode: job.import_mode,
         duplicates,
-        verify_policy: soulbeet::VerifyPolicy::Standard,
+        verify_policy: policy.verify_policy,
     };
     resume
-        .enqueue(&job.ctx, backend, fresh.into(), acquisition)
+        .enqueue(
+            &job.ctx,
+            backend,
+            fresh.into(),
+            acquisition,
+            policy.expected_durations,
+        )
         .await;
 }
 
@@ -1232,7 +1389,7 @@ mod tests {
     };
     use crate::server_fns::download::enqueue::file_taken_by_another_download;
     use crate::server_fns::download::test_support::{
-        batch, batch_on, group, item, item_on, transfer, StubBackend, StubBackends,
+        batch, batch_on, group, item, item_on, track, transfer, StubBackend, StubBackends,
     };
     use crate::services::BackendLookupError;
     use shared::download::{DownloadQuery, DownloadState, DownloadableItem, JobSlot};
@@ -1240,6 +1397,13 @@ mod tests {
     use soulbeet::{DriverChoice, DuplicateRun, ImportedItem};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    fn test_audio(seconds: usize) -> Vec<u8> {
+        let samples: Vec<_> = (0..8_000 * seconds)
+            .map(|i| if i % 16 < 8 { 0.25 } else { -0.25 })
+            .collect();
+        soulbeet::verify::encode_test_wav_pcm16(8_000, &samples)
+    }
 
     fn record(
         slot: u32,
@@ -1266,7 +1430,7 @@ mod tests {
         std::fs::create_dir_all(base.path().join(&b.destination)).unwrap();
         std::fs::write(
             base.path().join(&b.destination).join("07 - Wake Up.flac"),
-            b"flac",
+            test_audio(100),
         )
         .unwrap();
         let backend: Arc<dyn DownloadBackend> = StubBackend::new(vec![]);
@@ -1295,6 +1459,7 @@ mod tests {
                 ),
             )],
             vec![],
+            &HashMap::new(),
         )
         .await;
 
@@ -1303,11 +1468,55 @@ mod tests {
             resumed
                 .finished
                 .iter()
-                .map(|f| f.path.clone())
+                .map(|(f, _)| f.path.clone())
                 .collect::<Vec<_>>(),
             vec![base.path().join(&b.destination).join("07 - Wake Up.flac")]
         );
-        assert_eq!(resumed.finished[0].row.job, Some(slot));
+        let (file, _) = &resumed.finished[0];
+        assert_eq!(file.row.job, Some(slot));
+    }
+
+    #[tokio::test]
+    async fn a_recovered_file_replaced_before_handoff_is_neither_imported_nor_deleted() {
+        let base = tempfile::tempdir().unwrap();
+        let mut b = batch("Come Over");
+        b.target = base.path().join("library");
+        let folder = base.path().join(&b.destination);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("01.flac");
+        let audio = test_audio(2);
+        std::fs::write(&path, &audio).unwrap();
+        let row = transfer("peer", "01.flac", "t-01", DownloadState::Completed);
+        let file = ResolvedSlot {
+            path: path.clone(),
+            row: b.mark(row).with_job(slot_of_j1(0)),
+            destination: Some(b.destination.clone()),
+        };
+        let mut resumed = Resumed::default();
+        resumed.finish(file, &b, base.path(), Some(2)).await;
+        let verified = resumed.finished.pop().expect("verified file");
+        // Same contents and length, but an entirely different file.
+        std::fs::rename(&path, base.path().join("original.flac")).unwrap();
+        std::fs::write(&path, &audio).unwrap();
+        assert_ne!(FileStamp::read(&path), Some(verified.1));
+
+        let importer = Arc::new(StubImporter::new());
+        let deps = RecordingDeps::new(importer.clone());
+        let queue = ImportQueue::new(deps.clone());
+        submit_singleton(&queue, &b, base.path(), verified)
+            .await
+            .wait()
+            .await;
+        assert_eq!(importer.calls(), 0);
+        assert_eq!(std::fs::read(path).unwrap(), audio);
+        assert!(deps
+            .rows_for(&b.owner.user_id)
+            .into_iter()
+            .flatten()
+            .any(|r| {
+                r.failure
+                    .is_some_and(|f| f.code == FailureCode::SourceFileChanged)
+            }));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1350,6 +1559,7 @@ mod tests {
                 ),
             ],
             vec![],
+            &HashMap::new(),
         )
         .await;
         assert_eq!(
@@ -1392,6 +1602,7 @@ mod tests {
                 ),
             )],
             vec![],
+            &HashMap::new(),
         )
         .await;
         assert_eq!(
@@ -1448,7 +1659,7 @@ mod tests {
         let folder = base.path().join(&b.destination);
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["01.flac", "02.flac"] {
-            std::fs::write(folder.join(name), b"flac").unwrap();
+            std::fs::write(folder.join(name), test_audio(100)).unwrap();
         }
         let stub = StubBackend::new(vec![]);
         stub.set_listing(vec![transfer(
@@ -1487,6 +1698,7 @@ mod tests {
                 ),
             ],
             vec![],
+            &HashMap::new(),
         )
         .await;
         assert!(resumed.failed.is_empty());
@@ -1503,7 +1715,7 @@ mod tests {
             resumed
                 .finished
                 .iter()
-                .map(|f| (f.path.clone(), f.row.job.clone()))
+                .map(|(f, _)| (f.path.clone(), f.row.job.clone()))
                 .collect::<Vec<_>>(),
             vec![(folder.join("01.flac"), Some(slot(0)))]
         );
@@ -1554,6 +1766,8 @@ mod tests {
         watched_on: Mutex<Vec<(String, String)>>,
         /// Each enqueue's job, its batch's backend and the id of the backend it was handed.
         enqueued_on: Mutex<Vec<(String, String, &'static str)>>,
+        watched_policy: Mutex<HashMap<JobSlot, (soulbeet::VerifyPolicy, Option<u32>)>>,
+        enqueued_policy: Mutex<HashMap<String, TransferPolicy>>,
         /// The path and slot of each file a watched batch was handed found.
         found: Mutex<Vec<(PathBuf, Option<JobSlot>)>>,
         enqueued: Mutex<Vec<EnqueueStart>>,
@@ -1578,6 +1792,8 @@ mod tests {
                 watched: Mutex::default(),
                 watched_on: Mutex::default(),
                 enqueued_on: Mutex::default(),
+                watched_policy: Mutex::default(),
+                enqueued_policy: Mutex::default(),
                 found: Mutex::default(),
                 enqueued: Mutex::default(),
                 searched: Mutex::default(),
@@ -1625,17 +1841,22 @@ mod tests {
             batch: BatchRef,
             transfers: Vec<WatchedTransfer>,
             pool: SourcePool,
-            found: Vec<ResolvedSlot>,
+            found: Vec<VerifiedSlot>,
         ) {
             self.found
                 .lock()
                 .unwrap()
-                .extend(found.into_iter().map(|f| (f.path, f.row.job)));
+                .extend(found.into_iter().map(|(f, _)| (f.path, f.row.job)));
             let caps = (0..pool.slot_count())
                 .map(|s| pool.max_sources(s))
                 .collect();
             let standing_by = (0..pool.slot_count()).map(|s| pool.has_next(s)).collect();
             self.standing_by.lock().unwrap().push(standing_by);
+            self.watched_policy.lock().unwrap().extend(
+                transfers
+                    .iter()
+                    .map(|t| (t.job.clone(), (batch.verify_policy, t.expected_duration_s))),
+            );
             (self.rules.lock().unwrap()).push((
                 batch.owner.batch_id.clone(),
                 batch.duplicates,
@@ -1660,7 +1881,20 @@ mod tests {
             backend: Arc<dyn DownloadBackend>,
             batch: RequestBatch,
             a: Acquisition,
+            expected_durations: HashMap<u32, u32>,
         ) {
+            let (verify_policy, duplicates) = match &batch {
+                RequestBatch::New(b) => (b.verify_policy, b.duplicates.clone()),
+                RequestBatch::Running(b, _) => (b.verify_policy, b.duplicates.clone()),
+            };
+            self.enqueued_policy.lock().unwrap().insert(
+                a.job.clone(),
+                TransferPolicy {
+                    verify_policy,
+                    duplicates,
+                    expected_durations,
+                },
+            );
             let (mode, on, running) = match batch {
                 RequestBatch::New(fresh) => (fresh.import_mode, fresh.backend, None),
                 RequestBatch::Running(batch, _) => {
@@ -1871,6 +2105,7 @@ mod tests {
             .with_state(DownloadState::ImportQueued(1))
             .with_job(slot.clone());
             ledger.record(JobEvent::ImportQueued(Box::new(StoredImport {
+                stamps: FileStamp::read(&source).map(|stamp| vec![stamp]),
                 sources: vec![source.clone()],
                 files: vec![source],
                 target: tmp.path().join("lib"),
@@ -1933,6 +2168,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_imports_never_adopt_replaced_or_unconfirmed_files_after_restart() {
+        let (ledger, db) = ledger().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let started = Started::on(StubBackend::new(vec![]));
+        let importer = Arc::new(StubImporter::new());
+        let deps = RecordingDeps::new(importer.clone());
+        let queue = ImportQueue::new(deps.clone());
+        let audio = test_audio(2);
+        for id in ["replaced", "missing", "legacy"] {
+            job_of(
+                &ledger,
+                &db,
+                id,
+                JobState::Queued,
+                None,
+                vec![(0, item("peer_a", "One", "01.flac"))],
+            )
+            .await;
+            let file = tmp.path().join(format!("{id}.flac"));
+            std::fs::write(&file, &audio).unwrap();
+            let row = transfer("peer_a", "01.flac", id, DownloadState::Completed)
+                .with_job(JobSlot { job: id.into(), slot: 0 });
+            let job = import_job(
+                Downloaded::File(file.clone()),
+                vec![row],
+                &tmp.path().join("lib"),
+                &UserId::new("alice"),
+                &DuplicateRule::Guarded,
+                tmp.path(),
+            );
+            let mut import = job.stored().unwrap();
+            if id != "legacy" {
+                import.stamps = job.file_stamps().await;
+                std::fs::rename(&file, tmp.path().join(format!("old-{id}.flac"))).unwrap();
+            }
+            if id == "replaced" {
+                // A different file with the same name, length and playable audio.
+                std::fs::write(&file, &audio).unwrap();
+            }
+            ledger.record(JobEvent::ImportQueued(Box::new(import)));
+        }
+        ledger.settled().await;
+        reconcile_in(&db, &ledger, &queue, &started, tmp.path()).await;
+        ledger.settled().await;
+        for id in ["replaced", "missing", "legacy"] {
+            assert_eq!(store::job_state(&db, id).await, Some(JobState::Failed));
+        }
+        assert!(deps.ledger_events().is_empty(), "nothing was requeued");
+        assert_eq!(importer.calls(), 0);
+        assert_eq!(std::fs::read(tmp.path().join("replaced.flac")).unwrap(), audio);
+        assert_eq!(std::fs::read(tmp.path().join("legacy.flac")).unwrap(), audio);
+    }
+
+    #[tokio::test]
     async fn a_kept_import_is_kept_again_and_one_whose_files_are_gone_fails() {
         let (ledger, db) = ledger().await;
         let tmp = tempfile::tempdir().unwrap();
@@ -1965,6 +2254,7 @@ mod tests {
             )
             .with_job(slot.clone());
             let import = StoredImport {
+                stamps: None,
                 sources: vec![source.clone()],
                 files: vec![source],
                 target: tmp.path().join("lib"),
@@ -2102,7 +2392,7 @@ mod tests {
             _: BatchRef,
             _: Vec<WatchedTransfer>,
             _: SourcePool,
-            _: Vec<ResolvedSlot>,
+            _: Vec<VerifiedSlot>,
         ) {
             unreachable!("nothing is watched without a backend")
         }
@@ -2112,6 +2402,7 @@ mod tests {
             _: Arc<dyn DownloadBackend>,
             _: RequestBatch,
             _: Acquisition,
+            _: HashMap<u32, u32>,
         ) {
             unreachable!("nothing is enqueued without a backend")
         }
@@ -2251,7 +2542,249 @@ mod tests {
             monitor_batch_id: "b1".into(),
             batch_label: "Come Over".into(),
             request: B1_REQUEST.into(),
+            transfer_policy: None,
         });
+    }
+
+    fn two_track_query() -> DownloadQuery {
+        let mut one = track("Kowloon", "One");
+        one.duration = Some("04:00".into());
+        let mut two = track("Kowloon", "Two");
+        two.duration = Some("00:45".into());
+        DownloadQuery::new(vec![one, two])
+    }
+
+    #[tokio::test]
+    async fn a_partial_album_pick_keeps_its_duration_before_during_and_after_a_send() {
+        for state in ["not sent", "adopt", "resend", "watch", "on disk"] {
+            let (ledger, db) = ledger().await;
+            let tmp = tempfile::tempdir().unwrap();
+            let stub = StubBackend::new(vec![]);
+            let started = Started::on(stub.clone());
+            let picked = item("peer", "Two", "02.flac");
+            let b = album_in_b1(&ledger, &db, tmp.path(), vec![(0, picked)]).await;
+            ledger.settled().await;
+            sqlx::query("UPDATE jobs SET wanted = ? WHERE id = 'j1'")
+                .bind(serde_json::to_string(&two_track_query()).unwrap())
+                .execute(&db)
+                .await
+                .unwrap();
+            let row = in_request(
+                transfer("peer", "02.flac", "t-02", DownloadState::InProgress),
+                B1_REQUEST,
+            );
+            match state {
+                "not sent" => {
+                    sqlx::query("UPDATE jobs SET monitor_batch_id = NULL, request = NULL")
+                        .execute(&db)
+                        .await
+                        .unwrap();
+                }
+                "watch" => {
+                    ledger.record(JobEvent::Slots {
+                        state: JobState::Downloading,
+                        rows: vec![b.mark(row.clone()).with_job(slot_of_j1(0))],
+                    });
+                    stub.set_listing(vec![row]);
+                }
+                "adopt" => stub.set_listing(vec![row]),
+                "on disk" => {
+                    let folder = tmp.path().join(&b.destination);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join("02.flac"), test_audio(45)).unwrap();
+                }
+                _ => {}
+            }
+            ledger.settled().await;
+            reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+            match state {
+                "not sent" | "resend" => assert_eq!(
+                    started.enqueued_policy.lock().unwrap()["j1"].expected_durations,
+                    HashMap::from([(0, 45)]),
+                    "{state}"
+                ),
+                "on disk" => assert_eq!(started.found.lock().unwrap().len(), 1),
+                _ => assert_eq!(
+                    started.watched_policy.lock().unwrap()[&slot_of_j1(0)].1,
+                    Some(45),
+                    "{state}"
+                ),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recovered_preview_never_reaches_a_singleton_or_album_import() {
+        for mode in [ImportMode::Singleton, ImportMode::Album] {
+            let (ledger, db) = ledger().await;
+            let tmp = tempfile::tempdir().unwrap();
+            let mut first = item("peer", "One", "01.flac");
+            let mut second = item("peer", "Two", "02.flac");
+            first.duration = Some(30);
+            second.duration = Some(30);
+            let b = album_in_b1(&ledger, &db, tmp.path(), vec![(0, first), (1, second)]).await;
+            ledger.record(JobEvent::Enqueued {
+                job: "j1".into(),
+                monitor_batch_id: "b1".into(),
+                batch_label: b.label.clone(),
+                request: B1_REQUEST.into(),
+                transfer_policy: Some(Box::new(TransferPolicy {
+                    verify_policy: soulbeet::VerifyPolicy::Standard,
+                    duplicates: DuplicateRule::Guarded,
+                    expected_durations: HashMap::from([(0, 240), (1, 240)]),
+                })),
+            });
+            let row = transfer("peer", "01.flac", "t-01", DownloadState::Completed);
+            ledger.record(JobEvent::Slots {
+                state: JobState::Downloading,
+                rows: vec![b.mark(row).with_job(slot_of_j1(0))],
+            });
+            ledger.settled().await;
+            if mode == ImportMode::Singleton {
+                sqlx::query("UPDATE jobs SET import_mode = 'singleton' WHERE id = 'j1'")
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+            let folder = tmp.path().join(&b.destination);
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["01.flac", "02.flac"] {
+                std::fs::write(folder.join(name), test_audio(30)).unwrap();
+            }
+            let started = Started::on(StubBackend::new(vec![]));
+            let deps = RecordingDeps::new(Arc::new(StubImporter::new()));
+            let queue = ImportQueue::new(deps.clone());
+            reconcile_in(&db, &ledger, &queue, &started, tmp.path()).await;
+            ledger.settled().await;
+            assert!(started.nothing());
+            assert!(deps.ledger_events().is_empty());
+            for n in 0..2 {
+                let failure = stored_row(&db, "j1", n).await.failure.unwrap();
+                assert_eq!(failure.code, FailureCode::AudioTruncated);
+                assert_eq!(failure.stage, Stage::Verify);
+                assert!(!folder.join(format!("0{}.flac", n + 1)).exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn archival_policy_survives_before_and_after_a_transfer_is_sent() {
+        let (ledger, db) = ledger().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("original.mp3");
+        std::fs::write(&path, b"original").unwrap();
+        let policy = TransferPolicy {
+            verify_policy: soulbeet::VerifyPolicy::ArchivalLossless,
+            duplicates: DuplicateRule::Archival(crate::ledger::ArchivalTarget {
+                original: crate::core::delete_guard::test_support::previewed_file("song", &path),
+                recording_mbid: "recording".into(),
+            }),
+            expected_durations: HashMap::from([(0, 18)]),
+        };
+        ledger
+            .create_with_policy(
+                NewJob {
+                    id: "j1".into(),
+                    user: UserId::new("alice"),
+                    folder_id: "alice-folder".into(),
+                    wanted: two_track_query(),
+                    import_mode: ImportMode::Singleton,
+                    state: JobState::Queued,
+                    search_id: None,
+                    picked: vec![(0, item("peer", "One", "01.flac"))],
+                    kind: JobKind::Track,
+                    options: None,
+                },
+                None,
+                policy.clone(),
+            )
+            .await
+            .unwrap();
+        let stub = StubBackend::new(vec![]);
+        let started = Started::on(stub.clone());
+        reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+        assert_eq!(started.enqueued_policy.lock().unwrap()["j1"], policy);
+
+        ledger.record(JobEvent::Enqueued {
+            job: "j1".into(),
+            monitor_batch_id: "b1".into(),
+            batch_label: "Come Over".into(),
+            request: B1_REQUEST.into(),
+            transfer_policy: Some(Box::new(policy.clone())),
+        });
+        ledger.settled().await;
+        stub.set_listing(vec![in_request(
+            transfer("peer", "01.flac", "t-01", DownloadState::InProgress),
+            B1_REQUEST,
+        )]);
+        reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+        assert_eq!(
+            started.watched_policy.lock().unwrap()[&slot_of_j1(0)],
+            (soulbeet::VerifyPolicy::ArchivalLossless, Some(18))
+        );
+        assert_eq!(started.rules.lock().unwrap()[0].1, policy.duplicates);
+
+        // The transfer finishes and disappears during another restart. Two tones
+        // at 4 and 15 kHz, with no energy above 16 kHz, pass normal verification
+        // but fail the extra spectral test for a lossless upgrade.
+        ledger.settled().await;
+        stub.set_listing(vec![]);
+        let folder = tmp
+            .path()
+            .join(shared::download::batch_folder("Come Over", "b1"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("01.flac");
+        let samples: Vec<_> = (0..48_000 * 18)
+            .map(|i| {
+                let phase = std::f32::consts::TAU * (i % 48) as f32 / 48.0;
+                0.25 * ((4.0 * phase).sin() + (15.0 * phase).sin())
+            })
+            .collect();
+        std::fs::write(
+            &file,
+            soulbeet::verify::encode_test_wav_pcm16(48_000, &samples),
+        )
+        .unwrap();
+        soulbeet::verify_downloaded_audio(&file, soulbeet::VerifyPolicy::Standard, Some(18))
+            .unwrap();
+        reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+        ledger.settled().await;
+        assert_eq!(
+            stored_row(&db, "j1", 0).await.failure.unwrap().code,
+            FailureCode::AudioFakeLossless
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn an_older_upgrade_without_a_confirmed_target_cannot_resume_as_a_normal_download() {
+        let (ledger, db) = ledger().await;
+        let tmp = tempfile::tempdir().unwrap();
+        job_of(
+            &ledger,
+            &db,
+            "j1",
+            JobState::Queued,
+            None,
+            vec![(0, item("peer", "One", "01.flac"))],
+        )
+        .await;
+        enqueued_in_b1(&ledger, "j1");
+        ledger.settled().await;
+        sqlx::query(
+            "INSERT INTO archival_upgrade_jobs (id, user_id, folder_id, artist, title, \
+                original_codec, original_backend, trigger_reason, status, job_id) \
+             VALUES ('u1', 'alice', 'alice-folder', 'Kowloon', 'One', \
+                'mp3', 'slskd', 'star', 'downloading', 'j1')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let started = Started::on(StubBackend::new(vec![]));
+        reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+        ledger.settled().await;
+        assert!(started.nothing());
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
     }
 
     #[tokio::test]
@@ -2613,7 +3146,7 @@ mod tests {
         // was cleared; it holds nothing now.
         let folder = tmp.path().join(&b1.destination);
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("01.flac"), b"flac").unwrap();
+        std::fs::write(folder.join("01.flac"), test_audio(100)).unwrap();
         let started = Started::on(StubBackend::new(vec![]));
         let importer = Arc::new(StubImporter::new());
         let queue = ImportQueue::new(RecordingDeps::new(importer.clone()));
@@ -2741,7 +3274,7 @@ mod tests {
         // slskd finished 01 and cleared its record while Soulful was down; 02 still downloads.
         let folder = tmp.path().join(&b1.destination);
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("01.flac"), b"flac").unwrap();
+        std::fs::write(folder.join("01.flac"), test_audio(100)).unwrap();
         let stub = StubBackend::new(vec![]);
         stub.set_listing(vec![in_request(
             transfer("peer_a", "q\\02.flac", "t-02", DownloadState::InProgress),
@@ -2800,7 +3333,7 @@ mod tests {
         // 01 finished and slskd cleared its record while Soulful was down; slskd never had 02.
         let folder = tmp.path().join(&b1.destination);
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("01.flac"), b"flac").unwrap();
+        std::fs::write(folder.join("01.flac"), test_audio(100)).unwrap();
         let started = Started::on(StubBackend::new(vec![]));
         let importer = Arc::new(StubImporter::new());
         let deps = RecordingDeps::new(importer.clone());
@@ -2867,7 +3400,7 @@ mod tests {
         let folder = tmp.path().join(&b1.destination);
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["01.flac", "02.flac"] {
-            std::fs::write(folder.join(name), b"flac").unwrap();
+            std::fs::write(folder.join(name), test_audio(100)).unwrap();
         }
         let started = Started::on(StubBackend::new(vec![]));
         let deps = RecordingDeps::new(Arc::new(StubImporter::new()));
@@ -2922,6 +3455,7 @@ mod tests {
             monitor_batch_id: "b2".into(),
             batch_label: "Other".into(),
             request: "r-b2".into(),
+            transfer_policy: None,
         });
         ledger.record(JobEvent::Slots {
             state: JobState::Downloading,
@@ -2999,6 +3533,7 @@ mod tests {
             monitor_batch_id: "b2".into(),
             batch_label: "Other".into(),
             request: "r-b2".into(),
+            transfer_policy: None,
         });
         ledger.record(JobEvent::Slots {
             state: JobState::Downloading,
@@ -3224,6 +3759,7 @@ mod tests {
                 },
             )],
             vec![],
+            &HashMap::new(),
         )
         .await;
         assert_eq!(
@@ -3253,7 +3789,11 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let b = batch("Come Over");
         std::fs::create_dir_all(base.path().join(&b.destination)).unwrap();
-        std::fs::write(base.path().join(&b.destination).join("01.flac"), b"flac").unwrap();
+        std::fs::write(
+            base.path().join(&b.destination).join("01.flac"),
+            test_audio(100),
+        )
+        .unwrap();
         // slskd finished it while Soulful was down, and its record was cleared.
         let backend: Arc<dyn DownloadBackend> = StubBackend::new(vec![]);
         let slot = JobSlot {
@@ -3274,6 +3814,7 @@ mod tests {
                 ),
             )],
             vec![],
+            &HashMap::new(),
         )
         .await;
         assert!(resumed.watch.is_empty() && resumed.failed.is_empty());
@@ -3281,7 +3822,7 @@ mod tests {
             resumed
                 .finished
                 .iter()
-                .map(|f| (f.path.clone(), f.row.job.clone()))
+                .map(|(f, _)| (f.path.clone(), f.row.job.clone()))
                 .collect::<Vec<_>>(),
             vec![(base.path().join(&b.destination).join("01.flac"), Some(slot))]
         );
@@ -3447,6 +3988,7 @@ mod tests {
             monitor_batch_id: uuid::Uuid::new_v4().to_string(),
             batch_label: "Song Number 1".into(),
             request: uuid::Uuid::new_v4().to_string(),
+            transfer_policy: None,
         });
         for job in [&downloading, &sent] {
             ledger

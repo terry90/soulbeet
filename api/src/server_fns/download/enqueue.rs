@@ -397,7 +397,7 @@ fn sort_claim(
         DuplicateRule::Guarded
         | DuplicateRule::GuardedReplace
         | DuplicateRule::GuardedForApp(_) => EnqueueStatus::AlreadyRunning,
-        DuplicateRule::Skip | DuplicateRule::Replace(_) => {
+        DuplicateRule::Skip | DuplicateRule::Replace(_) | DuplicateRule::Archival(_) => {
             EnqueueStatus::Failed(file_taken_by_another_download())
         }
     };

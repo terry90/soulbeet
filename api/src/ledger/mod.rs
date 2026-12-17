@@ -4,7 +4,7 @@
 //! order they were made; reads go to the pool (`store`).
 
 use crate::auth::UserId;
-use crate::core::delete_guard::ReplaceSet;
+use crate::core::delete_guard::{PreviewedFile, ReplaceSet};
 use crate::core::library::SongFacts;
 use crate::import_queue::KeptRun;
 use crate::transfer_registry::TransferRegistry;
@@ -55,7 +55,7 @@ const TERMINAL: [JobState; 4] = [
 
 /// TERMINAL as an SQL list, for the `state IN` and `state NOT IN` clauses of the reads and the
 /// writer.
-const TERMINAL_SQL: &str = "('done', 'failed', 'cancelled', 'dismissed')";
+pub(crate) const TERMINAL_SQL: &str = "('done', 'failed', 'cancelled', 'dismissed')";
 
 impl JobState {
     pub fn as_str(self) -> &'static str {
@@ -136,6 +136,10 @@ pub struct StoredImport {
     /// nothing.
     #[serde(default)]
     pub files: Vec<PathBuf>,
+    /// File identities in exactly the order of `files`, captured before enqueue.
+    /// Older import records did not retain the identity of the verified audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stamps: Option<Vec<crate::server_fns::download::monitor::FileStamp>>,
     pub target: PathBuf,
     pub album: bool,
     pub cleanup_root: Option<PathBuf>,
@@ -153,6 +157,13 @@ pub struct StoredImport {
     pub last_run: Option<KeptRun>,
 }
 
+/// One archival upgrade can replace only this particular copy of the recording.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchivalTarget {
+    pub original: PreviewedFile,
+    pub recording_mbid: String,
+}
+
 /// How a batch's imports treat what the library already has.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,9 +171,10 @@ pub enum DuplicateRule {
     /// The web UI's: beets as configured, removals through the delete guard.
     #[default]
     Guarded,
-    /// Archival upgrades and explicit guarded replacements: beets reports every duplicate
-    /// (`replace`), and removals still go through the full delete guard as `Origin::Ui`.
+    /// Old archival imports had no target. Decode them without granting removal permission.
     GuardedReplace,
+    /// A lossless upgrade of one file, still subject to all delete guard checks.
+    Archival(ArchivalTarget),
     /// MCP jobs': beets skips what the library has.
     Skip,
     /// A replacing MCP job's (D9): beets reports every duplicate, and only the previewed copies
@@ -266,6 +278,15 @@ pub enum ReplacementOutcome {
     },
 }
 
+/// The instructions for the current pick, durable before the backend can accept it.
+/// Slot numbers belong to the pick, not to the catalog's track list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferPolicy {
+    pub verify_policy: soulbeet::VerifyPolicy,
+    pub duplicates: DuplicateRule,
+    pub expected_durations: HashMap<u32, u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobEvent {
     NeedsSourceChoice {
@@ -284,6 +305,7 @@ pub enum JobEvent {
         monitor_batch_id: String,
         batch_label: String,
         request: String,
+        transfer_policy: Option<Box<TransferPolicy>>,
     },
     /// Rows of slots now in `state`, each carrying its slot. Rows without a job are ignored.
     Slots {
@@ -467,12 +489,13 @@ pub struct JobOptions {
     pub replace: Option<ReplaceSet>,
 }
 
-/// D2. What makes two jobs the same recording: equal `mbid`s when both have one, else equal
-/// `text`s.
+/// D2. Equal MBIDs identify a recording. When either is missing, the names must match
+/// and any known track lengths must agree within the library's tolerance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingKeys {
     pub mbid: Option<String>,
     pub text: Option<String>,
+    pub duration_s: Option<u32>,
 }
 
 /// The keys of `wanted` as a job of `kind`: a track's are its recording MBID and its first
@@ -488,7 +511,7 @@ pub fn recording_keys(wanted: &DownloadQuery, kind: JobKind) -> RecordingKeys {
             wanted
                 .tracks
                 .first()
-                .map(|t| (t.mbid.as_deref(), &t.artist, &t.title)),
+                .map(|t| (t.mbid.as_deref(), &t.artist, &t.title, t.duration_secs())),
         ),
         JobKind::Album => (
             "album",
@@ -496,16 +519,18 @@ pub fn recording_keys(wanted: &DownloadQuery, kind: JobKind) -> RecordingKeys {
             wanted
                 .album
                 .as_ref()
-                .map(|a| (a.mbid.as_deref(), &a.artist, &a.title)),
+                .map(|a| (a.mbid.as_deref(), &a.artist, &a.title, None)),
         ),
     };
-    let Some((mbid, artist, title)) = named else {
+    let Some((mbid, artist, title, duration_s)) = named else {
         return RecordingKeys {
             mbid: None,
             text: None,
+            duration_s: None,
         };
     };
     RecordingKeys {
+        duration_s,
         mbid: mbid.map(|mbid| format!("{mbid_prefix}:{}", mbid.to_lowercase())),
         text: Some(format!(
             "{prefix}:{}\u{1f}{}",
@@ -899,9 +924,22 @@ impl Ledger {
     /// album's title, else the first track's), with the job's kind and recording keys, and
     /// first the search it came from when given.
     pub async fn create(&self, job: NewJob, search: Option<NewSearch>) -> Result<(), LedgerError> {
+        self.create_with_policy(job, search, None).await
+    }
+
+    /// Also records instructions that must survive a restart even before the first
+    /// send, such as an archival upgrade's original duration and replacement target.
+    pub async fn create_with_policy(
+        &self,
+        job: NewJob,
+        search: Option<NewSearch>,
+        policy: impl Into<Option<TransferPolicy>>,
+    ) -> Result<(), LedgerError> {
+        let policy = policy.into();
         self.write(|reply| Write::Create {
             job: Box::new(job),
             search: search.map(Box::new),
+            policy: policy.map(Box::new),
             reply,
         })
         .await
@@ -1092,8 +1130,8 @@ impl Ledger {
     /// At `now`: deletes searches with expires_at <= now, dismisses jobs
     /// waiting for a source whose search is gone or expired (D11) and stamps
     /// their updated_at with `now`, deletes terminal jobs with
-    /// updated_at < now - JOB_KEPT_SECS, then batches with no job left made
-    /// before now - JOB_KEPT_SECS whose playlist waits for no job, those with
+    /// updated_at < now - JOB_KEPT_SECS unless a playlist needs their results, then
+    /// empty batches made before now - JOB_KEPT_SECS with no waiting entries, those with
     /// no job and no playlist order made before now - KEY_KEPT_SECS, and
     /// request keys reserved before now - KEY_KEPT_SECS.
     pub async fn prune(&self, now: i64) -> Result<Pruned, LedgerError> {
@@ -1725,6 +1763,7 @@ mod tests {
             rows: vec![row_of("j1", 0, "01.flac", DownloadState::InProgress, 10)],
         });
         let import = StoredImport {
+            stamps: None,
             sources: vec!["/downloads/b/01.flac".into()],
             files: vec!["/downloads/b/01.flac".into()],
             target: "/music".into(),
@@ -1942,6 +1981,7 @@ mod tests {
             slot: 0,
         };
         let import = StoredImport {
+            stamps: None,
             sources: vec![PathBuf::from("/downloads/b/01.flac")],
             files: vec![PathBuf::from("/downloads/b/01.flac")],
             target: "/music".into(),
@@ -2016,6 +2056,7 @@ mod tests {
             ],
         });
         let import = |slot: u32, file: &str| StoredImport {
+            stamps: None,
             sources: vec![PathBuf::from(format!("/downloads/b/{file}"))],
             files: vec![PathBuf::from(format!("/downloads/b/{file}"))],
             target: "/music".into(),
@@ -2322,6 +2363,7 @@ mod tests {
         assert_eq!(
             keys,
             RecordingKeys {
+                duration_s: None,
                 mbid: Some("release:5d7c1e2a-4b6c-4e8a-9b3f-0a2f7e4b6c1d".into()),
                 text: Some("album:marrow choir\u{1f}winter songs".into()),
             }
@@ -2369,6 +2411,48 @@ mod tests {
                 job: "j3".into(),
                 state: JobState::Searching
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn text_matches_check_track_lengths_and_prefer_an_exact_recording_id() {
+        let (ledger, _, alice, _) = ledger().await;
+        let take = |job, duration: &str, mbid| {
+            let mut query = wanted_track("Marrow Choir", "O Holy Night", mbid);
+            query.tracks[0].duration = Some(duration.into());
+            mcp_job(job, &alice, query)
+        };
+        let mbid = Some("0a2f7e4b-6c1d-4e8a-9b3f-5d7c1e2a4b6c");
+        let admitted = ledger
+            .create_batch(
+                batch_of("b1"),
+                vec![
+                    take("short", "3:00", None),
+                    take("long", "6:45", None),
+                    take("duplicate", "6:45", None),
+                    take("close", "3:05", None),
+                    take("different", "3:06", None),
+                    take("live", "8:00", mbid),
+                    take("identified", "3:00", mbid),
+                ],
+            )
+            .await
+            .unwrap();
+        let running = |job: &str| Admitted::AlreadyRunning {
+            job: job.into(),
+            state: JobState::Searching,
+        };
+        assert_eq!(
+            admitted,
+            vec![
+                Admitted::Created,
+                Admitted::Created,
+                running("long"),
+                running("short"),
+                Admitted::Created,
+                Admitted::Created,
+                running("live"),
+            ]
         );
     }
 
@@ -2786,6 +2870,7 @@ mod tests {
             monitor_batch_id: "m1".into(),
             batch_label: "O Holy Night".into(),
             request: "r1".into(),
+            transfer_policy: None,
         });
         ledger.record(JobEvent::Ended {
             job: "j1".into(),
@@ -3250,6 +3335,7 @@ mod tests {
             monitor_batch_id: "m1".into(),
             batch_label: "O Holy Night".into(),
             request: "r1".into(),
+            transfer_policy: None,
         });
         ledger.record(JobEvent::Ended {
             job: "j1".into(),
@@ -3400,6 +3486,7 @@ mod tests {
         };
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: StoredImport {
+                stamps: None,
                 sources: vec!["/downloads/a/03.flac".into()],
                 files: vec!["/downloads/a/03.flac".into()],
                 target: "/music".into(),
@@ -3520,6 +3607,7 @@ mod tests {
             monitor_batch_id: "m1".into(),
             batch_label: "Christmas".into(),
             request: "r1".into(),
+            transfer_policy: None,
         });
         // A web UI job's pipeline sends without a place and records its send itself.
         let ui = uuid::Uuid::new_v4().to_string();

@@ -357,6 +357,7 @@ pub(crate) async fn downloading_from(acq: &Acquire, job: &str, from: &Downloadab
         monitor_batch_id: uuid::Uuid::new_v4().to_string(),
         batch_label: "Come Over".into(),
         request: uuid::Uuid::new_v4().to_string(),
+        transfer_policy: None,
     });
     let row = transfer(
         &from.source,
@@ -726,6 +727,7 @@ fn slot_0(job: &str) -> JobSlot {
 fn import_of(job: &str, title: &str, source: &Path) -> StoredImport {
     let row = in_progress(job, title).with_state(DownloadState::ImportQueued(1));
     StoredImport {
+        stamps: crate::server_fns::download::monitor::FileStamp::read(source).map(|s| vec![s]),
         sources: vec![source.to_path_buf()],
         files: vec![source.to_path_buf()],
         target: std::env::temp_dir(),
@@ -989,6 +991,7 @@ fn import_of_rows(rows: &[DownloadProgress], album: bool) -> StoredImport {
         false => files.clone(),
     };
     StoredImport {
+        stamps: None,
         sources,
         files,
         target: std::env::temp_dir(),
@@ -1152,6 +1155,7 @@ pub(crate) async fn kept_album_job(
         let row = row.with_state(DownloadState::ImportQueued(1));
         let slot = row.job.clone().unwrap();
         let import = StoredImport {
+            stamps: None,
             sources: vec![source.to_path_buf()],
             files: vec![source.to_path_buf()],
             target: std::env::temp_dir(),

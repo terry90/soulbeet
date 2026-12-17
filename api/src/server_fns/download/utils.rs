@@ -67,7 +67,7 @@ fn is_plain_remote_name(normalized: &str, components: &[&str]) -> bool {
 /// Whether `path` is a regular file (not a link) whose real path is strictly
 /// inside the real path of `base`.
 #[cfg(feature = "server")]
-fn is_inside(path: &Path, base: &Path) -> bool {
+pub(crate) fn is_inside(path: &Path, base: &Path) -> bool {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
     let real = (std::fs::canonicalize(path), std::fs::canonicalize(base));
     regular && matches!(real, (Ok(p), Ok(b)) if p != b && p.starts_with(&b))
@@ -78,7 +78,7 @@ fn is_inside(path: &Path, base: &Path) -> bool {
 /// same name, which must not count as the file already handed off. Birth
 /// time, where the file system records it, tells a reused inode number apart.
 #[cfg(feature = "server")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FileId {
     dev: u64,
     ino: u64,
@@ -87,13 +87,20 @@ pub struct FileId {
 
 #[cfg(feature = "server")]
 pub fn file_id(path: &Path) -> Option<FileId> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some(FileId {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        born: meta.created().ok(),
-    })
+    Some(FileId::from_metadata(&meta))
+}
+
+#[cfg(feature = "server")]
+impl FileId {
+    pub(super) fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            born: meta.created().ok(),
+        }
+    }
 }
 
 /// Why no file was found for a finished download.

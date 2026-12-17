@@ -12,7 +12,7 @@ use shared::download::{
     JobSlot, KeptImport, MatchChoices, MatchKind,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
-use soulbeet::tags::{read_tags, write_tags, WantedTags};
+use soulbeet::tags::{merge_tags, read_tags, write_tags, WantedTags};
 use soulbeet::{DriverChoice, ImportMode, ImportOutcome, SkipReason};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -799,14 +799,37 @@ pub(crate) fn infer_disc_from_path(path: &Path) -> Option<u32> {
     None
 }
 
-/// Stamps `overrides` onto `files` (blocking; call inside `spawn_blocking`).
+enum TagTarget {
+    Download,
+    Library { break_hardlinks: bool },
+}
+
+impl TagTarget {
+    fn write(&self, path: &Path, tags: &WantedTags) -> Result<(), String> {
+        match self {
+            Self::Download => write_tags(path, tags),
+            Self::Library { break_hardlinks } => {
+                if *break_hardlinks {
+                    crate::core::tracks::cow::break_hardlink_if_shared(path).map_err(|e| {
+                        format!("Could not isolate shared hardlink before tagging: {e}")
+                    })?;
+                }
+                merge_tags(path, tags)
+            }
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Merges `overrides` into existing music, including staged copies of external
+/// sources (blocking; call inside `spawn_blocking`). Only downloads start fresh.
 ///
 /// For singletons, writes `artist`, `title`, optional `album`, `album_artist`,
 /// and optional `year` onto `files[0]`.
 /// For albums, preserves existing per-track titles, track numbers, disc numbers,
 /// disc totals, and dates (or infers missing track numbers from filenames and
-/// missing disc numbers from `CD1`/`Disc 2` parent folders), computing per-disc
-/// `track_total` when multiple discs exist.
+/// missing disc numbers from `CD1`/`Disc 2` parent folders). Compute missing
+/// totals only from the validated file list and preserve any existing totals.
 /// When `break_hardlinks` is true, detaches any shared hardlinks via CoW before
 /// writing tags.
 pub(crate) fn stamp_tags_on_files(
@@ -815,13 +838,29 @@ pub(crate) fn stamp_tags_on_files(
     overrides: &AsIsTagOverrides,
     break_hardlinks: bool,
 ) -> Result<(), String> {
+    stamp_tags(
+        files,
+        mode,
+        overrides,
+        TagTarget::Library { break_hardlinks },
+    )
+}
+
+fn stamp_tags(
+    files: &[PathBuf],
+    mode: ImportMode,
+    overrides: &AsIsTagOverrides,
+    target: TagTarget,
+) -> Result<(), String> {
     if files.is_empty() {
         return Err("Refused to write tags: no audio files provided".into());
     }
-    let album_artist = overrides
-        .album_artist
-        .clone()
-        .unwrap_or_else(|| overrides.artist.clone());
+    let merging = matches!(target, TagTarget::Library { .. });
+    let album_artist = match &overrides.album_artist {
+        Some(artist) => artist.clone(),
+        None if merging => String::new(),
+        None => overrides.artist.clone(),
+    };
     match mode {
         ImportMode::Singleton => {
             if files.len() != 1 {
@@ -829,11 +868,6 @@ pub(crate) fn stamp_tags_on_files(
                     "Refused to write tags: single-track import must reference exactly one file"
                         .into(),
                 );
-            }
-            if break_hardlinks {
-                crate::core::tracks::cow::break_hardlink_if_shared(&files[0]).map_err(|e| {
-                    format!("Could not isolate shared hardlink before tagging: {e}")
-                })?;
             }
             let wanted = WantedTags {
                 title: overrides.title.clone(),
@@ -848,7 +882,7 @@ pub(crate) fn stamp_tags_on_files(
                 musicbrainz: None,
                 comment: None,
             };
-            write_tags(&files[0], &wanted).map_err(|e| e.to_string())
+            target.write(&files[0], &wanted)
         }
         ImportMode::Album => {
             let mut sorted: Vec<PathBuf> = files.to_vec();
@@ -866,7 +900,7 @@ pub(crate) fn stamp_tags_on_files(
             let mut max_existing_disc_total: Option<u32> = None;
 
             for file in sorted {
-                let existing = read_tags(&file).unwrap_or_default();
+                let existing = read_tags(&file).map_err(|e| e.to_string())?;
                 let disc_no = existing.disc_no.or_else(|| infer_disc_from_path(&file));
                 if let Some(d) = disc_no {
                     distinct_discs.insert(d);
@@ -930,8 +964,11 @@ pub(crate) fn stamp_tags_on_files(
                 } else {
                     overrides.artist.clone()
                 };
-                let date = overrides.year.clone().or_else(|| plan.existing.date.clone());
-                let wanted = WantedTags {
+                let date = overrides
+                    .year
+                    .clone()
+                    .or_else(|| plan.existing.date.clone());
+                let mut wanted = WantedTags {
                     title,
                     artist,
                     album: album_title.clone(),
@@ -944,12 +981,30 @@ pub(crate) fn stamp_tags_on_files(
                     musicbrainz: None,
                     comment: None,
                 };
-                if break_hardlinks {
-                    crate::core::tracks::cow::break_hardlink_if_shared(&plan.path).map_err(
-                        |e| format!("Could not isolate shared hardlink before tagging: {e}"),
-                    )?;
+                if merging {
+                    // Skip existing fields entirely. Re-inserting a parsed
+                    // value can lose additional artists, precision or padding.
+                    if plan.existing.title.is_some() {
+                        wanted.title.clear();
+                    }
+                    if is_various && plan.existing.artist.is_some() {
+                        wanted.artist.clear();
+                    }
+                    if plan.existing.track_no.is_some() {
+                        wanted.track_no = None;
+                    }
+                    if plan.existing.track_total.is_some() {
+                        wanted.track_total = None;
+                    }
+                    if plan.existing.disc_no.is_some() {
+                        wanted.disc_no = None;
+                    }
+                    if plan.existing.disc_total.is_some() {
+                        wanted.disc_total = None;
+                    }
+                    wanted.date = overrides.year.clone();
                 }
-                write_tags(&plan.path, &wanted).map_err(|e| e.to_string())?;
+                target.write(&plan.path, &wanted)?;
             }
             Ok(())
         }
@@ -1009,7 +1064,7 @@ async fn stamp_tags_on_job(
     let mode = job.mode;
     let overrides = overrides.clone();
     tokio::task::spawn_blocking(move || {
-        stamp_tags_on_files(&canonical_files, mode, &overrides, false)
+        stamp_tags(&canonical_files, mode, &overrides, TagTarget::Download)
     })
     .await
     .map_err(|e| format!("tag writer panicked: {e}"))?

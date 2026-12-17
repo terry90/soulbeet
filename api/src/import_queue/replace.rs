@@ -7,7 +7,7 @@ use crate::core::delete_guard::{
 };
 use crate::core::deletion::replace_consent_expired;
 use crate::core::{logged, stored_time};
-use crate::ledger::{Replacement, ReplacementOutcome};
+use crate::ledger::{ArchivalTarget, Replacement, ReplacementOutcome};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use shared::navidrome::DeletionReason;
 use soulbeet::{
@@ -434,6 +434,8 @@ fn overlapping() -> Failure {
 pub(super) enum Removals<'a> {
     /// Step 6's rule: the guard alone decides, as `origin`.
     Guarded(&'a Origin),
+    /// One song and one file captured before the archival download started.
+    Archival(&'a ArchivalTarget),
     /// A replacing job (D9): before `set.expires_at`, only an earlier item whose Checked passes
     /// `is_in(&set.files)` counts as allowed (its refusal is the note's reason like any other),
     /// deleted as `Origin::Mcp { grant_id: set.grant_id }`; from `expires_at` on, every removal
@@ -466,23 +468,48 @@ pub(super) async fn settle_removals(
     target: &Path,
     mut result: ImportResult,
 ) -> Settled {
-    let (origin, previewed) = match removals {
-        Removals::Guarded(origin) => (origin.clone(), None),
+    let (origin, previewed, archival) = match removals {
+        Removals::Guarded(origin) => (origin.clone(), None, None),
+        Removals::Archival(archival) => (Origin::Ui, None, Some(archival)),
         Removals::Previewed { set, now } => (
             Origin::Mcp {
                 grant_id: set.grant_id.clone(),
             },
             Some((set, now)),
+            None,
         ),
     };
-    let wanted = std::mem::take(&mut result.removals);
+    let mut wanted = std::mem::take(&mut result.removals);
+    if let Some(archival) = archival {
+        // A recording may occur on several albums, even at the same disc/track position.
+        // Narrow before both coverage checks and reporting so siblings are never attributed
+        // to the replacement. previewed_at and Checked::is_in recheck file identity below.
+        for removal in &mut wanted {
+            let mut original = Vec::new();
+            for item in std::mem::take(&mut removal.existing) {
+                if tokio::fs::canonicalize(target.join(&item.path))
+                    .await
+                    .as_ref()
+                    .ok()
+                    == Some(&archival.original.path)
+                {
+                    original.push(item);
+                }
+            }
+            removal.existing = original;
+        }
+        wanted.retain(|removal| !removal.existing.is_empty());
+    }
     let mut run = Run {
         remover: Remover {
             guard,
             importer,
             actor,
             origin: &origin,
-            previewed: previewed.map(|(set, _)| set.files.as_slice()),
+            previewed: previewed
+                .map(|(set, _)| set.files.as_slice())
+                .or_else(|| archival.map(|a| std::slice::from_ref(&a.original))),
+            archival,
             expired: previewed
                 .filter(|(set, now)| *now >= set.expires_at)
                 .map(
@@ -551,6 +578,7 @@ struct Remover<'a> {
     origin: &'a Origin,
     /// For a replacing job, the previewed files, the only ones it may delete.
     previewed: Option<&'a [PreviewedFile]>,
+    archival: Option<&'a ArchivalTarget>,
     /// For a replacing job whose consent ran out, why every removal is kept.
     expired: Option<Failure>,
     exempt_jobs: &'a [String],
@@ -589,8 +617,27 @@ impl Remover<'_> {
         if let Some(previewed) = self.previewed {
             checked.is_in(previewed)?;
         }
+        if let Some(archival) = self.archival {
+            if checked.song.id != archival.original.song_id
+                || checked.song.mbz_recording_id.as_deref().is_some_and(|id| {
+                    !id.trim().is_empty()
+                        && !id.trim().eq_ignore_ascii_case(&archival.recording_mbid)
+                })
+            {
+                return Err(archival_mismatch());
+            }
+        }
         Ok(checked)
     }
+}
+
+fn archival_mismatch() -> Failure {
+    Failure::new(
+        FailureCode::DeleteChangedSincePreview,
+        Stage::Delete,
+        RetryAdvice::NotRetryable,
+        "The original song and the new recording could not be matched. The original was kept.",
+    )
 }
 
 /// One run's removals, settled in turn.
@@ -660,6 +707,23 @@ impl Run<'_> {
                 .imported
                 .iter()
                 .all(|(_, rel)| is_lossless_ext(rel));
+        if let Some(archival) = remover.archival {
+            let matches_original = matches!(
+                (&removal.existing[..], &removal.imported[..], &items[..]),
+                ([old], [(_, new_path)], [new]) if incoming_is_lossless
+                    && new.path == *new_path
+                    && old.release_mbid.as_deref().zip(new.release_mbid.as_deref())
+                        .is_none_or(|(a, b)| a.trim().is_empty() || b.trim().is_empty()
+                            || a.trim().eq_ignore_ascii_case(b.trim()))
+                    && new.recording_mbid.as_deref().is_some_and(|id|
+                        id.trim().eq_ignore_ascii_case(&archival.recording_mbid))
+                    && old.recording_mbid.as_deref().is_none_or(|id|
+                        id.trim().is_empty() || id.trim().eq_ignore_ascii_case(&archival.recording_mbid))
+            );
+            if !matches_original {
+                return kept(&archival_mismatch());
+            }
+        }
         let mut checked = Vec::with_capacity(removal.existing.len());
         for (item, file) in removal.existing.iter().zip(&earlier) {
             match remover.check(item, incoming_is_lossless).await {

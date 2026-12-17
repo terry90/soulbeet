@@ -177,99 +177,82 @@ impl FastAcquisitionRow {
         artist: &str,
         title: &str,
     ) -> Result<Option<Self>, String> {
-        if let Some(song_id) = navidrome_song_id.filter(|s| !s.is_empty()) {
-            if let Some(row) = sqlx::query_as::<_, Self>(
+        let song = navidrome_song_id.filter(|s| !s.trim().is_empty());
+        let discovery = discovery_track_id.filter(|s| !s.trim().is_empty());
+        if let Some(song_id) = song {
+            let mut rows = sqlx::query_as::<_, Self>(
                 "SELECT * FROM fast_acquisitions \
-                 WHERE user_id = ? AND navidrome_song_id = ? \
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                 WHERE user_id = ? AND navidrome_song_id = ? LIMIT 2",
             )
             .bind(user_id)
             .bind(song_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?
-            {
-                return Ok(Some(row));
-            }
-        }
-
-        if let Some(track_id) = discovery_track_id.filter(|s| !s.is_empty()) {
-            if let Some(row) = sqlx::query_as::<_, Self>(
-                "SELECT * FROM fast_acquisitions \
-                 WHERE user_id = ? AND discovery_track_id = ? \
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            )
-            .bind(user_id)
-            .bind(track_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?
-            {
-                return Ok(Some(row));
-            }
-        }
-
-        sqlx::query_as::<_, Self>(
-            "SELECT * FROM fast_acquisitions \
-             WHERE user_id = ? AND lower(artist) = lower(?) AND lower(title) = lower(?) \
-             ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(artist)
-        .bind(title)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())
-    }
-
-    /// Marks matching `fast_acquisitions` rows as upgraded to a lossless codec so future
-    /// keep/star evaluations see the track is already lossless.
-    pub async fn mark_upgraded_in(
-        db: &SqlitePool,
-        user_id: &str,
-        navidrome_song_id: Option<&str>,
-        artist: &str,
-        title: &str,
-        new_codec: &str,
-        new_song_id: Option<&str>,
-    ) -> Result<u64, String> {
-        let mut affected = 0_u64;
-        if let Some(song_id) = navidrome_song_id.filter(|s| !s.is_empty()) {
-            let res = sqlx::query(
-                "UPDATE fast_acquisitions \
-                 SET codec = ?, is_lossy = 0, navidrome_song_id = COALESCE(?, navidrome_song_id) \
-                 WHERE user_id = ? AND navidrome_song_id = ?",
-            )
-            .bind(new_codec)
-            .bind(new_song_id)
-            .bind(user_id)
-            .bind(song_id)
-            .execute(db)
+            .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?;
-            affected += res.rows_affected();
+            if !rows.is_empty() {
+                return Ok(if rows.len() == 1 { rows.pop() } else { None });
+            }
         }
+
+        // A missing song ID is not a wildcard for another known song. Older imports
+        // may have only a discovery ID or metadata. Never pick the newest namesake.
+        let mut rows = sqlx::query_as::<_, Self>(
+            "SELECT * FROM fast_acquisitions WHERE user_id = ? \
+             AND (? IS NULL OR nullif(navidrome_song_id, '') IS NULL) \
+             AND CASE WHEN ? IS NOT NULL THEN discovery_track_id = ? \
+                      ELSE lower(artist) = lower(?) AND lower(title) = lower(?) END LIMIT 2",
+        )
+        .bind(user_id)
+        .bind(song)
+        .bind(discovery)
+        .bind(discovery)
+        .bind(artist)
+        .bind(title)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(if rows.len() == 1 { rows.pop() } else { None })
+    }
+
+    /// The acquisition was bound when this upgrade was queued, before the original
+    /// song could be removed or another release could be imported.
+    pub async fn mark_upgraded_in(
+        db: &SqlitePool,
+        upgrade: &ArchivalUpgradeRow,
+        new_codec: &str,
+        new_song_id: Option<&str>,
+    ) -> Result<bool, String> {
+        let Some(acquisition_id) = &upgrade.fast_acquisition_id else {
+            // Manual upgrades and ambiguous legacy jobs have no acquisition to update.
+            return Ok(true);
+        };
         let res = sqlx::query(
             "UPDATE fast_acquisitions \
              SET codec = ?, is_lossy = 0, navidrome_song_id = COALESCE(?, navidrome_song_id) \
-             WHERE user_id = ? AND lower(artist) = lower(?) AND lower(title) = lower(?)",
+             WHERE user_id = ? AND id = ? AND (folder_id = ? OR ? = 'promote') \
+               AND (nullif(recording_mbid, '') IS NULL OR lower(recording_mbid) = lower(?)) \
+               AND (nullif(navidrome_song_id, '') IS NULL OR navidrome_song_id IN (?, ?))",
         )
         .bind(new_codec)
         .bind(new_song_id)
-        .bind(user_id)
-        .bind(artist)
-        .bind(title)
+        .bind(&upgrade.user_id)
+        .bind(acquisition_id)
+        .bind(&upgrade.folder_id)
+        .bind(&upgrade.trigger_reason)
+        .bind(&upgrade.recording_mbid)
+        .bind(&upgrade.navidrome_song_id)
+        .bind(new_song_id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-        affected += res.rows_affected();
-        Ok(affected)
+        Ok(res.rows_affected() == 1)
     }
 }
 
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ArchivalUpgradeRow {
+    pub fast_acquisition_id: Option<String>,
     pub id: String,
     pub user_id: String,
     pub folder_id: String,
@@ -321,6 +304,7 @@ impl From<ArchivalUpgradeRow> for ArchivalUpgradeJob {
 
 #[cfg(feature = "server")]
 pub struct NewArchivalUpgrade<'a> {
+    pub fast_acquisition_id: Option<&'a str>,
     pub user_id: &'a str,
     pub folder_id: &'a str,
     pub navidrome_song_id: Option<&'a str>,
@@ -347,7 +331,7 @@ impl ArchivalUpgradeRow {
             // An active job for the same song_id always blocks. A historical completed job only
             // blocks when no fresher lossy acquisition has replaced that song_id since completion
             // (e.g., user deleted the FLAC and re-acquired a lossy copy under the same Navidrome PID).
-            if let Some(row) = sqlx::query_as::<_, Self>(
+            return sqlx::query_as::<_, Self>(
                 "SELECT * FROM archival_upgrade_jobs \
                  WHERE user_id = ? AND navidrome_song_id = ? \
                    AND (status IN ('queued', 'searching', 'downloading') \
@@ -362,26 +346,6 @@ impl ArchivalUpgradeRow {
             )
             .bind(user_id)
             .bind(song_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?
-            {
-                return Ok(Some(row));
-            }
-            // When a distinct navidrome_song_id is supplied (e.g., track deleted and re-acquired),
-            // still dedupe active in-flight rows by artist+title (matching the active unique index),
-            // plus historical completed rows that had no navidrome_song_id recorded, without letting
-            // a completed upgrade for a different deleted song ID block a fresh acquisition.
-            return sqlx::query_as::<_, Self>(
-                "SELECT * FROM archival_upgrade_jobs \
-                 WHERE user_id = ? AND lower(artist) = lower(?) AND lower(title) = lower(?) \
-                   AND (status IN ('queued', 'searching', 'downloading') \
-                        OR (status = 'completed' AND (navidrome_song_id IS NULL OR navidrome_song_id = ''))) \
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            )
-            .bind(user_id)
-            .bind(artist)
-            .bind(title)
             .fetch_optional(db)
             .await
             .map_err(|e| e.to_string());
@@ -409,8 +373,8 @@ impl ArchivalUpgradeRow {
         sqlx::query(
             "INSERT INTO archival_upgrade_jobs \
              (id, user_id, folder_id, navidrome_song_id, artist, title, album, recording_mbid, \
-              original_codec, original_backend, original_duration_s, trigger_reason, status) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
+              original_codec, original_backend, original_duration_s, trigger_reason, fast_acquisition_id, status) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
         )
         .bind(&id)
         .bind(item.user_id)
@@ -424,6 +388,7 @@ impl ArchivalUpgradeRow {
         .bind(item.original_backend)
         .bind(item.original_duration_s.map(i64::from))
         .bind(item.trigger_reason)
+        .bind(item.fast_acquisition_id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;

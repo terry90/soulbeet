@@ -9,6 +9,7 @@ use super::{
     SEARCH_KEPT_SECS, TERMINAL_SQL,
 };
 use crate::auth::UserId;
+use crate::core::library::DURATION_TOLERANCE_S;
 use crate::transfer_registry::TransferRegistry;
 use serde_json::{Map, Value};
 use shared::download::{
@@ -42,6 +43,7 @@ pub(super) enum Write {
     Create {
         job: Box<NewJob>,
         search: Option<Box<NewSearch>>,
+        policy: Option<Box<super::TransferPolicy>>,
         reply: Reply<()>,
     },
     CreateBatch {
@@ -359,8 +361,15 @@ struct Writer {
 impl Writer {
     async fn apply(&mut self, write: Write) {
         match write {
-            Write::Create { job, search, reply } => {
-                let created = self.create(*job, search.map(|s| *s)).await;
+            Write::Create {
+                job,
+                search,
+                policy,
+                reply,
+            } => {
+                let created = self
+                    .create(*job, search.map(|s| *s), policy.as_deref())
+                    .await;
                 self.finish(reply, "record a job", created)
             }
             Write::CreateBatch { batch, jobs, reply } => {
@@ -604,13 +613,21 @@ impl Writer {
                 monitor_batch_id,
                 batch_label,
                 request,
+                transfer_policy,
             } => {
                 sqlx::query(
-                    "UPDATE jobs SET monitor_batch_id = ?, batch_label = ?, request = ? WHERE id = ?",
+                    "UPDATE jobs SET monitor_batch_id = ?, batch_label = ?, request = ?, \
+                        transfer_policy = COALESCE(?, transfer_policy) WHERE id = ?",
                 )
                 .bind(monitor_batch_id)
                 .bind(batch_label)
                 .bind(request)
+                .bind(
+                    transfer_policy
+                        .as_deref()
+                        .map(serde_json::to_string)
+                        .transpose()?,
+                )
                 .bind(&job)
                 .execute(&mut *tx)
                 .await?;
@@ -1263,7 +1280,12 @@ impl Writer {
     }
 
     /// Records the web UI's `job` as a batch of its own, and first `search` when given.
-    async fn create(&mut self, job: NewJob, search: Option<NewSearch>) -> Result<(), LedgerError> {
+    async fn create(
+        &mut self,
+        job: NewJob,
+        search: Option<NewSearch>,
+        policy: Option<&super::TransferPolicy>,
+    ) -> Result<(), LedgerError> {
         let mut tx = begin(&self.db).await?;
         if let Some(search) = search {
             insert_search(&mut *tx, search).await?;
@@ -1281,6 +1303,13 @@ impl Writer {
         insert_batch(&mut tx, &batch).await?;
         let keys = recording_keys(&job.wanted, job.kind);
         self.insert_job(&mut tx, job, &batch.id, keys).await?;
+        if let Some(policy) = policy {
+            sqlx::query("UPDATE jobs SET transfer_policy = ? WHERE id = ?")
+                .bind(serde_json::to_string(policy)?)
+                .bind(&batch.id)
+                .execute(&mut *tx)
+                .await?;
+        }
         Ok(tx.commit().await?)
     }
 
@@ -1669,8 +1698,19 @@ impl Writer {
             self.set_job_at(&mut tx, job, JobState::Dismissed, now)
                 .await?;
         }
+        // A later batch can still need a successful import or a skipped duplicate.
+        // Cancelled jobs and failures without results have only a retry window. After
+        // it, the fill treats a missing job as dismissed and settles the empty entry.
         let jobs = sqlx::query(&format!(
-            "DELETE FROM jobs WHERE state IN {TERMINAL_SQL} AND updated_at < ?"
+            "DELETE FROM jobs WHERE state IN {TERMINAL_SQL} AND updated_at < ? \
+             AND (state IN ('cancelled', 'dismissed') \
+                  OR NOT EXISTS (SELECT 1 FROM job_tracks t \
+                                 WHERE t.job_id = jobs.id AND t.result IS NOT NULL) \
+                  OR (user_id, id) NOT IN (\
+                      SELECT b.user_id, json_extract(e.value, '$.job_id') \
+                      FROM batches b, json_each(b.playlist_order) e \
+                      WHERE json_extract(e.value, '$.settled') = 0 \
+                      AND json_extract(e.value, '$.job_id') IS NOT NULL))"
         ))
         .bind(now - JOB_KEPT_SECS)
         .execute(&mut *tx)
@@ -1917,7 +1957,8 @@ pub(super) fn import_mode_named(name: &str) -> Result<ImportMode, LedgerError> {
 /// last send made. `Enqueued` names the next one.
 async fn forget_send(tx: &mut SqliteConnection, job: &str) -> Result<(), LedgerError> {
     sqlx::query(
-        "UPDATE jobs SET monitor_batch_id = NULL, batch_label = NULL, request = NULL WHERE id = ?",
+        "UPDATE jobs SET monitor_batch_id = NULL, batch_label = NULL, request = NULL, \
+                         transfer_policy = NULL WHERE id = ?",
     )
     .bind(job)
     .execute(&mut *tx)
@@ -2146,27 +2187,37 @@ async fn insert_batch(tx: &mut SqliteConnection, batch: &NewJobBatch) -> Result<
     Ok(())
 }
 
-/// The oldest unfinished job of `user` that is the recording `keys` name (D2): both MBID keys
-/// set and equal, or one missing and the text keys equal.
+/// Prefer matching recording IDs, then the oldest compatible text match. A short edit
+/// and an extended mix can share a name; check every candidate before admitting a new job.
 async fn same_recording(
     tx: &mut SqliteConnection,
     user: &UserId,
     keys: &RecordingKeys,
 ) -> Result<Option<(String, JobState)>, LedgerError> {
-    let found: Option<(String, String)> = sqlx::query_as(&format!(
-        "SELECT id, state FROM jobs WHERE user_id = ? AND state NOT IN {TERMINAL_SQL} \
+    let found: Vec<(String, String, bool, String)> = sqlx::query_as(&format!(
+        "SELECT id, state, COALESCE(mbid_key = ?, 0) AS exact, wanted FROM jobs \
+         WHERE user_id = ? AND state NOT IN {TERMINAL_SQL} \
          AND (mbid_key = ? OR ((mbid_key IS NULL OR ? IS NULL) AND text_key = ?)) \
-         ORDER BY created_at, rowid LIMIT 1"
+         ORDER BY exact DESC, created_at, rowid"
     ))
+    .bind(&keys.mbid)
     .bind(user.to_string())
     .bind(&keys.mbid)
     .bind(&keys.mbid)
     .bind(&keys.text)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    found
-        .map(|(id, state)| Ok((id, state_named(&state)?)))
-        .transpose()
+    for (id, state, exact, wanted) in found {
+        if let (false, Some(duration)) = (exact, keys.duration_s) {
+            let query: DownloadQuery = serde_json::from_str(&wanted)?;
+            let length = query.tracks.first().and_then(|track| track.duration_secs());
+            if length.is_some_and(|s| s.abs_diff(duration) > DURATION_TOLERANCE_S) {
+                continue;
+            }
+        }
+        return Ok(Some((id, state_named(&state)?)));
+    }
+    Ok(None)
 }
 
 /// How many of `user`'s unfinished jobs belong to batches of `origin`.
