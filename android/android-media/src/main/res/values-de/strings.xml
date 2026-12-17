@@ -8,4 +8,5 @@
     <string name="auto_action_track_radio">Titel-Radio</string>
     <string name="auto_action_unstar">Kein Favorit</string>
     <string name="auto_continue_listening">Weiterhören</string>
+    <string name="auto_radio_no_similar">Keine ähnlichen Titel gefunden. Probier einen anderen.</string>
 </resources>

@@ -79,7 +79,7 @@ const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
 const MIX_SLEEVE_ANIM_JS: Asset = asset!("/assets/mix_sleeve_animations.js");
 const OLED_PREPAINT_SCRIPT: &str = "try { \
 if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); \
-var sup = { en: 'en', fr: 'fr', de: 'de', es: 'es' }; \
+var sup = { en: 'en', fr: 'fr', de: 'de', es: 'es', ru: 'ru' }; \
 var norm = function(t, allowPseudo) { \
 if (!t) return null; \
 var s = String(t).trim().replace(/_/g, '-').toLowerCase(); \
@@ -1210,5 +1210,17 @@ mod tests {
             with_notif_return.accepted(),
             Some("/shared/batch_123?notif=notif_456")
         );
+    }
+
+    #[test]
+    fn oled_prepaint_script_includes_every_selectable_locale() {
+        for loc in Locale::selectable() {
+            let code = loc.bcp47();
+            let entry = format!("{code}: '{code}'");
+            assert!(
+                OLED_PREPAINT_SCRIPT.contains(&entry),
+                "OLED_PREPAINT_SCRIPT missing selectable locale entry `{entry}`"
+            );
+        }
     }
 }

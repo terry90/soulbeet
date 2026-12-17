@@ -214,4 +214,28 @@ class LocaleSyncViewModelTest {
         assertEquals(versionBefore, SoulbeetMediaRepository.shared.localeVersion.value)
         assertTrue(core.setLocalePreferenceCalls.isEmpty())
     }
+
+    @Test
+    fun disconnectSessionClearsLocalePreferenceInUiStateDataStoreAndUiSync() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val (vm, _) = newViewModel()
+        advanceUntilIdle()
+
+        vm.setLocalePreference("ru")
+        vm.localePreferenceJob?.join()
+        advanceUntilIdle()
+
+        assertEquals("ru", vm.uiState.value.config.localePreference)
+        assertEquals("ru", AppPreferencesStore(app).getSnapshot().localePreference)
+        assertEquals("ru", LocalizedContext.readSavedLocaleTag(app))
+
+        vm.disconnectSession()
+        vm.disconnectSessionJob?.join()
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.config.localePreference)
+        assertNull(AppPreferencesStore(app).getSnapshot().localePreference)
+        assertNull(LocalizedContext.readSavedLocaleTag(app))
+        assertTrue(AppCompatDelegate.getApplicationLocales().isEmpty)
+    }
 }

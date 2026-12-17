@@ -198,13 +198,35 @@ internal fun localizedMixSleeveTag(mix: ContextualMixUi): String {
 
 @Composable
 internal fun localizedMixSleeveMeta(mix: ContextualMixUi, compact: Boolean): String {
+    if (mix.trackCount == 0 && mix.isPreparing) {
+        val cur = mix.preparationCurrent
+        val tot = mix.preparationTotal
+        val preparingLabel = stringResource(R.string.android_mix_prep_preparing)
+        val queuedLabel = stringResource(R.string.android_common_queued)
+        return when {
+            mix.isActivelyPreparing && cur != null && tot != null && tot > 0 ->
+                "$preparingLabel · $cur/$tot"
+            mix.isQueued ->
+                if (mix.targetTracks > 0) "$queuedLabel · 0/${mix.targetTracks}" else queuedLabel
+            mix.isActivelyPreparing ->
+                if (mix.targetTracks > 0) "$preparingLabel · 0/${mix.targetTracks}" else preparingLabel
+            else -> stringResource(R.string.android_mix_awaiting_fill)
+        }
+    }
     val trackPart = pluralStringResource(R.plurals.android_plural_tracks_upper, mix.trackCount, mix.trackCount)
     if (compact) return trackPart
     val code = mix.countryCode?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
     val localPct = mix.localPct
     return when {
+        mix.kind.trim().lowercase(Locale.ROOT) == "seasonal" -> {
+            if (code != null && localPct != null) {
+                "$trackPart · $localPct% $code"
+            } else {
+                "$trackPart · ${stringResource(R.string.android_mix_badge_seasonal)}"
+            }
+        }
         code != null && localPct != null -> "$trackPart · $localPct% $code"
-        mix.ownedPct > 0 -> "$trackPart · ${stringResource(R.string.android_mix_meta_library_pct, mix.ownedPct.toString())}"
+        mix.ownedPct in 1..100 -> "$trackPart · ${stringResource(R.string.android_mix_meta_library_pct, mix.ownedPct.toString())}"
         else -> trackPart
     }
 }

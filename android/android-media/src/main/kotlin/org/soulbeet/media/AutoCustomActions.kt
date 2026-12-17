@@ -442,7 +442,11 @@ object AutoCustomActions {
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     } else {
                         val extras = Bundle().apply {
-                            putString(EXTRA_ERROR_MESSAGE, "I couldn’t find similar songs. Try another song.")
+                            putString(
+                                EXTRA_ERROR_MESSAGE,
+                                contextProvider()?.getString(R.string.auto_radio_no_similar)
+                                    ?: "I couldn't find similar songs. Try another song.",
+                            )
                         }
                         SessionResult(SessionError.ERROR_BAD_VALUE, extras)
                     }

@@ -906,7 +906,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                         None => track.artist.clone(),
                                     };
                                     let actions_grid = if deck_len > 1 {
-                                        "grid grid-cols-3 sm:flex items-center gap-2 shrink-0"
+                                        "grid grid-cols-[1fr_1fr_auto] sm:flex items-center gap-2 shrink-0"
                                     } else {
                                         "grid grid-cols-2 sm:flex items-center gap-2 shrink-0"
                                     };
@@ -1004,7 +1004,9 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                 if deck_len > 1 {
                                                     button {
                                                         r#type: "button",
-                                                        class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong text-[12px] font-semibold cursor-pointer transition-colors",
+                                                        aria_label: "{t.discover_triage_skip()}",
+                                                        title: "{t.discover_triage_skip()}",
+                                                        class: "min-w-[44px] min-h-[44px] w-[44px] h-[44px] sm:w-auto sm:h-auto sm:min-w-0 sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-0 sm:px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong text-[12px] font-semibold cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             let next_idx = (active_idx + 1) % deck_len;
                                                             deck_cursor.set(next_idx);
@@ -1021,7 +1023,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                             }
                                                         },
                                                         IconSkipForward { size: 13 }
-                                                        span { class: "truncate", "{t.discover_triage_skip()}" }
+                                                        span { class: "hidden sm:inline truncate", "{t.discover_triage_skip()}" }
                                                     }
                                                 }
                                             }

@@ -8,4 +8,5 @@
     <string name="auto_action_track_radio">Радио по треку</string>
     <string name="auto_action_unstar">Из избранного</string>
     <string name="auto_continue_listening">Продолжить</string>
+    <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>
 </resources>

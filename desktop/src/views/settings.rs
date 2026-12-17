@@ -40,24 +40,53 @@ pub(crate) fn transfer_state_pill(state: TransferState) -> &'static str {
     }
 }
 
-pub(crate) fn format_transfer_speed(bps: f64) -> Option<String> {
+pub(crate) fn transfer_state_label(state: TransferState, t: ui::Translator) -> &'static str {
+    match state {
+        TransferState::Queued => t.downloads_state_queued(),
+        TransferState::Downloading => t.downloads_state_downloading(),
+        TransferState::Organizing => t.downloads_state_organizing(),
+        TransferState::InLibrary => t.downloads_state_in_library(),
+        TransferState::NeedsMatch => t.downloads_state_needs_match(),
+        TransferState::Failed => t.downloads_state_failed(),
+        TransferState::Cancelled => t.downloads_state_cancelled(),
+    }
+}
+
+pub(crate) fn transfer_group_status_label(group: &TransferGroup, t: ui::Translator) -> &'static str {
+    if group.needs_attention_count > 0 {
+        t.downloads_state_needs_match()
+    } else if group.active_count > 0 {
+        t.downloads_state_in_progress()
+    } else if group.completed_count == group.total_count && group.total_count > 0 {
+        t.downloads_state_in_library()
+    } else if group.items.iter().any(|i| i.state == TransferState::Failed) {
+        t.downloads_state_failed()
+    } else if !group.items.is_empty()
+        && group.items.iter().all(|i| i.state == TransferState::Cancelled)
+    {
+        t.downloads_state_cancelled()
+    } else {
+        t.downloads_state_queued()
+    }
+}
+
+pub(crate) fn format_transfer_speed(bps: f64, locale: soulbeet_i18n::Locale) -> Option<String> {
     if bps <= 0.0 {
         return None;
     }
-    if bps >= 1_048_576.0 {
-        Some(format!("{:.1} MB/s", bps / 1_048_576.0))
-    } else if bps >= 1024.0 {
-        Some(format!("{:.0} KB/s", bps / 1024.0))
-    } else {
-        Some(format!("{:.0} B/s", bps))
-    }
+    let formatted = soulbeet_i18n::format::format_bytes(locale, bps.round().max(1.0) as u64);
+    let per_sec = match locale {
+        soulbeet_i18n::Locale::Ru => "с",
+        _ => "s",
+    };
+    Some(format!("{formatted}/{per_sec}"))
 }
 
 fn format_match_percent(per_mille: u16) -> String {
     format!("{}.{}%", per_mille / 10, per_mille % 10)
 }
 
-fn candidate_summary_line(c: &MatchCandidate) -> String {
+fn candidate_summary_line(c: &MatchCandidate, t: ui::Translator) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(ref album) = c.album {
         if !album.trim().is_empty() {
@@ -73,24 +102,24 @@ fn candidate_summary_line(c: &MatchCandidate) -> String {
         }
     }
     if let Some(fit) = c.tracks {
-        parts.push(format!("{}/{} tracks", fit.matched, fit.total));
+        parts.push(t.downloads_picker_matched_of(fit.total as u64, fit.matched));
     }
     parts.join(" · ")
 }
 
-pub(crate) fn link_mode_badge(mode: &str) -> (&'static str, String) {
+pub(crate) fn link_mode_badge(mode: &str, t: ui::Translator) -> (&'static str, String) {
     match mode.trim().to_ascii_lowercase().as_str() {
         "hardlink" => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "Linked".to_string(),
+            t.activity_link_linked().to_string(),
         ),
         "reflink" => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "Instant copy".to_string(),
+            t.activity_link_instant().to_string(),
         ),
         "copy" => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Copied".to_string(),
+            t.settings_common_copied().to_string(),
         ),
         other if !other.is_empty() => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
@@ -98,7 +127,7 @@ pub(crate) fn link_mode_badge(mode: &str) -> (&'static str, String) {
         ),
         _ => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Linked".to_string(),
+            t.activity_link_linked().to_string(),
         ),
     }
 }
@@ -135,6 +164,7 @@ pub(crate) fn is_outgoing_share(
 
 #[component]
 pub fn ActivityView() -> Element {
+    let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -225,29 +255,29 @@ pub fn ActivityView() -> Element {
 
     rsx! {
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
-            div { class: "flex items-center justify-between gap-3",
-                div {
+            div { class: "flex flex-wrap items-center justify-between gap-3",
+                div { class: "min-w-0 flex-1",
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "Activity & Transfers"
+                        "{t.settings_desktop_activity_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary mt-0.5",
-                        "Track live server downloads, resolve release matches, and sync offline listening changes."
+                        "{t.settings_desktop_activity_subtitle()}"
                     }
                 }
                 button {
                     r#type: "button",
                     disabled: offline_only,
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
+                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
                     onclick: move |_| studio.drain_outbox_bg(),
                     IconRefreshCw { size: 14 }
-                    span { "Sync Changes" }
+                    span { "{t.settings_desktop_activity_sync_changes()}" }
                 }
             }
 
             // Status Summary Cards
             div { class: "grid grid-cols-2 sm:grid-cols-4 gap-3",
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Active Transfers" }
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.downloads_active_transfers()}" }
                     p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{transfers_snap.active_count}" }
                 }
                 div {
@@ -262,7 +292,7 @@ pub fn ActivityView() -> Element {
                         } else {
                             "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary"
                         },
-                        "Needs Attention"
+                        "{t.activity_badge_attention()}"
                     }
                     p {
                         class: if transfers_snap.needs_attention_count > 0 {
@@ -274,23 +304,23 @@ pub fn ActivityView() -> Element {
                     }
                 }
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Pending Sync" }
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.settings_desktop_activity_pending_sync()}" }
                     p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{sync_st.pending_outbox_count}" }
                     if sync_st.dead_letter_count > 0 {
                         p { class: "text-[11px] text-beet-crimson-text mt-0.5 tabular-nums-mono",
-                            "{sync_st.dead_letter_count} failed"
+                            "{t.downloads_batch_failed(sync_st.dead_letter_count)}"
                         }
                     }
                 }
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Server Connection" }
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.settings_desktop_activity_server_connection()}" }
                     p {
                         class: if sync_st.connect_online || transfers_snap.connected {
                             "text-[18px] font-bold text-beet-leaf-text mt-1.5"
                         } else {
                             "text-[18px] font-bold text-beet-text-tertiary mt-1.5"
                         },
-                        if sync_st.connect_online || transfers_snap.connected { "Connected" } else { "Offline / Local" }
+                        if sync_st.connect_online || transfers_snap.connected { "{t.settings_status_connected()}" } else { "{t.settings_desktop_activity_offline_local()}" }
                     }
                 }
             }
@@ -304,20 +334,20 @@ pub fn ActivityView() -> Element {
             // Server Transfers Section (Live `/api/downloads/updates` + Match Picker)
             section { class: "space-y-3",
                 div { class: "flex flex-wrap items-center justify-between gap-2",
-                    div { class: "flex items-center gap-2",
+                    div { class: "flex flex-wrap items-center gap-2",
                         IconDownload { size: 16, class: "text-beet-leaf-text".to_string() }
                         h3 { class: "text-[18px] font-semibold text-beet-text-primary",
-                            "Server Transfers"
+                            "{t.settings_desktop_activity_server_transfers()}"
                         }
                         if transfers_snap.connected {
-                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase",
-                                "Live"
+                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase whitespace-nowrap shrink-0",
+                                "{t.settings_desktop_activity_live_badge()}"
                             }
                         }
                         if transfers_snap.needs_attention_count > 0 {
-                            span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[10px] font-semibold uppercase",
+                            span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[10px] font-semibold uppercase whitespace-nowrap shrink-0",
                                 IconShieldAlert { size: 12 }
-                                span { "{transfers_snap.needs_attention_count} Needs Attention" }
+                                span { "{t.downloads_needs_attention_n(transfers_snap.needs_attention_count)}" }
                             }
                         }
                     }
@@ -334,10 +364,10 @@ pub fn ActivityView() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: offline_only,
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45",
                                         onclick: move |_| studio.discard_server_transfers(finished_items.clone()),
                                         IconTrash2 { size: 13 }
-                                        span { "Clear Finished" }
+                                        span { "{t.activity_clear_finished()}" }
                                     }
                                 }
                             } else {
@@ -349,15 +379,15 @@ pub fn ActivityView() -> Element {
 
                 if !has_server {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "Connect a Soulbeet server in Settings to track downloads and pick release matches."
+                        "{t.settings_desktop_activity_connect_transfers_hint()}"
                     }
                 } else if offline_only {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "Offline Only mode is active. Switch back online to watch server downloads."
+                        "{t.settings_desktop_activity_offline_transfers_hint()}"
                     }
                 } else if transfers_snap.groups.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "No active server transfers. Downloads started from Search or Discover will appear here live."
+                        "{t.settings_desktop_activity_no_transfers()}"
                     }
                 } else {
                     div { class: "space-y-3",
@@ -380,6 +410,7 @@ pub fn ActivityView() -> Element {
                                 } else {
                                     "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
                                 };
+                                let group_status_label = transfer_group_status_label(group, t);
                                 let match_item_for_btn = group.match_item_key.clone();
                                 let gid_for_picker = gid.clone();
                                 let group_discard_items: Vec<String> = group
@@ -404,19 +435,19 @@ pub fn ActivityView() -> Element {
                                                         p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
                                                             "{group.label}"
                                                         }
-                                                        span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium shrink-0 {pill_cls}",
-                                                            "{group.status_label}"
+                                                        span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0 {pill_cls}",
+                                                            "{group_status_label}"
                                                         }
                                                     }
                                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{group.completed_count} of {group.total_count} tracks in library · {pct_int}%"
+                                                        "{t.settings_desktop_activity_group_progress(group.total_count as u64, group.completed_count, pct_int)}"
                                                     }
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
                                                     if let Some(match_key) = match_item_for_btn {
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold hover:bg-beet-gold/15 text-[12px] font-semibold cursor-pointer",
+                                                            class: "inline-flex items-center gap-1 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold hover:bg-beet-gold/15 text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer",
                                                             onclick: move |_| {
                                                                 if picker_group_id.peek().as_deref() == Some(gid_for_picker.as_str()) {
                                                                     picker_group_id.set(None);
@@ -455,17 +486,17 @@ pub fn ActivityView() -> Element {
                                                             },
                                                             IconShieldAlert { size: 13 }
                                                             span {
-                                                                if is_picker_open { "Hide Match Picker" } else { "Choose Match" }
+                                                                if is_picker_open { "{t.settings_desktop_activity_hide_match_picker()}" } else { "{t.settings_desktop_activity_choose_match()}" }
                                                             }
                                                         }
                                                     }
                                                     if !group_discard_items.is_empty() && group.active_count == 0 {
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer",
+                                                            class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
                                                             onclick: move |_| studio.discard_server_transfers(group_discard_items.clone()),
                                                             IconTrash2 { size: 12 }
-                                                            span { "Discard" }
+                                                            span { "{t.downloads_discard()}" }
                                                         }
                                                     }
                                                     if group.items.len() > 2 && group.needs_attention_count == 0 {
@@ -511,40 +542,40 @@ pub fn ActivityView() -> Element {
                                                     let item_for_mb = active_item.clone();
                                                     rsx! {
                                                         div { class: "px-4 py-3.5 bg-beet-surface-low border-t border-beet-gold/30 space-y-3",
-                                                            div { class: "flex items-center justify-between gap-2",
-                                                                div {
+                                                            div { class: "flex flex-wrap items-center justify-between gap-2",
+                                                                div { class: "min-w-0 flex-1",
                                                                     p { class: "text-[13px] font-semibold text-beet-text-primary",
-                                                                        "Match Picker"
+                                                                        "{t.settings_desktop_activity_match_picker_title()}"
                                                                     }
                                                                     p { class: "text-[11px] text-beet-text-secondary",
-                                                                        "Pick the right release to tag and organize cleanly, or keep the files' own tags."
+                                                                        "{t.settings_desktop_activity_match_picker_desc()}"
                                                                     }
                                                                 }
                                                                 button {
                                                                     r#type: "button",
-                                                                    class: "h-7 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[11px] font-medium cursor-pointer",
+                                                                    class: "h-7 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
                                                                     onclick: move |_| {
                                                                         studio.resolve_transfer_match(item_for_asis.clone(), ImportChoice::AsIs);
                                                                         picker_group_id.set(None);
                                                                         picker_item_key.set(None);
                                                                     },
-                                                                    "Import As-Is"
+                                                                    "{t.downloads_import_as_is()}"
                                                                 }
                                                             }
 
                                                             if picker_loading() {
                                                                 div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary py-2",
                                                                     IconLoader { size: 14 }
-                                                                    span { "Loading release matches..." }
+                                                                    span { "{t.settings_desktop_activity_loading_matches()}" }
                                                                 }
                                                             } else if let Some(ref err) = picker_error() {
                                                                 p { class: "text-[12px] text-beet-crimson-text",
-                                                                    "Could not load matches: {err}"
+                                                                    "{t.settings_desktop_activity_load_matches_error(err)}"
                                                                 }
                                                             } else if let Some(ref choices) = picker_choices() {
                                                                 if choices.candidates.is_empty() {
                                                                     p { class: "text-[12px] text-beet-text-secondary",
-                                                                        "No automatic release candidates found. Paste a MusicBrainz link/ID below or choose Import As-Is."
+                                                                        "{t.settings_desktop_activity_no_candidates()}"
                                                                     }
                                                                 } else {
                                                                     div { class: "space-y-2",
@@ -553,7 +584,7 @@ pub fn ActivityView() -> Element {
                                                                                 let ds = cand.data_source.clone();
                                                                                 let cid = cand.id.clone();
                                                                                 let item_for_cand = active_item.clone();
-                                                                                let summary = candidate_summary_line(cand);
+                                                                                let summary = candidate_summary_line(cand, t);
                                                                                 let pct = format_match_percent(cand.per_mille);
                                                                                 rsx! {
                                                                                     div {
@@ -570,7 +601,7 @@ pub fn ActivityView() -> Element {
                                                                                             }
                                                                                             if !cand.differs.is_empty() {
                                                                                                 p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                                                                                    "Differs: {cand.differs.join(\", \")}"
+                                                                                                    "{t.downloads_picker_differs(cand.differs.join(\", \"))}"
                                                                                                 }
                                                                                             }
                                                                                         }
@@ -580,7 +611,7 @@ pub fn ActivityView() -> Element {
                                                                                             }
                                                                                             button {
                                                                                                 r#type: "button",
-                                                                                                class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer",
+                                                                                                class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer",
                                                                                                 onclick: move |_| {
                                                                                                     studio.resolve_transfer_match(
                                                                                                         item_for_cand.clone(),
@@ -593,7 +624,7 @@ pub fn ActivityView() -> Element {
                                                                                                     picker_item_key.set(None);
                                                                                                 },
                                                                                                 IconCheck { size: 12 }
-                                                                                                span { "Use Match" }
+                                                                                                span { "{t.settings_desktop_activity_use_match()}" }
                                                                                             }
                                                                                         }
                                                                                     }
@@ -609,14 +640,14 @@ pub fn ActivityView() -> Element {
                                                                 input {
                                                                     r#type: "text",
                                                                     value: "{picker_mb_input}",
-                                                                    placeholder: "Paste a MusicBrainz release/recording link or ID...",
+                                                                    placeholder: "{t.settings_desktop_activity_mb_placeholder()}",
                                                                     class: "flex-1 h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
                                                                     oninput: move |evt| picker_mb_input.set(evt.value()),
                                                                 }
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: picker_mb_input().trim().is_empty(),
-                                                                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                                                                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
                                                                     onclick: move |_| {
                                                                         let query = picker_mb_input.peek().trim().to_string();
                                                                         if !query.is_empty() {
@@ -629,7 +660,7 @@ pub fn ActivityView() -> Element {
                                                                             picker_item_key.set(None);
                                                                         }
                                                                     },
-                                                                    "Apply Link"
+                                                                    "{t.settings_desktop_activity_apply_link()}"
                                                                 }
                                                             }
                                                         }
@@ -644,11 +675,12 @@ pub fn ActivityView() -> Element {
                                                 for item in group.items.iter() {
                                                     {
                                                         let item_pill = transfer_state_pill(item.state);
+                                                        let item_status_label = transfer_state_label(item.state, t);
                                                         let item_id = item.id.clone();
                                                         let item_src = item.source.clone();
                                                         let item_backend = item.backend.clone();
                                                         let item_key_discard = item.item.clone();
-                                                        let speed_str = format_transfer_speed(item.speed_bps);
+                                                        let speed_str = format_transfer_speed(item.speed_bps, t.locale());
                                                         let pct_item = item.progress.round().clamp(0.0, 100.0) as u32;
                                                         rsx! {
                                                             div {
@@ -676,22 +708,23 @@ pub fn ActivityView() -> Element {
                                                                     }
                                                                 }
                                                                 div { class: "flex items-center gap-2 shrink-0",
-                                                                    span { class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold {item_pill}",
-                                                                        "{item.status_label}"
+                                                                    span { class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap shrink-0 {item_pill}",
+                                                                        "{item_status_label}"
                                                                     }
                                                                     if item.can_cancel {
                                                                         button {
                                                                             r#type: "button",
-                                                                            title: "Cancel transfer",
-                                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-crimson-text text-[11px] cursor-pointer",
+                                                                            title: "{t.settings_desktop_activity_cancel_transfer()}",
+                                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-crimson-text text-[11px] whitespace-nowrap shrink-0 cursor-pointer",
                                                                             onclick: move |_| studio.cancel_server_transfer(item_id.clone(), item_src.clone(), item_backend.clone()),
                                                                             IconX { size: 12 }
-                                                                            span { "Cancel" }
+                                                                            span { "{t.settings_cancel()}" }
                                                                         }
                                                                     } else if item.can_discard && group.items.len() == 1 {
                                                                         button {
                                                                             r#type: "button",
-                                                                            title: "Discard transfer",
+                                                                            title: "{t.settings_desktop_activity_discard_transfer()}",
+                                                                            aria_label: "{t.settings_desktop_activity_discard_transfer()}",
                                                                             class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
                                                                             onclick: move |_| studio.discard_server_transfers(vec![item_key_discard.clone()]),
                                                                             IconTrash2 { size: 12 }
@@ -716,11 +749,11 @@ pub fn ActivityView() -> Element {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                 div { class: "px-4 py-3 border-b border-beet-border-subtle flex items-center gap-2",
                     IconActivity { size: 15, class: "text-beet-leaf-text".to_string() }
-                    span { class: "text-[13px] font-semibold text-beet-text-primary", "Pending Offline Changes" }
+                    span { class: "text-[13px] font-semibold text-beet-text-primary", "{t.settings_desktop_activity_pending_offline_title()}" }
                 }
                 if rows.is_empty() {
                     div { class: "p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "All offline changes are synced. Scrobbles, favorites, and ratings are up to date."
+                        "{t.settings_desktop_activity_pending_offline_empty()}"
                     }
                 } else {
                     div { class: "divide-y divide-beet-border-subtle",
@@ -737,8 +770,8 @@ pub fn ActivityView() -> Element {
                                         p { class: "text-[11px] text-beet-crimson-text truncate mt-0.5", "{err}" }
                                     }
                                 }
-                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                    "retries: {row.attempts}"
+                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
+                                    "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
                                 }
                             }
                         }
@@ -752,7 +785,7 @@ pub fn ActivityView() -> Element {
                     div { class: "flex items-center gap-2",
                         IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
                         h2 { class: "text-[18px] font-semibold text-beet-text-primary",
-                            "Shared Music"
+                            "{t.share_shared_music()}"
                         }
                         if has_server && !offline_only && !share_entries.read().is_empty() {
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
@@ -762,10 +795,10 @@ pub fn ActivityView() -> Element {
                     }
                     div { class: "flex flex-wrap items-center gap-2",
                         div { class: "inline-flex items-center gap-1 p-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle",
-                            for (dir, label) in [
-                                (ShareDirection::All, "All"),
-                                (ShareDirection::Incoming, "Received"),
-                                (ShareDirection::Outgoing, "Sent"),
+                            for (dir, dir_key, label) in [
+                                (ShareDirection::All, "all", t.search_filter_all()),
+                                (ShareDirection::Incoming, "in", t.activity_share_received()),
+                                (ShareDirection::Outgoing, "out", t.activity_share_sent()),
                             ] {
                                 {
                                     let active = share_direction() == dir;
@@ -776,9 +809,9 @@ pub fn ActivityView() -> Element {
                                     };
                                     rsx! {
                                         button {
-                                            key: "share-dir-{label}",
+                                            key: "share-dir-{dir_key}",
                                             r#type: "button",
-                                            class: "h-7 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {cls}",
+                                            class: "h-7 px-3 rounded-full border text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer {cls}",
                                             onclick: move |_| {
                                                 if *share_direction.peek() != dir {
                                                     share_entries.set(Vec::new());
@@ -799,40 +832,40 @@ pub fn ActivityView() -> Element {
                         button {
                             r#type: "button",
                             disabled: share_loading() || offline_only || !has_server,
-                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                             onclick: move |_| {
                                 let next = share_reload_nonce.peek().wrapping_add(1);
                                 share_reload_nonce.set(next);
                             },
                             IconRefreshCw { size: 13 }
-                            span { "Refresh" }
+                            span { "{t.settings_common_refresh()}" }
                         }
                     }
                 }
 
                 if !has_server {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "Connect a Soulbeet server in Settings to view shared music history."
+                        "{t.settings_desktop_activity_connect_shares_hint()}"
                     }
                 } else if offline_only {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "Offline Only mode is active. Disable it to load shared music history from your server."
+                        "{t.settings_desktop_activity_offline_shares_hint()}"
                     }
                 } else if let Some(err) = share_error() {
                     div { class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
-                        "Could not load shared music history: {err}"
+                        "{t.activity_err_load_shares(&err)}"
                     }
                 } else if share_loading() && share_entries.read().is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                         IconLoader { size: 14 }
-                        span { "Loading share history..." }
+                        span { "{t.activity_loading_shares()}" }
                     }
                 } else if share_entries.read().is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
                         match share_direction() {
-                            ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to share it directly into another household member's library.",
-                            ShareDirection::Incoming => "No tracks have been shared with you yet.",
-                            ShareDirection::Outgoing => "You have not shared any tracks yet.",
+                            ShareDirection::All => t.activity_no_shares_all(),
+                            ShareDirection::Incoming => t.activity_no_shares_received(),
+                            ShareDirection::Outgoing => t.activity_no_shares_sent(),
                         }
                     }
                 } else {
@@ -852,24 +885,24 @@ pub fn ActivityView() -> Element {
                                         );
                                         let (direction_label, dir_cls, detail_text) = if is_migration {
                                             (
-                                                "Migrated".to_string(),
+                                                t.activity_migrated().to_string(),
                                                 "bg-beet-surface-high border-beet-border-default text-beet-text-primary",
-                                                Some("Migrated from legacy folder"),
+                                                Some(t.activity_migrated_from_legacy()),
                                             )
                                         } else if is_outgoing {
                                             (
-                                                format!("Sent to {}", entry.recipient_username),
+                                                t.activity_sent_to(&entry.recipient_username),
                                                 "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
                                                 None,
                                             )
                                         } else {
                                             (
-                                                format!("Received from {}", entry.sender_username),
+                                                t.activity_received_from(&entry.sender_username),
                                                 "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
                                                 None,
                                             )
                                         };
-                                        let (mode_cls, mode_label) = link_mode_badge(&entry.link_mode);
+                                        let (mode_cls, mode_label) = link_mode_badge(&entry.link_mode, t);
                                         let timestamp = format_share_timestamp(&entry.created_at);
                                         let subtitle = match (entry.artist.trim(), entry.album.trim()) {
                                             ("", "") => None,
@@ -903,14 +936,14 @@ pub fn ActivityView() -> Element {
                                                     }
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
-                                                    span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium {dir_cls}",
+                                                    span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0 {dir_cls}",
                                                         "{direction_label}"
                                                     }
-                                                    span { class: "px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {mode_cls}",
+                                                    span { class: "px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 {mode_cls}",
                                                         "{mode_label}"
                                                     }
                                                     if show_origin {
-                                                        span { class: "px-2 py-0.5 rounded-full border bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] uppercase",
+                                                        span { class: "px-2 py-0.5 rounded-full border bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] uppercase whitespace-nowrap shrink-0",
                                                             "{entry.origin}"
                                                         }
                                                     }
@@ -1050,8 +1083,8 @@ pub fn SettingsView() -> Element {
 
             // Audio Playback Engine Card
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-                div { class: "flex items-center justify-between gap-3",
-                    div {
+                div { class: "flex flex-wrap items-center justify-between gap-3",
+                    div { class: "min-w-0 flex-1",
                         h3 { class: "text-[16px] font-semibold text-beet-text-primary",
                             "{t.settings_desktop_engine_title()}"
                         }
@@ -1062,15 +1095,15 @@ pub fn SettingsView() -> Element {
                             "{t.settings_desktop_engine_builtin()}"
                         }
                     }
-                    div { class: "flex items-center gap-2",
-                        span { class: "px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold",
+                    div { class: "flex flex-wrap items-center gap-2 shrink-0",
+                        span { class: "px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold whitespace-nowrap shrink-0",
                             if mpris_active { "{t.settings_desktop_media_keys_on()}" } else { "{t.settings_desktop_media_keys_off()}" }
                         }
                         span {
                             class: if mpv_err.is_some() {
-                                "px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold"
+                                "px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold whitespace-nowrap shrink-0"
                             } else {
-                                "px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold"
+                                "px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold whitespace-nowrap shrink-0"
                             },
                             if mpv_err.is_some() { "{t.settings_desktop_status_error()}" } else { "{t.settings_desktop_status_gapless_ready()}" }
                         }
@@ -1355,8 +1388,8 @@ pub fn SettingsView() -> Element {
                     "{t.settings_desktop_appearance_windows()}"
                 }
 
-                div { class: "flex items-center justify-between gap-3",
-                    div {
+                div { class: "flex flex-wrap items-center justify-between gap-3",
+                    div { class: "min-w-0 flex-1",
                         p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_appearance_oled_label()}" }
                         p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_appearance_oled_desktop_description()}" }
                     }
@@ -1364,23 +1397,23 @@ pub fn SettingsView() -> Element {
                         r#type: "button",
                         aria_pressed: if cfg.oled_mode { "true" } else { "false" },
                         class: if cfg.oled_mode {
-                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer"
+                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                         } else {
-                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[12px] font-medium cursor-pointer"
+                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
                         },
                         onclick: move |_| studio.set_oled_mode(!cfg.oled_mode, player),
                         if cfg.oled_mode { "{t.settings_appearance_oled_on()}" } else { "{t.settings_appearance_midnight_default()}" }
                     }
                 }
 
-                div { class: "flex items-center justify-between gap-3 pt-2 border-t border-beet-border-subtle",
-                    div {
+                div { class: "flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-beet-border-subtle",
+                    div { class: "min-w-0 flex-1",
                         p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_desktop_mini_player_label()}" }
                         p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_desktop_mini_player_desc()}" }
                     }
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
+                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
                         onclick: move |_| studio.toggle_mini_player(player),
                         IconPictureInPicture2 { size: 14 }
                         span {
@@ -1705,10 +1738,15 @@ mod tests {
 
     #[test]
     fn maps_link_mode_badges_cleanly() {
-        assert_eq!(link_mode_badge("hardlink").1, "Linked");
-        assert_eq!(link_mode_badge("REFLINK").1, "Instant copy");
-        assert_eq!(link_mode_badge("copy").1, "Copied");
-        assert_eq!(link_mode_badge("").1, "Linked");
+        let en = ui::Translator(ui::Locale::En);
+        assert_eq!(link_mode_badge("hardlink", en).1, "Linked");
+        assert_eq!(link_mode_badge("REFLINK", en).1, "Instant copy");
+        assert_eq!(link_mode_badge("copy", en).1, "Copied");
+        assert_eq!(link_mode_badge("", en).1, "Linked");
+
+        let fr = ui::Translator(ui::Locale::Fr);
+        assert_eq!(link_mode_badge("hardlink", fr).1, fr.activity_link_linked());
+        assert_eq!(link_mode_badge("copy", fr).1, fr.settings_common_copied());
     }
 
     #[test]

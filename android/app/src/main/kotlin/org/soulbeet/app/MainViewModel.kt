@@ -1081,6 +1081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
+    internal var disconnectSessionJob: Job? = null
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
@@ -1928,10 +1929,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        localePreferenceJob?.cancel()
+        localePreferenceJob = null
+        localeChangeGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
         }
-        viewModelScope.launch {
+        disconnectSessionJob = viewModelScope.launch {
             offlineToggleJob?.cancel()
             offlineToggleJob = null
             localSearchJob?.cancel()
@@ -2066,7 +2070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shareCaptureController.dismiss()
             vibeStudioController.resetForLogout()
 
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 // 1. Best-effort server logout
                 runCatching { apiClient.logout(currentConfig) }
 
@@ -2107,10 +2111,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 runCatching { discoveryCache.clear() }
 
-                // 5. Clear stored session credentials
+                // 5. Clear stored session credentials and per-user locale override
                 prefsStore.clearSession()
 
-                // 6. Clear Home Screen widget only after session is unconfigured and cleared
+                // 6. Reset app locale to Auto/System before updating signed-out widget
+                LocaleManager.applyAppLocale(
+                    context = appContext,
+                    tag = null,
+                    ioDispatcher = ioDispatcher,
+                )
+
+                // 7. Clear Home Screen widget only after session is unconfigured and cleared
                 SoulbeetWidgetUpdater.clearToSignedOut(appContext)
             }
 
@@ -2137,6 +2148,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authToken = "",
                         username = "",
                         navidrome = null,
+                        localePreference = null,
                     ),
                     liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
                     shareNotificationsEnabled = it.shareNotificationsEnabled,
@@ -4354,13 +4366,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val core = SoulbeetCoreProvider.getOrNull()
                 if (core != null) {
                     pushWeatherCoordinatesToCore(core, cfg)
-                    withContext(Dispatchers.IO) {
+                    val localeGenBefore = localeChangeGen.get()
+                    val syncOk = withContext(Dispatchers.IO) {
                         runCatching {
                             SoulbeetWorkScheduler.drainOutbox(appContext, core)
                             SoulbeetWorkScheduler.syncLibrary(appContext, core)
-                        }
+                        }.isSuccess
                     }
                     if (discoverRefreshGen.get() == gen) {
+                        if (syncOk) {
+                            reconcileLocaleFromCore(core, localeGenBefore)
+                        }
                         refreshLibrarySnapshot()
                     }
                 }
@@ -4382,6 +4398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update { it.copy(isSyncing = true) }
             pushWeatherCoordinatesToCore(core, _uiState.value.config)
+            val localeGenBefore = localeChangeGen.get()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
@@ -4391,6 +4408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSyncing = false) }
             result.fold(
                 onSuccess = { report ->
+                    reconcileLocaleFromCore(core, localeGenBefore)
                     refreshLibrarySnapshot()
                     refreshRemoteDiscoveryData()
                     warmCoverArtInBackground(core)

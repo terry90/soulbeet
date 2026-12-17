@@ -585,9 +585,7 @@ fn format_short_badge_iso_date(locale: Locale, iso: &str) -> String {
                 return match locale {
                     Locale::De => format!("{day}. {month_upper}"),
                     Locale::Fr | Locale::Es | Locale::Ru => format!("{day} {month_upper}"),
-                    Locale::En => format!("{month_upper} {day}"),
-                    #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
-                    Locale::Pseudo => format!("{month_upper} {day}"),
+                    _ => format!("{month_upper} {day}"),
                 };
             }
         }

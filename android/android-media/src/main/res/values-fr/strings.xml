@@ -8,4 +8,5 @@
     <string name="auto_action_track_radio">Radio du titre</string>
     <string name="auto_action_unstar">Retirer favori</string>
     <string name="auto_continue_listening">Lecture continue</string>
+    <string name="auto_radio_no_similar">Aucun titre similaire trouvé. Essayez-en un autre.</string>
 </resources>

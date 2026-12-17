@@ -303,7 +303,9 @@ class AppPreferencesStore(private val context: Context) {
             prefs.remove(KEY_NAVI_TOKEN)
             prefs.remove(KEY_NAVI_API_VERSION)
             prefs.remove(KEY_NAVI_CLIENT_NAME)
+            prefs.remove(KEY_UI_LOCALE)
         }
+        LocalizedContext.writeSavedLocaleTag(context, null)
         audioStorage.forgetFolders()
     }
 

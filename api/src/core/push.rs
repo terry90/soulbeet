@@ -67,19 +67,6 @@ pub(crate) struct VapidKeypair {
     pub public_key_b64: String,
 }
 
-/// Registration payload for a client Web Push / UnifiedPush subscription.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PushSubscriptionRegistration {
-    pub platform: String,
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth_key: String,
-    #[serde(default)]
-    pub user_agent: Option<String>,
-    #[serde(default)]
-    pub locale: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedSubscription {
     pub platform: String,
@@ -1239,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_push_locale_precedence_and_dto_default() {
+    fn resolve_push_locale_precedence() {
         use soulbeet_i18n::Locale;
 
         // user_settings.locale takes priority over subscription.locale.
@@ -1255,14 +1242,6 @@ mod tests {
         // Falls back to Locale::En when neither is valid.
         assert_eq!(resolve_push_locale(None, None), Locale::En);
         assert_eq!(resolve_push_locale(Some("xx"), Some("pseudo")), Locale::En);
-
-        // Legacy JSON registration DTO without `locale` deserializes cleanly.
-        let legacy: PushSubscriptionRegistration = serde_json::from_str(
-            r#"{"platform":"web","endpoint":"https://push.example/1","p256dh":"k","auth_key":"a"}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.locale, None);
-        assert_eq!(legacy.user_agent, None);
     }
 
     #[test]

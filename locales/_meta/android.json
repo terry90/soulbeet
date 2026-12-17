@@ -5148,5 +5148,326 @@
     "max_chars": 24,
     "context": "Rolling discovery profile badge: Deep Cuts",
     "android": "app"
+  },
+  "auto_radio_no_similar": {
+    "slot": "auto_error",
+    "max_chars": 72,
+    "context": "Android Auto error message when Track Radio cannot find similar songs",
+    "android": "media"
+  },
+  "android_mix_awaiting_fill": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Mix card metadata when mix has 0 tracks and is awaiting first fill",
+    "android": "app"
+  },
+  "android_mix_your_library": {
+    "slot": "android_label",
+    "max_chars": 24,
+    "context": "Fallback genres label on Daily Mix card when no top tags are present",
+    "android": "app"
+  },
+  "android_player_source_library": {
+    "slot": "android_label",
+    "max_chars": 32,
+    "context": "Fallback Playing From source label in Now Playing",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "android_player_preview_info_banner": {
+    "slot": "android_banner",
+    "max_chars": 112,
+    "context": "Expandable info banner in Now Playing explaining Discovery preview tracks",
+    "android": "app"
+  },
+  "android_player_source_offline_cache": {
+    "slot": "android_label",
+    "max_chars": 36,
+    "context": "Signal chain audio source description when playing from local offline cache",
+    "android": "app"
+  },
+  "android_player_source_direct_stream": {
+    "slot": "android_label",
+    "max_chars": 36,
+    "context": "Signal chain audio source description when streaming directly from server",
+    "android": "app"
+  },
+  "android_player_audio_fallback": {
+    "slot": "android_badge",
+    "max_chars": 14,
+    "context": "Fallback audio format label in signal chain when file suffix is unknown",
+    "android": "app"
+  },
+  "android_player_bitrate_variable": {
+    "slot": "android_label",
+    "max_chars": 18,
+    "context": "Fallback bitrate label in signal chain when bitrate is unknown or variable",
+    "android": "app"
+  },
+  "android_player_bitrate_kbps": {
+    "slot": "android_unit",
+    "max_chars": 20,
+    "context": "Bitrate display in signal chain formatted in kilobits per second",
+    "android": "app"
+  },
+  "android_player_signal_chain": {
+    "slot": "android_banner",
+    "max_chars": 96,
+    "context": "Signal chain summary banner in Now Playing showing codec, source format, bitrate, and transport",
+    "android": "app"
+  },
+  "android_player_pick_track": {
+    "slot": "android_label",
+    "max_chars": 38,
+    "context": "Fallback artist subtitle in Now Playing when no track is loaded",
+    "android": "app"
+  },
+  "android_player_cached_upper": {
+    "slot": "android_badge",
+    "max_chars": 14,
+    "context": "Uppercase pill badge indicating a track is available in local offline cache",
+    "android": "app"
+  },
+  "android_player_mute_remote_cd": {
+    "slot": "android_a11y",
+    "max_chars": 44,
+    "context": "Accessibility description for muting a remotely controlled Connect device",
+    "android": "app"
+  },
+  "android_player_unmute_remote_cd": {
+    "slot": "android_a11y",
+    "max_chars": 44,
+    "context": "Accessibility description for unmuting a remotely controlled Connect device",
+    "android": "app"
+  },
+  "android_player_mute_upper": {
+    "slot": "android_badge",
+    "max_chars": 12,
+    "context": "Uppercase muted status readout next to the remote volume slider",
+    "android": "app"
+  },
+  "android_lyrics_not_found": {
+    "slot": "android_empty_state",
+    "max_chars": 52,
+    "context": "Lyrics panel message after searching when no lyrics were found",
+    "android": "app"
+  },
+  "android_lyrics_none_saved": {
+    "slot": "android_empty_state",
+    "max_chars": 52,
+    "context": "Lyrics panel message before fetching when no synced lyrics are saved yet",
+    "android": "app"
+  },
+  "android_lyrics_fetch": {
+    "slot": "android_button",
+    "max_chars": 26,
+    "context": "Button label in Lyrics panel to fetch lyrics for the current track",
+    "android": "app"
+  },
+  "android_queue_shuffled_upper": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Uppercase suffix in Up Next queue subtitle when shuffle is active",
+    "android": "app"
+  },
+  "android_queue_loading_upper": {
+    "slot": "android_status",
+    "max_chars": 30,
+    "context": "Uppercase Up Next queue subtitle while queue tracks are loading",
+    "android": "app"
+  },
+  "android_queue_loading": {
+    "slot": "android_status",
+    "max_chars": 30,
+    "context": "Loading message inside Up Next queue sheet body",
+    "android": "app"
+  },
+  "android_queue_move_up_cd": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility description for moving a track up in the playback queue",
+    "android": "app"
+  },
+  "android_queue_move_down_cd": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility description for moving a track down in the playback queue",
+    "android": "app"
+  },
+  "android_queue_remove_cd": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility description for removing a track from the playback queue",
+    "android": "app"
+  },
+  "android_endless_disc_badge": {
+    "slot": "android_badge",
+    "max_chars": 12,
+    "context": "Short uppercase pill badge marking a staged Discovery track in Endless queue",
+    "android": "app"
+  },
+  "android_endless_promote_cd": {
+    "slot": "android_a11y",
+    "max_chars": 48,
+    "context": "Accessibility description for promoting an Endless track into the manual Up Next queue",
+    "android": "app"
+  },
+  "android_queue_remove_item_cd": {
+    "slot": "android_a11y",
+    "max_chars": 48,
+    "context": "Accessibility description for removing a named track from the queue",
+    "android": "app"
+  },
+  "android_connect_status_connected": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Connect sheet status pill when WebSocket is connected",
+    "android": "app"
+  },
+  "android_connect_status_connecting": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Connect sheet status pill while WebSocket is connecting",
+    "android": "app"
+  },
+  "android_connect_status_disconnected": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Connect sheet status pill when WebSocket is disconnected",
+    "android": "app"
+  },
+  "android_connect_connecting_msg": {
+    "slot": "android_status",
+    "max_chars": 48,
+    "context": "Connect sheet loading status message",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
+  "android_connect_offline_msg": {
+    "slot": "android_empty_state",
+    "max_chars": 96,
+    "context": "Connect sheet message when Offline Only Mode is enabled",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
+  "android_connect_disconnected_msg": {
+    "slot": "android_empty_state",
+    "max_chars": 48,
+    "context": "Connect sheet message when disconnected from server",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
+  "android_connect_only_device_msg": {
+    "slot": "android_empty_state",
+    "max_chars": 96,
+    "context": "Connect sheet message when no other devices are online",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
+  "android_connect_this_device": {
+    "slot": "android_label",
+    "max_chars": 24,
+    "context": "Parenthetical tag next to the current phone name in Connect Devices sheet",
+    "android": "app"
+  },
+  "android_connect_state_playing": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Playback status label in Connect device row when playing",
+    "android": "app"
+  },
+  "android_connect_state_paused": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Playback status label in Connect device row when paused",
+    "android": "app"
+  },
+  "android_connect_state_active": {
+    "slot": "android_status",
+    "max_chars": 16,
+    "context": "Device status label in Connect device row when active with no track",
+    "android": "app"
+  },
+  "android_connect_state_idle": {
+    "slot": "android_status",
+    "max_chars": 16,
+    "context": "Device status label in Connect device row when idle",
+    "android": "app"
+  },
+  "android_connect_rename_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for renaming this device in Connect sheet",
+    "android": "app"
+  },
+  "android_connect_device_name_placeholder": {
+    "slot": "android_input",
+    "max_chars": 28,
+    "context": "Placeholder for the inline device rename input field in Connect sheet",
+    "android": "app"
+  },
+  "android_connect_save_name_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for saving the edited device name",
+    "android": "app"
+  },
+  "android_connect_cancel_rename_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for cancelling inline device rename",
+    "android": "app"
+  },
+  "android_connect_badge_active": {
+    "slot": "android_badge",
+    "max_chars": 14,
+    "context": "Uppercase badge on current phone in Connect sheet when active",
+    "android": "app"
+  },
+  "android_connect_badge_this_phone": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Uppercase badge on current phone in Connect sheet when not active",
+    "android": "app"
+  },
+  "android_connect_badge_controlling": {
+    "slot": "android_badge",
+    "max_chars": 18,
+    "context": "Uppercase pill label on a remote Connect device currently being controlled",
+    "android": "app"
+  },
+  "android_connect_action_control": {
+    "slot": "android_pill_action",
+    "max_chars": 16,
+    "context": "Pill button label to start controlling a remote Connect device",
+    "android": "app"
+  },
+  "android_connect_action_transfer": {
+    "slot": "android_pill_action",
+    "max_chars": 16,
+    "context": "Pill button label to transfer playback to a remote Connect device",
+    "android": "app"
+  },
+  "android_connect_platform_desktop": {
+    "slot": "android_label",
+    "max_chars": 16,
+    "context": "Device platform label for Desktop in Connect sheet",
+    "android": "app"
+  },
+  "android_connect_platform_web": {
+    "slot": "android_label",
+    "max_chars": 12,
+    "context": "Device platform label for Web in Connect sheet",
+    "android": "app"
   }
 }

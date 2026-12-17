@@ -928,7 +928,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
 
                                                 // Mobile expandable row actions strip
                                                 if is_ready && menu_is_open {
-                                                    div { class: "sm:hidden grid grid-cols-2 gap-2 pt-0.5",
+                                                    div { class: "sm:hidden grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5",
                                                         button {
                                                             r#type: "button",
                                                             disabled: action_busy(),
@@ -1064,7 +1064,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                         }
 
                         // 2-column secondary row: Play Next | Add to Queue
-                        div { class: "grid grid-cols-2 gap-2",
+                        div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                             button {
                                 r#type: "button",
                                 disabled: ready_count == 0 || action_busy(),

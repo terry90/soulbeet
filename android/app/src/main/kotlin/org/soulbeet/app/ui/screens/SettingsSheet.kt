@@ -419,32 +419,10 @@ fun SettingsSheet(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SegmentedOptionChip(
-                        label = stringResource(R.string.android_settings_quality_auto),
-                        selected = isAutoQuality,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
-                        horizontalPadding = 6.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = stringResource(R.string.android_settings_quality_opus),
-                        selected = isOpus,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
-                        horizontalPadding = 6.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = stringResource(R.string.android_settings_quality_lossless),
-                        selected = isFlac,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
-                        horizontalPadding = 6.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SettingsStreamingQualityChips(
+                    activeQualityKey = activeQualityKey,
+                    onSelectQualityProfile = onSelectQualityProfile,
+                )
             }
 
             HorizontalDivider(color = colors.borderSubtle)
@@ -602,32 +580,10 @@ fun SettingsSheet(
                         style = type.bodySm,
                         color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SegmentedOptionChip(
-                            label = stringResource(R.string.android_endless_feel_tight),
-                            selected = endlessFeel == ENDLESS_FEEL_TIGHT,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SegmentedOptionChip(
-                            label = stringResource(R.string.android_endless_feel_balanced),
-                            selected = endlessFeel == ENDLESS_FEEL_BALANCED,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SegmentedOptionChip(
-                            label = stringResource(R.string.android_endless_feel_adventurous),
-                            selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    SettingsEndlessFeelChips(
+                        endlessFeel = endlessFeel,
+                        onSelectEndlessFeel = onSelectEndlessFeel,
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -892,23 +848,10 @@ fun SettingsSheet(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SegmentedOptionChip(
-                        label = stringResource(R.string.android_settings_auto_one_star),
-                        selected = state.config.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP,
-                        onClick = { onSelectAutoSecondaryAction(LibrarySecondaryAction.DISLIKE_SKIP) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = stringResource(R.string.android_settings_auto_track_radio),
-                        selected = state.config.librarySecondaryAction == LibrarySecondaryAction.START_RADIO,
-                        onClick = { onSelectAutoSecondaryAction(LibrarySecondaryAction.START_RADIO) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SettingsAutoSecondaryActionChips(
+                    selectedAction = state.config.librarySecondaryAction,
+                    onSelectAction = onSelectAutoSecondaryAction,
+                )
             }
 
             HorizontalDivider(color = colors.borderSubtle)
@@ -1721,6 +1664,110 @@ private fun AutoPinToggleRow(
                 uncheckedThumbColor = colors.textMuted,
                 uncheckedTrackColor = colors.surfaceLow,
             ),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsStreamingQualityChips(
+    activeQualityKey: String,
+    onSelectQualityProfile: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
+    val isOpus = activeQualityKey == OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
+    val isAutoQuality = !isFlac && !isOpus
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_auto),
+            selected = isAutoQuality,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_opus),
+            selected = isOpus,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_lossless),
+            selected = isFlac,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsEndlessFeelChips(
+    endlessFeel: String,
+    onSelectEndlessFeel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_tight),
+            selected = endlessFeel == ENDLESS_FEEL_TIGHT,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_balanced),
+            selected = endlessFeel == ENDLESS_FEEL_BALANCED,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_adventurous),
+            selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsAutoSecondaryActionChips(
+    selectedAction: LibrarySecondaryAction,
+    onSelectAction: (LibrarySecondaryAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_auto_one_star),
+            selected = selectedAction == LibrarySecondaryAction.DISLIKE_SKIP,
+            onClick = { onSelectAction(LibrarySecondaryAction.DISLIKE_SKIP) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_auto_track_radio),
+            selected = selectedAction == LibrarySecondaryAction.START_RADIO,
+            onClick = { onSelectAction(LibrarySecondaryAction.START_RADIO) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
         )
     }
 }

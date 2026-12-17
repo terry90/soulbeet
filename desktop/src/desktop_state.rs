@@ -4951,7 +4951,8 @@ impl DesktopStudio {
                                               core: &Arc<SoulbeetCore>,
                                               gen_arc: &Arc<AtomicU64>,
                                               my_gen: u64,
-                                              mut studio_sync: DesktopStudio| {
+                                              mut studio_sync: DesktopStudio,
+                                              player: PlayerContext| {
                 let my_sync = domain_sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
                 let sync_gen_bg = domain_sync_gen.clone();
                 let core_sync = core.clone();
@@ -4968,6 +4969,7 @@ impl DesktopStudio {
                         && gen_arc_sync.load(Ordering::SeqCst) == my_gen
                         && !core_sync.is_offline_only()
                     {
+                        studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
                     }
@@ -5070,6 +5072,7 @@ impl DesktopStudio {
                                             &gen_arc,
                                             my_gen,
                                             studio,
+                                            player,
                                         );
                                     }
                                     Some(_) => {
@@ -5086,6 +5089,7 @@ impl DesktopStudio {
                                                 &gen_arc,
                                                 my_gen,
                                                 studio,
+                                                player,
                                             );
                                         }
                                     }
@@ -5127,6 +5131,7 @@ impl DesktopStudio {
                                     &gen_arc,
                                     my_gen,
                                     studio,
+                                    player,
                                 );
                             }
                             Ok(TransferEvent::Notification { notification, rev }) => {
@@ -5181,6 +5186,7 @@ impl DesktopStudio {
                                         &gen_arc,
                                         my_gen,
                                         studio,
+                                        player,
                                     );
                                 }
                             }
@@ -5196,6 +5202,7 @@ impl DesktopStudio {
                                     &gen_arc,
                                     my_gen,
                                     studio,
+                                    player,
                                 );
                             }
                             Err(broadcast::error::RecvError::Closed) => break,
@@ -5217,6 +5224,7 @@ impl DesktopStudio {
                                 &gen_arc,
                                 my_gen,
                                 studio,
+                                player,
                             );
                         } else if let Ok(Some(fresh_until)) = core.mixes_valid_until_unix_ms().await {
                             if mixes_valid_until_ms.is_none_or(|cur| fresh_until > cur) {
@@ -5370,8 +5378,13 @@ impl DesktopStudio {
 
     /// Mirrors `SoulbeetCore`'s authoritative locale preference (post-bootstrap/sync) back into
     /// `DesktopConfig` and `LocaleContext`, keeping `core.set_active_locale` aligned with OS
-    /// detection when preference is `None` (Auto/System).
-    fn sync_locale_from_core(&mut self, core: &SoulbeetCore) {
+    /// detection when preference is `None` (Auto/System) and refreshing the Mini-Player snapshot
+    /// whenever the active locale changes.
+    fn sync_locale_from_core(&mut self, core: &SoulbeetCore, player: Option<PlayerContext>) {
+        let prev_active = self
+            .locale_ctx
+            .map(|ctx| *ctx.locale.peek())
+            .unwrap_or_else(|| core.active_locale());
         let core_pref = core
             .get_locale_preference()
             .as_deref()
@@ -5383,7 +5396,7 @@ impl DesktopStudio {
             cfg.locale = core_pref_tag;
             let _ = cfg.save_to_disk();
         }
-        if let Some(mut ctx) = self.locale_ctx {
+        let next_active = if let Some(mut ctx) = self.locale_ctx {
             if ctx.locale.peek().is_pseudo() {
                 ctx.preference.set(core_pref);
                 return;
@@ -5393,10 +5406,21 @@ impl DesktopStudio {
             }
             let effective = *ctx.locale.peek();
             core.set_active_locale(effective.bcp47().to_string());
+            effective
         } else {
             let effective =
                 ui::LocaleContext::resolve_effective(core_pref, ui::detect_system_locale());
             core.set_active_locale(effective.bcp47().to_string());
+            effective
+        };
+        if next_active != prev_active {
+            if let Some(p) = player {
+                self.push_mini_snapshot(p);
+            } else {
+                self.mini_snapshot_tx
+                    .peek()
+                    .send_modify(|snap| snap.locale = next_active);
+            }
         }
     }
 
@@ -6760,7 +6784,7 @@ impl DesktopStudio {
                 studio.bootstrap.set(Some(boot));
             }
             let sync_result = core.sync_now(force_full).await;
-            studio.sync_locale_from_core(&core);
+            studio.sync_locale_from_core(&core, None);
             match sync_result {
                 Ok(report) => {
                     {
@@ -7847,44 +7871,43 @@ impl DesktopStudio {
                     studio.pin_downloads.peek().cancel(None);
                     studio.core.set(Some(core.clone()));
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
-                    let local_pref = next_config.locale_preference();
+                    // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
+                    // is authoritative: adopt it locally without ever pushing a prior user's stale
+                    // `next_config.locale` onto the newly signed-in account.
                     if has_initial_bootstrap {
-                        if let Some(pref) = local_pref {
-                            core.set_active_locale(pref.bcp47().to_string());
-                            let _ = core
-                                .set_locale_preference(Some(pref.bcp47().to_string()))
-                                .await;
-                        } else if let Some(boot_loc) = initial_boot_locale
+                        let boot_loc = initial_boot_locale
                             .as_deref()
                             .and_then(ui::Locale::from_bcp47)
-                            .filter(|loc| !loc.is_pseudo())
-                        {
-                            {
-                                let mut cfg = studio.config.write();
-                                cfg.locale = Some(boot_loc.bcp47().to_string());
-                                let _ = cfg.save_to_disk();
-                            }
-                            if let Some(mut ctx) = studio.locale_ctx {
-                                if !ctx.locale.peek().is_pseudo() {
-                                    ctx.set_preference(Some(boot_loc));
-                                } else {
-                                    ctx.preference.set(Some(boot_loc));
-                                }
-                            }
-                            core.set_active_locale(boot_loc.bcp47().to_string());
-                        } else {
-                            let effective = studio
-                                .locale_ctx
-                                .map(|ctx| *ctx.locale.peek())
-                                .unwrap_or_else(|| {
-                                    ui::LocaleContext::resolve_effective(
-                                        None,
-                                        ui::detect_system_locale(),
-                                    )
-                                });
-                            core.set_active_locale(effective.bcp47().to_string());
+                            .filter(|loc| !loc.is_pseudo());
+                        let boot_tag = boot_loc.map(|loc| loc.bcp47().to_string());
+                        if studio.config.peek().locale != boot_tag {
+                            let mut cfg = studio.config.write();
+                            cfg.locale = boot_tag.clone();
+                            let _ = cfg.save_to_disk();
                         }
+                        if let Some(mut ctx) = studio.locale_ctx {
+                            if ctx.locale.peek().is_pseudo() {
+                                ctx.preference.set(boot_loc);
+                            } else {
+                                ctx.set_preference(boot_loc);
+                            }
+                        }
+                        if let Err(err) = core.adopt_server_locale(boot_tag.as_deref()).await {
+                            tracing::warn!("Failed to adopt server locale on sign-in: {err}");
+                        }
+                        let effective = studio
+                            .locale_ctx
+                            .map(|ctx| *ctx.locale.peek())
+                            .unwrap_or_else(|| {
+                                ui::LocaleContext::resolve_effective(
+                                    boot_loc,
+                                    ui::detect_system_locale(),
+                                )
+                            });
+                        core.set_active_locale(effective.bcp47().to_string());
+                        studio.push_mini_snapshot(player);
                     } else {
+                        let local_pref = next_config.locale_preference();
                         let effective = studio
                             .locale_ctx
                             .map(|ctx| *ctx.locale.peek())
@@ -7984,6 +8007,9 @@ impl DesktopStudio {
             .store(false, Ordering::SeqCst);
         if let Some(core) = self.core.peek().clone() {
             spawn(async move {
+                if let Err(err) = core.clear_locale_state().await {
+                    tracing::warn!("Failed to clear locale state on disconnect: {err}");
+                }
                 core.connect_client().disconnect().await;
                 core.disconnect_transfers_ws().await;
             });
@@ -8007,8 +8033,16 @@ impl DesktopStudio {
         cfg.soulbeet_base_url = None;
         cfg.auth_token = None;
         cfg.navidrome = None;
+        cfg.locale = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
+        if let Some(mut ctx) = self.locale_ctx {
+            if ctx.locale.peek().is_pseudo() {
+                ctx.preference.set(None);
+            } else {
+                ctx.set_preference(None);
+            }
+        }
         self.bootstrap.set(None);
         self.pin_downloads.peek().cancel(None);
         self.core.set(None);

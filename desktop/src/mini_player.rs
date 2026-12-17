@@ -306,12 +306,12 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                                 r#type: "button",
                                                 title: "{t.player_keep_in_library()}",
                                                 aria_label: "{t.player_keep_discovery_short_aria()}",
-                                                class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer",
+                                                class: "inline-flex items-center gap-1 h-7 px-2.5 max-w-[116px] whitespace-nowrap rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer",
                                                 onclick: move |_| {
                                                     let _ = tx_keep.send(MiniPlayerAction::Keep(tk.clone()));
                                                 },
-                                                IconCheck { size: 12 }
-                                                "{t.player_keep()}"
+                                                IconCheck { size: 12, class: "shrink-0".to_string() }
+                                                span { class: "truncate", "{t.player_keep()}" }
                                             }
                                         }
                                     }

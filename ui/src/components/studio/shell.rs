@@ -969,7 +969,7 @@ pub fn StudioMobileNav(
                                     }
                                 }
                             }
-                            span { class: "text-[10px] font-medium leading-tight truncate max-w-full", "{section.label(t)}" }
+                            span { class: "text-[10px] font-medium leading-tight tracking-[-0.015em] truncate max-w-full", "{section.label(t)}" }
                         }
                     }
                 }

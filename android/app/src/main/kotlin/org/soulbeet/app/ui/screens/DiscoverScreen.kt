@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -972,7 +973,7 @@ internal fun DailyMixSegmentedSwitch(
 }
 
 @Composable
-private fun CompactTriageStrip(
+internal fun CompactTriageStrip(
     item: TriageCardItem,
     artAuthority: String,
     isPlaying: Boolean,
@@ -986,6 +987,15 @@ private fun CompactTriageStrip(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = fontScale >= 1.12f
+    val actionLabelStyle = if (isLargeFont) {
+        type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp)
+    } else {
+        type.bodySm
+    }
+    val actionHorizontalPadding = if (isLargeFont) 6.dp else 10.dp
+    val actionIconGap = if (isLargeFont) 3.dp else 5.dp
     val disabledAlpha = if (isActionInFlight) 0.55f else 1f
 
     val isExpiringSoon = remember(item.discovery.expiresAt) {
@@ -1105,7 +1115,7 @@ private fun CompactTriageStrip(
                 }
             }
 
-            // Drop / Keep / Skip actions (>= 48dp touch targets)
+            // Drop / Keep pills + compact 48dp icon-only Skip circle (>= 48dp touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1126,7 +1136,7 @@ private fun CompactTriageStrip(
                         .alpha(disabledAlpha),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = actionHorizontalPadding, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1136,12 +1146,13 @@ private fun CompactTriageStrip(
                             tint = colors.crimsonText,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(actionIconGap))
                         Text(
                             text = stringResource(R.string.android_curation_drop),
-                            style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                            style = actionLabelStyle.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.crimsonText,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1153,7 +1164,7 @@ private fun CompactTriageStrip(
                         onKeep()
                     },
                     enabled = !isActionInFlight,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = actionHorizontalPadding, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.leafSolid,
                         contentColor = colors.leafInk,
@@ -1170,11 +1181,12 @@ private fun CompactTriageStrip(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(actionIconGap))
                     Text(
                         text = stringResource(R.string.android_curation_keep),
-                        style = type.bodySm.copy(fontWeight = FontWeight.Bold),
+                        style = actionLabelStyle.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1186,31 +1198,18 @@ private fun CompactTriageStrip(
                     },
                     enabled = !isActionInFlight && canSkip,
                     color = colors.surfaceLow,
-                    shape = SoulbeetShapes.full,
+                    shape = CircleShape,
                     border = BorderStroke(1.dp, colors.borderDefault),
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .size(48.dp)
                         .alpha(if (!isActionInFlight && canSkip) 1f else 0.45f),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.SkipNext,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.android_common_skip),
                             tint = colors.textSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.android_common_skip),
-                            style = type.bodySm.copy(fontWeight = FontWeight.Medium),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }

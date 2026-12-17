@@ -13,6 +13,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from '@playwri
 import {
   formatTextCropReport,
   scanCroppedText,
+  type CroppedTextIssue,
   type TextCropReport,
   type TextCropScanOptions,
 } from '../helpers/text-truncation-guard.js';
@@ -24,16 +25,30 @@ const DETECT_PSEUDO =
   process.argv.includes('--pseudo') ||
   process.env.SOULBEET_E2E_PSEUDO === '1' ||
   E2E_LOCALE.toLowerCase() === 'pseudo' ||
-  E2E_LOCALE.toLowerCase() === 'en-xa';
+  E2E_LOCALE.toLowerCase() === 'en-xa' ||
+  E2E_LOCALE.toLowerCase() === 'en-x-pseudo';
 
 function resolveBrowserLocale(locale: string): string {
   const lower = locale.toLowerCase();
-  if (lower === 'pseudo') return 'en-US';
+  if (lower === 'pseudo' || lower === 'en-x-pseudo') return 'en-US';
   if (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale)) return locale;
   return 'en-US';
 }
 
+function expectedDocumentLang(locale: string, detectPseudo: boolean): string {
+  if (detectPseudo) return 'en-x-pseudo';
+  const normalized = locale.trim().replace(/_/g, '-').toLowerCase();
+  const primary = normalized.split('-')[0];
+  return primary || 'en';
+}
+
+function withPseudoQuery(path: string): string {
+  if (!DETECT_PSEUDO || /[?&]lang=/.test(path)) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}lang=pseudo`;
+}
+
 const BROWSER_LOCALE = resolveBrowserLocale(E2E_LOCALE);
+const EXPECTED_DOC_LANG = expectedDocumentLang(E2E_LOCALE, DETECT_PSEUDO);
 const SCAN_OPTIONS: TextCropScanOptions = {
   detectPseudoTruncation: DETECT_PSEUDO,
 };
@@ -78,10 +93,23 @@ async function createLocalizedContext(
   return ctx;
 }
 
-async function hydrate(page: Page, path = '/'): Promise<void> {
-  await page.goto(`${BASE_URL}${path}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('main', { timeout: 25_000 });
+async function verifyDocumentLocale(page: Page, targetPath: string): Promise<void> {
+  const actualLang = await page.evaluate(() =>
+    (document.documentElement.lang || '').trim().toLowerCase(),
+  );
+  if (actualLang !== EXPECTED_DOC_LANG) {
+    throw new Error(
+      `Locale verification failed on ${targetPath}: expected <html lang="${EXPECTED_DOC_LANG}">, got "${actualLang || '(empty)'}"`,
+    );
+  }
+}
+
+async function hydrate(page: Page, path = '/', waitSelector = 'main'): Promise<void> {
+  const targetPath = withPseudoQuery(path);
+  await page.goto(`${BASE_URL}${targetPath}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(waitSelector, { timeout: 25_000 });
   await page.waitForTimeout(1200);
+  await verifyDocumentLocale(page, targetPath);
 }
 
 async function navTo(page: Page, href: string, settleMs = 650): Promise<void> {
@@ -115,6 +143,163 @@ async function clickFirstVisible(
   return false;
 }
 
+function issueKey(issue: CroppedTextIssue): string {
+  return `${issue.severity}|${issue.tag}|${issue.role}|${issue.text}|${issue.reason}`;
+}
+
+async function scanWithScroll(
+  page: Page,
+  label: string,
+  options: TextCropScanOptions,
+): Promise<TextCropReport> {
+  const baseReport = await scanCroppedText(page, label, options);
+  const seen = new Set<string>([
+    ...baseReport.severe.map(issueKey),
+    ...baseReport.warnings.map(issueKey),
+  ]);
+
+  const scrollMeta = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    if (main instanceof HTMLElement && main.scrollHeight > main.clientHeight + 80) {
+      return {
+        useMain: true,
+        scrollHeight: main.scrollHeight,
+        clientHeight: main.clientHeight,
+      };
+    }
+    const root = document.scrollingElement;
+    if (root && root.scrollHeight > root.clientHeight + 80) {
+      return {
+        useMain: false,
+        scrollHeight: root.scrollHeight,
+        clientHeight: root.clientHeight,
+      };
+    }
+    return null;
+  });
+
+  if (!scrollMeta) {
+    return baseReport;
+  }
+
+  const maxScroll = Math.max(0, scrollMeta.scrollHeight - scrollMeta.clientHeight);
+  const step = Math.max(240, Math.round(scrollMeta.clientHeight * 0.85));
+  const offsets: number[] = [];
+  for (let y = step; y < maxScroll && offsets.length < 3; y += step) {
+    offsets.push(y);
+  }
+  if (maxScroll > 0 && offsets[offsets.length - 1] !== maxScroll && offsets.length < 4) {
+    offsets.push(maxScroll);
+  }
+
+  for (const offset of offsets) {
+    await page.evaluate(
+      ({ useMain, top }) => {
+        if (useMain) {
+          const main = document.querySelector('main');
+          if (main instanceof HTMLElement) {
+            main.scrollTop = top;
+          }
+        } else if (document.scrollingElement) {
+          document.scrollingElement.scrollTop = top;
+        }
+      },
+      { useMain: scrollMeta.useMain, top: offset },
+    );
+    await page.waitForTimeout(180);
+
+    const stepReport = await scanCroppedText(page, label, options);
+    for (const issue of stepReport.severe) {
+      const key = issueKey(issue);
+      if (!seen.has(key)) {
+        seen.add(key);
+        baseReport.severe.push(issue);
+      }
+    }
+    for (const issue of stepReport.warnings) {
+      const key = issueKey(issue);
+      if (!seen.has(key)) {
+        seen.add(key);
+        baseReport.warnings.push(issue);
+      }
+    }
+  }
+
+  await page.evaluate((useMain: boolean) => {
+    if (useMain) {
+      const main = document.querySelector('main');
+      if (main instanceof HTMLElement) {
+        main.scrollTop = 0;
+      }
+    } else if (document.scrollingElement) {
+      document.scrollingElement.scrollTop = 0;
+    }
+  }, scrollMeta.useMain);
+
+  return baseReport;
+}
+
+const EXTRA_SETTINGS_TABS = [
+  ['library', '#settings-tab-library'],
+  ['discovery', '#settings-tab-discovery'],
+] as const;
+
+async function auditAdditionalSettingsTabs(
+  page: Page,
+  vpName: string,
+  reports: TextCropReport[],
+): Promise<void> {
+  for (const [tabName, selector] of EXTRA_SETTINGS_TABS) {
+    const tab = page.locator(`${selector}:visible`).first();
+    if ((await tab.count()) > 0) {
+      const clicked = await tab
+        .click({ timeout: 4000 })
+        .then(() => true)
+        .catch(() => false);
+      if (clicked) {
+        await page.waitForTimeout(500);
+        reports.push(await scanWithScroll(page, `${vpName}-settings-${tabName}`, SCAN_OPTIONS));
+      }
+    }
+  }
+}
+
+async function auditLoginView(
+  browser: Browser,
+  vp: ViewportPreset,
+  reports: TextCropReport[],
+): Promise<void> {
+  const ctx = await createLocalizedContext(browser, vp);
+  const page = await ctx.newPage();
+  try {
+    await hydrate(page, '/login', 'form, main');
+    const pathname = new URL(page.url()).pathname;
+    if (!pathname.startsWith('/login')) {
+      return;
+    }
+
+    reports.push(await scanWithScroll(page, `${vp.name}-login`, SCAN_OPTIONS));
+
+    const pickerTrigger = page.locator('button[role="combobox"]:visible').first();
+    if ((await pickerTrigger.count()) > 0) {
+      const opened = await pickerTrigger
+        .click({ timeout: 4000 })
+        .then(() => true)
+        .catch(() => false);
+      if (opened) {
+        await page.waitForSelector('[role="listbox"]', { timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(250);
+        reports.push(
+          await scanCroppedText(page, `${vp.name}-login-language-picker`, SCAN_OPTIONS),
+        );
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+
 // Locale-agnostic selectors with English attribute fallbacks only as last resort.
 const DISCOVER_SECONDARY_TAB_SELECTORS = [
   'main [role="tablist"] [role="tab"][aria-selected="false"]',
@@ -140,7 +325,7 @@ async function sweepWideViewport(
   reports: TextCropReport[],
 ): Promise<void> {
   await hydrate(page, '/');
-  reports.push(await scanCroppedText(page, `${vpName}-home`, SCAN_OPTIONS));
+  reports.push(await scanWithScroll(page, `${vpName}-home`, SCAN_OPTIONS));
 
   for (const [suffix, href] of [
     ['discover', '/discover'],
@@ -150,7 +335,10 @@ async function sweepWideViewport(
     ['settings', '/settings'],
   ] as const) {
     await navTo(page, href);
-    reports.push(await scanCroppedText(page, `${vpName}-${suffix}`, SCAN_OPTIONS));
+    reports.push(await scanWithScroll(page, `${vpName}-${suffix}`, SCAN_OPTIONS));
+    if (suffix === 'settings') {
+      await auditAdditionalSettingsTabs(page, vpName, reports);
+    }
   }
 
   // Exercise interactive Discover tab/playback + Track Inspector drawer
@@ -167,7 +355,7 @@ async function sweepMobileViewport(
   reports: TextCropReport[],
 ): Promise<void> {
   await hydrate(page, '/discover');
-  reports.push(await scanCroppedText(page, `${vpName}-discover`, SCAN_OPTIONS));
+  reports.push(await scanWithScroll(page, `${vpName}-discover`, SCAN_OPTIONS));
 
   await clickFirstVisible(page, DISCOVER_SECONDARY_TAB_SELECTORS, 400);
   await clickFirstVisible(page, DISCOVER_PLAY_SELECTORS, 900);
@@ -179,7 +367,10 @@ async function sweepMobileViewport(
     ['settings', '/settings'],
   ] as const) {
     await navTo(page, href);
-    reports.push(await scanCroppedText(page, `${vpName}-${suffix}`, SCAN_OPTIONS));
+    reports.push(await scanWithScroll(page, `${vpName}-${suffix}`, SCAN_OPTIONS));
+    if (suffix === 'settings') {
+      await auditAdditionalSettingsTabs(page, vpName, reports);
+    }
   }
 }
 
@@ -189,7 +380,7 @@ async function run(): Promise<void> {
     : DEFAULT_VIEWPORTS;
 
   console.log(
-    `Running text-truncation audit (locale=${E2E_LOCALE}, browserLocale=${BROWSER_LOCALE}, pseudoCheck=${DETECT_PSEUDO}, viewports=${viewports.map((v) => `${v.width}x${v.height}`).join(',')})`,
+    `Running text-truncation audit (locale=${E2E_LOCALE}, browserLocale=${BROWSER_LOCALE}, expectedLang=${EXPECTED_DOC_LANG}, pseudoCheck=${DETECT_PSEUDO}, viewports=${viewports.map((v) => `${v.width}x${v.height}`).join(',')})`,
   );
 
   const browser = await chromium.launch({ headless: true });
@@ -197,6 +388,8 @@ async function run(): Promise<void> {
 
   try {
     for (const vp of viewports) {
+      await auditLoginView(browser, vp, reports);
+
       const ctx = await createLocalizedContext(browser, vp);
       const page = await ctx.newPage();
       try {

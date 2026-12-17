@@ -19,13 +19,13 @@ import org.soulbeet.media.SoulbeetMediaRepository
 object LocaleManager {
 
     /**
-     * Applies [tag] (`null` / blank = Auto/System, otherwise `"en"`, `"fr"`, `"de"`, `"es"`)
+     * Applies [tag] (`null` / blank = Auto/System, otherwise `"en"`, `"fr"`, `"de"`, `"es"`, `"ru"`)
      * across every Android surface:
      * 1. AppCompat per-app locale (`AppCompatDelegate.setApplicationLocales`)
      * 2. Localized non-Activity `Context` via [LocalizedContext.wrap]
      * 3. Notification channel refresh (`ShareNotificationManager.ensureChannel`)
      * 4. Glance widget refresh (`SoulbeetGlanceWidget().updateAll`, safely guarded for tests)
-     * 5. Invokes [onCoreLocaleUpdated] with the resolved BCP-47 code (`en`/`fr`/`de`/`es`) BEFORE
+     * 5. Invokes [onCoreLocaleUpdated] with the resolved BCP-47 code (`en`/`fr`/`de`/`es`/`ru`) BEFORE
      *    notifying Media3 / Android Auto (`SoulbeetMediaRepository.shared.notifyLocaleChanged()`),
      *    so Rust `auto_browse` and `endless` already hold the updated locale when Android Auto
      *    reloads its browse tree.

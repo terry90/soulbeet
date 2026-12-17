@@ -87,6 +87,10 @@ pub struct StudioSelectProps {
     /// Optional extra classes appended to the outer relative container.
     #[props(default, into)]
     pub class: String,
+    /// Anchors the popover listbox to the right edge of the trigger (`right-0 left-auto`)
+    /// instead of the left edge (`left-0`).
+    #[props(default = false)]
+    pub align_right: bool,
 }
 
 /// Returns true when a caller-supplied class list already declares a base (unprefixed)
@@ -144,9 +148,14 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
     };
 
     let trigger_border = if is_open {
-        "border-beet-leaf-solid/60 bg-beet-surface-low"
+        "border-beet-leaf-solid/60 bg-beet-sunken"
     } else {
-        "border-beet-border-default hover:border-beet-border-strong hover:bg-beet-surface-high/40 bg-beet-surface-low"
+        "border-beet-border-default hover:border-beet-border-strong hover:bg-beet-surface-high/40 bg-beet-sunken"
+    };
+    let listbox_align = if props.align_right {
+        "right-0 left-auto"
+    } else {
+        "left-0"
     };
     let label_tone = if selected_label.is_some() {
         "text-beet-text-primary"
@@ -280,7 +289,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 aria_activedescendant: active_descendant,
                 aria_label: props.aria_label.clone(),
                 disabled,
-                class: "w-full min-h-[40px] h-[40px] pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
+                class: "w-full min-h-[44px] sm:min-h-[40px] sm:h-[40px] pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {
@@ -317,7 +326,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                     id: "{listbox_id}",
                     role: "listbox",
                     aria_label: props.aria_label.clone(),
-                    class: "absolute left-0 top-full mt-1.5 z-50 min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64 overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                    class: "absolute {listbox_align} top-full mt-1.5 z-50 min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64 overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                     onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
                     for (idx, opt) in props.options.iter().enumerate() {
@@ -342,7 +351,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                     role: "option",
                                     tabindex: "-1",
                                     aria_selected: if is_selected { "true" } else { "false" },
-                                    class: "w-full flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
+                                    class: "w-full min-h-[44px] sm:min-h-0 flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
                                     onmousedown: move |evt: MouseEvent| evt.prevent_default(),
                                     onmouseenter: move |_| highlighted_idx.set(idx),
                                     onclick: move |evt: MouseEvent| {
@@ -657,5 +666,26 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains(r#"class="relative w-44 shrink-0""#), "{html}");
         assert!(html.contains("min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))]"), "{html}");
+    }
+
+    #[test]
+    fn align_right_anchors_listbox_right_and_uses_recessed_trigger_surface() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioSelect {
+                    value: "ask",
+                    options: sample_options(),
+                    align_right: true,
+                    on_change: |_| {},
+                }
+            }
+        });
+
+        let trigger = listeners(&mut dom, "click")[0];
+        click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("right-0 left-auto"), "{html}");
+        assert!(html.contains("bg-beet-sunken"), "{html}");
+        assert!(html.contains("min-h-[44px] sm:min-h-[40px] sm:h-[40px]"), "{html}");
     }
 }

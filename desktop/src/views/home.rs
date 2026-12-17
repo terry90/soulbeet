@@ -325,8 +325,8 @@ pub fn HomeView() -> Element {
                                         if can_add_playlist {
                                             button {
                                                 r#type: "button",
-                                                title: "Add to playlist",
-                                                aria_label: format!("Add {} to playlist", track.title),
+                                                title: "{t.home_desktop_add_to_playlist()}",
+                                                aria_label: "{t.home_desktop_add_to_playlist_aria(&track.title)}",
                                                 class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
                                                 onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                                 IconListPlus { size: 14 }

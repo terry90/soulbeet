@@ -209,11 +209,13 @@ pub fn StudioRightDrawer(
                                     aria_selected: if selected { "true" } else { "false" },
                                     class: "flex-auto min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-0.5 sm:px-1.5 rounded-[8px] border inline-flex items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                     onclick: move |_| on_select_tab.call(t),
-                                    span { class: "hidden sm:inline-flex shrink-0",
-                                        match t {
-                                            DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
-                                            DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
-                                            DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                    if selected {
+                                        span { class: "hidden sm:inline-flex shrink-0",
+                                            match t {
+                                                DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
+                                                DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
+                                                DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                            }
                                         }
                                     }
                                     span { class: "truncate", "{t.label_localized(i18n)}" }
@@ -947,10 +949,10 @@ fn InspectorTabBody(
                             }
                         }
                     }
-                    div { class: "flex items-center gap-2",
+                    div { class: "flex flex-wrap items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                            class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                             onclick: move |_| on_start_radio.call(track_radio.clone()),
                             IconRadio { size: 13 }
                             span { class: "truncate", "{t.player_track_radio()}" }
@@ -959,7 +961,7 @@ fn InspectorTabBody(
                             if let Some(share_cb) = on_share {
                                 button {
                                     r#type: "button",
-                                    class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                    class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                     onclick: move |_| share_cb.call(track_share.clone()),
                                     IconShare2 { size: 13 }
                                     span { class: "truncate", "{t.player_share()}" }
@@ -1641,6 +1643,6 @@ mod tests {
         assert!(de.contains("Nah"), "{de}");
         assert!(de.contains("Ausgewogen"), "{de}");
         assert!(de.contains("Entdecker"), "{de}");
-        assert!(de.contains("Songtexte"), "{de}");
+        assert!(de.contains("Texte"), "{de}");
     }
 }

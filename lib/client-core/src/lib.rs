@@ -318,6 +318,47 @@ impl SoulbeetCore {
         Ok(())
     }
 
+    /// Clears persisted locale cursors (`CURSOR_UI_LOCALE`, `CURSOR_UI_LOCALE_DIRTY`,
+    /// `CURSOR_RESOLVED_LOCALE`) and resets in-memory `LocaleState` back to `(None, Locale::En)`.
+    /// Called on sign-out / account disconnect so a prior user's preference never leaks into
+    /// a subsequent account signing in on the same device.
+    pub async fn clear_locale_state(&self) -> CoreResult<()> {
+        self.locale.bump_pref_generation();
+        self.locale.set_preference_in_memory(None);
+        let active_gen = self.locale.set_active_in_memory(soulbeet_i18n::Locale::En);
+        db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+        db::delete_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY).await?;
+        self.locale
+            .clear_resolved_if_current(&self.pool, active_gen)
+            .await?;
+        Ok(())
+    }
+
+    /// Adopts an authoritative server-provided locale preference (`None` = System/Auto) into
+    /// local SQLite and in-memory `LocaleState`, clearing `CURSOR_UI_LOCALE_DIRTY` without sending
+    /// a redundant `POST /api/settings`.
+    pub async fn adopt_server_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        let adopted = locale.and_then(|raw| normalize_preference_input(Some(raw)).ok().flatten());
+        self.locale.bump_pref_generation();
+        match adopted {
+            Some(loc) => {
+                let tag = loc.bcp47();
+                let active_gen = self.locale.set_active_in_memory(loc);
+                self.locale.set_preference_in_memory(Some(tag.to_string()));
+                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
+                self.locale
+                    .persist_resolved_if_current(&self.pool, loc, active_gen)
+                    .await?;
+            }
+            None => {
+                self.locale.set_preference_in_memory(None);
+                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+            }
+        }
+        db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
+        Ok(())
+    }
+
     /// Returns the persisted explicit UI locale preference (`None` = System/Auto).
     pub fn get_locale_preference(&self) -> Option<String> {
         self.locale.preference()
@@ -338,7 +379,7 @@ impl SoulbeetCore {
         });
     }
 
-    /// Returns the effective runtime locale BCP-47 tag (e.g. `"en"`, `"fr"`, `"de"`, `"es"`).
+    /// Returns the effective runtime locale BCP-47 tag (e.g. `"en"`, `"fr"`, `"de"`, `"es"`, `"ru"`).
     pub fn get_active_locale(&self) -> String {
         self.locale.active_bcp47()
     }

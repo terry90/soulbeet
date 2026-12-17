@@ -502,7 +502,7 @@ pub fn DiscoverView() -> Element {
                                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
                                         onclick: move |_| studio.open_playlist_detail(pid.clone()),
                                         IconListMusic { size: 13 }
-                                        span { "Inspect Mix Tracklist" }
+                                        span { "{t.discover_inspect_mix_tracklist()}" }
                                     }
                                 }
                             }

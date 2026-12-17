@@ -198,7 +198,7 @@
   "discover.unknown_error": "Unbekannter Fehler",
   "discover.no_staged_tracks": "Noch keine Entdecken-Titel bereitgestellt.",
   "discover.drop": "Verwerfen",
-  "discover.triage_skip": "Überspringen",
+  "discover.triage_skip": "Weiter",
   "discover.history_count": "Verlauf ({count})",
   "discover.drop_confirm_message": "„{title}“ von {artist} verwerfen? Die Datei wird von der Festplatte entfernt.",
   "discover.phase.waiting": "Wartet",

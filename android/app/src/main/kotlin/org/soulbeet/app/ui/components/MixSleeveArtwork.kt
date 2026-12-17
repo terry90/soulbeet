@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1040,13 +1041,15 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
+                                val pendingCd = compactPillLabel
+                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button, onClick = onOpenDetail)
                                         .semantics {
-                                            contentDescription = compactPillLabel ?: "Pending"
+                                            contentDescription = pendingCd
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1173,13 +1176,15 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
+                                val pendingCd = compactPillLabel
+                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button, onClick = onOpenDetail)
                                         .semantics {
-                                            contentDescription = compactPillLabel ?: "Pending"
+                                            contentDescription = pendingCd
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1356,7 +1361,7 @@ fun DailyMixSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val tag = remember(mix.slug, mix.kind, mix.tasteIsland) { formatMixSleeveTag(mix) }
+    val tag = localizedMixSleeveTag(mix)
     val artistsSubtitle = remember(mix.tasteIsland, mix.subtitle) {
         mix.tasteIsland?.anchorArtists
             ?.takeIf { it.isNotEmpty() }
@@ -1369,7 +1374,11 @@ fun DailyMixSleeveCard(
             ?.joinToString(" · ")
             .orEmpty()
     }
-    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
+    val trackCountLabel = pluralStringResource(
+        org.soulbeet.app.R.plurals.android_plural_tracks,
+        mix.trackCount,
+        mix.trackCount,
+    )
     val borderStroke = if (isActive) {
         BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.78f))
     } else {
@@ -1481,7 +1490,7 @@ fun DailyMixSleeveCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = genresLine.ifBlank { "Your library" },
+                        text = genresLine.ifBlank { stringResource(org.soulbeet.app.R.string.android_mix_your_library) },
                         style = type.monoXs.copy(fontSize = 10.sp),
                         color = colors.textMuted,
                         maxLines = 1,
@@ -1489,7 +1498,7 @@ fun DailyMixSleeveCard(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "${mix.trackCount} $trackWord",
+                        text = trackCountLabel,
                         style = type.monoXs.copy(fontSize = 10.sp),
                         color = colors.textMuted,
                         maxLines = 1,

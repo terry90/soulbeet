@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use crate::db;
 use crate::error::{CoreError, CoreResult};
 
-/// Cursor key persisting the user's explicit UI locale preference (`"en"`, `"fr"`, `"de"`, `"es"`).
+/// Cursor key persisting the user's explicit UI locale preference (`"en"`, `"fr"`, `"de"`, `"es"`, `"ru"`).
 /// Absent when the user follows the OS/browser default (`None` / `"auto"`).
 pub const CURSOR_UI_LOCALE: &str = "ui_locale";
 
@@ -128,6 +128,16 @@ impl LocaleState {
         let _guard = self.resolved_write_lock.lock().await;
         if self.active_generation() == gen {
             db::set_cursor(pool, CURSOR_RESOLVED_LOCALE, locale.bcp47()).await?;
+        }
+        Ok(())
+    }
+
+    /// Serializes deletion of `CURSOR_RESOLVED_LOCALE` under the same mutex so an in-flight
+    /// `set_active_locale` task from a prior session cannot recreate it after sign-out.
+    pub async fn clear_resolved_if_current(&self, pool: &SqlitePool, gen: u64) -> CoreResult<()> {
+        let _guard = self.resolved_write_lock.lock().await;
+        if self.active_generation() == gen {
+            db::delete_cursor(pool, CURSOR_RESOLVED_LOCALE).await?;
         }
         Ok(())
     }
@@ -399,5 +409,91 @@ mod tests {
                 .as_deref(),
             Some("0")
         );
+    }
+
+    #[tokio::test]
+    async fn clear_and_adopt_server_locale_prevent_cross_user_leakage() {
+        let dir = TempDir::new().unwrap();
+        let mock = spawn_mock_locale_server(Some("de")).await;
+        let core = SoulbeetCore::init(test_config(&dir, Some(mock.base_url.clone()), true))
+            .await
+            .unwrap();
+
+        // User A sets a dirty offline locale preference ("fr").
+        core.set_locale_preference(Some("fr".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(core.get_locale_preference().as_deref(), Some("fr"));
+        assert_eq!(core.get_active_locale(), "fr");
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE_DIRTY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        // User A disconnects -> clear_locale_state wipes all locale cursors and resets in-memory state.
+        core.clear_locale_state().await.unwrap();
+        assert_eq!(core.get_locale_preference(), None);
+        assert_eq!(core.get_active_locale(), "en");
+        assert_eq!(db::get_cursor(core.pool(), CURSOR_UI_LOCALE).await.unwrap(), None);
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE_DIRTY)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_RESOLVED_LOCALE)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // User B signs in with authoritative server locale "ru-RU" -> adopted without POST /api/settings.
+        core.set_offline_only(false);
+        core.adopt_server_locale(Some("ru-RU")).await.unwrap();
+        assert_eq!(core.get_locale_preference().as_deref(), Some("ru"));
+        assert_eq!(core.get_active_locale(), "ru");
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("ru")
+        );
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_RESOLVED_LOCALE)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("ru")
+        );
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE_DIRTY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("0")
+        );
+        assert!(mock.post_log.lock().unwrap().is_empty());
+
+        // Adopting None clears CURSOR_UI_LOCALE and dirty flag without pushing to server.
+        core.set_locale_preference(Some("es".to_string()))
+            .await
+            .unwrap();
+        let posts_before = mock.post_log.lock().unwrap().len();
+        core.adopt_server_locale(None).await.unwrap();
+        assert_eq!(core.get_locale_preference(), None);
+        assert_eq!(db::get_cursor(core.pool(), CURSOR_UI_LOCALE).await.unwrap(), None);
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE_DIRTY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("0")
+        );
+        assert_eq!(mock.post_log.lock().unwrap().len(), posts_before);
     }
 }

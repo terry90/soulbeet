@@ -228,7 +228,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
             }
 
             // 2-column Studio Settings workspace on md+, horizontal scrollable pills on mobile
-            div { class: "grid grid-cols-1 md:grid-cols-[228px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
+            div { class: "grid grid-cols-1 md:grid-cols-[248px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
                 // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
                 nav {
                     role: "tablist",
@@ -1175,7 +1175,7 @@ fn EndlessPlaybackPanel() -> Element {
                     batch_sig.set(saved.endless_batch_size.clamp(1, 20));
                     trigger_sig.set(saved.endless_trigger_remaining.clamp(1, 10));
                     include_disc_sig.set(saved.endless_include_discovery);
-                    feedback.set(Some((true, "Saved".to_string())));
+                    feedback.set(Some((true, t.settings_saved().to_string())));
                 }
                 Err(err) => {
                     if let Some(s) = settings.get() {

@@ -32,6 +32,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -50,6 +51,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.R
+import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.ListeningStylePortraitUi
 import org.soulbeet.app.data.VibeStudioUiState
@@ -58,15 +60,22 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.screens.CompactTriageStrip
 import org.soulbeet.app.ui.screens.DailyMixSegmentedSwitch
 import org.soulbeet.app.ui.screens.DailyMixTab
 import org.soulbeet.app.ui.screens.EndlessFeelSelector
 import org.soulbeet.app.ui.screens.NowPlayingUtilityStrip
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.SegmentedOptionChip
+import org.soulbeet.app.ui.screens.SettingsAutoSecondaryActionChips
+import org.soulbeet.app.ui.screens.SettingsEndlessFeelChips
+import org.soulbeet.app.ui.screens.SettingsStreamingQualityChips
 import org.soulbeet.app.ui.screens.YourSoundView
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
+import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.LocalizedContext
+import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -77,7 +86,7 @@ class LocalizationOverflowComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private val fontScales = listOf(1.0f, 1.3f)
+    private val fontScales = listOf(1.0f, 1.15f, 1.3f)
 
     @Composable
     private fun LocalizedViewport(
@@ -220,9 +229,9 @@ class LocalizationOverflowComposeTest {
 
         val expectedByLocale = mapOf(
             "en" to listOf("Devices", "Lyrics", "Queue", "Tight", "Balanced", "Adventurous"),
-            "fr" to listOf("Appareils", "Paroles", "File", "Proche", "Équilibré", "Audacieux"),
-            "de" to listOf("Geräte", "Songtexte", "Liste", "Eng", "Ausgewogen", "Entdecker"),
-            "es" to listOf("Dispositivos", "Letras", "Cola", "Cercano", "Equilibrado", "Aventurero"),
+            "fr" to listOf("Appareils", "Paroles", "File", "Fidèle", "Équilibré", "Audacieux"),
+            "de" to listOf("Geräte", "Songtexte", "Liste", "Nah", "Ausgewogen", "Entdecker"),
+            "es" to listOf("Dispositivos", "Letras", "Cola", "Fiel", "Equilibrado", "Aventurero"),
             "ru" to listOf("Устройства", "Текст", "Очередь", "Точнее", "Баланс", "Смелее"),
         )
 
@@ -327,35 +336,30 @@ class LocalizationOverflowComposeTest {
                         }
                     }
 
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf(
-                            stringResource(R.string.android_settings_quality_auto),
-                            "Opus 160",
-                            "Lossless",
-                        ).forEachIndexed { idx, label ->
-                            SegmentedOptionChip(
-                                label = label,
-                                selected = idx == 0,
-                                onClick = {},
-                                horizontalPadding = 12.dp,
-                                modifier = Modifier.widthIn(min = 72.dp),
-                            )
-                        }
-                    }
+                    SettingsStreamingQualityChips(
+                        activeQualityKey = OfflineSyncWorker.PROFILE_AUTO,
+                        onSelectQualityProfile = {},
+                    )
+
+                    SettingsEndlessFeelChips(
+                        endlessFeel = ENDLESS_FEEL_BALANCED,
+                        onSelectEndlessFeel = {},
+                    )
+
+                    SettingsAutoSecondaryActionChips(
+                        selectedAction = LibrarySecondaryAction.START_RADIO,
+                        onSelectAction = {},
+                    )
                 }
             }
         }
 
         val expectedByLocale = mapOf(
-            "en" to listOf("Auto (System)", "Off", "Track", "Album", "Auto", "Opus 160", "Lossless"),
-            "fr" to listOf("Automatique (Système)", "Désactivé", "Titre", "Album", "Auto", "Opus 160", "Lossless"),
-            "de" to listOf("Automatisch (System)", "Aus", "Titel", "Album", "Auto", "Opus 160", "Lossless"),
-            "es" to listOf("Automático (Sistema)", "No", "Canción", "Álbum", "Auto", "Opus 160", "Lossless"),
-            "ru" to listOf("Авто (система)", "Выкл", "Трек", "Альбом", "Авто", "Opus 160", "Lossless"),
+            "en" to listOf("Auto (System)", "Off", "Track", "Album", "Auto", "Opus 160", "Lossless", "Tight", "Balanced", "Adventurous", "1★ & Skip", "Track Radio"),
+            "fr" to listOf("Automatique (Système)", "Désactivé", "Titre", "Album", "Auto", "Opus 160", "Lossless", "Fidèle", "Équilibré", "Audacieux", "1★ et ignorer", "Radio du titre"),
+            "de" to listOf("Automatisch (System)", "Aus", "Titel", "Album", "Auto", "Opus 160", "Lossless", "Nah", "Ausgewogen", "Entdecker", "1★ & Weiter", "Titel-Radio"),
+            "es" to listOf("Automático (Sistema)", "No", "Canción", "Álbum", "Auto", "Opus 160", "Lossless", "Fiel", "Equilibrado", "Aventurero", "1★ y saltar", "Radio de canción"),
+            "ru" to listOf("Авто (система)", "Выкл", "Трек", "Альбом", "Авто", "Opus 160", "Lossless", "Точнее", "Баланс", "Смелее", "1★ и дальше", "Радио по треку"),
         )
         val staticLabels = listOf("English", "Français", "Deutsch", "Español", "Русский")
 
@@ -583,6 +587,71 @@ class LocalizationOverflowComposeTest {
                     composeRule.onNodeWithText(label, useUnmergedTree = true).performScrollTo()
                     assertTextFitsWithoutOverflow(label, locale, scale)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun compactTriageStripFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
+        var activeLocale by mutableStateOf("en")
+        var activeScale by mutableFloatStateOf(1.0f)
+
+        val sampleItem = TriageCardItem(
+            discovery = FfiDiscoveryTrack(
+                id = "disc-1",
+                songId = "song-1",
+                artist = "Khruangbin",
+                title = "Time (You and I)",
+                album = "Mordechai",
+                folderPath = null,
+                profileSlug = "fresh_picks",
+                mixSlug = "weekly_radar",
+                status = "pending",
+                createdAt = "2026-12-01T12:00:00Z",
+                expiresAt = null,
+                reasonJson = null,
+                excludeFromCoreTaste = false,
+                updatedAt = 1_700_000_000L,
+            ),
+            track = null,
+            isOfflineCached = false,
+        )
+
+        composeRule.setContent {
+            LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    CompactTriageStrip(
+                        item = sampleItem,
+                        artAuthority = "org.soulbeet.app.art",
+                        isPlaying = false,
+                        isActionInFlight = false,
+                        canSkip = true,
+                        onPreview = {},
+                        onDrop = {},
+                        onKeep = {},
+                        onSkip = {},
+                    )
+                }
+            }
+        }
+
+        val expectedByLocale = mapOf(
+            "en" to Triple("Drop", "Keep", "Skip"),
+            "fr" to Triple("Ignorer", "Garder", "Passer"),
+            "de" to Triple("Verwerfen", "Behalten", "Überspringen"),
+            "es" to Triple("Descartar", "Guardar", "Saltar"),
+            "ru" to Triple("Убрать", "Оставить", "Дальше"),
+        )
+
+        for ((locale, triple) in expectedByLocale) {
+            val (dropLabel, keepLabel, skipCd) = triple
+            for (scale in fontScales) {
+                activeLocale = locale
+                activeScale = scale
+                composeRule.waitForIdle()
+                assertTextFitsWithoutOverflow(dropLabel, locale, scale)
+                assertTextFitsWithoutOverflow(keepLabel, locale, scale)
+                composeRule.onNodeWithContentDescription(skipCd, useUnmergedTree = true).assertIsDisplayed()
             }
         }
     }

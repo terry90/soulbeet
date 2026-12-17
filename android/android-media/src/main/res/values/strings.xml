@@ -8,4 +8,5 @@
     <string name="auto_action_track_radio">Track Radio</string>
     <string name="auto_action_unstar">Unstar</string>
     <string name="auto_continue_listening">Continue listening</string>
+    <string name="auto_radio_no_similar">I couldn\'t find similar songs. Try another song.</string>
 </resources>

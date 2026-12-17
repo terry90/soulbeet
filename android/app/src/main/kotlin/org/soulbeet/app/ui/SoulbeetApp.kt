@@ -407,27 +407,30 @@ private fun MainStudioShell(
                 .padding(innerPadding),
         ) {
             when (state.selectedTab) {
-                AppTab.HOME -> HomeScreen(
-                    state = state,
-                    artAuthority = viewModel.artAuthority,
-                    bottomContentPadding = contentPadding,
-                    onPlayContainer = viewModel::playContainer,
-                    onOpenMix = viewModel::openMixDetail,
-                    onPlayMix = viewModel::playContextualMix,
-                    onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
-                    onOpenPlaylist = viewModel::openPlaylistDetail,
-                    onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Quick Play") },
-                    onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
-                    onAddToPlaylist = viewModel::openAddToPlaylist,
-                    onShareTrack = viewModel::openShareTrack,
-                    onPlayNextTrack = viewModel::enqueueTrackNext,
-                    onAddTrackToQueue = viewModel::enqueueTrackLast,
-                    onStartTrackRadio = viewModel::startTrackRadioForTrack,
-                    onSoundProfileTrack = viewModel::openTrackSoundProfile,
-                    onGoToTrackAlbum = viewModel::openAlbumForTrack,
-                    onGoToTrackArtist = viewModel::openArtistForTrack,
-                    onTriggerSync = { viewModel.triggerManualSync() },
-                )
+                AppTab.HOME -> {
+                    val quickPlayLabel = stringResource(R.string.android_home_quick_play)
+                    HomeScreen(
+                        state = state,
+                        artAuthority = viewModel.artAuthority,
+                        bottomContentPadding = contentPadding,
+                        onPlayContainer = viewModel::playContainer,
+                        onOpenMix = viewModel::openMixDetail,
+                        onPlayMix = viewModel::playContextualMix,
+                        onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
+                        onOpenPlaylist = viewModel::openPlaylistDetail,
+                        onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
+                        onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
+                        onAddToPlaylist = viewModel::openAddToPlaylist,
+                        onShareTrack = viewModel::openShareTrack,
+                        onPlayNextTrack = viewModel::enqueueTrackNext,
+                        onAddTrackToQueue = viewModel::enqueueTrackLast,
+                        onStartTrackRadio = viewModel::startTrackRadioForTrack,
+                        onSoundProfileTrack = viewModel::openTrackSoundProfile,
+                        onGoToTrackAlbum = viewModel::openAlbumForTrack,
+                        onGoToTrackArtist = viewModel::openArtistForTrack,
+                        onTriggerSync = { viewModel.triggerManualSync() },
+                    )
+                }
 
                 AppTab.DISCOVER -> DiscoverScreen(
                     state = state,
@@ -1079,7 +1082,7 @@ internal fun SoulbeetBottomNavigationBar(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    val navLabelStyle = if (fontScale > 1.15f) {
+    val navLabelStyle = if (fontScale >= 1.12f) {
         type.bodySm.copy(
             fontSize = 9.5.sp,
             lineHeight = 12.sp,

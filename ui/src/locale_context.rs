@@ -11,14 +11,14 @@ use crate::{
     StudioSelect,
 };
 
-/// `localStorage` key persisting the browser's explicit UI locale preference (`"en"`, `"fr"`, `"de"`, `"es"`).
+/// `localStorage` key persisting the browser's explicit UI locale preference (`"en"`, `"fr"`, `"de"`, `"es"`, `"ru"`).
 pub const LOCALE_STORAGE_KEY: &str = "soulbeet_locale";
 
 const AUTO_VALUE: &str = "auto";
 static NEXT_PICKER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Parses a POSIX locale environment variable (`LC_ALL`, `LC_MESSAGES`, `LANG`) such as
-/// `"fr_FR.UTF-8"`, `"de_DE@euro"`, or `"es_ES.UTF-8@euro"` into a supported non-pseudo [`Locale`].
+/// `"fr_FR.UTF-8"`, `"de_DE@euro"`, `"es_ES.UTF-8@euro"`, or `"ru_RU.UTF-8"` into a supported non-pseudo [`Locale`].
 pub fn parse_posix_locale(raw: &str) -> Option<Locale> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -38,7 +38,7 @@ pub fn parse_posix_locale(raw: &str) -> Option<Locale> {
 
 /// Extracts a `?lang=...` locale override from a URL search string (e.g. `"?tab=general&lang=fr"`).
 ///
-/// Supports all shipped locales (`en`, `fr`, `de`, `es`, plus regional variants like `fr-CA`),
+/// Supports all shipped locales (`en`, `fr`, `de`, `es`, `ru`, plus regional variants like `fr-CA`),
 /// and in debug / `pseudo-locale` builds also accepts `pseudo` / `en-x-pseudo`.
 pub fn parse_locale_from_query(search: &str) -> Option<Locale> {
     let query = search.strip_prefix('?').unwrap_or(search);
@@ -175,7 +175,7 @@ pub fn clear_stored_locale() {
 /// so every component calling [`use_i18n`] subscribes automatically.
 #[derive(Clone, Copy, Debug)]
 pub struct LocaleContext {
-    /// Active resolved UI locale (`en`, `fr`, `de`, `es`, or dev `Pseudo`).
+    /// Active resolved UI locale (`en`, `fr`, `de`, `es`, `ru`, or dev `Pseudo`).
     pub locale: Signal<Locale>,
     /// User's explicit persisted preference (`None` = Auto/System, never `Pseudo`).
     pub preference: Signal<Option<Locale>>,
@@ -287,7 +287,7 @@ fn apply_locale_selection(ctx: Option<LocaleContext>, choice: Option<Locale>) {
 ///
 /// Updates [`LocaleContext`] immediately on change and emits `on_select` with:
 /// - `None` for Auto (System)
-/// - `Some(Locale)` for an explicit language (`en`, `fr`, `de`, `es`) or dev-only `Locale::Pseudo`
+/// - `Some(Locale)` for an explicit language (`en`, `fr`, `de`, `es`, `ru`) or dev-only `Locale::Pseudo`
 #[component]
 pub fn LanguageSelector(
     #[props(default = "settings-language-select".to_string(), into)] id: String,
@@ -322,7 +322,8 @@ pub fn LanguageSelector(
                 value: current_value,
                 options,
                 disabled,
-                class: "w-full sm:w-56 shrink-0",
+                align_right: true,
+                class: "w-full sm:w-64 shrink-0",
                 on_change: move |val: String| {
                     let choice = parse_selection_value(&val);
                     apply_locale_selection(locale_ctx, choice);
@@ -512,7 +513,7 @@ pub fn CompactLanguagePicker(
                 aria_activedescendant: active_descendant,
                 aria_label: "{aria_label}",
                 disabled,
-                class: "inline-flex items-center gap-1.5 h-9 min-h-[36px] px-3 rounded-full bg-beet-surface-low border border-beet-border-subtle hover:border-beet-border-default hover:bg-beet-surface text-[12.5px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-full bg-beet-surface-low border border-beet-border-subtle hover:border-beet-border-default hover:bg-beet-surface text-[12.5px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {
@@ -570,7 +571,7 @@ pub fn CompactLanguagePicker(
                                     role: "option",
                                     tabindex: "-1",
                                     aria_selected: if is_selected { "true" } else { "false" },
-                                    class: "w-full flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
+                                    class: "w-full min-h-[44px] sm:min-h-0 flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
                                     onmousedown: move |evt: MouseEvent| evt.prevent_default(),
                                     onmouseenter: move |_| highlighted_idx.set(idx),
                                     onclick: move |evt: MouseEvent| {
@@ -625,6 +626,7 @@ mod tests {
         assert_eq!(parse_posix_locale("fr_FR.UTF-8"), Some(Locale::Fr));
         assert_eq!(parse_posix_locale("de_DE@euro"), Some(Locale::De));
         assert_eq!(parse_posix_locale("es_MX.UTF-8@modern"), Some(Locale::Es));
+        assert_eq!(parse_posix_locale("ru_RU.UTF-8"), Some(Locale::Ru));
         assert_eq!(parse_posix_locale("en_GB"), Some(Locale::En));
         assert_eq!(parse_posix_locale("C"), None);
         assert_eq!(parse_posix_locale("C.UTF-8"), None);
@@ -643,6 +645,7 @@ mod tests {
             Some(Locale::De)
         );
         assert_eq!(parse_locale_from_query("lang=es"), Some(Locale::Es));
+        assert_eq!(parse_locale_from_query("?lang=ru"), Some(Locale::Ru));
         assert_eq!(parse_locale_from_query("?lang=ja"), None);
         assert_eq!(parse_locale_from_query("?tab=general"), None);
 
@@ -717,7 +720,7 @@ mod tests {
 
         // Open selector and pick Français (index 2 in options: Auto=0, English=1, Français=2).
         let opened = click_and_find(&mut dom, initial_clicks[0], "click");
-        // Opened clicks: backdrop(0), listbox(1), Auto(2), En(3), Fr(4), De(5), Es(6), [Pseudo(7)].
+        // Opened clicks: backdrop(0), listbox(1), Auto(2), En(3), Fr(4), De(5), Es(6), Ru(7), [Pseudo(8)].
         click(&mut dom, opened[4]);
 
         let after_fr = dioxus_ssr::render(&dom);

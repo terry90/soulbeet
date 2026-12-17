@@ -106,6 +106,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -144,6 +145,15 @@ internal fun devicePlatformIcon(platform: FfiDevicePlatform): ImageVector =
         FfiDevicePlatform.WEB -> Icons.Filled.Language
         FfiDevicePlatform.ANDROID -> Icons.Filled.Smartphone
         FfiDevicePlatform.ANDROID_AUTO -> Icons.Filled.DirectionsCar
+    }
+
+@Composable
+internal fun localizedDevicePlatformLabel(platform: FfiDevicePlatform): String =
+    when (platform) {
+        FfiDevicePlatform.DESKTOP -> stringResource(R.string.android_connect_platform_desktop)
+        FfiDevicePlatform.WEB -> stringResource(R.string.android_connect_platform_web)
+        FfiDevicePlatform.ANDROID -> "Android"
+        FfiDevicePlatform.ANDROID_AUTO -> "Android Auto"
     }
 
 internal fun devicePlatformLabel(platform: FfiDevicePlatform): String =
@@ -256,6 +266,25 @@ fun NowPlayingSheet(
     val expiryPill = remember(discoveryInfo) {
         FormattingUtils.formatExpiryCountdown(discoveryInfo?.expiresAt)
     }
+    val signalSourceDesc = stringResource(
+        if (pb.isOfflineCached) {
+            R.string.android_player_source_offline_cache
+        } else {
+            R.string.android_player_source_direct_stream
+        },
+    )
+    val signalOrigFmt = trackDetails?.suffix?.uppercase()
+        ?: stringResource(R.string.android_player_audio_fallback)
+    val signalOrigBitrate = trackDetails?.bitRate?.let {
+        stringResource(R.string.android_player_bitrate_kbps, it)
+    } ?: stringResource(R.string.android_player_bitrate_variable)
+    val signalChainText = stringResource(
+        R.string.android_player_signal_chain,
+        codecBadge,
+        signalOrigFmt,
+        signalOrigBitrate,
+        signalSourceDesc,
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -358,7 +387,7 @@ fun NowPlayingSheet(
                             color = if (isRemote) colors.leafText else colors.textMuted,
                         )
                         Text(
-                            text = (pb.sourceLabel ?: pb.album.ifBlank { "Soulbeet Library" }).uppercase(),
+                            text = (pb.sourceLabel ?: pb.album.ifBlank { stringResource(R.string.android_player_source_library) }).uppercase(),
                             style = type.monoSm,
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -601,16 +630,13 @@ fun NowPlayingSheet(
                                 .padding(bottom = 6.dp),
                         ) {
                             Text(
-                                text = "PREVIEW: Not scrobbled or added to listening history until you tap Keep.",
+                                text = stringResource(R.string.android_player_preview_info_banner),
                                 style = type.monoXs,
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             )
                         }
                     } else if (showCodecInfo) {
-                        val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Direct Server Stream"
-                        val origFmt = trackDetails?.suffix?.uppercase() ?: "AUDIO"
-                        val origBitrate = trackDetails?.bitRate?.let { "${it} kbps" } ?: "Variable"
                         Surface(
                             onClick = { showCodecInfo = false },
                             color = colors.surfaceHigh.copy(alpha = 0.96f),
@@ -622,7 +648,7 @@ fun NowPlayingSheet(
                                 .padding(bottom = 6.dp),
                         ) {
                             Text(
-                                text = "SIGNAL CHAIN: $codecBadge · Source $origFmt ($origBitrate) · $srcDesc",
+                                text = signalChainText,
                                 style = type.monoXs,
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -650,7 +676,7 @@ fun NowPlayingSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = pb.artist.ifBlank { "Pick a track to begin" },
+                                text = pb.artist.ifBlank { stringResource(R.string.android_player_pick_track) },
                                 style = type.body,
                                 color = colors.textSecondary,
                                 maxLines = 1,
@@ -689,7 +715,7 @@ fun NowPlayingSheet(
                                     shape = SoulbeetShapes.full,
                                 ) {
                                     Text(
-                                        text = "CACHED",
+                                        text = stringResource(R.string.android_player_cached_upper),
                                         style = type.monoXs,
                                         color = colors.leafText,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -730,13 +756,9 @@ fun NowPlayingSheet(
                         codecBadge = codecBadge,
                         onToggleCodecInfo = {
                             if (pb.currentTrackId != null && onOpenTrackSoundProfile != null) {
-                                val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Direct Server Stream"
-                                val origFmt = trackDetails?.suffix?.uppercase() ?: "AUDIO"
-                                val origBitrate = trackDetails?.bitRate?.let { "${it} kbps" } ?: "Variable"
-                                val summary = "SIGNAL CHAIN: $codecBadge · Source $origFmt ($origBitrate) · $srcDesc"
                                 showCodecInfo = false
                                 showPreviewInfo = false
-                                onOpenTrackSoundProfile(summary)
+                                onOpenTrackSoundProfile(signalChainText)
                             } else {
                                 val next = !showCodecInfo
                                 showCodecInfo = next
@@ -1019,12 +1041,12 @@ internal fun NowPlayingUtilityStrip(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val fontScale = LocalDensity.current.fontScale
-    val buttonLabelStyle = if (fontScale > 1.15f) {
+    val buttonLabelStyle = if (fontScale >= 1.12f) {
         type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp)
     } else {
         type.bodySm
     }
-    val countBadgeStyle = if (fontScale > 1.15f) {
+    val countBadgeStyle = if (fontScale >= 1.12f) {
         type.monoXs.copy(fontSize = 9.5.sp, lineHeight = 12.sp)
     } else {
         type.monoXs
@@ -1228,7 +1250,9 @@ private fun RemoteVolumeControlRow(
             ) {
                 Icon(
                     imageVector = volumeIcon,
-                    contentDescription = if (muted) "Unmute remote device" else "Mute remote device",
+                    contentDescription = stringResource(
+                        if (muted) R.string.android_player_unmute_remote_cd else R.string.android_player_mute_remote_cd,
+                    ),
                     tint = if (muted) colors.textMuted else colors.leafText,
                     modifier = Modifier.size(20.dp),
                 )
@@ -1270,7 +1294,11 @@ private fun RemoteVolumeControlRow(
                     .height(36.dp),
             )
             Text(
-                text = if (muted && !isDragging) "MUTE" else "${(displayVolume * 100f).roundToInt()}%",
+                text = if (muted && !isDragging) {
+                    stringResource(R.string.android_player_mute_upper)
+                } else {
+                    "${(displayVolume * 100f).roundToInt()}%"
+                },
                 style = type.monoXs,
                 color = if (muted && !isDragging) colors.textMuted else colors.textSecondary,
                 maxLines = 1,
@@ -1452,11 +1480,13 @@ private fun SyncedLyricsPanel(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = state.lyricsError ?: if (state.lyricsFetched) {
-                            "No lyrics found for this track"
-                        } else {
-                            "No synced lyrics saved yet"
-                        },
+                        text = state.lyricsError ?: stringResource(
+                            if (state.lyricsFetched) {
+                                R.string.android_lyrics_not_found
+                            } else {
+                                R.string.android_lyrics_none_saved
+                            },
+                        ),
                         style = type.body,
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center,
@@ -1469,7 +1499,13 @@ private fun SyncedLyricsPanel(
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(
-                            text = if (state.lyricsFetched) "Try Again" else "Fetch Lyrics",
+                            text = stringResource(
+                                if (state.lyricsFetched) {
+                                    R.string.android_common_try_again
+                                } else {
+                                    R.string.android_lyrics_fetch
+                                },
+                            ),
                             style = type.body,
                             color = colors.leafText,
                         )
@@ -1551,7 +1587,8 @@ private fun UpNextQueueSheet(
             val entries = state.effectiveQueueEntries
             val activeDisplayIndex = state.effectiveActiveDisplayIndex
             val isShuffled = state.effectiveShuffleEnabled && entries.isNotEmpty()
-            val shuffleSuffix = if (isShuffled) " · SHUFFLED" else ""
+            val shuffleSuffix = if (isShuffled) " · ${stringResource(R.string.android_queue_shuffled_upper)}" else ""
+            val tracksCountUpper = pluralStringResource(R.plurals.android_plural_tracks_upper, entries.size, entries.size)
             val isQueueLoading = !isRemote && state.isLoadingQueue && entries.isEmpty()
             val endlessEnabled = state.effectiveEndlessEnabled
             val endlessFeel = state.playback.endlessFeel
@@ -1585,10 +1622,10 @@ private fun UpNextQueueSheet(
                     )
                     Text(
                         text = when {
-                            isQueueLoading -> "LOADING QUEUE..."
+                            isQueueLoading -> stringResource(R.string.android_queue_loading_upper)
                             controlledDevice != null ->
-                                "${controlledDevice.name.uppercase()} · ${entries.size} TRACKS$shuffleSuffix"
-                            else -> "${entries.size} TRACKS$shuffleSuffix"
+                                "${controlledDevice.name.uppercase()} · $tracksCountUpper$shuffleSuffix"
+                            else -> "$tracksCountUpper$shuffleSuffix"
                         },
                         style = type.monoXs,
                         color = if (controlledDevice != null || isShuffled) colors.leafText else colors.textMuted,
@@ -1626,7 +1663,7 @@ private fun UpNextQueueSheet(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Loading queue...",
+                            text = stringResource(R.string.android_queue_loading),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -1717,7 +1754,7 @@ private fun UpNextQueueSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.KeyboardArrowUp,
-                                                contentDescription = "Move up in queue",
+                                                contentDescription = stringResource(R.string.android_queue_move_up_cd),
                                                 tint = if (canMoveUp) colors.textSecondary else colors.textDisabled,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -1730,7 +1767,7 @@ private fun UpNextQueueSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.KeyboardArrowDown,
-                                                contentDescription = "Move down in queue",
+                                                contentDescription = stringResource(R.string.android_queue_move_down_cd),
                                                 tint = if (canMoveDown) colors.textSecondary else colors.textDisabled,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -1743,7 +1780,7 @@ private fun UpNextQueueSheet(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Close,
-                                            contentDescription = "Remove from queue",
+                                            contentDescription = stringResource(R.string.android_queue_remove_cd),
                                             tint = colors.textMuted,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -1933,7 +1970,7 @@ internal fun EndlessFeelSelector(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val fontScale = LocalDensity.current.fontScale
-    val feelLabelStyle = if (fontScale > 1.15f) {
+    val feelLabelStyle = if (fontScale >= 1.12f) {
         type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp)
     } else {
         type.bodySm
@@ -1969,7 +2006,7 @@ internal fun EndlessFeelSelector(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 38.dp),
+                        .heightIn(min = 44.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -2069,7 +2106,7 @@ private fun EndlessQueueTrackRow(
                             shape = SoulbeetShapes.xs,
                         ) {
                             Text(
-                                text = "DISC",
+                                text = stringResource(R.string.android_endless_disc_badge),
                                 style = type.monoXs,
                                 color = colors.accentText,
                                 maxLines = 1,
@@ -2084,7 +2121,7 @@ private fun EndlessQueueTrackRow(
                             shape = SoulbeetShapes.xs,
                         ) {
                             Text(
-                                text = "CACHED",
+                                text = stringResource(R.string.android_player_cached_upper),
                                 style = type.monoXs,
                                 color = colors.leafText,
                                 maxLines = 1,
@@ -2106,7 +2143,7 @@ private fun EndlessQueueTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.ArrowUpward,
-                        contentDescription = "Add ${track.title} to Up Next",
+                        contentDescription = stringResource(R.string.android_endless_promote_cd, track.title),
                         tint = colors.leafText,
                         modifier = Modifier.size(18.dp),
                     )
@@ -2118,7 +2155,7 @@ private fun EndlessQueueTrackRow(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = "Remove ${track.title} from queue",
+                    contentDescription = stringResource(R.string.android_queue_remove_item_cd, track.title),
                     tint = colors.textMuted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -2186,11 +2223,13 @@ fun ConnectDevicesSheet(
                     shape = SoulbeetShapes.full,
                 ) {
                     Text(
-                        text = when {
-                            isConnected -> "CONNECTED"
-                            isConnecting -> "CONNECTING"
-                            else -> "DISCONNECTED"
-                        },
+                        text = stringResource(
+                            when {
+                                isConnected -> R.string.android_connect_status_connected
+                                isConnecting -> R.string.android_connect_status_connecting
+                                else -> R.string.android_connect_status_disconnected
+                            },
+                        ),
                         style = type.monoXs,
                         color = when {
                             isConnected -> colors.leafText
@@ -2294,7 +2333,7 @@ fun ConnectDevicesSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Connecting to Soulbeet Connect...",
+                            text = stringResource(R.string.android_connect_connecting_msg),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -2304,11 +2343,13 @@ fun ConnectDevicesSheet(
                 !isConnected -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = if (state.config.offlineOnly) {
-                                "Offline Only Mode is enabled. Connect online to use Soulbeet Connect."
-                            } else {
-                                "Disconnected from Soulbeet Connect"
-                            },
+                            text = stringResource(
+                                if (state.config.offlineOnly) {
+                                    R.string.android_connect_offline_msg
+                                } else {
+                                    R.string.android_connect_disconnected_msg
+                                },
+                            ),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -2320,7 +2361,7 @@ fun ConnectDevicesSheet(
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = "Reconnect",
+                                    text = stringResource(R.string.android_transfers_reconnect),
                                     style = type.bodySm,
                                     color = colors.leafText,
                                 )
@@ -2331,7 +2372,7 @@ fun ConnectDevicesSheet(
 
                 devices.isEmpty() -> {
                     Text(
-                        text = "This Android phone is the only active Soulbeet Connect device right now.",
+                        text = stringResource(R.string.android_connect_only_device_msg),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -2398,9 +2439,10 @@ fun ConnectDevicesSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
+                                        val platformLabel = localizedDevicePlatformLabel(dev.platform)
                                         Icon(
                                             imageVector = devicePlatformIcon(dev.platform),
-                                            contentDescription = devicePlatformLabel(dev.platform),
+                                            contentDescription = platformLabel,
                                             tint = if (highlight) colors.leafText else colors.textMuted,
                                             modifier = Modifier.size(22.dp),
                                         )
@@ -2422,7 +2464,7 @@ fun ConnectDevicesSheet(
                                                 )
                                                 if (isSelf) {
                                                     Text(
-                                                        text = "(This device)",
+                                                        text = stringResource(R.string.android_connect_this_device),
                                                         style = type.monoXs,
                                                         color = colors.textMuted,
                                                         maxLines = 1,
@@ -2431,7 +2473,13 @@ fun ConnectDevicesSheet(
                                                 }
                                             }
                                             if (trackTitle.isNotBlank()) {
-                                                val stateLabel = if (trackIsPlaying) "Playing" else "Paused"
+                                                val stateLabel = stringResource(
+                                                    if (trackIsPlaying) {
+                                                        R.string.android_connect_state_playing
+                                                    } else {
+                                                        R.string.android_connect_state_paused
+                                                    },
+                                                )
                                                 val summary = if (trackArtist.isNotBlank()) {
                                                     "$stateLabel · $trackTitle · $trackArtist"
                                                 } else {
@@ -2445,8 +2493,15 @@ fun ConnectDevicesSheet(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             } else {
+                                                val activityLabel = stringResource(
+                                                    if (dev.isActive) {
+                                                        R.string.android_connect_state_active
+                                                    } else {
+                                                        R.string.android_connect_state_idle
+                                                    },
+                                                )
                                                 Text(
-                                                    text = "${devicePlatformLabel(dev.platform)} · ${if (dev.isActive) "Active" else "Idle"}",
+                                                    text = "$platformLabel · $activityLabel",
                                                     style = type.monoXs,
                                                     color = colors.textMuted,
                                                     maxLines = 1,
@@ -2460,11 +2515,11 @@ fun ConnectDevicesSheet(
                                                     draftDeviceName = dev.name
                                                     editingSelfName = true
                                                 },
-                                                modifier = Modifier.size(36.dp),
+                                                modifier = Modifier.size(44.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Edit,
-                                                    contentDescription = "Rename this device",
+                                                    contentDescription = stringResource(R.string.android_connect_rename_cd),
                                                     tint = colors.textSecondary,
                                                     modifier = Modifier.size(18.dp),
                                                 )
@@ -2483,7 +2538,12 @@ fun ConnectDevicesSheet(
                                                 value = draftDeviceName,
                                                 onValueChange = { draftDeviceName = it.take(128) },
                                                 singleLine = true,
-                                                placeholder = { Text("Device name", style = type.bodySm) },
+                                                placeholder = {
+                                                    Text(
+                                                        stringResource(R.string.android_connect_device_name_placeholder),
+                                                        style = type.bodySm,
+                                                    )
+                                                },
                                                 textStyle = type.bodySm.copy(color = colors.textPrimary),
                                                 colors = OutlinedTextFieldDefaults.colors(
                                                     focusedBorderColor = colors.leafSolid,
@@ -2500,21 +2560,21 @@ fun ConnectDevicesSheet(
                                                         editingSelfName = false
                                                     }
                                                 },
-                                                modifier = Modifier.size(40.dp),
+                                                modifier = Modifier.size(44.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Check,
-                                                    contentDescription = "Save device name",
+                                                    contentDescription = stringResource(R.string.android_connect_save_name_cd),
                                                     tint = colors.leafText,
                                                 )
                                             }
                                             IconButton(
                                                 onClick = { editingSelfName = false },
-                                                modifier = Modifier.size(40.dp),
+                                                modifier = Modifier.size(44.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Close,
-                                                    contentDescription = "Cancel rename",
+                                                    contentDescription = stringResource(R.string.android_connect_cancel_rename_cd),
                                                     tint = colors.textMuted,
                                                 )
                                             }
@@ -2567,7 +2627,13 @@ fun ConnectDevicesSheet(
                                                     border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
                                                 ) {
                                                     Text(
-                                                        text = if (dev.isActive) "ACTIVE" else "THIS PHONE",
+                                                        text = stringResource(
+                                                            if (dev.isActive) {
+                                                                R.string.android_connect_badge_active
+                                                            } else {
+                                                                R.string.android_connect_badge_this_phone
+                                                            },
+                                                        ),
                                                         style = type.monoXs,
                                                         color = colors.leafText,
                                                         maxLines = 1,
@@ -2588,7 +2654,13 @@ fun ConnectDevicesSheet(
                                                 },
                                             ) {
                                                 Text(
-                                                    text = if (isControlled) "CONTROLLING" else "Control",
+                                                    text = stringResource(
+                                                        if (isControlled) {
+                                                            R.string.android_connect_badge_controlling
+                                                        } else {
+                                                            R.string.android_connect_action_control
+                                                        },
+                                                    ),
                                                     style = type.monoXs,
                                                     color = if (isControlled) colors.leafInk else colors.leafText,
                                                     maxLines = 1,
@@ -2615,7 +2687,7 @@ fun ConnectDevicesSheet(
                                                             modifier = Modifier.size(13.dp),
                                                         )
                                                         Text(
-                                                            text = "Transfer",
+                                                            text = stringResource(R.string.android_connect_action_transfer),
                                                             style = type.monoXs,
                                                             color = colors.accentText,
                                                             maxLines = 1,
@@ -2637,7 +2709,11 @@ fun ConnectDevicesSheet(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.End).size(48.dp),
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close", tint = colors.textMuted)
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.android_common_close),
+                    tint = colors.textMuted,
+                )
             }
         }
     }

@@ -177,16 +177,16 @@ pub fn SegmentedControl(
     #[props(default)] disabled: bool,
     #[props(default)] full_width_mobile: bool,
 ) -> Element {
-    let width_cls = if full_width_mobile {
-        "w-full xl:w-auto"
+    let layout_cls = if full_width_mobile {
+        "flex flex-wrap w-full xl:w-auto"
     } else {
-        "w-auto"
+        "inline-flex flex-wrap w-auto"
     };
     rsx! {
         div {
             role: "radiogroup",
             aria_label: "{aria_label}",
-            class: "inline-flex items-center h-10 min-h-[40px] min-w-0 max-w-full overflow-x-auto no-scrollbar p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5 shrink-0 {width_cls}",
+            class: "{layout_cls} items-center min-h-[40px] min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5 shrink-0",
             for opt in options {
                 {
                     let active = opt.value == value;
@@ -197,7 +197,7 @@ pub fn SegmentedControl(
                         "text-beet-text-secondary hover:text-beet-text-primary font-medium"
                     };
                     let flex_cls = if full_width_mobile {
-                        "flex-1 xl:flex-initial"
+                        "flex-auto xl:flex-initial"
                     } else {
                         ""
                     };
@@ -208,7 +208,7 @@ pub fn SegmentedControl(
                             role: "radio",
                             aria_checked: if active { "true" } else { "false" },
                             disabled,
-                            class: "inline-flex items-center justify-center h-full px-2 sm:px-3 rounded-[7px] text-[12.5px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {flex_cls} {btn_cls}",
+                            class: "inline-flex items-center justify-center min-h-[40px] sm:min-h-0 sm:h-8 py-1.5 px-2.5 sm:px-3 rounded-lg text-[12.5px] leading-tight whitespace-nowrap transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {flex_cls} {btn_cls}",
                             onclick: move |_| {
                                 if !active {
                                     on_change.call(val.clone());

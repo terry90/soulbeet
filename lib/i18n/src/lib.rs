@@ -145,6 +145,21 @@ pub(crate) fn render_template(template: &str, args: &[(&str, &dyn Display)]) -> 
     out
 }
 
+/// Parse a compile-time-validated rich-text template into typed segments (`<strong>`, `<code>`,
+/// `<link>`) first, and then interpolate `{placeholder}` values into each segment's inner text so
+/// runtime arguments can never close or inject inline tags.
+pub fn render_rich_template(template: &str, args: &[(&str, &dyn Display)]) -> Vec<RichSegment> {
+    parse_rich_segments(template)
+        .into_iter()
+        .map(|seg| match seg {
+            RichSegment::Text(s) => RichSegment::Text(render_template(&s, args)),
+            RichSegment::Strong(s) => RichSegment::Strong(render_template(&s, args)),
+            RichSegment::Code(s) => RichSegment::Code(render_template(&s, args)),
+            RichSegment::Link(s) => RichSegment::Link(render_template(&s, args)),
+        })
+        .collect()
+}
+
 /// Parse a validated rich-text translation into typed segments (`<strong>`, `<code>`, `<link>`).
 pub fn parse_rich_segments(input: &str) -> Vec<RichSegment> {
     let mut segments = Vec::new();

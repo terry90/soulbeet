@@ -1426,9 +1426,9 @@ pub fn StudioPlayerBar(
                                                 span {
                                                     title: "{t.player_preview_tooltip()}",
                                                     aria_label: "{t.player_preview_tooltip()}",
-                                                    class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
+                                                    class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
                                                     IconSparkles { size: 10 }
-                                                    "{disc_label}"
+                                                    span { class: "min-w-0 truncate", "{disc_label}" }
                                                 }
                                             }
                                         }
@@ -2134,38 +2134,38 @@ pub fn StudioPlayerBar(
                         }
 
                         // Sheet Utility Row (Lyrics, Queue, Devices, Radio, Share/Inspector)
-                        div { class: "shrink-0 grid grid-cols-5 gap-1.5 pt-2 border-t border-beet-border-subtle",
+                        div { class: "shrink-0 grid grid-cols-5 gap-1 pt-2 border-t border-beet-border-subtle",
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_open_lyrics()}",
-                                class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     now_playing_open.set(false);
                                     on_toggle_drawer.call(DrawerTab::Lyrics);
                                 },
                                 IconMic2 { size: 16 }
-                                span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_lyrics()}" }
+                                span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_lyrics()}" }
                             }
 
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_open_queue()}",
-                                class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     now_playing_open.set(false);
                                     on_toggle_drawer.call(DrawerTab::Queue);
                                 },
                                 IconListMusic { size: 16 }
-                                span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_queue_short()}" }
+                                span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_queue_short()}" }
                             }
 
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_connect_devices_aria()}",
                                 class: if is_remote_mode || other_device_count > 0 {
-                                    "relative min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-leaf-surface hover:bg-beet-surface-high border border-beet-leaf-solid/35 flex flex-col items-center justify-center gap-1 py-1.5 text-beet-leaf-text cursor-pointer transition-colors"
+                                    "relative min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-leaf-surface hover:bg-beet-surface-high border border-beet-leaf-solid/35 flex flex-col items-center justify-center gap-1 py-1.5 text-beet-leaf-text cursor-pointer transition-colors"
                                 } else {
-                                    "relative min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors"
+                                    "relative min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors"
                                 },
                                 onclick: move |_| connect_open.set(true),
                                 if let Some((_, rplatform, _)) = remote_banner_info {
@@ -2173,7 +2173,7 @@ pub fn StudioPlayerBar(
                                 } else {
                                     IconLaptop { size: 16 }
                                 }
-                                span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_devices()}" }
+                                span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_devices()}" }
                                 if is_remote_mode || other_device_count > 0 {
                                     span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
                                 }
@@ -2186,13 +2186,13 @@ pub fn StudioPlayerBar(
                                         button {
                                             r#type: "button",
                                             aria_label: "{t.player_start_track_radio()}",
-                                            class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-accent-text cursor-pointer transition-colors",
+                                            class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-accent-text cursor-pointer transition-colors",
                                             onclick: move |_| {
                                                 now_playing_open.set(false);
                                                 on_start_radio.call(t_radio.clone());
                                             },
                                             IconRadio { size: 16 }
-                                            span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_radio()}" }
+                                            span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_radio()}" }
                                         }
                                     }
                                 }
@@ -2200,9 +2200,9 @@ pub fn StudioPlayerBar(
                                 button {
                                     r#type: "button",
                                     disabled: true,
-                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-disabled opacity-50",
+                                    class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-disabled opacity-50",
                                     IconRadio { size: 16 }
-                                    span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_radio()}" }
+                                    span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_radio()}" }
                                 }
                             }
 
@@ -2210,26 +2210,26 @@ pub fn StudioPlayerBar(
                                 button {
                                     r#type: "button",
                                     aria_label: "{t.player_share_track()}",
-                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-leaf-text cursor-pointer transition-colors",
+                                    class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-leaf-text cursor-pointer transition-colors",
                                     onclick: move |_| {
                                         now_playing_open.set(false);
                                         share_cb.call(track.clone());
                                     },
                                     IconShare2 { size: 16 }
-                                    span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_share()}" }
+                                    span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_share()}" }
                                 }
                             } else {
                                 button {
                                     r#type: "button",
                                     aria_label: "{t.player_open_inspector()}",
                                     disabled: !has_track,
-                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 cursor-pointer transition-colors",
+                                    class: "min-w-0 min-h-[44px] px-0.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 cursor-pointer transition-colors",
                                     onclick: move |_| {
                                         now_playing_open.set(false);
                                         open_inspector();
                                     },
                                     IconInfo { size: 16 }
-                                    span { class: "text-[11px] font-medium truncate max-w-full", "{t.player_inspect()}" }
+                                    span { class: "text-[10px] font-medium tracking-[-0.015em] truncate max-w-full", "{t.player_inspect()}" }
                                 }
                             }
                         }
@@ -2731,7 +2731,7 @@ mod tests {
         assert!(de.contains("Hier abspielen"), "{de}");
         assert!(de.contains(">Behalten<"), "{de}");
         assert!(de.contains(">Verwerfen<"), "{de}");
-        assert!(de.contains(">Songtexte<"), "{de}");
+        assert!(de.contains(">Texte<"), "{de}");
         assert!(de.contains(">Liste<"), "{de}");
         assert!(de.contains(">Geräte<"), "{de}");
     }

@@ -576,6 +576,78 @@ export async function scanCroppedText(
         }
       }
 
+      // Pass 3: Detect horizontal overflow on [role="radiogroup"] and .no-scrollbar
+      // elements even when they have overflow-x: auto/scroll, so silently clipped
+      // segmented controls and hidden-scrollbar control strips never pass undetected.
+      const overflowContainers = root.querySelectorAll('[role="radiogroup"], .no-scrollbar');
+      for (const container of Array.from(overflowContainers)) {
+        if (!(container instanceof HTMLElement)) continue;
+        if (
+          container.closest(
+            '[data-allow-truncate="true"], [aria-hidden="true"], [data-allow-scroll="true"]',
+          )
+        ) {
+          continue;
+        }
+
+        const cStyle = window.getComputedStyle(container);
+        if (
+          cStyle.visibility === 'hidden' ||
+          cStyle.opacity === '0' ||
+          cStyle.display === 'none'
+        ) {
+          continue;
+        }
+
+        const cRect = container.getBoundingClientRect();
+        if (cRect.width <= 2 || cRect.height <= 2) continue;
+        if (cRect.right <= 0 || cRect.left >= vw || cRect.bottom <= 0 || cRect.top >= vh) continue;
+
+        if (container.clientWidth <= 0 || container.scrollWidth <= container.clientWidth + 2) {
+          continue;
+        }
+
+        const cRole = container.getAttribute('role') || '';
+        const isRadioGroup =
+          cRole === 'radiogroup' || container.querySelector('[role="radio"]') !== null;
+
+        // Intentional snap-x card carousels scroll horizontally by design.
+        if (!isRadioGroup && container.classList.contains('snap-x')) {
+          continue;
+        }
+
+        const hiddenPx = Math.round(container.scrollWidth - container.clientWidth);
+        const croppedPct = Math.max(
+          0,
+          Math.round((1 - container.clientWidth / Math.max(container.scrollWidth, 1)) * 100),
+        );
+        const labelText = (
+          container.getAttribute('aria-label') ||
+          container.innerText ||
+          container.textContent ||
+          ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80);
+
+        found.push({
+          severity: isRadioGroup ? 'severe' : 'warning',
+          tag: container.tagName.toLowerCase(),
+          role: cRole,
+          text: labelText || `<${container.tagName.toLowerCase()}.no-scrollbar>`,
+          clientWidth: Math.round(container.clientWidth),
+          scrollWidth: Math.round(container.scrollWidth),
+          croppedPct,
+          verticalClipped: false,
+          x: Math.round(cRect.x),
+          y: Math.round(cRect.y),
+          reason: isRadioGroup
+            ? `radiogroup horizontal overflow (${croppedPct}%, +${hiddenPx}px hidden, overflow-x: ${cStyle.overflowX})`
+            : `hidden-scrollbar horizontal overflow (${croppedPct}%, +${hiddenPx}px, overflow-x: ${cStyle.overflowX})`,
+        });
+      }
+
       return found;
     },
     {

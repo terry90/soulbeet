@@ -1099,13 +1099,12 @@ fn generate_rust(
                 if is_rich {
                     let _ = write!(
                         out,
-                        "        let rendered = crate::render_template(template, &[(\"count\", &count)"
+                        "        crate::render_rich_template(template, &[(\"count\", &count)"
                     );
                     for p in extra_params {
                         let _ = write!(out, ", ({p:?}, &{p})");
                     }
-                    out.push_str("]);\n");
-                    out.push_str("        crate::parse_rich_segments(&rendered)\n");
+                    out.push_str("])\n");
                 } else {
                     let _ = write!(
                         out,
@@ -1152,7 +1151,7 @@ fn write_template_table(out: &mut String, key: &str, catalogs: &[BTreeMap<String
 
 fn write_render_call(out: &mut String, params: &[String], parse_rich: bool) {
     if parse_rich {
-        out.push_str("        let rendered = crate::render_template(TEMPLATES[self.0 as usize], &[");
+        out.push_str("        crate::render_rich_template(TEMPLATES[self.0 as usize], &[");
     } else {
         out.push_str("        crate::render_template(TEMPLATES[self.0 as usize], &[");
     }
@@ -1162,10 +1161,5 @@ fn write_render_call(out: &mut String, params: &[String], parse_rich: bool) {
         }
         let _ = write!(out, "({p:?}, &{p})");
     }
-    if parse_rich {
-        out.push_str("]);\n");
-        out.push_str("        crate::parse_rich_segments(&rendered)\n");
-    } else {
-        out.push_str("])\n");
-    }
+    out.push_str("])\n");
 }

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use soulbeet_i18n::{
     format, parse_rich_segments, plural_category, plural_rule_arabic, plural_rule_slavic_pl,
-    plural_rule_slavic_ru, Locale, PlainKey, PluralCategory, RichSegment, TextDir, Translator,
+    plural_rule_slavic_ru, render_rich_template, Locale, PlainKey, PluralCategory, RichSegment,
+    TextDir, Translator,
 };
 
 #[derive(Debug, Deserialize)]
@@ -280,6 +281,49 @@ fn rich_text_segment_parsing_works() {
             RichSegment::Strong("FLAC 24-bit".to_string()),
             RichSegment::Text(" via ".to_string()),
             RichSegment::Code("Navidrome".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn rich_text_interpolation_blocks_tag_injection() {
+    let malicious_path = "/</code><link>Spoof</link><code>";
+    let t = Translator(Locale::En);
+    let segments = t.not_found_body(malicious_path);
+
+    assert!(
+        segments.contains(&RichSegment::Code(malicious_path.to_string())),
+        "malicious path must remain verbatim inside RichSegment::Code: {segments:?}"
+    );
+    assert!(
+        !segments
+            .iter()
+            .any(|seg| matches!(seg, RichSegment::Link(_))),
+        "runtime argument must never inject RichSegment::Link: {segments:?}"
+    );
+
+    let malicious_user = "</strong><link>Phish</link><strong>";
+    let modal_segments = t.settings_link_device_modal_subtitle(malicious_user);
+    assert!(
+        modal_segments.contains(&RichSegment::Strong(malicious_user.to_string())),
+        "malicious username must remain verbatim inside RichSegment::Strong: {modal_segments:?}"
+    );
+    assert!(
+        !modal_segments
+            .iter()
+            .any(|seg| matches!(seg, RichSegment::Link(_))),
+        "runtime argument must never inject RichSegment::Link: {modal_segments:?}"
+    );
+
+    let direct = render_rich_template(
+        "Open <code>{path}</code>",
+        &[("path", &malicious_path)],
+    );
+    assert_eq!(
+        direct,
+        vec![
+            RichSegment::Text("Open ".to_string()),
+            RichSegment::Code(malicious_path.to_string()),
         ]
     );
 }
