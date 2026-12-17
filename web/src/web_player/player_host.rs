@@ -1685,7 +1685,11 @@ pub(super) fn use_endless_effects(
             .map(|s| s.endless_include_discovery)
             .unwrap_or(false);
 
+        // The transferred track may already be playing while the rest of the queue
+        // is loading. Refilling now would invalidate the pending replacement.
+        let hydrating = (studio.connect_hydration_gen)() == Some((studio.transfer_gen)());
         if !endless
+            || hydrating
             || repeat != RepeatMode::Off
             || is_remote
             || offline_only
@@ -1768,6 +1772,11 @@ pub(super) fn use_endless_effects(
             let res = auth.call(api::endless_next(req)).await;
             endless_in_flight.set(false);
             dispatcher.call(PlayerCommand::SetEndlessLoading(false));
+            if player_state.peek().queue_generation != expected_gen
+                || *studio.connect_hydration_gen.peek() == Some(*studio.transfer_gen.peek())
+            {
+                return;
+            }
 
             match res {
                 Ok(resp) => {

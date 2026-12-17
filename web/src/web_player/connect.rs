@@ -1,8 +1,8 @@
 //! Soulbeet Connect multi-device remote control, state mirroring, playback transfer,
 //! queue hydration, and `/api/ws/connect` WebSocket client.
 
-#[cfg(feature = "web")]
-use std::collections::HashMap;
+#[cfg(any(feature = "web", test))]
+use std::collections::{HashMap, HashSet};
 #[cfg(feature = "web")]
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use shared::client::{
 };
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
+use shared::endless::QueueItemOrigin;
 use shared::replaygain::sanitize_preamp_db;
 #[cfg(any(feature = "web", test))]
 use ui::ConnectHubStatus;
@@ -384,10 +385,18 @@ pub fn build_mirrored_player_state(
     let mut queue: Vec<PlayerTrack> = snap
         .queue_tracks
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(row, item)| {
             let is_disc = snap.is_pending_discovery
                 && active_song_id.is_some_and(|sid| sid == item.song_id);
-            connect_queue_item_to_player_track(item, is_disc)
+            let mut track = connect_queue_item_to_player_track(item, is_disc);
+            if let Some(slot) = window_offset
+                .saturating_add(row)
+                .checked_sub(snap.queue_window_start)
+            {
+                track.origin = ui::connect_queue_origin(&snap.queue_endless, slot);
+            }
+            track
         })
         .collect();
 
@@ -461,6 +470,7 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
+            origin: ui::connect_queue_origin(&snap.queue_endless, snap.queue_index),
             suffix: snap.suffix.clone(),
             content_type: snap.content_type.clone(),
             ..Default::default()
@@ -516,23 +526,15 @@ pub fn build_connect_snapshot_from_parts(
     } else {
         s.queue_index.unwrap_or(0).min(s.queue.len() - 1)
     };
-    let (queue_song_ids, queue_window_start, queue_index) =
-        if s.queue.len() > MAX_CONNECT_QUEUE_SONG_IDS {
-            let total = s.queue.len();
-            let half = MAX_CONNECT_QUEUE_SONG_IDS / 2;
-            let id_win_start = true_queue_index
-                .saturating_sub(half)
-                .min(total - MAX_CONNECT_QUEUE_SONG_IDS);
-            let id_win_end = id_win_start + MAX_CONNECT_QUEUE_SONG_IDS;
-            let ids = s.queue[id_win_start..id_win_end]
-                .iter()
-                .map(|t| t.id.clone())
-                .collect();
-            (ids, id_win_start, true_queue_index - id_win_start)
-        } else {
-            let ids = s.queue.iter().map(|t| t.id.clone()).collect();
-            (ids, 0, true_queue_index)
-        };
+    let queue_window_start = true_queue_index
+        .saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS / 2)
+        .min(s.queue.len().saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS));
+    let queue_index = true_queue_index - queue_window_start;
+    let (queue_song_ids, queue_endless) = s.queue[queue_window_start..]
+        .iter()
+        .take(MAX_CONNECT_QUEUE_SONG_IDS)
+        .map(|t| (t.id.clone(), t.origin == QueueItemOrigin::Endless))
+        .unzip();
     let (queue_tracks, queue_tracks_offset) =
         build_connect_queue_window_with_offset(&s.queue, true_queue_index);
     PlaybackSnapshot {
@@ -548,6 +550,7 @@ pub fn build_connect_snapshot_from_parts(
         position_ms: pos_ms,
         duration_ms: dur_ms,
         queue_song_ids,
+        queue_endless,
         queue_index,
         queue_window_start,
         volume: sanitize_volume(s.volume),
@@ -1294,7 +1297,10 @@ pub(super) fn use_connect_state_push_effects(
         let st = player_ctx.snapshot();
         let seek_rev = seek_revision();
         let queue_rev = transfer_gen();
-        if controlled_device_id.peek().is_some() || st.remote_device_id.is_some() {
+        if controlled_device_id.peek().is_some()
+            || st.remote_device_id.is_some()
+            || (studio.connect_hydration_gen)() == Some(queue_rev)
+        {
             return;
         }
         let next_key = (
@@ -1967,6 +1973,7 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.position_ms == y.position_ms
                 && x.duration_ms == y.duration_ms
                 && x.queue_song_ids == y.queue_song_ids
+                && x.queue_endless == y.queue_endless
                 && x.queue_index == y.queue_index
                 && x.queue_window_start == y.queue_window_start
                 && x.volume.to_bits() == y.volume.to_bits()
@@ -2027,43 +2034,35 @@ fn build_connect_metadata_cache(
     cache
 }
 
+/// Fetch each uncached song once, with bounded concurrency. The metadata preview
+/// is limited to 100 rows, but the queue itself can contain up to 500 entries.
 #[cfg(any(feature = "web", test))]
-pub(super) const MAX_CONNECT_HYDRATE_WINDOW: usize = 100;
-
-/// Selects a bounded window of `song_ids` centered around `center_index` (or `target_song_id`
-/// if present at a different position) so Connect hydration never drops a target track at
-/// `center_index >= max_window` while keeping browser network work bounded.
-/// Returns `(window_start, windowed_song_ids)`.
-#[cfg(any(feature = "web", test))]
-pub(super) fn select_connect_hydration_window(
-    song_ids: &[String],
-    center_index: usize,
-    target_song_id: Option<&str>,
-    max_window: usize,
-) -> (usize, Vec<String>) {
-    if song_ids.is_empty() || max_window == 0 {
-        return (0, Vec::new());
+pub(super) async fn hydrate_connect_queue<Fut>(
+    song_ids: Vec<String>,
+    mut cache: HashMap<String, PlayerTrack>,
+    queue_endless: Vec<bool>,
+    requested_index: usize,
+    fetch: impl Fn(String) -> Fut,
+) -> (Vec<PlayerTrack>, usize)
+where
+    Fut: std::future::Future<Output = Option<PlayerTrack>>,
+{
+    use futures::stream::{self, StreamExt};
+    let mut seen = HashSet::new();
+    let missing: Vec<_> = song_ids
+        .iter()
+        .filter(|id| !cache.contains_key(*id) && seen.insert(id.as_str()))
+        .cloned()
+        .collect();
+    let mut fetched = stream::iter(missing.into_iter().map(fetch)).buffer_unordered(6);
+    while let Some(result) = fetched.next().await {
+        if let Some(track) = result {
+            cache.insert(track.id.clone(), track);
+        }
     }
-    let clamped_center = center_index.min(song_ids.len() - 1);
-    let effective_center = target_song_id
-        .and_then(|sid| {
-            song_ids
-                .get(clamped_center)
-                .filter(|id| id.as_str() == sid)
-                .map(|_| clamped_center)
-                .or_else(|| song_ids.iter().position(|id| id == sid))
-        })
-        .unwrap_or(clamped_center);
-
-    if song_ids.len() <= max_window {
-        return (0, song_ids.to_vec());
-    }
-
-    let leading = max_window / 4;
-    let start = effective_center
-        .saturating_sub(leading)
-        .min(song_ids.len() - max_window);
-    (start, song_ids[start..start + max_window].to_vec())
+    ui::assemble_connect_queue(&song_ids, &queue_endless, requested_index, |id| {
+        cache.get(id).cloned()
+    })
 }
 
 /// Resolves the playback index inside a hydrated queue slice, matching `target_song_id` first
@@ -2071,14 +2070,12 @@ pub(super) fn select_connect_hydration_window(
 #[cfg(any(feature = "web", test))]
 pub(super) fn resolve_hydrated_queue_index(
     tracks: &[PlayerTrack],
-    window_start: usize,
-    requested_index: usize,
+    relative_idx: usize,
     target_song_id: Option<&str>,
 ) -> Option<usize> {
     if tracks.is_empty() {
         return None;
     }
-    let relative_idx = requested_index.saturating_sub(window_start);
     if let Some(sid) = target_song_id {
         if let Some(idx) = tracks
             .get(relative_idx)
@@ -2115,11 +2112,9 @@ fn preserve_hydrated_track_fields(target: &mut PlayerTrack, live_active: &Player
 #[cfg(any(feature = "web", test))]
 pub(super) fn reconcile_transfer_hydrated_queue(
     mut tracks: Vec<PlayerTrack>,
-    window_start: usize,
-    requested_index: usize,
+    relative_idx: usize,
     active_track: &PlayerTrack,
 ) -> (Vec<PlayerTrack>, usize) {
-    let relative_idx = requested_index.saturating_sub(window_start);
     if let Some(target) = tracks
         .get_mut(relative_idx)
         .filter(|t| t.id == active_track.id)
@@ -2142,47 +2137,42 @@ async fn resolve_song_ids_with_cache(
     nav: Option<NavidromeSessionInfo>,
     song_ids: Vec<String>,
     cache: HashMap<String, PlayerTrack>,
-    center_index: usize,
-    target_song_id: Option<&str>,
+    requested_index: usize,
+    queue_endless: Vec<bool>,
 ) -> (Vec<PlayerTrack>, usize) {
-    use futures::stream::{self, StreamExt};
-    let (window_start, windowed_ids) = select_connect_hydration_window(
-        &song_ids,
-        center_index,
-        target_song_id,
-        MAX_CONNECT_HYDRATE_WINDOW,
-    );
-    let mut indexed: Vec<(usize, PlayerTrack)> = stream::iter(
-        windowed_ids.into_iter().enumerate().map(|(pos, sid)| {
-            let cached = cache.get(&sid).cloned();
+    let generation = studio.destructive_transfer_gen();
+    let (mut tracks, index) = hydrate_connect_queue(
+        song_ids,
+        cache,
+        queue_endless,
+        requested_index,
+        |sid| {
             let nav = nav.clone();
             async move {
-                if let Some(mut pt) = cached {
-                    studio.normalize_pending_discovery_track(&mut pt);
-                    studio.apply_curation_overrides(&mut pt);
-                    return Some((pos, pt));
+                if studio.destructive_transfer_gen() != generation {
+                    return None;
                 }
                 let nav = nav?;
-                match crate::navidrome_web::fetch_song(&nav, &sid).await {
-                    Ok(Some(mut t)) => {
-                        studio.normalize_pending_discovery_track(&mut t);
-                        studio.apply_curation_overrides(&mut t);
-                        Some((pos, t))
-                    }
-                    _ => None,
-                }
+                crate::navidrome_web::fetch_song(&nav, &sid).await.ok().flatten()
             }
-        }),
+        },
     )
-    .buffer_unordered(6)
-    .collect::<Vec<_>>()
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
-    indexed.sort_by_key(|(pos, _)| *pos);
-    let tracks = indexed.into_iter().map(|(_, t)| t).collect();
-    (tracks, window_start)
+    .await;
+    for track in &mut tracks {
+        studio.normalize_pending_discovery_track(track);
+        studio.apply_curation_overrides(track);
+    }
+    (tracks, index)
+}
+
+/// Only the current request may unblock snapshot publication and Endless refill.
+#[cfg(feature = "web")]
+fn finish_connect_hydration(studio: &mut WebStudioContext, generation: u64) -> bool {
+    if *studio.connect_hydration_gen.peek() != Some(generation) {
+        return false;
+    }
+    studio.connect_hydration_gen.set(None);
+    *studio.transfer_gen.peek() == generation
 }
 
 #[cfg(feature = "web")]
@@ -2288,10 +2278,8 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
                 if !tracks.is_empty() {
                     player.replace_upcoming(tracks);
                 }
@@ -2300,11 +2288,12 @@ fn apply_remote_connect_command(
                 let my_gen = studio.transfer_gen.peek().wrapping_add(1);
                 studio.transfer_gen.set(my_gen);
                 let controlled_id = *controlled_device_id;
+                studio.connect_hydration_gen.set(Some(my_gen));
                 spawn(async move {
                     let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
-                    if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
+                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
+                    if !finish_connect_hydration(&mut studio, my_gen)
+                        || tracks.is_empty()
                         || controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
@@ -2321,10 +2310,8 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
                 if !tracks.is_empty() {
                     let before = *studio.transfer_gen.peek();
                     player.enqueue_next_batch(tracks);
@@ -2339,7 +2326,7 @@ fn apply_remote_connect_command(
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
                     let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
+                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
                     if tracks.is_empty()
                         || studio.destructive_transfer_gen() != my_gen
                         || controlled_id.peek().is_some()
@@ -2361,10 +2348,8 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
                 if !tracks.is_empty() {
                     let before = *studio.transfer_gen.peek();
                     player.enqueue_last_batch(tracks);
@@ -2379,7 +2364,7 @@ fn apply_remote_connect_command(
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
                     let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
+                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
                     if tracks.is_empty()
                         || studio.destructive_transfer_gen() != my_gen
                         || controlled_id.peek().is_some()
@@ -2437,12 +2422,14 @@ fn apply_remote_connect_command(
                 && active_in_queue
                 && queue_ids.iter().all(|id| cache.contains_key(id))
             {
-                let tracks: Vec<PlayerTrack> = queue_ids
-                    .iter()
-                    .filter_map(|id| cache.get(id).cloned())
-                    .collect();
+                let (tracks, _) = ui::assemble_connect_queue(
+                    &queue_ids,
+                    &snapshot.queue_endless,
+                    requested_index,
+                    |id| cache.get(id).cloned(),
+                );
                 if let Some(idx) =
-                    resolve_hydrated_queue_index(&tracks, 0, requested_index, fast_target_id)
+                    resolve_hydrated_queue_index(&tracks, requested_index, fast_target_id)
                 {
                     if let Some(eng) = engine.as_ref() {
                         eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
@@ -2493,6 +2480,7 @@ fn apply_remote_connect_command(
                 }
                 studio.normalize_pending_discovery_track(&mut pt);
                 studio.apply_curation_overrides(&mut pt);
+                pt.origin = ui::connect_queue_origin(&snapshot.queue_endless, requested_index);
                 cache.insert(song_id.clone(), pt.clone());
 
                 if let Some(eng) = engine.as_ref() {
@@ -2504,22 +2492,23 @@ fn apply_remote_connect_command(
                     player.seek(target_secs);
                 }
 
-                // Hydrate any remaining uncached queue entries around `requested_index` with bounded concurrency.
+                // Hydrate the rest of the accepted queue without interrupting the active track.
                 let my_gen = *studio.transfer_gen.peek();
                 if queue_ids.len() > 1 {
                     let active_song_id = song_id.clone();
                     let controlled_id = *controlled_device_id;
+                    studio.connect_hydration_gen.set(Some(my_gen));
                     spawn(async move {
-                        let (tracks, window_start) = resolve_song_ids_with_cache(
+                        let (tracks, cursor) = resolve_song_ids_with_cache(
                             studio,
                             nav_opt,
                             queue_ids,
                             cache,
                             requested_index,
-                            Some(active_song_id.as_str()),
+                            snapshot.queue_endless,
                         )
                         .await;
-                        if *studio.transfer_gen.peek() != my_gen
+                        if !finish_connect_hydration(&mut studio, my_gen)
                             || controlled_id.peek().is_some()
                             || player.state_signal().peek().remote_device_id.is_some()
                         {
@@ -2538,11 +2527,12 @@ fn apply_remote_connect_command(
                                     let (reconciled_queue, resolved_idx) =
                                         reconcile_transfer_hydrated_queue(
                                             tracks,
-                                            window_start,
-                                            requested_index,
+                                            cursor,
                                             &current_track,
                                         );
                                     state.reconcile_queue_in_place(reconciled_queue, resolved_idx);
+                                    drop(state);
+                                    studio.transfer_gen.set(my_gen.wrapping_add(1));
                                 }
                             }
                         }
@@ -2555,18 +2545,19 @@ fn apply_remote_connect_command(
                 let engine_for_spawn = Rc::clone(&engine);
                 let controlled_id = *controlled_device_id;
                 let target_song_id = queue_ids.get(requested_index).cloned();
+                studio.connect_hydration_gen.set(Some(my_gen));
                 spawn(async move {
-                    let (tracks, window_start) = resolve_song_ids_with_cache(
+                    let (tracks, cursor) = resolve_song_ids_with_cache(
                         studio,
                         nav_opt,
                         queue_ids,
                         cache,
                         requested_index,
-                        target_song_id.as_deref(),
+                        snapshot.queue_endless,
                     )
                     .await;
-                    if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
+                    if !finish_connect_hydration(&mut studio, my_gen)
+                        || tracks.is_empty()
                         || controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
@@ -2574,8 +2565,7 @@ fn apply_remote_connect_command(
                     }
                     let Some(idx) = resolve_hydrated_queue_index(
                         &tracks,
-                        window_start,
-                        requested_index,
+                        cursor,
                         target_song_id.as_deref(),
                     ) else {
                         return;
@@ -2604,13 +2594,10 @@ fn apply_remote_connect_command(
             let target_song_id = song_ids.get(start_index).cloned();
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             if song_ids.iter().all(|id| cache.contains_key(id)) {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|id| cache.get(id).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], start_index, |id| cache.get(id).cloned());
                 if let Some(idx) = resolve_hydrated_queue_index(
                     &tracks,
-                    0,
                     start_index,
                     target_song_id.as_deref(),
                 ) {
@@ -2630,18 +2617,19 @@ fn apply_remote_connect_command(
             studio.transfer_gen.set(my_gen);
             let engine_for_spawn = Rc::clone(&engine);
             let controlled_id = *controlled_device_id;
+            studio.connect_hydration_gen.set(Some(my_gen));
             spawn(async move {
-                let (tracks, window_start) = resolve_song_ids_with_cache(
+                let (tracks, cursor) = resolve_song_ids_with_cache(
                     studio,
                     nav_opt,
                     song_ids,
                     cache,
                     start_index,
-                    target_song_id.as_deref(),
+                    Vec::new(),
                 )
                 .await;
-                if tracks.is_empty()
-                    || *studio.transfer_gen.peek() != my_gen
+                if !finish_connect_hydration(&mut studio, my_gen)
+                    || tracks.is_empty()
                     || controlled_id.peek().is_some()
                     || player.state_signal().peek().remote_device_id.is_some()
                 {
@@ -2649,8 +2637,7 @@ fn apply_remote_connect_command(
                 }
                 let Some(idx) = resolve_hydrated_queue_index(
                     &tracks,
-                    window_start,
-                    start_index,
+                    cursor,
                     target_song_id.as_deref(),
                 ) else {
                     return;

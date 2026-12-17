@@ -9,8 +9,8 @@ use std::pin::Pin;
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
 use dioxus::prelude::*;
 use shared::download::{
-    AcquireAndPlayRequest, ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices,
-    MatchKind, TriggerArchivalUpgradeRequest,
+    ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
+    TriggerArchivalUpgradeRequest,
 };
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchStatus, LibraryImportItem, LibraryImportItemStatus,
@@ -26,7 +26,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::views::studio_shell::build_acquire_transfer_rows;
-use crate::web_player::{use_studio, ManualChoiceModalState};
+use crate::web_player::use_studio;
 use crate::Route;
 
 const DEFAULT_VISIBLE_BATCHES: usize = 5;
@@ -1278,39 +1278,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     downloads: studio.downloads,
                                     acquire_items: unified_acquire_rows,
                                     on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                                        let found = studio.acquire_states.peek().get(&key).cloned();
-                                        if let Some(item) = found {
-                                            if let Some((search_id, groups)) = item.manual_choice {
-                                                studio.manual_choice_modal.set(Some(ManualChoiceModalState {
-                                                    recording_mbid: item.recording_mbid,
-                                                    catalog_id: item.catalog_id,
-                                                    artist: item.artist,
-                                                    title: item.title,
-                                                    search_id,
-                                                    groups,
-                                                }));
-                                            }
-                                        }
+                                        studio.open_acquire_picker(&key);
                                     })),
                                     on_retry_acquire: Some(EventHandler::new(move |key: String| {
-                                        let found = studio.acquire_states.peek().get(&key).cloned();
-                                        if let Some(item) = found {
-                                            let retry_req = AcquireAndPlayRequest {
-                                                artist: item.artist,
-                                                title: item.title,
-                                                album: None,
-                                                recording_mbid: item.recording_mbid,
-                                                release_mbid: None,
-                                                duration_s: None,
-                                                prefer_fast: true,
-                                            };
-                                            studio.trigger_acquire_and_play(
-                                                auth,
-                                                player,
-                                                retry_req,
-                                                item.catalog_id,
-                                            );
-                                        }
+                                        studio.retry_acquire(auth, player, &key);
                                     })),
                                     on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
                                         studio.dismiss_acquire_state(&key);

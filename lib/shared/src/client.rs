@@ -347,6 +347,10 @@ pub struct PlaybackSnapshot {
     pub duration_ms: u64,
     #[serde(default)]
     pub queue_song_ids: Vec<String>,
+    /// Per-occurrence Endless flags in the same window and order as `queue_song_ids`.
+    /// Older senders omit the flags, in which case every entry is treated as manual.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue_endless: Vec<bool>,
     pub queue_index: usize,
     /// 0-based index of `queue_song_ids[0]` in the sender's full queue (`0` when not windowed).
     /// The sender's true active queue index is `queue_window_start + queue_index`.
@@ -541,6 +545,7 @@ mod tests {
             position_ms: 10_000,
             duration_ms: 60_000,
             queue_song_ids: vec!["song-1".to_string()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 0.8,
@@ -606,6 +611,7 @@ mod tests {
         assert_eq!(snap.repeat_mode, ConnectRepeatMode::Off);
         assert!(!snap.muted);
         assert!(snap.queue_tracks.is_empty());
+        assert!(snap.queue_endless.is_empty());
         assert_eq!(snap.queue_window_start, 0);
         assert_eq!(snap.queue_tracks_offset, 0);
         assert!(!snap.endless);

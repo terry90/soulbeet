@@ -42,8 +42,8 @@ use crate::navidrome_web::{
 };
 
 pub use mix_context::{
-    fetch_browser_coarse_coords, fetch_contextual_mixes_with_context, local_browser_hour,
-    local_browser_weekday, BrowserGeoResult,
+    fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
+    BrowserGeoResult,
 };
 pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
 pub use studio_context::{use_studio, WebStudioContext};
@@ -220,6 +220,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let vibe_initial_filter = use_signal(|| None::<VibeFilter>);
     let vibe_editing_mix = use_signal(|| None::<ContextualMixDefinition>);
     let transfer_gen = use_signal(|| 0u64);
+    let connect_hydration_gen = use_signal(|| None::<u64>);
     let remote_enqueue_gen_bumps = use_signal(|| 0u64);
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
@@ -338,6 +339,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         vibe_initial_filter,
         vibe_editing_mix,
         transfer_gen,
+        connect_hydration_gen,
         remote_enqueue_gen_bumps,
         radio_req_gen,
         search_query_override,

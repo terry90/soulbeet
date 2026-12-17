@@ -21,7 +21,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::views::SearchRouteQuery;
-use crate::web_player::{acquire_key, use_studio, ManualChoiceModalState};
+use crate::web_player::{acquire_key, use_studio};
 use crate::Route;
 
 /// URL query parameters for `#[route("/share-capture?:..query")]`.
@@ -547,29 +547,12 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 }
                                             }
                                         }
-                                        if let Some((search_id, groups)) = st.manual_choice.clone() {
-                                            {
-                                                let m_mbid = st.recording_mbid.clone();
-                                                let m_cid = st.catalog_id.clone();
-                                                let m_artist = st.artist.clone();
-                                                let m_title = st.title.clone();
-                                                rsx! {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "h-8 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
-                                                        onclick: move |_| {
-                                                            studio.manual_choice_modal.set(Some(ManualChoiceModalState {
-                                                                recording_mbid: m_mbid.clone(),
-                                                                catalog_id: m_cid.clone(),
-                                                                artist: m_artist.clone(),
-                                                                title: m_title.clone(),
-                                                                search_id: search_id.clone(),
-                                                                groups: groups.clone(),
-                                                            }));
-                                                        },
-                                                        "Pick Source"
-                                                    }
-                                                }
+                                        if st.manual_choice.is_some() {
+                                            button {
+                                                r#type: "button",
+                                                class: "h-8 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
+                                                onclick: move |_| studio.open_acquire_picker(&key),
+                                                "Choose a version"
                                             }
                                         }
                                     }

@@ -1,11 +1,12 @@
 //! Shared state/modal structs and small triage/acquire predicates for the Web Studio player.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview};
 #[cfg(test)]
 use shared::download::DownloadProgress;
-use shared::download::DownloadableGroup;
+use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableGroup};
 use shared::navidrome::DiscoveryTrack;
 use ui::{
     discovery_days_remaining, AcquireStageBadge, PendingDropQueue, PlayerState, PlayerTrack,
@@ -40,17 +41,50 @@ pub(crate) fn count_total_needs_attention(
 /// In-flight or terminal state for an `Acquire & Play` request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcquireTrackState {
-    pub request_id: String,
+    /// Each submission gets a fresh allocation, even when retrying the same request.
+    pub request: Rc<AcquireAndPlayRequest>,
+    pub request_id: Option<String>,
     pub job_id: Option<String>,
-    pub recording_mbid: Option<String>,
     pub catalog_id: Option<String>,
-    pub artist: String,
-    pub title: String,
     pub badge: AcquireStageBadge,
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
-    /// Whether reaching `Ready` should immediately start playback (true for "Play Now",
-    /// false for background "Add to Library" captures).
     pub auto_play: bool,
+    pub(super) playback_device_id: Option<String>,
+    /// Events can precede the HTTP response. Only its request ID can confirm a match.
+    pub(super) early_stages: HashMap<String, Rc<AcquireAndPlayStage>>,
+}
+
+impl AcquireTrackState {
+    pub(crate) fn pending(
+        request: AcquireAndPlayRequest,
+        catalog_id: Option<String>,
+        auto_play: bool,
+        playback_device_id: Option<String>,
+    ) -> Self {
+        Self {
+            request: Rc::new(request),
+            request_id: None,
+            job_id: None,
+            catalog_id,
+            badge: AcquireStageBadge::Acquiring { label: None },
+            manual_choice: None,
+            auto_play,
+            playback_device_id,
+            early_stages: HashMap::new(),
+        }
+    }
+
+    pub(super) fn retry(&self) -> Option<Self> {
+        // Transfers offers Retry for both failed downloads and manual source choices.
+        (!self.badge.is_in_flight()).then(|| {
+            Self::pending(
+                (*self.request).clone(),
+                self.catalog_id.clone(),
+                self.auto_play,
+                self.playback_device_id.clone(),
+            )
+        })
+    }
 }
 
 /// Active manual source picker modal opened from `AcquireAndPlayStage::NeedsManualChoice`.

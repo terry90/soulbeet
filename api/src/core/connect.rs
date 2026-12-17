@@ -63,6 +63,10 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
         .take()
         .map(|s| cap_chars(s, MAX_CONTENT_TYPE_CHARS))
         .filter(|s| !s.is_empty());
+    // A partial flag list can misclassify manual entries when IDs repeat.
+    if snapshot.queue_endless.len() != snapshot.queue_song_ids.len() {
+        snapshot.queue_endless.clear();
+    }
     if snapshot.queue_song_ids.is_empty() {
         snapshot.queue_index = 0;
         snapshot.queue_window_start = 0;
@@ -78,6 +82,9 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
                 .min(total - MAX_QUEUE_SONG_IDS);
             let win_end = win_start + MAX_QUEUE_SONG_IDS;
             snapshot.queue_song_ids = snapshot.queue_song_ids[win_start..win_end].to_vec();
+            if !snapshot.queue_endless.is_empty() {
+                snapshot.queue_endless = snapshot.queue_endless[win_start..win_end].to_vec();
+            }
             snapshot.queue_window_start =
                 snapshot.queue_window_start.saturating_add(win_start);
             snapshot.queue_index = clamped_index - win_start;
@@ -1157,6 +1164,7 @@ mod tests {
             position_ms: 42_000,
             duration_ms: 430_000,
             queue_song_ids: vec![song_id.to_string(), "song-2".to_string()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 0.85,
@@ -2378,6 +2386,7 @@ mod tests {
     fn sanitize_snapshot_windows_large_queue_preserving_true_index_and_offsets() {
         let mut snap = sample_snapshot("s550", true);
         snap.queue_song_ids = (0..600).map(|i| format!("s{i}")).collect();
+        snap.queue_endless = (0..600).map(|i| i == 550).collect();
         snap.queue_index = 550;
         snap.queue_window_start = 0;
         snap.queue_tracks = (500..600)
@@ -2399,6 +2408,11 @@ mod tests {
         assert_eq!(sanitized.queue_window_start, 100);
         assert_eq!(sanitized.queue_index, 450);
         assert_eq!(sanitized.queue_song_ids[sanitized.queue_index], "s550");
+        assert_eq!(sanitized.queue_endless.len(), MAX_QUEUE_SONG_IDS);
+        assert!(sanitized.queue_endless[sanitized.queue_index]);
+        let mut malformed = sanitized.clone();
+        malformed.queue_endless.pop();
+        assert!(sanitize_snapshot(malformed).queue_endless.is_empty());
         assert_eq!(sanitized.true_queue_index(), 550);
         assert_eq!(sanitized.queue_tracks.len(), 100);
         assert_eq!(sanitized.queue_tracks_offset, 500);

@@ -82,6 +82,37 @@ pub struct PlayerTrack {
     pub origin: QueueItemOrigin,
 }
 
+/// A song can occur more than once, with a different origin in each queue slot.
+pub fn connect_queue_origin(flags: &[bool], slot: usize) -> QueueItemOrigin {
+    if flags.get(slot) == Some(&true) {
+        QueueItemOrigin::Endless
+    } else {
+        QueueItemOrigin::Manual
+    }
+}
+
+/// Apply origins by source position, independently of metadata cached by song ID.
+/// Return the matching cursor after any unavailable entries before it were skipped.
+pub fn assemble_connect_queue(
+    song_ids: &[String],
+    queue_endless: &[bool],
+    requested_index: usize,
+    mut lookup: impl FnMut(&str) -> Option<PlayerTrack>,
+) -> (Vec<PlayerTrack>, usize) {
+    let mut tracks = Vec::with_capacity(song_ids.len());
+    let mut index = 0;
+    for (slot, id) in song_ids.iter().enumerate() {
+        if let Some(mut track) = lookup(id) {
+            track.origin = connect_queue_origin(queue_endless, slot);
+            if slot < requested_index {
+                index += 1;
+            }
+            tracks.push(track);
+        }
+    }
+    (tracks, index)
+}
+
 /// A single queue item paired with both its 0-based visual playback position (`display_index`)
 /// and its underlying 0-based linear queue slot (`queue_index`).
 #[derive(Debug, Clone, PartialEq)]
