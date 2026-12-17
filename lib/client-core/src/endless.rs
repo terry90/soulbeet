@@ -258,7 +258,8 @@ impl EndlessEngine {
     /// Starts an instant radio station from either a seed track ID or a seed artist name.
     ///
     /// Online (1.5s timeout): calls `POST /api/radio/start` and maps `owned_tracks` into
-    /// `Vec<EndlessTrack>`.
+    /// `Vec<EndlessTrack>`. A successful empty station stays empty, since the server
+    /// may have excluded a song still eligible in the local mirror.
     /// Offline / fallback: seeds [`endless_next_local`] from the song ID or up to 3 local tracks
     /// by the artist (respecting `user_rating != 1` and `offline_only`).
     pub async fn start_radio(
@@ -320,12 +321,7 @@ impl EndlessEngine {
                                     .take(effective_limit)
                                     .map(seed_radio_track_to_endless)
                                     .collect();
-                                if !filtered.is_empty() {
-                                    return Ok(filtered);
-                                }
-                                tracing::debug!(
-                                    "online /api/radio/start returned no eligible owned tracks; falling back to local"
-                                );
+                                return Ok(filtered);
                             }
                             Err(err) => {
                                 tracing::debug!(
@@ -2106,6 +2102,50 @@ mod tests {
         // Second pick relaxes cooldown on tiny library instead of returning an empty slot,
         // while never duplicating "other-ar".
         assert_eq!(resp.tracks[1].song_id, "same-ar");
+    }
+
+    #[tokio::test]
+    async fn start_radio_honors_an_empty_online_station_despite_a_stale_local_seed() {
+        let pool = setup_pool().await;
+        let mut seed = make_track("seed", "First", "Band", "LP", None, None);
+        seed.user_rating = 5;
+        db::upsert_track(&pool, &seed, false).await.unwrap();
+        mark_offline(&pool, "seed").await;
+
+        // The listener has since given the only song one star on another device.
+        let app = Router::new().route(
+            "/api/radio/start",
+            post(|| async {
+                Json(SeedRadioResponse {
+                    radio_id: "radio".into(),
+                    seed_label: "Band".into(),
+                    owned_tracks: Vec::new(),
+                    prefetch_candidates: Vec::new(),
+                })
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let engine = EndlessEngine::new(
+            pool,
+            Client::new(),
+            Some(format!("http://{addr}")),
+            Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
+        );
+
+        for (song, artist) in [(Some(seed.id), None), (None, Some(seed.artist_name))] {
+            let local = engine
+                .start_radio(song.clone(), artist.clone(), 1, true)
+                .await
+                .unwrap();
+            assert_eq!(local[0].song_id, "seed");
+            let online = engine.start_radio(song, artist, 1, false).await.unwrap();
+            assert!(online.is_empty());
+        }
+        server.abort();
     }
 
     #[tokio::test]

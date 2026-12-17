@@ -208,15 +208,20 @@ impl CatalogSong {
             push_unique_lower(&mut groupings, grp);
         }
 
+        // A compilation can supply only the album artist's ID. Radio needs the
+        // track artist, so reuse that ID only when the credits agree.
         let mbz_artist_id = song
             .mbz_artist_id
-            .clone()
+            .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                song.mbz_album_artist_id
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-            });
+                song.mbz_album_artist_id.as_deref().filter(|id| {
+                    !id.trim().is_empty()
+                        && !artist.trim().is_empty()
+                        && artist.trim().eq_ignore_ascii_case(song.album_artist.trim())
+                })
+            })
+            .map(str::to_owned);
 
         let artist_key = discovery_name(&artist);
         let album_key = discovery_name(&album);
@@ -757,6 +762,25 @@ pub(crate) fn clear_in_memory_recently_deleted_for_test(user_id: &str, song_id: 
 mod tests {
     use super::*;
     use crate::test_navidrome::NavidromeStub;
+
+    #[test]
+    fn radio_never_uses_another_artists_id_from_a_compilation() {
+        let mut browse: NativeBrowseSong = serde_json::from_value(serde_json::json!({
+            "id": "song", "path": "Hits/01.flac", "title": "First", "size": 1000,
+            "libraryId": 1, "libraryPath": "/music", "missing": false,
+            "updatedAt": "2026-07-01T10:00:00Z", "artist": "Solo", "album": "Hits",
+            "albumArtist": "Various Artists", "mbzAlbumArtistId": "compilation"
+        }))
+        .unwrap();
+        let artist_id = |song| CatalogSong::from_native_browse(song).mbz_artist_id;
+        assert_eq!(artist_id(browse.clone()), None);
+        browse.song.mbz_artist_id = Some("solo".into());
+        assert_eq!(artist_id(browse.clone()).as_deref(), Some("solo"));
+        browse.song.mbz_artist_id = None;
+        browse.song.album_artist = "SOLO".into();
+        browse.song.mbz_album_artist_id = Some("solo".into());
+        assert_eq!(artist_id(browse).as_deref(), Some("solo"));
+    }
 
     #[tokio::test]
     async fn concurrent_fetches_coalesce_onto_single_navidrome_request() {

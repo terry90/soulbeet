@@ -184,6 +184,7 @@ mod tests {
         let (base, _) = serve(vec![ok(r#"{"data":[
             {"artist":{"name":"Air"},"title":"La femme d'argent","album":{"title":"Moon Safari"}},
             {"artist":{"name":"Air"},"title":"All I Need"},
+            {"artist":{"name":"Air"},"title":"Kelly Watch the Stars","album":{"title":"Moon Safari"}},
             {"artist":{"name":"Bicep"},"title":"Lido","album":{"title":"Unknown Album"}},
             {"artist":{"name":"Bicep"},"title":"Apricots"}
         ]}"#)]);
@@ -243,7 +244,8 @@ mod tests {
         .await;
         assert!(report.source_errors.is_empty());
         assert_eq!(report.blend_summary.cross_source_matches, 2);
-        assert_eq!(report.diversifier_summary.album_cap_skipped, 1);
+        // The Deezer-only track has no artist MBID, but the other two agree on one.
+        assert_eq!(report.diversifier_summary.album_cap_skipped, 2);
         assert_eq!(report.diversifier_summary.selected_without_album, 2);
         assert_eq!(got.len(), 3);
         let first = got.iter().find(|c| c.artist == "Air").unwrap();
