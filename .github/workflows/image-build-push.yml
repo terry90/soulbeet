@@ -20,28 +20,31 @@ env:
   IMAGE_NAME: docccccc/soulbeet
 
 jobs:
-  # Nothing is pushed until the Rust tests and e2e pass on the commit that
-  # is built. Every checkout here uses github.sha, not github.ref: master can
-  # move while the tests run, and the image must be built from what they tested.
+  # Resolve the target just once, including when a release supplies a tag.
+  # The tests, builds and promotion must all use the same revision.
   tests:
+    needs: metadata
     uses: ./.github/workflows/test.yml
     with:
-      ref: ${{ inputs.ref || github.sha }}
+      ref: ${{ needs.metadata.outputs.commit }}
 
   e2e:
+    needs: metadata
     uses: ./.github/workflows/e2e.yml
     with:
-      ref: ${{ inputs.ref || github.sha }}
+      ref: ${{ needs.metadata.outputs.commit }}
 
   metadata:
     runs-on: ubuntu-latest
     outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
       tag_names: ${{ steps.tag-names.outputs.names }}
       labels: ${{ steps.meta.outputs.labels }}
       rolling: ${{ steps.rolling.outputs.rolling }}
       baseline_size: ${{ steps.baseline.outputs.size }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -51,6 +54,7 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
+          labels: org.opencontainers.image.revision=${{ steps.checkout.outputs.commit }}
           tags: |
             ${{ inputs.tags }}
             type=semver,pattern={{version}}
@@ -75,7 +79,7 @@ jobs:
 
       # Only master and release tags re-point the rolling :light/:medium/:full
       # tags and their per-arch tags. Feature branches and prerelease tags
-      # (v1.2.3-rc.1) publish their own tags only.
+      # (v1.2.3-rc-1) publish their own tags only.
       - name: Decide whether this ref moves the rolling tags
         id: rolling
         shell: bash
@@ -116,7 +120,7 @@ jobs:
                   plat = entry.get("platform", {})
                   if plat.get("architecture") == "amd64" and plat.get("os") == "linux":
                       digest = entry["digest"]
-                      ref = sys.argv[1].split(":")[0] + "@" + digest
+                      ref = sys.argv[1].split("@")[0].split(":")[0] + "@" + digest
                       out = subprocess.run(["docker", "manifest", "inspect", ref], capture_output=True, text=True, check=True)
                       child = json.loads(out.stdout)
                       print(sum(layer.get("size", 0) for layer in child.get("layers", [])))
@@ -150,7 +154,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.metadata.outputs.commit }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -168,34 +172,7 @@ jobs:
         id: commit
         run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Generate platform-specific tags
-        id: platform-tags
-        shell: bash
-        env:
-          TAG_NAMES_CSV: ${{ needs.metadata.outputs.tag_names }}
-          ROLLING: ${{ needs.metadata.outputs.rolling }}
-        run: |
-          IFS=',' read -ra TAG_NAMES <<<"$TAG_NAMES_CSV"
-          SUFFIX="${{ matrix.suffix }}"
-          TIER="${{ matrix.tier }}"
-          SUFFIXED_TAGS=""
-          for SHORT_TAG in "${TAG_NAMES[@]}"; do
-            [ -n "$SHORT_TAG" ] || continue
-            # Per-version, tier-specific, per-arch tag (e.g. v0.6.0-light-amd64).
-            SUFFIXED_TAGS="${SUFFIXED_TAGS},${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-${SUFFIX}"
-          done
-          # Rolling per-tier per-arch tag (e.g. light-amd64). The merge job
-          # uses these to compose the rolling :light/:medium/:full multi-arch
-          # manifests.
-          if [[ "$ROLLING" == true ]]; then
-            SUFFIXED_TAGS="${SUFFIXED_TAGS},${{ env.IMAGE_NAME }}:${TIER}-${SUFFIX}"
-          fi
-          SUFFIXED_TAGS="${SUFFIXED_TAGS#,}"
-          echo "tags=$SUFFIXED_TAGS" >> "$GITHUB_OUTPUT"
-          echo "Generated tags: $SUFFIXED_TAGS"
-
-      # Pushed by digest only, with no tag: the per-arch tags are applied
-      # after the smoke test passes, so a broken image never moves a tag.
+      # No tag is moved until all six builds and smoke tests pass.
       - name: Build and push platform-specific by digest
         id: build
         uses: docker/build-push-action@v7
@@ -296,34 +273,45 @@ jobs:
               ;;
           esac
 
-      # --prefer-index=false copies the tested digest as is, so each tag
-      # points at exactly the image the smoke test ran. The merge job reads
-      # these tags, so it only ever composes tested images.
-      - name: Tag the tested image
+      - name: Record tested image digest
         if: github.event_name != 'pull_request'
-        shell: bash
         env:
-          PLATFORM_TAGS_CSV: ${{ steps.platform-tags.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          set -e
-          IFS=',' read -ra tags <<<"$PLATFORM_TAGS_CSV"
-          args=()
-          for t in "${tags[@]}"; do
-            [ -n "$t" ] || continue
-            args+=(-t "$t")
-          done
-          if [ "${#args[@]}" -eq 0 ]; then
-            echo "::error::No platform tags generated to apply"
-            exit 1
-          fi
-          docker buildx imagetools create --prefer-index=false "${args[@]}" \
-            "${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          echo "$(git rev-parse HEAD) $DIGEST" > "$RUNNER_TEMP/${{ matrix.tier }}-${{ matrix.suffix }}"
+
+      - name: Upload tested image digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ github.run_id }}-${{ matrix.tier }}-${{ matrix.suffix }}
+          path: ${{ runner.temp }}/${{ matrix.tier }}-${{ matrix.suffix }}
+          if-no-files-found: error
+          overwrite: true
 
   merge:
     needs: [metadata, build]
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request'
+    # Share this lock with manual promotions. Keep queued releases intact.
+    concurrency:
+      group: docker-image-promotion
+      queue: max
+    outputs:
+      light_digest: ${{ steps.promote.outputs.light_digest }}
     steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.metadata.outputs.commit }}
+
+      - name: Download this run's tested digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: image-digest-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
@@ -334,44 +322,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Create and push multi-arch manifests
-        shell: bash
+      - name: Publish tested images and multi-arch manifests
+        id: promote
         env:
+          DIGEST_DIR: ${{ runner.temp }}/digests
+          COMMIT: ${{ needs.metadata.outputs.commit }}
+          TARGET_REF: ${{ inputs.ref || github.ref }}
           TAG_NAMES_CSV: ${{ needs.metadata.outputs.tag_names }}
           ROLLING: ${{ needs.metadata.outputs.rolling }}
-        run: |
-          set -e
-          IFS=',' read -ra TAG_NAMES <<<"$TAG_NAMES_CSV"
-          TIERS=(light medium full)
+        run: python3 scripts/publish_images.py
 
-          # For each base tag (e.g. :latest, :v0.6.0), produce one multi-arch
-          # manifest list per tier, then alias the bare base tag to the light
-          # variant (D-CI-02: :latest -> :light, :<version> -> :<version>-light).
-          for SHORT_TAG in "${TAG_NAMES[@]}"; do
-            [ -n "$SHORT_TAG" ] || continue
-            for TIER in "${TIERS[@]}"; do
-              docker buildx imagetools create -t "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-amd64" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-arm64"
-            done
-            # Base-tag alias points at the light variant (D-CI-02).
-            docker buildx imagetools create -t "${{ env.IMAGE_NAME }}:${SHORT_TAG}" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-amd64" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-arm64"
-          done
-
-          # Rolling per-tier multi-arch manifests (:light, :medium, :full).
-          if [[ "$ROLLING" == true ]]; then
-            for TIER in "${TIERS[@]}"; do
-              docker buildx imagetools create -t ${{ env.IMAGE_NAME }}:${TIER} ${{ env.IMAGE_NAME }}:${TIER}-amd64 ${{ env.IMAGE_NAME }}:${TIER}-arm64
-            done
-          else
-            echo "::notice::Skipping rolling per-tier manifests (ref=${{ inputs.ref || github.ref }} is not master or a stable release tag)"
-          fi
-
-  # NFR-16-01 size guard: warn (but do not block, per D-CI-03) if the new
-  # :light manifest's compressed size exceeds the previously-pushed :light
-  # by more than 5 MB. On the very first run after Phase 16 merges, no prior
-  # :light exists yet; we fall back to comparing against the existing :latest
-  # tag, which on Docker Hub today is the single-tier image. On subsequent
-  # runs :light and :latest both point at the freshly-pushed light variant
-  # via the merge job's alias step, so the same lookup serves both cases.
+  # Compare this run's tested amd64 digest to the prior baseline, even if a
+  # subsequent run has already replaced :light when the size check starts.
   size-check:
     needs: [metadata, merge]
     runs-on: ubuntu-latest
@@ -388,10 +350,6 @@ jobs:
         shell: bash
         run: |
           set -e
-          # Sum compressed layer sizes from the manifest descriptor for the
-          # amd64 platform inside the freshly-published :light manifest list.
-          # docker manifest inspect returns the manifest list; we pick the
-          # amd64 child manifest, fetch it, and sum its layers' sizes.
           sum_compressed_size() {
             local ref="$1"
             docker manifest inspect "$ref" 2>/dev/null \
@@ -404,7 +362,7 @@ jobs:
                   plat = entry.get("platform", {})
                   if plat.get("architecture") == "amd64" and plat.get("os") == "linux":
                       digest = entry["digest"]
-                      ref = sys.argv[1].split(":")[0] + "@" + digest
+                      ref = sys.argv[1].split("@")[0].split(":")[0] + "@" + digest
                       out = subprocess.run(["docker", "manifest", "inspect", ref], capture_output=True, text=True, check=True)
                       child = json.loads(out.stdout)
                       print(sum(layer.get("size", 0) for layer in child.get("layers", [])))
@@ -416,7 +374,7 @@ jobs:
           ' "$ref" || echo 0
           }
 
-          NEW_SIZE=$(sum_compressed_size "${{ env.IMAGE_NAME }}:light")
+          NEW_SIZE=$(sum_compressed_size "${{ env.IMAGE_NAME }}@${{ needs.merge.outputs.light_digest }}")
           # Baseline recorded in the metadata job before merge overwrote :latest.
           OLD_SIZE="${{ needs.metadata.outputs.baseline_size || '0' }}"
 

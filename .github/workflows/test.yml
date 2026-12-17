@@ -38,6 +38,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check release versions and image promotion
+        run: python3 scripts/test_release.py
+
       # Same version as the Dockerfile builder image.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
