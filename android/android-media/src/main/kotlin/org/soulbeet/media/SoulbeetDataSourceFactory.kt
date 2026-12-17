@@ -233,7 +233,23 @@ internal class SoulbeetDataSource(
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
 
-        val offlineOnly = dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
+        val core = coreProvider() ?: try {
+            runBlocking {
+                withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
+                    SoulbeetCoreProvider.awaitOrNull(CORE_AWAIT_TIMEOUT_MS)
+                }
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while awaiting SoulbeetCoreProvider for '$trackId'").apply {
+                initCause(e)
+            }
+        } ?: throw IOException("SoulbeetCoreProvider is not initialized")
+
+        // A seek can reopen an online queue item after Offline Only was enabled.
+        // Check the current preference before reusing a pinned HTTP source.
+        val offlineOnly = core.isOfflineOnly() ||
+            dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
         val pinned = if (dataSpec.position > 0L) {
             getPinnedSource(trackId)?.takeUnless { candidate ->
                 (candidate is FfiPlaybackSource.LocalFile && !File(candidate.path).isFile) ||
@@ -244,19 +260,6 @@ internal class SoulbeetDataSource(
         }
 
         val source = pinned ?: run {
-            val core = coreProvider() ?: try {
-                runBlocking {
-                    withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
-                        SoulbeetCoreProvider.awaitOrNull(CORE_AWAIT_TIMEOUT_MS)
-                    }
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw InterruptedIOException("Interrupted while awaiting SoulbeetCoreProvider for '$trackId'").apply {
-                    initCause(e)
-                }
-            } ?: throw IOException("SoulbeetCoreProvider is not initialized")
-
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
@@ -278,7 +281,7 @@ internal class SoulbeetDataSource(
             } ?: throw IOException("Timed out resolving playback source for track '$trackId'")
 
             // The download may have been evicted after the head unit built its queue.
-            if (offlineOnly && resolved is FfiPlaybackSource.StreamUrl) {
+            if (resolved is FfiPlaybackSource.StreamUrl && (offlineOnly || core.isOfflineOnly())) {
                 throw OfflineTrackUnavailableException("Download no longer available for '$trackId'")
             }
             putPinnedSource(trackId, resolved)

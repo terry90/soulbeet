@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.util.concurrent.TimeUnit
@@ -58,11 +59,8 @@ class OfflineSyncWorker(
                 SoulbeetWorkScheduler.drainOutbox(applicationContext, core)
             }
             if (runSync) {
-                core.syncNow(forceFull = forceFullSync)
+                SoulbeetWorkScheduler.syncLibrary(applicationContext, core, forceFullSync)
                 SoulbeetMediaRepository.shared.notifyMixesSynced()
-                // Membership can change on sync. Check saved collections independently
-                // of automatic rules, which may be disabled or require Wi-Fi.
-                SoulbeetWorkScheduler.enqueueManualPins(applicationContext, onlyIfIdle = true)
                 if (!core.isOfflineOnly()) {
                     try {
                         core.warmCoverArtCache(maxItems = 60u, size = 512u)
@@ -255,6 +253,19 @@ object SoulbeetWorkScheduler {
             if (onlyIfIdle) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
+    }
+
+    suspend fun syncLibrary(context: Context, core: CoreClient, forceFull: Boolean = false): FfiSyncReport =
+        syncAndSchedulePins(core, forceFull) { enqueueManualPins(context) }
+
+    // Both foreground and background sync can change playlist membership or audio.
+    // Append a check even if a worker is already processing the pre-sync list.
+    internal suspend fun syncAndSchedulePins(
+        core: CoreClient,
+        forceFull: Boolean,
+        schedule: () -> Unit,
+    ): FfiSyncReport = core.syncNow(forceFull).also {
+        if (!core.isOfflineOnly() && core.listPinnedTargets().isNotEmpty()) schedule()
     }
 
     suspend fun drainOutbox(context: Context, core: CoreClient): FfiDrainReport =

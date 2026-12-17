@@ -14,12 +14,13 @@ import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
+import org.soulbeet.core.FfiSyncReport
 
 class ManualPinDownloadsTest {
     @After
     fun tearDown() = ManualPinDownloads.clear()
 
-    private class SavedPlaylist(size: Int) : FakeCoreClient() {
+    private open class SavedPlaylist(size: Int) : FakeCoreClient() {
         val target = FfiPinTarget.Playlist("road-trip")
         val missing = (1..size).map { "song-$it" }.toMutableSet()
         val downloaded = mutableListOf<String>()
@@ -63,6 +64,28 @@ class ManualPinDownloadsTest {
             assertTrue(core.missing.isEmpty())
             assertNull(ManualPinDownloads.progress.value[core.target])
         }
+    }
+
+    @Test
+    fun syncingASavedPlaylistQueuesItsNewSongsAfterSyncFinishes() = runTest {
+        val core = object : SavedPlaylist(0) {
+            override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
+                missing.add(if (forceFull) "second" else "first")
+                return FfiSyncReport(forceFull, 0uL, 0uL, 1uL, 1uL, 0uL, 0uL, emptyList())
+            }
+        }
+        val pending = mutableListOf<String>()
+        for (full in listOf(false, true)) {
+            val report = SoulbeetWorkScheduler.syncAndSchedulePins(core, full) {
+                pending.addAll(core.missing)
+            }
+            assertEquals(full, report.fullSync)
+            assertFalse(core.reconcile())
+        }
+        assertEquals(listOf("first", "second"), pending)
+        assertEquals(pending, core.downloaded)
+        core.active = false
+        SoulbeetWorkScheduler.syncAndSchedulePins(core, false) { error("Pin was removed") }
     }
 
     @Test

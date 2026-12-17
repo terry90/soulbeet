@@ -1855,7 +1855,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val syncSucceeded = withContext(Dispatchers.IO) {
                     pushWeatherCoordinatesToCore(core, savedConfig)
-                    runCatching { core.syncNow(forceFull = false) }.isSuccess
+                    runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }.isSuccess
                 }
                 _uiState.update { it.copy(isSyncing = false) }
                 if (syncSucceeded) {
@@ -4218,7 +4218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     withContext(Dispatchers.IO) {
                         runCatching {
                             SoulbeetWorkScheduler.drainOutbox(appContext, core)
-                            core.syncNow(forceFull = false)
+                            SoulbeetWorkScheduler.syncLibrary(appContext, core)
                         }
                     }
                     if (discoverRefreshGen.get() == gen) {
@@ -4246,7 +4246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
-                    core.syncNow(forceFull = forceFull)
+                    SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
                 }
             }
             _uiState.update { it.copy(isSyncing = false) }
@@ -7545,7 +7545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching { core?.syncSongById(songId) }.getOrNull()
                                 ?: run {
                                     pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                                    runCatching { core?.syncNow(forceFull = false) }
+                                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                                     runCatching { core?.getTrack(songId) }.getOrNull()
                                 }
                         }
@@ -7571,7 +7571,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         withContext(ioDispatcher) {
                             pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                            runCatching { core?.syncNow(forceFull = false) }
+                            runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                         }
                         if (sessionGen.get() != mySessionGen) return@launch
                         val resolvedLocal = core?.let {
@@ -8266,7 +8266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { core?.syncSongById(songId) }.getOrNull()
             } ?: run {
                 pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                runCatching { core?.syncNow(forceFull = false) }
+                runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                 core?.getTrack(songId)
             }
         }
@@ -9196,7 +9196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (core != null && !core.isOfflineOnly()) {
             pushWeatherCoordinatesToCore(core, _uiState.value.config)
             withContext(Dispatchers.IO) {
-                runCatching { core.syncNow(forceFull = false) }
+                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }
             }
         }
         refreshLibrarySnapshot()
@@ -9920,7 +9920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeCore.isOfflineOnly()) return@launch
             pushWeatherCoordinatesToCore(activeCore, cfg)
             withContext(Dispatchers.IO) {
-                runCatching { activeCore.syncNow(forceFull = false) }
+                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, activeCore) }
             }
         }
     }

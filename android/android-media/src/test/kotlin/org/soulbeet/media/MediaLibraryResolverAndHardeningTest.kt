@@ -276,6 +276,26 @@ class MediaLibraryResolverAndHardeningTest {
     }
 
     @Test
+    fun enablingOfflineOnlyPreventsRangeSeeksFromReusingTheStream() {
+        val core = FakeCoreClient().apply {
+            playbackSourceHandler = { _, _ ->
+                FfiPlaybackSource.StreamUrl("https://music.example.com/stream", "flac", null, emptyList())
+            }
+        }
+        val factory = SoulbeetDataSourceFactory(coreProvider = { core })
+        val ds = factory.createDataSource() as SoulbeetDataSource
+        val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song"))
+        val seek = initial.buildUpon().setPosition(256L).build()
+        ds.resolveSoulbeetSource(initial)
+        ds.resolveSoulbeetSource(seek)
+        assertEquals(listOf("song" to false), core.playbackSourceCalls)
+        core.setOfflineOnly(true)
+        val error = runCatching { ds.resolveSoulbeetSource(seek) }.exceptionOrNull()
+        assertTrue(error is OfflineTrackUnavailableException)
+        assertEquals(listOf("song" to false, "song" to true), core.playbackSourceCalls)
+    }
+
+    @Test
     fun dataSourceUsesAuthenticatedHttpFactoryWhenHeadersPresent() {
         val core = FakeCoreClient().apply {
             playbackSourceHandler = { id, _ ->
