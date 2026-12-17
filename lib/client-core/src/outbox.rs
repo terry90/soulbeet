@@ -332,8 +332,13 @@ impl MutationOutbox {
         tx.commit().await?;
 
         if let Some((pin_removed, offline_paths)) = drop_cleanup {
+            let storage = self
+                .cache
+                .as_ref()
+                .map(|cache| cache.audio_storage.clone())
+                .unwrap_or_default();
             for path in offline_paths {
-                let _ = tokio::fs::remove_file(path).await;
+                storage.remove(&path).await;
             }
             if pin_removed {
                 if let Some(ref cache) = self.cache {

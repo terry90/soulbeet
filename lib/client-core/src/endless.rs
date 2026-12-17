@@ -11,6 +11,7 @@ use shared::replaygain::ReplayGainInfo;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
+use crate::audio_storage::AudioStorage;
 use crate::db;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{LocalTrack, SoulbeetAuth};
@@ -118,6 +119,7 @@ impl ServerEndlessSettingsWire {
 #[derive(Clone)]
 pub struct EndlessEngine {
     pool: SqlitePool,
+    audio_storage: AudioStorage,
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -132,10 +134,16 @@ impl EndlessEngine {
     ) -> Self {
         Self {
             pool,
+            audio_storage: AudioStorage::default(),
             http,
             soulbeet_base_url,
             soulbeet_auth,
         }
+    }
+
+    pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
+        self.audio_storage = audio_storage;
+        self
     }
 
     fn base_url(&self) -> Option<&str> {
@@ -252,7 +260,11 @@ impl EndlessEngine {
             local_req.include_discovery = Some(cached.include_discovery);
         }
 
-        endless_next_local(&self.pool, offline_only, local_req).await
+        let excluded = self
+            .audio_storage
+            .offline_exclusions(&self.pool, offline_only)
+            .await?;
+        endless_next_filtered(&self.pool, excluded.as_deref(), local_req).await
     }
 
     /// Starts an instant radio station from either a seed track ID or a seed artist name.
@@ -346,12 +358,16 @@ impl EndlessEngine {
         }
 
         let settings = self.load_cached_settings().await.unwrap_or_default();
+        let excluded = self
+            .audio_storage
+            .offline_exclusions(&self.pool, offline_only)
+            .await?;
 
         if let Some(song_id) = normalized_song {
             let eligible_seed = load_eligible_track_by_id(
                 &self.pool,
                 &song_id,
-                offline_only,
+                excluded.as_deref(),
                 settings.include_discovery,
             )
             .await?;
@@ -362,9 +378,9 @@ impl EndlessEngine {
             }
             let remaining = effective_limit.saturating_sub(out.len());
             if remaining > 0 {
-                let resp = endless_next_local(
+                let resp = endless_next_filtered(
                     &self.pool,
-                    offline_only,
+                    excluded.as_deref(),
                     EndlessRequest {
                         recent_played_ids: vec![song_id],
                         recent_skipped_ids: Vec::new(),
@@ -385,7 +401,7 @@ impl EndlessEngine {
         let artist_seeds = load_artist_seed_tracks(
             &self.pool,
             &artist_name,
-            offline_only,
+            excluded.as_deref(),
             settings.include_discovery,
             3,
         )
@@ -405,9 +421,9 @@ impl EndlessEngine {
 
         let remaining = effective_limit.saturating_sub(out.len());
         if remaining > 0 {
-            let resp = endless_next_local(
+            let resp = endless_next_filtered(
                 &self.pool,
-                offline_only,
+                excluded.as_deref(),
                 EndlessRequest {
                     recent_played_ids: seed_ids,
                     recent_skipped_ids: Vec::new(),
@@ -552,6 +568,17 @@ pub async fn endless_next_local(
     offline_only: bool,
     req: EndlessRequest,
 ) -> CoreResult<EndlessResponse> {
+    let excluded = AudioStorage::default()
+        .offline_exclusions(pool, offline_only)
+        .await?;
+    endless_next_filtered(pool, excluded.as_deref(), req).await
+}
+
+async fn endless_next_filtered(
+    pool: &SqlitePool,
+    offline_exclusions: Option<&str>,
+    req: EndlessRequest,
+) -> CoreResult<EndlessResponse> {
     let seed = {
         let bytes = uuid::Uuid::new_v4().as_u128();
         let mixed = (bytes as u64) ^ ((bytes >> 64) as u64);
@@ -561,12 +588,12 @@ pub async fn endless_next_local(
             mixed
         }
     };
-    endless_next_local_with_seed(pool, offline_only, req, seed).await
+    endless_next_local_with_seed(pool, offline_exclusions, req, seed).await
 }
 
 async fn endless_next_local_with_seed(
     pool: &SqlitePool,
-    offline_only: bool,
+    offline_exclusions: Option<&str>,
     req: EndlessRequest,
     rng_seed: u64,
 ) -> CoreResult<EndlessResponse> {
@@ -584,7 +611,7 @@ async fn endless_next_local_with_seed(
 
     // 1. Load all local candidate tracks (joining offline_downloads when offline_only == true)
     //    and hydrate pending discovery flags across tracks/discovery_tracks/paths.
-    let mut all_tracks = load_candidate_tracks(pool, offline_only).await?;
+    let mut all_tracks = load_candidate_tracks(pool, offline_exclusions).await?;
     db::hydrate_tracks_discovery_flags(pool, &mut all_tracks).await?;
 
     // Compute per-artist library affinity from non-1-star tracks before filtering exclusions.
@@ -1349,14 +1376,18 @@ fn tokenize_genre(raw: &str) -> Vec<String> {
         .collect()
 }
 
-async fn load_candidate_tracks(pool: &SqlitePool, offline_only: bool) -> CoreResult<Vec<LocalTrack>> {
-    let tracks = if offline_only {
+async fn load_candidate_tracks(
+    pool: &SqlitePool,
+    offline_exclusions: Option<&str>,
+) -> CoreResult<Vec<LocalTrack>> {
+    let tracks = if let Some(excluded) = offline_exclusions {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.*
             FROM tracks t
             INNER JOIN offline_downloads od ON od.track_id = t.id
             WHERE t.user_rating != 1
+              AND od.track_id NOT IN (SELECT value FROM json_each(?))
               AND NOT EXISTS (
                   SELECT 1 FROM discovery_tracks dt
                   WHERE dt.song_id = t.id
@@ -1374,6 +1405,7 @@ async fn load_candidate_tracks(pool: &SqlitePool, offline_only: bool) -> CoreRes
               )
             "#,
         )
+        .bind(excluded)
         .fetch_all(pool)
         .await?
     } else {
@@ -1408,16 +1440,17 @@ async fn load_candidate_tracks(pool: &SqlitePool, offline_only: bool) -> CoreRes
 async fn load_eligible_track_by_id(
     pool: &SqlitePool,
     song_id: &str,
-    offline_only: bool,
+    offline_exclusions: Option<&str>,
     include_discovery: bool,
 ) -> CoreResult<Option<LocalTrack>> {
-    let mut track = if offline_only {
+    let mut track = if let Some(excluded) = offline_exclusions {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.*
             FROM tracks t
             INNER JOIN offline_downloads od ON od.track_id = t.id
             WHERE t.id = ?
+              AND od.track_id NOT IN (SELECT value FROM json_each(?))
               AND t.user_rating != 1
               AND NOT EXISTS (
                   SELECT 1 FROM discovery_tracks dt
@@ -1438,6 +1471,7 @@ async fn load_eligible_track_by_id(
             "#,
         )
         .bind(song_id)
+        .bind(excluded)
         .fetch_optional(pool)
         .await?
     } else {
@@ -1482,17 +1516,18 @@ async fn load_eligible_track_by_id(
 async fn load_artist_seed_tracks(
     pool: &SqlitePool,
     artist_name: &str,
-    offline_only: bool,
+    offline_exclusions: Option<&str>,
     include_discovery: bool,
     limit: usize,
 ) -> CoreResult<Vec<LocalTrack>> {
-    let mut rows = if offline_only {
+    let mut rows = if let Some(excluded) = offline_exclusions {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.*
             FROM tracks t
             INNER JOIN offline_downloads od ON od.track_id = t.id
             WHERE LOWER(TRIM(t.artist_name)) = LOWER(TRIM(?))
+              AND od.track_id NOT IN (SELECT value FROM json_each(?))
               AND t.user_rating != 1
               AND NOT EXISTS (
                   SELECT 1 FROM discovery_tracks dt
@@ -1513,6 +1548,7 @@ async fn load_artist_seed_tracks(
             "#,
         )
         .bind(artist_name)
+        .bind(excluded)
         .fetch_all(pool)
         .await?
     } else {
@@ -1800,7 +1836,7 @@ mod tests {
 
         let resp = endless_next_local_with_seed(
             &pool,
-            false,
+            None,
             EndlessRequest {
                 recent_played_ids: vec!["seed-1".into()],
                 recent_skipped_ids: vec!["skip-1".into()],
@@ -1867,7 +1903,7 @@ mod tests {
 
         let resp = endless_next_local_with_seed(
             &pool,
-            false,
+            None,
             EndlessRequest {
                 recent_played_ids: vec!["seed".into()],
                 feel: Some(EndlessFeel::Tight),
@@ -2084,7 +2120,7 @@ mod tests {
 
         let resp = endless_next_local_with_seed(
             &pool,
-            false,
+            None,
             EndlessRequest {
                 recent_played_ids: vec!["seed".into()],
                 feel: Some(EndlessFeel::Tight),

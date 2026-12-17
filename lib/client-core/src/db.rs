@@ -1302,7 +1302,7 @@ pub async fn list_tracks_by_album(
 fn push_track_list_from_where<'a>(
     qb: &mut QueryBuilder<'a, Sqlite>,
     fts_query: Option<&'a str>,
-    offline_only: bool,
+    offline_exclusions: Option<&'a str>,
     starred_only: bool,
     join_albums: bool,
 ) {
@@ -1311,8 +1311,11 @@ fn push_track_list_from_where<'a>(
     } else {
         qb.push(" FROM tracks t");
     }
-    if offline_only {
+    if let Some(excluded) = offline_exclusions {
         qb.push(" INNER JOIN offline_downloads od ON od.track_id = t.id");
+        qb.push(" AND od.track_id NOT IN (SELECT value FROM json_each(")
+            .push_bind(excluded)
+            .push("))");
     }
     if join_albums {
         qb.push(" LEFT JOIN albums a ON a.id = t.album_id");
@@ -1383,6 +1386,14 @@ fn track_sort_order_by(sort: TrackSort, ascending: bool) -> &'static str {
 }
 
 pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<TrackPage> {
+    list_tracks_with_storage(pool, q, &crate::audio_storage::AudioStorage::default()).await
+}
+
+pub(crate) async fn list_tracks_with_storage(
+    pool: &SqlitePool,
+    q: &TrackListQuery,
+    storage: &crate::audio_storage::AudioStorage,
+) -> CoreResult<TrackPage> {
     let limit = i64::from(if q.limit == 0 { 100 } else { q.limit }.clamp(1, 500));
     let offset = i64::from(q.offset);
     let join_albums = q.sort == TrackSort::RecentlyAdded;
@@ -1400,6 +1411,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
         None => None,
     };
 
+    let offline_exclusions = storage.offline_exclusions(pool, q.offline_only).await?;
     // Execute COUNT and SELECT inside one read transaction for snapshot consistency.
     let mut tx = pool.begin().await?;
 
@@ -1407,7 +1419,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
     push_track_list_from_where(
         &mut count_qb,
         fts_query.as_deref(),
-        q.offline_only,
+        offline_exclusions.as_deref(),
         q.starred_only,
         false,
     );
@@ -1426,7 +1438,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
     push_track_list_from_where(
         &mut data_qb,
         fts_query.as_deref(),
-        q.offline_only,
+        offline_exclusions.as_deref(),
         q.starred_only,
         join_albums,
     );

@@ -137,7 +137,7 @@ class SoulbeetApplication : Application() {
         }
 
         val config = snapshot.toFfiClientConfig(this)
-        val client = SoulbeetCoreProvider.open(config)
+        val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
         client.setOfflineOnly(snapshot.offlineOnly)
 
         val switchedAccount = runCatching {

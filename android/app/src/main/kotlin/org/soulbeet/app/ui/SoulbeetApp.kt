@@ -728,6 +728,7 @@ private fun MainStudioShell(
             onChangeEndlessTriggerRemaining = viewModel::setEndlessTriggerRemaining,
             onToggleEndlessIncludeDiscovery = viewModel::setEndlessIncludeDiscovery,
             onSelectCacheQuota = viewModel::setCacheMaxAudioBytes,
+            onSelectDownloadFolder = viewModel::setDownloadFolder,
             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
             onToggleAutoPinDriveMix = viewModel::setAutoPinDriveMix,
             onToggleAutoPinStarred = viewModel::setAutoPinStarred,

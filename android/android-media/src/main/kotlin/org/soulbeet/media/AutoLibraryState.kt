@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -12,8 +13,16 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 
-fun FfiDownloadOutcome.isPlayableOffline(): Boolean =
-    File(localPath).run { isFile && canRead() && length().let { it > 0L && it.toULong() == sizeBytes } }
+internal fun String.offlineDocumentUri(): Uri? =
+    if (startsWith("content://")) Uri.parse(this) else null
+
+fun FfiDownloadOutcome.isPlayableOffline(): Boolean {
+    if (sizeBytes == 0uL) return false
+    // listOfflineTracks already checked the provider's read access and document size.
+    // Reopening every document here would duplicate those checks for each browse request.
+    localPath.offlineDocumentUri()?.let { return !it.authority.isNullOrBlank() && it.pathSegments.isNotEmpty() }
+    return File(localPath).run { isFile && canRead() && length().toULong() == sizeBytes }
+}
 
 @OptIn(UnstableApi::class)
 internal object AutoLibraryState {

@@ -141,6 +141,8 @@ open class FakeCoreClient : CoreClient {
 
     override fun isOfflineOnly(): Boolean = offlineOnlyFlag
 
+    override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit
+
     override fun setOfflineOnly(offlineOnly: Boolean) {
         offlineOnlyFlag = offlineOnly
     }

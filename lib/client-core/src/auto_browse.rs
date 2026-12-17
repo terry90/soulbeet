@@ -4,6 +4,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, Utc};
 use sqlx::SqlitePool;
 
+use crate::audio_storage::AudioStorage;
 use crate::db::{
     hydrate_tracks_discovery_flags, load_playback_session, save_playback_session,
     NON_SEASONAL_DISCOVERY_DT_SQL,
@@ -88,11 +89,20 @@ pub const AZ_ALBUM_BUCKETS: [(&str, &str, char, char); 6] = [
 #[derive(Clone)]
 pub struct AutoBrowseEngine {
     pool: SqlitePool,
+    audio_storage: AudioStorage,
 }
 
 impl AutoBrowseEngine {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            audio_storage: AudioStorage::default(),
+        }
+    }
+
+    pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
+        self.audio_storage = audio_storage;
+        self
     }
 
     /// Returns the 4 fixed Android Auto root tabs (`For You`, `Playlists`, `Library`, `Radio`).

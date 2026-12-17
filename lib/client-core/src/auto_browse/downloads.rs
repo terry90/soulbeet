@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio_storage::Availability;
 
 pub(super) fn download_subtitle(total: i64, saved: i64, offline: bool) -> String {
     if offline {
@@ -34,21 +35,16 @@ impl AutoBrowseEngine {
             query = query.bind(value);
         }
         let rows = query.fetch_all(&self.pool).await?;
-        if rows.is_empty() {
-            return Ok(HashSet::new());
-        }
-        Ok(tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .filter(|(_, path, bytes)| {
-                    *bytes > 0
-                        && std::fs::metadata(path)
-                            .is_ok_and(|m| m.is_file() && m.len() == *bytes as u64)
-                })
-                .map(|(id, _, _)| id)
-                .collect()
-        })
-        .await
-        .map_err(std::io::Error::other)?)
+        let (ids, files): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .map(|(id, path, size)| (id, (path, size)))
+            .unzip();
+        let states = self.audio_storage.inspect(files).await?;
+        Ok(ids
+            .into_iter()
+            .zip(states)
+            .filter_map(|(id, state)| (state == Availability::Complete).then_some(id))
+            .collect())
     }
 
     /// A single bound JSON array avoids the SQLite bind limit for large collections.

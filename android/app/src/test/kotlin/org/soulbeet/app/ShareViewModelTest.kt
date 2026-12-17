@@ -959,6 +959,7 @@ class ShareViewModelTest {
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
+        override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit
         override fun setEventListener(listener: CoreEventListener) = Unit
         override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
         override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit

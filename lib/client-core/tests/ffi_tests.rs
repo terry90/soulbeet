@@ -31,6 +31,9 @@ use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
 };
 
+#[path = "ffi/shared_audio.rs"]
+mod shared_audio;
+
 fn test_config(tmp: &TempDir, base_url: Option<String>, offline_only: bool) -> FfiClientConfig {
     let navidrome = base_url.as_ref().map(|u| FfiNavidromeCredentials {
         base_url: u.clone(),

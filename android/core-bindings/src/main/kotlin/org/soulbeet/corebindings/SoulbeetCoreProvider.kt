@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiClientConfig
+import org.soulbeet.core.SharedAudioStorage
 import org.soulbeet.core.SoulbeetCoreHandle
 import org.soulbeet.core.SoulbeetCoreHandleInterface
 
@@ -140,11 +141,12 @@ object SoulbeetCoreProvider {
      * Synchronously opens and installs the shared [CoreClient] if not already initialized.
      * Safe to invoke from `Application.onCreate` or `ContentProvider` initialization paths.
      */
-    fun openSync(config: FfiClientConfig): CoreClient {
+    fun openSync(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
         instance?.let { return it }
         val (result, deferred) = synchronized(lock) {
             instance?.let { return it }
             val created = UniFFiCoreClient(SoulbeetCoreHandle.openSync(config))
+            storage?.let(created::setSharedAudioStorage)
             instance = created
             explicitlyUnconfigured = false
             created to readyDeferred
@@ -156,9 +158,10 @@ object SoulbeetCoreProvider {
     /**
      * Asynchronously opens and installs the shared [CoreClient] if not already initialized.
      */
-    suspend fun open(config: FfiClientConfig): CoreClient {
+    suspend fun open(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
         instance?.let { return it }
         val opened = UniFFiCoreClient(SoulbeetCoreHandle.open(config))
+        storage?.let(opened::setSharedAudioStorage)
         var discardNew = false
         val (winner, deferred) = synchronized(lock) {
             val existing = instance

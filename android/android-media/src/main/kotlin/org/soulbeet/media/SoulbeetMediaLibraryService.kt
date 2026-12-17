@@ -1388,6 +1388,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         repository.setIsUnmeteredNetwork(monitor.isUnmetered.value)
 
         val dsFactory = SoulbeetDataSourceFactory(
+            context = applicationContext,
             coreProvider = { coreOrNull() },
             qualityProfileProvider = {
                 val unmetered = networkQualityMonitor?.isUnmetered?.value

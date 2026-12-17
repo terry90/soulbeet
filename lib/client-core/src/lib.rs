@@ -1,3 +1,4 @@
+mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
 pub mod connect;
@@ -128,7 +129,8 @@ impl SoulbeetCore {
             http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
-        );
+        )
+        .with_audio_storage(cache.audio_storage.clone());
         let share = ShareClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -144,13 +146,15 @@ impl SoulbeetCore {
             http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
-        );
+        )
+        .with_audio_storage(cache.audio_storage.clone());
         let transfers = Arc::new(TransfersClient::new(
             http,
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
-        let auto_browse = AutoBrowseEngine::new(pool.clone());
+        let auto_browse =
+            AutoBrowseEngine::new(pool.clone()).with_audio_storage(cache.audio_storage.clone());
         let connect = Arc::new(ConnectClient::new(
             config.device_id.clone(),
             config.device_name.clone(),
@@ -364,7 +368,7 @@ impl SoulbeetCore {
     }
 
     pub async fn list_tracks(&self, query: &TrackListQuery) -> CoreResult<TrackPage> {
-        db::list_tracks(&self.pool, query).await
+        db::list_tracks_with_storage(&self.pool, query, &self.cache.audio_storage).await
     }
 
     pub async fn list_tracks_by_playlist(&self, playlist_id: &str) -> CoreResult<Vec<LocalTrack>> {

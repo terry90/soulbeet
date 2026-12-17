@@ -1318,7 +1318,7 @@ impl SyncEngine {
         tx.commit().await?;
 
         for path in orphan_audio_paths {
-            let _ = tokio::fs::remove_file(&path).await;
+            self.cache.audio_storage.remove(&path).await;
         }
         if pins_removed {
             self.cache.reconcile_after_pin_removal_locked().await?;
@@ -1370,7 +1370,7 @@ impl SyncEngine {
         tx.commit().await?;
 
         for path in orphan_audio_paths {
-            let _ = tokio::fs::remove_file(&path).await;
+            self.cache.audio_storage.remove(&path).await;
         }
         if pins_removed {
             self.cache.reconcile_after_pin_removal_locked().await?;
@@ -1876,7 +1876,7 @@ impl SyncEngine {
             tx.commit().await?;
 
             for path in orphan_audio_paths {
-                let _ = tokio::fs::remove_file(&path).await;
+                self.cache.audio_storage.remove(&path).await;
             }
             if pins_removed {
                 self.cache.reconcile_after_pin_removal_locked().await?;
@@ -2569,7 +2569,7 @@ impl SyncEngine {
                             delete_tracks_local_tx(&mut tx, &[sid.as_str()], false).await?;
                         tx.commit().await?;
                         for path in offline_paths {
-                            let _ = tokio::fs::remove_file(path).await;
+                            self.cache.audio_storage.remove(&path).await;
                         }
                         if pin_removed {
                             self.cache.reconcile_after_pin_removal_locked().await?;

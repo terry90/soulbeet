@@ -14,6 +14,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{watch, Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
+use crate::audio_storage::{is_document, AudioStorage, Availability};
 use crate::db::now_unix;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
@@ -75,10 +76,6 @@ impl AudioSource {
         };
         (format.to_string(), bit_rate)
     }
-}
-
-fn is_complete_audio_file(metadata: &std::fs::Metadata, size_bytes: i64) -> bool {
-    metadata.is_file() && size_bytes > 0 && metadata.len() == size_bytes as u64
 }
 
 fn audio_mime(content_type: Option<&str>) -> Option<&'static str> {
@@ -240,6 +237,7 @@ impl Drop for CoverArtInFlightGuard {
 /// disk-budget LRU eviction (never evicting pinned tracks), and local cover-art caching.
 #[derive(Clone)]
 pub struct CacheManager {
+    pub(crate) audio_storage: AudioStorage,
     pool: SqlitePool,
     http: Client,
     cache_dir: PathBuf,
@@ -262,6 +260,7 @@ impl CacheManager {
         navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
     ) -> Self {
         Self {
+            audio_storage: AudioStorage::default(),
             pool,
             http,
             cache_dir,
@@ -332,8 +331,12 @@ impl CacheManager {
             .await?;
 
             if let Some(entry) = cached {
-                match tokio::fs::metadata(&entry.local_path).await {
-                    Ok(meta) if is_complete_audio_file(&meta, entry.size_bytes) => {
+                let state = self
+                    .audio_storage
+                    .inspect(vec![(entry.local_path.clone(), entry.size_bytes)])
+                    .await?[0];
+                match state {
+                    Availability::Complete => {
                         sqlx::query(
                             "UPDATE offline_downloads SET last_accessed_at = ? WHERE track_id = ?",
                         )
@@ -347,14 +350,14 @@ impl CacheManager {
                             bit_rate: entry.bit_rate.map(|b| b.max(0) as u32),
                         });
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Availability::Missing => {
                         sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
                             .bind(track_id)
                             .execute(&self.pool)
                             .await?;
                     }
-                    // Keep the path in the index so replacement can clean up the broken file.
-                    _ => {}
+                    // A broken file can be replaced. A revoked grant can be restored.
+                    Availability::Incomplete | Availability::Inaccessible => {}
                 }
             }
         }
@@ -435,34 +438,33 @@ impl CacheManager {
     }
 
     async fn missing_tracks(&self, tracks: &[String]) -> CoreResult<Vec<String>> {
-        let cached = sqlx::query_as::<_, (String, String, i64)>(
-            "SELECT track_id, local_path, size_bytes FROM offline_download_status
-             WHERE is_current AND track_id IN (SELECT value FROM json_each(?))",
+        let cached = sqlx::query_as::<_, (String, String, i64, bool)>(
+            "SELECT track_id, local_path, size_bytes, is_current FROM offline_download_status
+             WHERE track_id IN (SELECT value FROM json_each(?))",
         )
         .bind(serde_json::to_string(tracks)?)
         .fetch_all(&self.pool)
         .await?;
-        // Check a large pin in one blocking task instead of dispatching a task
-        // per file while holding the cache lock.
-        let present = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-            let mut ids = HashSet::new();
-            for (id, path, size) in cached {
-                match std::fs::metadata(&path) {
-                    Ok(meta) if is_complete_audio_file(&meta, size) => {
-                        ids.insert(id);
-                    }
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                    _ => {}
-                }
-            }
-            Ok(ids)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
+        let (entries, files): (Vec<_>, Vec<_>) = cached
+            .into_iter()
+            .map(|(id, path, size, current)| ((id, current), (path, size)))
+            .unzip();
+        let states = self.audio_storage.inspect(files).await?;
+        // A temporary loss of access must not cause another copy of an entire
+        // saved collection to be downloaded, even if its metadata changed.
+        let skip: HashSet<_> = entries
+            .into_iter()
+            .zip(states)
+            .filter_map(|((id, current), state)| {
+                (state == Availability::Inaccessible
+                    || (current && state == Availability::Complete))
+                    .then_some(id)
+            })
+            .collect();
         let mut seen = HashSet::new();
         Ok(tracks
             .iter()
-            .filter(|id| !present.contains(*id) && seen.insert(*id))
+            .filter(|id| !skip.contains(*id) && seen.insert(*id))
             .cloned()
             .collect())
     }
@@ -508,7 +510,7 @@ impl CacheManager {
             crate::db::delete_album_local(&self.pool, album_id).await?;
         let removed_files = !offline_paths.is_empty();
         for path in offline_paths {
-            let _ = tokio::fs::remove_file(path).await;
+            self.audio_storage.remove(&path).await;
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
@@ -525,7 +527,7 @@ impl CacheManager {
             crate::db::delete_tracks_local(&self.pool, song_ids).await?;
         let removed_files = !offline_paths.is_empty();
         for path in offline_paths {
-            let _ = tokio::fs::remove_file(path).await;
+            self.audio_storage.remove(&path).await;
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
@@ -550,9 +552,8 @@ impl CacheManager {
     }
 
     /// Cooperatively cancellable variant of [`Self::download_track`].
-    /// Checks `cancelled` during HTTP streaming (cleaning up the `.part` file via RAII guard),
-    /// while executing the rename + SQLite registration + budget eviction atomically under
-    /// `cache_lock`.
+    /// Checks `cancelled` during streaming and after publication. Only registration
+    /// and eviction require the cache lock since each transfer creates a fresh file.
     pub async fn download_track_cancellable(
         &self,
         track_id: &str,
@@ -577,6 +578,9 @@ impl CacheManager {
         let subsonic = SubsonicClient::new(self.http.clone(), creds);
         let url = subsonic.download_url(track_id, profile)?;
         let source = AudioSource::load(&self.pool, track_id).await?;
+        // A folder change applies to the next transfer. Never move an existing
+        // download just because the user chose another destination.
+        let destination = self.audio_storage.destination().await?;
 
         let resp = self.http.get(&url).send().await?;
         let status = resp.status();
@@ -638,20 +642,43 @@ impl CacheManager {
             )));
         }
 
-        let _guard = self.cache_lock.lock().await;
-        let prev_path: Option<String> =
-            sqlx::query_scalar("SELECT local_path FROM offline_downloads WHERE track_id = ?")
-                .bind(track_id)
-                .fetch_optional(&self.pool)
-                .await?;
-
-        // Keep the unique filename. Even a same-codec replacement must leave
-        // the previous file intact until SQLite has committed the new path.
         let (format, bit_rate) = source.media_info(profile, content_type.as_deref(), &header);
-        let final_path = part_path.with_extension(sanitize_extension(&format));
-        tokio::fs::rename(&part_path, &final_path).await?;
-        part_guard.disarm();
+        // Copy to the provider outside the cache lock so slow storage does not
+        // block unrelated playback. Both destinations create a fresh object.
+        let final_path = if let Some(tree) = destination {
+            let (artist, title) = sqlx::query_as::<_, (String, String)>(
+                "SELECT artist_name, title FROM tracks WHERE id = ?",
+            )
+            .bind(track_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or_else(|| (String::new(), track_id.to_owned()));
+            self.audio_storage
+                .publish(
+                    tree,
+                    part_path.display().to_string(),
+                    artist,
+                    title,
+                    format.clone(),
+                    size_bytes,
+                )
+                .await?
+        } else {
+            let path = part_path.with_extension(sanitize_extension(&format));
+            tokio::fs::rename(&part_path, &path).await?;
+            part_guard.disarm();
+            path.display().to_string()
+        };
+        // Shared audio is now stored only in the selected folder.
+        drop(part_guard);
 
+        let _guard = self.cache_lock.lock().await;
+        if cancelled.load(Ordering::Relaxed) {
+            self.audio_storage.remove(&final_path).await;
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled").into(),
+            );
+        }
         let entry = match self
             .register_cached_file_locked(
                 track_id,
@@ -662,14 +689,13 @@ impl CacheManager {
                 pinned,
                 pin_source,
                 now_unix(),
-                prev_path,
                 source.revision.as_deref(),
             )
             .await
         {
             Ok(entry) => entry,
             Err(err) => {
-                let _ = tokio::fs::remove_file(&final_path).await;
+                self.audio_storage.remove(&final_path).await;
                 return Err(err);
             }
         };
@@ -695,22 +721,16 @@ impl CacheManager {
     ) -> CoreResult<OfflineTrackEntry> {
         let _guard = self.cache_lock.lock().await;
         let source = AudioSource::load(&self.pool, track_id).await?;
-        let prev_path: Option<String> =
-            sqlx::query_scalar("SELECT local_path FROM offline_downloads WHERE track_id = ?")
-                .bind(track_id)
-                .fetch_optional(&self.pool)
-                .await?;
         let entry = self
             .register_cached_file_locked(
                 track_id,
-                local_path,
+                &local_path.to_string_lossy(),
                 format,
                 bit_rate,
                 size_bytes,
                 pinned,
                 pin_source,
                 accessed_at,
-                prev_path,
                 source.revision.as_deref(),
             )
             .await?;
@@ -722,18 +742,21 @@ impl CacheManager {
     async fn register_cached_file_locked(
         &self,
         track_id: &str,
-        local_path: &Path,
+        new_path: &str,
         format: &str,
         bit_rate: Option<u32>,
         size_bytes: u64,
         pinned: bool,
         pin_source: Option<&str>,
         accessed_at: i64,
-        prev_path: Option<String>,
         source_revision: Option<&str>,
     ) -> CoreResult<OfflineTrackEntry> {
         let effective_pinned = pinned || self.is_track_pinned_by_rules(track_id).await?;
-        let new_path_str = local_path.display().to_string();
+        let prev_path: Option<String> =
+            sqlx::query_scalar("SELECT local_path FROM offline_downloads WHERE track_id = ?")
+                .bind(track_id)
+                .fetch_optional(&self.pool)
+                .await?;
         let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
 
         let mut tx = self.pool.begin().await?;
@@ -781,7 +804,7 @@ impl CacheManager {
             "#,
         )
         .bind(track_id)
-        .bind(&new_path_str)
+        .bind(new_path)
         .bind(format)
         .bind(bit_rate.map(i64::from))
         .bind(size_i64)
@@ -798,8 +821,8 @@ impl CacheManager {
         tx.commit().await?;
 
         if let Some(old_path) = prev_path {
-            if old_path != new_path_str {
-                let _ = tokio::fs::remove_file(&old_path).await;
+            if old_path != new_path {
+                self.audio_storage.remove(&old_path).await;
             }
         }
 
@@ -832,35 +855,60 @@ impl CacheManager {
             r#"
             SELECT track_id, local_path, size_bytes, last_accessed_at
             FROM offline_downloads
-            WHERE pinned = 0
+            WHERE pinned = 0 AND track_id IS NOT ?
             ORDER BY last_accessed_at ASC, downloaded_at ASC
             "#,
         )
+        .bind(protected_track_id)
         .fetch_all(&self.pool)
         .await?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+
+        // A temporarily inaccessible tree is not reclaimable. Keep its index
+        // and don't evict unrelated files to compensate for the lost grant.
+        let mut document_states = HashMap::new();
+        for (id, bytes, state) in self.audio_storage.document_states(&self.pool).await? {
+            if state == Availability::Inaccessible {
+                total = total.saturating_sub(bytes);
+            }
+            document_states.insert(id, state);
+        }
 
         let mut evicted = 0usize;
         for (track_id, local_path, size_bytes, last_accessed_at) in candidates {
             if total <= max_bytes {
                 break;
             }
-            if protected_track_id == Some(track_id.as_str()) {
+            let state = document_states.get(&track_id).copied();
+            if state == Some(Availability::Inaccessible) {
                 continue;
             }
             // Guard eviction delete against concurrent pin or access touch; only unlink the
             // backing file when this delete actually claimed the row.
+            let mut tx = self.pool.begin().await?;
             let res = sqlx::query(
-                "DELETE FROM offline_downloads WHERE track_id = ? AND pinned = 0 AND last_accessed_at = ?",
+                "DELETE FROM offline_downloads WHERE track_id = ? AND pinned = 0
+                 AND last_accessed_at = ? AND local_path = ?",
             )
             .bind(&track_id)
             .bind(last_accessed_at)
-            .execute(&self.pool)
+            .bind(&local_path)
+            .execute(&mut *tx)
             .await?;
             if res.rows_affected() > 0 {
-                let _ = tokio::fs::remove_file(&local_path).await;
+                if state != Some(Availability::Missing)
+                    && !self.audio_storage.remove(&local_path).await
+                {
+                    // Grants can disappear between checking the size and deleting.
+                    tx.rollback().await?;
+                    continue;
+                }
                 total = (total - size_bytes).max(0);
                 evicted += 1;
             }
+            tx.commit().await?;
         }
 
         Ok(evicted)
@@ -1658,6 +1706,22 @@ impl CacheManager {
         Ok(rows)
     }
 
+    /// Kotlin can inspect private paths directly. For provider documents it must
+    /// receive only verified files, including older playable revisions.
+    pub(crate) async fn list_host_offline_tracks(&self) -> CoreResult<Vec<OfflineTrackEntry>> {
+        let mut rows = self.list_offline_tracks().await?;
+        let documents = rows
+            .iter()
+            .filter(|entry| is_document(&entry.local_path))
+            .map(|entry| (entry.local_path.clone(), entry.size_bytes))
+            .collect();
+        let mut states = self.audio_storage.inspect(documents).await?.into_iter();
+        rows.retain(|entry| {
+            !is_document(&entry.local_path) || states.next() == Some(Availability::Complete)
+        });
+        Ok(rows)
+    }
+
     async fn is_track_pinned_by_rules(&self, track_id: &str) -> CoreResult<bool> {
         let pins: Vec<(String, String)> =
             sqlx::query_as("SELECT target_kind, target_id FROM offline_pins")
@@ -1774,6 +1838,7 @@ impl CacheManager {
                 .await?;
                 if playlist_tracks.is_empty() {
                     crate::auto_browse::AutoBrowseEngine::new(self.pool.clone())
+                        .with_audio_storage(self.audio_storage.clone())
                         .drive_mix_track_ids_for_pin()
                         .await?
                 } else {

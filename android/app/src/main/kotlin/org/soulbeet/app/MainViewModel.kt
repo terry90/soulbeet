@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
@@ -37,6 +38,7 @@ import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.data.DevicePairingController
 import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.data.DiscoverStudioMode
@@ -1774,7 +1776,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
-                val opened = SoulbeetCoreProvider.open(candidateConfig.toFfiClientConfig(appContext))
+                val opened = SoulbeetCoreProvider.open(
+                    candidateConfig.toFfiClientConfig(appContext),
+                    prefsStore.audioStorage,
+                )
                 if (preloadedNavidrome != null && username.isNotBlank()) {
                     opened.setNavidromeCredentials(preloadedNavidrome)
                     Triple(opened, username, preloadedNavidrome)
@@ -2297,7 +2302,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeQuery.isNotEmpty()) {
                 launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
             }
-            showNotice(if (next) "Offline Only mode active" else "Back online")
+            if (!next || !warnIfDownloadFolderUnavailable()) {
+                showNotice(if (next) "Offline Only mode active" else "Back online")
+            }
         }
     }
 
@@ -2536,6 +2543,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefsStore.setEndlessIncludeDiscovery(includeDiscovery)
         }
         persistCurrentEndlessSettingsToCore()
+    }
+
+    private suspend fun warnIfDownloadFolderUnavailable(): Boolean {
+        val saved = _uiState.value.config.downloadTreeUri ?: return false
+        val available = withContext(ioDispatcher) {
+            DeviceAudioStorage.canWrite(appContext.contentResolver, Uri.parse(saved))
+        }
+        if (available || saved != _uiState.value.config.downloadTreeUri) return false
+        showNotice("Can’t reach your downloads. Choose the folder again in Settings.", isError = true)
+        return true
+    }
+
+    fun setDownloadFolder(tree: Uri?) {
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { prefsStore.setDownloadFolder(tree) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showNotice("Choose a folder on this device and allow Soulbeet to save music there.", isError = true)
+                return@launch
+            }
+            showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
+            // Re-selecting a folder restores access even when the preference itself didn't change.
+            if (tree != null) refreshLibrarySnapshot()
+        }
     }
 
     fun setCacheMaxAudioBytes(maxBytes: Long) {
@@ -4021,6 +4054,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
+        if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
+            viewModelScope.launch { warnIfDownloadFolderUnavailable() }
+        }
         if (!cfg.isConfigured || cfg.offlineOnly) return
         val nowMs = System.currentTimeMillis()
         val elapsedSinceLastForegroundMs = nowMs - lastForegroundedAtMs

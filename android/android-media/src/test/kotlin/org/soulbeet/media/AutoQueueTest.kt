@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.session.SessionError
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -173,7 +174,7 @@ class AutoQueueTest {
         core.playbackSourceHandler = { _, _ ->
             FfiPlaybackSource.StreamUrl("https://music.example.com/a", "opus", 160u, emptyList())
         }
-        val source = SoulbeetDataSourceFactory(coreProvider = { core }).createDataSource()
+        val source = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core }).createDataSource()
         assertThrows(OfflineTrackUnavailableException::class.java) { source.open(DataSpec(uri)) }
         assertEquals(listOf("a" to true), core.playbackSourceCalls)
     }

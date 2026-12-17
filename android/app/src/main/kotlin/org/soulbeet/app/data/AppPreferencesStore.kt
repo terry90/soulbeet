@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -14,6 +15,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiClientConfig
 import org.soulbeet.core.FfiDevicePlatform
@@ -68,6 +70,7 @@ data class PersistedAppConfig(
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val cacheMaxAudioBytes: Long? = null,
+    val downloadTreeUri: String? = null,
     val autoPinDriveMix: Boolean = true,
     val autoPinStarred: Boolean = true,
     val autoPinWeeklyRadar: Boolean = true,
@@ -130,6 +133,11 @@ class AppPreferencesStore(private val context: Context) {
 
     private val dataStore: DataStore<Preferences> get() = context.soulbeetDataStore
 
+    // Called on the core's blocking I/O pool at the start of each transfer.
+    internal val audioStorage = DeviceAudioStorage(context) {
+        runBlocking { dataStore.data.first()[KEY_DOWNLOAD_TREE] }
+    }
+
     val configFlow: Flow<PersistedAppConfig> = dataStore.data.map { prefs ->
         val naviUrl = prefs[KEY_NAVI_URL].orEmpty()
         val naviUser = prefs[KEY_NAVI_USER].orEmpty()
@@ -191,6 +199,7 @@ class AppPreferencesStore(private val context: Context) {
             endlessTriggerRemaining = (prefs[KEY_ENDLESS_TRIGGER_REMAINING] ?: DEFAULT_ENDLESS_TRIGGER_REMAINING)
                 .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING),
             endlessIncludeDiscovery = prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] ?: false,
+            downloadTreeUri = prefs[KEY_DOWNLOAD_TREE],
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
             autoPinDriveMix = prefs[KEY_AUTO_PIN_DRIVE_MIX] ?: true,
             autoPinStarred = prefs[KEY_AUTO_PIN_STARRED] ?: true,
@@ -275,6 +284,7 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun clearSession() {
         dataStore.edit { prefs ->
+            prefs.remove(KEY_DOWNLOAD_TREE)
             prefs.remove(KEY_AUTH_KIND)
             prefs.remove(KEY_AUTH_TOKEN)
             prefs.remove(KEY_USERNAME)
@@ -286,6 +296,7 @@ class AppPreferencesStore(private val context: Context) {
             prefs.remove(KEY_NAVI_API_VERSION)
             prefs.remove(KEY_NAVI_CLIENT_NAME)
         }
+        audioStorage.forgetFolders()
     }
 
     suspend fun setDeviceName(name: String): String {
@@ -382,6 +393,15 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun setEndlessIncludeDiscovery(includeDiscovery: Boolean) {
         dataStore.edit { it[KEY_ENDLESS_INCLUDE_DISCOVERY] = includeDiscovery }
+    }
+
+    suspend fun setDownloadFolder(tree: Uri?) {
+        if (tree != null) audioStorage.retainFolder(tree)
+        // Existing downloads may still need the old folder's grant.
+        dataStore.edit { prefs ->
+            if (tree == null) prefs.remove(KEY_DOWNLOAD_TREE)
+            else prefs[KEY_DOWNLOAD_TREE] = tree.toString()
+        }
     }
 
     suspend fun setCacheMaxAudioBytes(maxBytes: Long) {
@@ -504,6 +524,7 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_ENDLESS_BATCH_SIZE = intPreferencesKey("endless_batch_size")
         private val KEY_ENDLESS_TRIGGER_REMAINING = intPreferencesKey("endless_trigger_remaining")
         private val KEY_ENDLESS_INCLUDE_DISCOVERY = booleanPreferencesKey("endless_include_discovery")
+        private val KEY_DOWNLOAD_TREE = stringPreferencesKey("download_tree")
         private val KEY_CACHE_MAX_AUDIO_BYTES = longPreferencesKey("cache_max_audio_bytes")
         private val KEY_AUTO_PIN_DRIVE_MIX = booleanPreferencesKey("auto_pin_drive_mix")
         private val KEY_AUTO_PIN_STARRED = booleanPreferencesKey("auto_pin_starred")

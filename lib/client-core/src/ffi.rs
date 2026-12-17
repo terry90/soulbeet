@@ -2818,6 +2818,25 @@ impl From<AutoDownloadEvent> for FfiAutoDownloadEvent {
     }
 }
 
+/// Shared audio documents are managed by the host. Callbacks run on blocking
+/// workers and must not re-enter the cache. Each publish creates a fresh URI.
+#[uniffi::export(callback_interface)]
+pub trait SharedAudioStorage: Send + Sync {
+    /// None selects private storage. An empty string signals a lost grant.
+    fn destination(&self) -> Option<String>;
+    fn publish(
+        &self,
+        destination: String,
+        source_path: String,
+        artist: String,
+        title: String,
+        format: String,
+    ) -> Option<String>;
+    /// Return one byte count per URI, -1 if missing, -2 if inaccessible.
+    fn sizes(&self, uris: Vec<String>) -> Vec<i64>;
+    fn remove(&self, uri: String) -> bool;
+}
+
 /// Callback interface for live server transfer snapshot, import-completion, and reactive domain
 /// invalidation notifications.
 #[uniffi::export(callback_interface)]
@@ -3436,6 +3455,11 @@ impl SoulbeetCoreHandle {
         self.core.set_offline_only(offline_only);
     }
 
+    /// Install once before exposing this client to playback or background work.
+    pub fn set_shared_audio_storage(&self, storage: Box<dyn SharedAudioStorage>) {
+        self.core.cache().audio_storage.install(storage);
+    }
+
     /// Registers a reactive [`CoreEventListener`] for state, sync, outbox, and cache notifications.
     ///
     /// **Lifecycle note:** Avoid holding a strong reference to `SoulbeetCoreHandle` inside the
@@ -4048,7 +4072,11 @@ impl SoulbeetCoreHandle {
     pub async fn list_offline_tracks(&self) -> Result<Vec<FfiDownloadOutcome>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
-            let rows = core.list_offline_tracks().await.map_err(FfiError::from)?;
+            let rows = core
+                .cache()
+                .list_host_offline_tracks()
+                .await
+                .map_err(FfiError::from)?;
             Ok(rows.into_iter().map(Into::into).collect())
         })
         .await
