@@ -35,7 +35,7 @@ pub(crate) const GET_BATCH: ToolSpec = ToolSpec {
     title: "Follow a batch",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Follows a batch ensure_in_library or download_source started. Returns counts per state, the jobs changed since the cursor (since) in summary, and full detail with next for jobs that need action (needs_source_choice, needs_decision, failed). wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Pass the last answer's cursor as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to the cursor (and a 30 second wait for needs_action when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next in needs_action. Work goes on whether or not anyone asks. A 40 track list with 28 downloads takes 20 to 60 minutes and about 10 to 20 calls with wait_for needs_action. Batch ids stay valid while any of their jobs is kept (30 days after it ends). For a batch ensure_in_library made with a playlist, playlist gives its playlist_id, how many items are settled in it (placed, or ended with nothing to place), how many are waiting (items whose jobs are not finished, or failed: a job failed for good keeps its place waiting until it is retried or dismissed), the failure of the last fill that failed (null once one succeeds; one whose retry is neither same_source_later nor needs_user stops the fill), and hidden_entries_dropped, the entries of libraries this user cannot see that the fill dropped when it placed songs between others and so rewrote the list. Failure codes: {common}, unknown_handle.")
+        format!("Follows a batch ensure_in_library or download_source started. Counts and waits include each job linked by the playlist once, even if an earlier batch started it. Playlist writes can still be waiting after all jobs end. Returns counts per state, the jobs changed since the cursor (since) in summary, and full detail with next for jobs that need action (needs_source_choice, needs_decision, failed). wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Pass the last answer's cursor as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to the cursor (and a 30 second wait for needs_action when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next in needs_action. Work goes on whether or not anyone asks. A 40 track list with 28 downloads takes 20 to 60 minutes and about 10 to 20 calls with wait_for needs_action. Batch ids stay valid while any of their jobs is kept (30 days after it ends). For a batch ensure_in_library made with a playlist, playlist gives its playlist_id, how many items are settled in it (placed, or ended with nothing to place), how many are waiting (items whose jobs are not finished, or failed: a job failed for good keeps its place waiting until it is retried or dismissed), the failure of the last fill that failed (null once one succeeds; one whose retry is neither same_source_later nor needs_user stops the fill), and hidden_entries_dropped, the entries of libraries this user cannot see that the fill dropped when it placed songs between others and so rewrote the list. Failure codes: {common}, unknown_handle.")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["batch_id"], "properties": {"batch_id": {"type": "string", "minLength": 1}, "since": {"type": "integer", "minimum": 0}, "#,
@@ -502,6 +502,83 @@ mod tests {
             .unwrap()
             .extend(args.as_object().unwrap().clone());
         tokio::spawn(async move { call_tool(app, &token, "get_batch", call).await })
+    }
+
+    #[tokio::test]
+    async fn a_playlist_waits_for_linked_jobs_and_reports_each_decision_once() {
+        use crate::core::jobs::test_support::{
+            playlist_batch_of_running, settle_done, track_job_of, view_of,
+        };
+        use crate::ledger::OrderEntry;
+        use crate::test_navidrome::{ADVENT, HOLY, SILENT};
+
+        let (db, acq, _, token) = jobs_app().await;
+        let (_, jobs) = batch_of_downloads(&acq, 2).await;
+        let batch = "playlist";
+        playlist_batch_of_running(&acq, batch).await;
+        folder_of(&db, "bob").await;
+        let foreign = track_job_of(&acq, "bob").await;
+        // No owned jobs. A repeated entry must count once and a foreign job never counts.
+        let order = [&jobs[0], &jobs[0], &jobs[1], &foreign]
+            .into_iter()
+            .map(|job| OrderEntry {
+                job_id: Some(job.clone()),
+                song_ids: vec![],
+                settled: false,
+            })
+            .collect();
+        acq.ledger.set_playlist(batch, ADVENT, order).await.unwrap();
+        let app = app_of(&db, &acq);
+        let listed = document(&call_tool(app.clone(), &token, "list_batches", json!({})).await);
+        assert_eq!(listed["batches"][0]["batch_id"], batch);
+        assert_eq!(listed["batches"][0]["unfinished"], 2);
+        let first = document(
+            &waiting_get_batch(&app, &token, batch, json!({}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(first["summary"], json!({"downloading": 2}), "{first}");
+        assert_eq!(first["all_terminal"], false);
+        assert_eq!(first["next"][0]["args"]["batch_id"], batch);
+        let wait = waiting_get_batch(
+            &app,
+            &token,
+            batch,
+            json!({"since": first["cursor"], "wait_seconds": 30, "wait_for": "needs_action"}),
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!wait.is_finished());
+        let row = view_of(&acq, &jobs[0]).await.slots[0].row.clone().unwrap();
+        acq.ledger.record(JobEvent::Slots {
+            state: JobState::NeedsDecision,
+            rows: vec![row],
+        });
+        acq.ledger.settled().await;
+        let paused = document(&wait.await.unwrap());
+        assert_eq!(paused["needs_action"].as_array().unwrap().len(), 1);
+        assert_eq!(paused["needs_action"][0]["job_id"], jobs[0]);
+        assert_eq!(paused["changed"][0]["job_id"], jobs[0]);
+        assert!(paused["cursor"].as_i64() > first["cursor"].as_i64());
+        let end = waiting_get_batch(
+            &app,
+            &token,
+            batch,
+            json!({"since": paused["cursor"], "wait_seconds": 30, "wait_for": "all_terminal"}),
+        );
+        settle_done(&acq, &jobs[1], SILENT.0).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!end.is_finished(), "one job still awaits a decision");
+        settle_done(&acq, &jobs[0], HOLY.0).await;
+        let done = document(&end.await.unwrap());
+        assert_eq!(done["all_terminal"], true, "{done}");
+        assert_eq!(done["summary"], json!({"done": 2}));
+        assert_eq!(done["needs_action"], json!([]));
+        assert_eq!(done["next"], json!([]));
+        assert!(done["cursor"].as_i64() > paused["cursor"].as_i64());
+        assert_eq!(
+            done["playlist"]["waiting"], 4,
+            "playlist writes run separately"
+        );
     }
 
     // On the real clock: the ledger's writer answers on SQLite's own thread.

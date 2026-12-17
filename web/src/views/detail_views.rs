@@ -4,6 +4,7 @@
 //! - `/artist/:id` (`ArtistDetailPage`)
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
@@ -150,6 +151,10 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         let _pl_rev = (studio.playlists_rev)();
         let _lib_rev = (studio.library_rev)();
         let route_changed = last_loaded_id.peek().as_deref() != Some(pid.as_str());
+        // A pending edit will request a fresh read when it settles.
+        if !route_changed && *busy_mutation.peek() {
+            return;
+        }
         let has_existing = !route_changed && summary.peek().is_some();
         if route_changed {
             last_loaded_id.set(Some(pid.clone()));
@@ -302,6 +307,64 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         })
         .collect();
 
+    // Keep one snapshot for the whole page, including each row's play and
+    // edit handlers. Capture the displayed order, before any optimistic move.
+    let display_tracks = Rc::new(display_tracks);
+    let shown = display_tracks.clone();
+    let shown_id = id.clone();
+    let edit_entry = use_callback(move |(from, to): (usize, Option<usize>)| {
+        if *busy_mutation.peek() || *target_id.peek() != shown_id {
+            return;
+        }
+        let expected: Vec<_> = shown.iter().map(|t| t.id.clone()).collect();
+        if from >= expected.len()
+            || to.is_some_and(|target| target >= expected.len())
+            || !tracks.peek().iter().map(|t| &t.id).eq(expected.iter())
+        {
+            studio.show_toast("This playlist has changed. Check the latest order and try again.");
+            reload_tick += 1;
+            return;
+        }
+        let before = tracks.peek().clone();
+        let mut next = before.clone();
+        let removed = if let Some(target) = to {
+            next.swap(from, target);
+            None
+        } else {
+            Some(next.remove(from).title)
+        };
+        let request = req_id.peek().wrapping_add(1);
+        req_id.set(request);
+        busy_mutation.set(true);
+        tracks.set(next);
+        let pid = shown_id.clone();
+        spawn(async move {
+            let result = auth
+                .call(api::edit_playlist_entry(pid.clone(), expected, from, to))
+                .await;
+            let still_here = *target_id.peek() == pid && *req_id.peek() == request;
+            match result {
+                Ok(updated) => {
+                    studio.sync_playlist_count(&pid, updated.song_count);
+                    studio.refresh_playlists();
+                    if let Some(title) = removed {
+                        studio.show_toast(format!("Removed “{title}” from playlist"));
+                    }
+                }
+                Err(err) => {
+                    if still_here {
+                        tracks.set(before);
+                    }
+                    studio.show_toast(format!("Couldn’t update playlist. {}", friendly_error(&err)));
+                }
+            }
+            if still_here {
+                busy_mutation.set(false);
+                reload_tick += 1;
+            }
+        });
+    });
+
     let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
 
     rsx! {
@@ -322,6 +385,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             } else if let Some(pl) = summary.read().clone() {
                 {
                     let is_static_editable = !pl.is_smart && !pl.category.is_soulbeet_mix();
+                    let can_edit_entries = is_static_editable && !offline_only && !busy_mutation();
                     let total_secs: u32 = if pl.duration > 0 {
                         pl.duration
                     } else {
@@ -419,7 +483,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         class: "inline-flex items-center justify-center gap-2 min-h-[40px] py-2 px-5 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_play.is_empty() {
-                                                player.play_queue(tracks_for_play.clone(), 0);
+                                                player.play_queue(tracks_for_play.as_ref().clone(), 0);
                                                 player.set_playback_source(
                                                     src_slug_play.clone(),
                                                     Some(src_pid_play.clone()),
@@ -436,7 +500,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_shuffle.is_empty() {
-                                                player.play_queue_shuffled(tracks_for_shuffle.clone());
+                                                player.play_queue_shuffled(tracks_for_shuffle.as_ref().clone());
                                                 player.set_playback_source(
                                                     src_slug_shuffle.clone(),
                                                     Some(src_pid_shuffle.clone()),
@@ -563,6 +627,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                             }
                         } else {
                             div { class: "space-y-1", role: "list", aria_label: "Playlist tracks",
+                                aria_busy: busy_mutation(),
                                 for (idx, track) in display_tracks.iter().enumerate() {
                                     {
                                         let all = display_tracks.clone();
@@ -580,12 +645,6 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 studio.drop_track(auth, player, t_drop.clone());
                                             })
                                         });
-                                        let pid_up = pl.id.clone();
-                                        let pid_down = pl.id.clone();
-                                        let pid_rm = pl.id.clone();
-                                        let rm_song_id = track.id.clone();
-                                        let rm_title = track.title.clone();
-
                                         let row_state = if offline_only && !track.is_offline_cached {
                                             TrackRowState::OfflineUnavailable
                                         } else {
@@ -596,94 +655,14 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                             }
                                         };
 
-                                        let on_move_up = (is_static_editable && idx > 0).then(|| {
-                                            EventHandler::new(move |()| {
-                                                if *busy_mutation.peek() {
-                                                    return;
-                                                }
-                                                let mut next_list = tracks.peek().clone();
-                                                if idx > 0 && idx < next_list.len() {
-                                                    busy_mutation.set(true);
-                                                    next_list.swap(idx, idx - 1);
-                                                    let ids: Vec<String> = next_list.iter().map(|t| t.id.clone()).collect();
-                                                    tracks.set(next_list);
-                                                    let pid = pid_up.clone();
-                                                    spawn(async move {
-                                                        if let Err(err) = auth.call(api::set_playlist_tracks(pid.clone(), ids)).await {
-                                                            studio.show_toast(format!("Reorder failed: {}", friendly_error(&err)));
-                                                            if *target_id.peek() == pid {
-                                                                reload_tick += 1;
-                                                            }
-                                                        }
-                                                        if *target_id.peek() == pid {
-                                                            busy_mutation.set(false);
-                                                        }
-                                                    });
-                                                }
-                                            })
+                                        let on_move_up = (can_edit_entries && idx > 0).then(|| {
+                                            EventHandler::new(move |()| edit_entry.call((idx, Some(idx - 1))))
                                         });
-
-                                        let on_move_down = (is_static_editable && idx + 1 < total_len).then(|| {
-                                            EventHandler::new(move |()| {
-                                                if *busy_mutation.peek() {
-                                                    return;
-                                                }
-                                                let mut next_list = tracks.peek().clone();
-                                                if idx + 1 < next_list.len() {
-                                                    busy_mutation.set(true);
-                                                    next_list.swap(idx, idx + 1);
-                                                    let ids: Vec<String> = next_list.iter().map(|t| t.id.clone()).collect();
-                                                    tracks.set(next_list);
-                                                    let pid = pid_down.clone();
-                                                    spawn(async move {
-                                                        if let Err(err) = auth.call(api::set_playlist_tracks(pid.clone(), ids)).await {
-                                                            studio.show_toast(format!("Reorder failed: {}", friendly_error(&err)));
-                                                            if *target_id.peek() == pid {
-                                                                reload_tick += 1;
-                                                            }
-                                                        }
-                                                        if *target_id.peek() == pid {
-                                                            busy_mutation.set(false);
-                                                        }
-                                                    });
-                                                }
-                                            })
+                                        let on_move_down = (can_edit_entries && idx + 1 < total_len).then(|| {
+                                            EventHandler::new(move |()| edit_entry.call((idx, Some(idx + 1))))
                                         });
-
-                                        let on_remove_from_playlist = is_static_editable.then(|| {
-                                            EventHandler::new(move |()| {
-                                                if *busy_mutation.peek() {
-                                                    return;
-                                                }
-                                                let sid = rm_song_id.clone();
-                                                let title = rm_title.clone();
-                                                let pid = pid_rm.clone();
-                                                let mut next_list = tracks.peek().clone();
-                                                if idx < next_list.len() && next_list[idx].id == sid {
-                                                    busy_mutation.set(true);
-                                                    next_list.remove(idx);
-                                                    let remaining_count = next_list.len() as u32;
-                                                    tracks.set(next_list);
-                                                    spawn(async move {
-                                                        match auth.call(api::remove_playlist_tracks(pid.clone(), vec![sid])).await {
-                                                            Ok(updated) => {
-                                                                studio.sync_playlist_count(&pid, updated.song_count.min(remaining_count));
-                                                                studio.refresh_playlists();
-                                                                studio.show_toast(format!("Removed \"{title}\" from playlist"));
-                                                            }
-                                                            Err(err) => {
-                                                                studio.show_toast(format!("Remove failed: {}", friendly_error(&err)));
-                                                                if *target_id.peek() == pid {
-                                                                    reload_tick += 1;
-                                                                }
-                                                            }
-                                                        }
-                                                        if *target_id.peek() == pid {
-                                                            busy_mutation.set(false);
-                                                        }
-                                                    });
-                                                }
-                                            })
+                                        let on_remove_from_playlist = can_edit_entries.then(|| {
+                                            EventHandler::new(move |()| edit_entry.call((idx, None)))
                                         });
 
                                         let src_slug_row = src_slug_rows.clone();
@@ -701,7 +680,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 is_playing: player.is_track_playing(&track.id),
                                                 state: row_state,
                                                 on_play: move |_| {
-                                                    player.play_queue(all.clone(), idx);
+                                                    player.play_queue(all.as_ref().clone(), idx);
                                                     player.set_playback_source(
                                                         src_slug_row.clone(),
                                                         Some(src_pid_row.clone()),

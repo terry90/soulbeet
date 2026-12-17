@@ -98,10 +98,8 @@ pub struct PlaylistFacts {
     pub rules: Option<serde_json::Value>,
 }
 
-/// A playlist entry: its 0-based place among all of the playlist's tracks,
-/// the index updatePlaylist's songIndexToRemove takes
-/// (core/playlists/playlists.go:188-197), whether its file is gone, and the
-/// song. Tracks Navidrome does not list to this account leave gaps.
+/// A playlist entry at its zero-based native row position, including missing
+/// files. Tracks Navidrome does not list to this account leave gaps.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlaylistEntry {
     pub position: usize,
@@ -945,18 +943,22 @@ pub(crate) enum TrackWrite {
     Nothing,
     Append(NonEmpty<String>),
     Replace(NonEmpty<String>),
+    /// Inserting into the middle needs a rewrite and must preserve every entry.
+    Insert(NonEmpty<String>),
     Remove(NonEmpty<usize>),
+    /// One position from a verified, complete playlist. Never replace the list.
+    EditEntry { from: usize, to: Option<usize> },
 }
 
 impl TrackWrite {
     /// The write that turns `current` into `after`, a list holding every entry of `current`:
-    /// Nothing when it is `current`, Append when it adds a tail, else Replace.
+    /// Nothing when it is `current`, Append when it adds a tail, else Insert.
     pub(crate) fn growing(current: &[String], after: &[String]) -> TrackWrite {
         match after.strip_prefix(current) {
             Some(tail) => {
                 NonEmpty::new(tail.to_vec()).map_or(TrackWrite::Nothing, TrackWrite::Append)
             }
-            None => NonEmpty::new(after.to_vec()).map_or(TrackWrite::Nothing, TrackWrite::Replace),
+            None => NonEmpty::new(after.to_vec()).map_or(TrackWrite::Nothing, TrackWrite::Insert),
         }
     }
 }
@@ -983,15 +985,27 @@ async fn write_tracks(
         return Ok(written(&playlist, &tracks, ctx));
     }
     let native = editable(navi, &before, &tracks, &after).await?;
+    if matches!(write, TrackWrite::Insert(_) | TrackWrite::EditEntry { .. })
+        && (native.song_count as usize != tracks.len()
+            || tracks.iter().enumerate().any(|(i, t)| t.song.missing || position_of(t) != i))
+    {
+        return Err(incomplete_playlist());
+    }
     present(navi, &surplus(&after, &ids_of(&tracks))).await?;
     let (answer, hidden_dropped) = match &write {
         TrackWrite::Nothing => unreachable!("answered above"),
         TrackWrite::Append(ids) => (navi.append_playlist_tracks(id, ids).await, 0),
-        TrackWrite::Replace(ids) => (
+        TrackWrite::Replace(ids) | TrackWrite::Insert(ids) => (
             navi.replace_playlist_tracks(id, ids).await,
             native.song_count.saturating_sub(tracks.len() as u32),
         ),
         TrackWrite::Remove(positions) => (navi.remove_playlist_tracks(id, positions).await, 0),
+        TrackWrite::EditEntry { from, to: Some(to) } => {
+            (navi.move_playlist_entry(id, *from, *to).await.map(|_| true), 0)
+        }
+        TrackWrite::EditEntry { from, to: None } => {
+            (navi.remove_playlist_tracks(id, &[*from]).await, 0)
+        }
     };
     wrote(answer, id).map_err(PlaylistRefusal::WriteFailed)?;
     let (playlist, tracks) = read(navi, ctx, id)
@@ -1063,6 +1077,64 @@ pub(crate) async fn set_tracks(
             (None, None) => TrackWrite::Nothing,
         };
         Ok((write, song_ids.to_vec()))
+    })
+    .await
+}
+
+fn incomplete_playlist() -> PlaylistRefusal {
+    PlaylistRefusal::Failed(Failure::new(
+        FailureCode::PlaylistChanged,
+        Stage::Playlist,
+        RetryAdvice::NotRetryable,
+        "Some songs are unavailable. You can edit this playlist when all its songs are available.",
+    ))
+}
+
+/// The ordered song ids shown to the listener are the revision, including
+/// duplicates. Check them under the same lock as the positional write and
+/// read-back. A filtered Subsonic row number is never a native position.
+pub(crate) async fn edit_entry(
+    navi: &NavidromeClient,
+    ctx: &UserCtx,
+    id: &str,
+    expected: &[String],
+    from: usize,
+    to: Option<usize>,
+) -> Result<Written, PlaylistRefusal> {
+    let _playlist = lock(&playlist_key(id)).await;
+    write_tracks(navi, ctx, id, |_, tracks| {
+        if tracks
+            .iter()
+            .enumerate()
+            .any(|(i, t)| t.song.missing || position_of(t) != i)
+        {
+            return Err(incomplete_playlist());
+        }
+        let mut after = ids_of(tracks);
+        if after != expected {
+            return Err(PlaylistRefusal::Failed(Failure::new(
+                FailureCode::PlaylistChanged,
+                Stage::Playlist,
+                RetryAdvice::NotRetryable,
+                "This playlist has changed. Check the latest order and try again.",
+            )));
+        }
+        if from >= after.len()
+            || to.is_some_and(|target| target >= after.len() || from.abs_diff(target) != 1)
+        {
+            return Err(PlaylistRefusal::Failed(Failure::new(
+                FailureCode::InvalidInput,
+                Stage::Input,
+                RetryAdvice::NotRetryable,
+                "Choose a song in the playlist to remove or move one place.",
+            )));
+        }
+        if let Some(target) = to {
+            after.swap(from, target);
+        } else {
+            after.remove(from);
+        }
+        Ok((TrackWrite::EditEntry { from, to }, after))
     })
     .await
 }
@@ -1904,6 +1976,7 @@ mod tests {
                 "[]",
             ],
         );
+        navi.answer_when(&tracks_of(ADVENT), "id=1&id=2&id=3", 200, r#"["1","2","3"]"#);
         navi.answer(
             &native_of(ADVENT),
             &[
@@ -1945,7 +2018,7 @@ mod tests {
                 read.clone(),
                 tracks_of(ADVENT),
                 native.clone(),
-                "/rest/updatePlaylist".into(),
+                tracks_of(ADVENT),
                 read.clone(),
                 tracks_of(ADVENT),
                 // Nothing to write: the first read is the answer.
@@ -1953,12 +2026,10 @@ mod tests {
                 tracks_of(ADVENT),
             ]
         );
-        assert_eq!(
-            navi.posted("/rest/updatePlaylist"),
-            vec![format!(
-                "playlistId={ADVENT}&songIndexToRemove=0&songIndexToRemove=1&songIndexToRemove=2"
-            )]
-        );
+        assert!(navi.asked_with_queries().contains(&format!(
+            "{}?id=1&id=2&id=3", tracks_of(ADVENT)
+        )));
+        assert!(navi.posted("/rest/updatePlaylist").is_empty());
     }
 
     #[tokio::test]
@@ -2122,36 +2193,14 @@ mod tests {
                 )
             );
         }
-        // Before SILENT, at position 2: the list is rewritten and the hidden track dropped.
-        let w = add(Some(2)).await.unwrap();
-        assert_eq!(
-            (w.song_ids, w.hidden_dropped),
-            (ids(&[HOLY.0, AWAY.0, SILENT.0, AWAY.0]), 1)
-        );
-        assert_eq!(
-            rest(&navi),
-            vec![
-                "/rest/getPlaylist",
-                "/rest/updatePlaylist",
-                "/rest/getPlaylist",
-                "/rest/getPlaylist",
-                "/rest/getPlaylist",
-                "/rest/getPlaylist",
-                "/rest/createPlaylist",
-                "/rest/getPlaylist"
-            ]
-        );
+        // A middle insertion must not overwrite the invisible second row.
+        let refusal = add(Some(2)).await.unwrap_err();
+        assert_eq!(refusal.failure().code, FailureCode::PlaylistChanged);
         assert_eq!(
             navi.posted("/rest/updatePlaylist"),
             vec![format!("playlistId={ADVENT}&songIdToAdd={}", AWAY.0)]
         );
-        assert_eq!(
-            navi.posted("/rest/createPlaylist"),
-            vec![format!(
-                "playlistId={ADVENT}&songId={}&songId={}&songId={}&songId={}",
-                HOLY.0, AWAY.0, SILENT.0, AWAY.0
-            )]
-        );
+        assert!(navi.posted("/rest/createPlaylist").is_empty());
     }
 
     #[tokio::test]
@@ -2222,6 +2271,119 @@ mod tests {
         );
     }
 
+    fn advent_for_edit(rows: &str, count: u32) -> NavidromeStub {
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/getPlaylist",
+            &[&playlist_body(ADVENT, "Advent", "alice", false, "", &[])],
+        );
+        navi.answer(&tracks_of(ADVENT), &[rows]);
+        navi.answer(
+            &native_of(ADVENT),
+            &[&native_playlist(ADVENT, "Advent", count, false, None)],
+        );
+        navi
+    }
+
+    #[tokio::test]
+    async fn entry_edits_refuse_stale_or_partial_playlists_before_writing() {
+        let a = (1, HOLY.0, HOLY.1, false);
+        let b = (2, SILENT.0, SILENT.1, false);
+        let last = (3, SILENT.0, SILENT.1, false);
+        let expected = ids(&[HOLY.0, SILENT.0]);
+        for (rows, count) in [
+            (vec![a, b, (3, AWAY.0, AWAY.1, false)], 3), // concurrent append
+            (vec![(1, AWAY.0, AWAY.1, false), b], 2),    // same count, new song
+            (vec![a, (2, AWAY.0, AWAY.1, true), last], 3), // missing file
+            (vec![a, last], 3), // hidden middle
+            (vec![a, b], 3),    // hidden tail
+        ] {
+            for to in [Some(0), None] {
+                let navi = advent_for_edit(&playlist_rows(&rows), count);
+                let err = edit_entry(&navi.client(), &test_ctx("alice"), ADVENT, &expected, 1, to)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.failure().code, FailureCode::PlaylistChanged);
+                assert!(!err.after_write());
+                assert_eq!(rest(&navi), vec!["/rest/getPlaylist"]);
+                assert_eq!(navi.posted(&tracks_of(ADVENT)).len(), 1);
+                assert!(navi.posted(&format!("{}/2", tracks_of(ADVENT))).is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn entry_edits_move_one_row_in_either_direction_and_verify_the_order() {
+        let before = playlist_rows(&[(1, HOLY.0, HOLY.1, false), (2, SILENT.0, SILENT.1, false)]);
+        let after = playlist_rows(&[(1, SILENT.0, SILENT.1, false), (2, HOLY.0, HOLY.1, false)]);
+        for (from, to) in [(0, 1), (1, 0)] {
+            let navi = advent_for_edit(&before, 2);
+            navi.answer(&tracks_of(ADVENT), &[&before, &after]);
+            let endpoint = format!("{}/{}", tracks_of(ADVENT), from + 1);
+            navi.answer(&endpoint, &[r#"{"id":"1"}"#]);
+            let written = edit_entry(
+                &navi.client(),
+                &test_ctx("alice"),
+                ADVENT,
+                &ids(&[HOLY.0, SILENT.0]),
+                from,
+                Some(to),
+            )
+            .await
+            .unwrap();
+            assert_eq!(written.song_ids, ids(&[SILENT.0, HOLY.0]));
+            assert_eq!(
+                navi.posted(&endpoint),
+                vec![json!({"insert_before": (to + 1).to_string()}).to_string()]
+            );
+            assert!(navi.posted("/rest/createPlaylist").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn entry_edit_rejects_an_unconfirmed_write() {
+        let rows = playlist_rows(&[(1, HOLY.0, HOLY.1, false), (2, SILENT.0, SILENT.1, false)]);
+        let navi = advent_for_edit(&rows, 2);
+        let err = edit_entry(
+            &navi.client(),
+            &test_ctx("alice"),
+            ADVENT,
+            &ids(&[HOLY.0, SILENT.0]),
+            1,
+            Some(0),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.failure().code, FailureCode::PlaylistTracksNotWritten);
+        assert!(err.after_write());
+    }
+
+    #[tokio::test]
+    async fn entry_edit_removes_the_last_occurrence_in_a_b_a() {
+        let before = playlist_rows(&[
+            (1, HOLY.0, HOLY.1, false),
+            (2, SILENT.0, SILENT.1, false),
+            (3, HOLY.0, HOLY.1, false),
+        ]);
+        let after = playlist_rows(&[(1, HOLY.0, HOLY.1, false), (2, SILENT.0, SILENT.1, false)]);
+        let navi = advent_for_edit(&before, 3);
+        let path = tracks_of(ADVENT);
+        navi.answer(&path, &[&before, &after]);
+        navi.answer_when(&path, "id=3", 200, r#"["3"]"#);
+        let written = edit_entry(
+            &navi.client(),
+            &test_ctx("alice"),
+            ADVENT,
+            &ids(&[HOLY.0, SILENT.0, HOLY.0]),
+            2,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(written.song_ids, ids(&[HOLY.0, SILENT.0]));
+        assert!(navi.asked_with_queries().contains(&format!("{path}?id=3")));
+    }
+
     #[tokio::test]
     async fn a_rewrite_says_how_many_hidden_entries_navidrome_dropped() {
         // The native songCount counts every row of the playlist, tracks of libraries the account
@@ -2273,6 +2435,7 @@ mod tests {
             &native_of(ADVENT),
             &[&native_playlist(ADVENT, "Advent", 3, false, None)],
         );
+        navi.answer_when(&tracks_of(ADVENT), "id=1", 200, r#"["1"]"#);
         let w = remove_tracks(
             &navi.client(),
             &test_ctx("alice"),
@@ -2282,11 +2445,27 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((w.song_ids, w.hidden_dropped), (ids(&[SILENT.0]), 0));
-        // The position as given: songIndexToRemove 0 deletes row 1 (core/playlists/playlists.go:186-197).
-        assert_eq!(
-            navi.posted("/rest/updatePlaylist"),
-            vec![format!("playlistId={ADVENT}&songIndexToRemove=0")]
-        );
+        assert!(navi.asked_with_queries().contains(&format!("{}?id=1", tracks_of(ADVENT))));
+        assert!(navi.posted("/rest/updatePlaylist").is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_a_missing_source_never_deletes_the_following_song() {
+        let before = playlist_rows(&[
+            (1, HOLY.0, HOLY.1, true),
+            (2, SILENT.0, SILENT.1, false),
+            (3, AWAY.0, AWAY.1, false),
+        ]);
+        let after = playlist_rows(&[(1, SILENT.0, SILENT.1, false), (2, AWAY.0, AWAY.1, false)]);
+        let navi = advent_for_edit(&before, 3);
+        navi.answer(&tracks_of(ADVENT), &[&before, &after]);
+        navi.answer_when(&tracks_of(ADVENT), "id=1", 200, r#"["1"]"#);
+        let written = remove_tracks(
+            &navi.client(), &test_ctx("alice"), ADVENT, &[(0, HOLY.0.into())],
+        ).await.unwrap();
+        assert_eq!(written.song_ids, ids(&[SILENT.0, AWAY.0]));
+        assert!(navi.asked_with_queries().contains(&format!("{}?id=1", tracks_of(ADVENT))));
+        assert!(navi.posted("/rest/updatePlaylist").is_empty());
     }
 
     #[tokio::test]
@@ -2648,6 +2827,7 @@ mod tests {
             &[&native_playlist(ADVENT, "Advent", 3, false, None)],
         );
 
+        navi.answer_when(&tracks_of(ADVENT), "id=2", 200, r#"["2"]"#);
         let written = remove_song_ids(
             &navi.client(),
             &alice(Role::User),

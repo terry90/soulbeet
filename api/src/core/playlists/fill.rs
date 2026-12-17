@@ -656,6 +656,10 @@ mod tests {
             .set_playlist(&batch, ADVENT, vec![waiting(&job)])
             .await
             .unwrap();
+        // A skipped duplicate is a failed job with a usable result. Its playlist
+        // still needs that copy even if Navidrome was offline past the retry window.
+        let later = chrono::Utc::now().timestamp() + JOB_KEPT_SECS + 60;
+        assert_eq!(acq.ledger.prune(later).await.unwrap().jobs, 0);
         let navi = NavidromeStub::start();
         let holy = native_song(HOLY.0, "Marrow Choir", HOLY.1, 263.4, None);
         navi.answer_when(
@@ -999,7 +1003,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_song_placed_between_others_rewrites_the_list_and_counts_the_hidden_entries() {
+    async fn a_middle_fill_waits_for_every_entry_to_be_available_before_rewriting() {
         let (acq, _effects) = Acquire::for_alice().await;
         let db = acq.db.clone();
         let (batch, jobs) = batch_of_downloads(&acq, 1).await;
@@ -1031,6 +1035,24 @@ mod tests {
         navi.answer("/api/song", &[&native_songs(&[(SILENT.0, false)])]);
         let ctx = test_ctx("alice");
         let placed = fill_in(&db, &acq.ledger, &navi.client(), &ctx, &batch).await;
+        assert_eq!(placed.unwrap_err().failure().code, FailureCode::PlaylistChanged);
+        assert!(navi.posted("/rest/createPlaylist").is_empty());
+        let stored = store::playlist_of(&db, &batch, &alice())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((stored.hidden_dropped, stored.order[1].settled), (0, false));
+
+        advent(
+            &navi,
+            &[(1, HOLY.0, HOLY.1, false), (2, AWAY.0, AWAY.1, false)],
+            &[
+                (1, HOLY.0, HOLY.1, false),
+                (2, SILENT.0, SILENT.1, false),
+                (3, AWAY.0, AWAY.1, false),
+            ],
+        );
+        let placed = fill_in(&db, &acq.ledger, &navi.client(), &ctx, &batch).await;
         assert_eq!(placed.unwrap(), 1);
         assert_eq!(
             navi.posted("/rest/createPlaylist"),
@@ -1043,7 +1065,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!((stored.hidden_dropped, stored.order[1].settled), (1, true));
+        assert_eq!((stored.hidden_dropped, stored.order[1].settled), (0, true));
     }
 
     #[tokio::test]

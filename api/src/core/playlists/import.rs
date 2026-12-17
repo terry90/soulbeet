@@ -33,7 +33,7 @@ use crate::core::jobs::{
 use crate::core::library::{find, navidrome_for, MatchKind, Reference};
 use crate::core::sources::{candidate_id, parse_candidate_id};
 use crate::ledger::store;
-use crate::ledger::{BatchOrigin, JobOptions, JobState, Pick, SourceFilters};
+use crate::ledger::{BatchOrigin, JobOptions, JobState, Pick, SourceFilters, TERMINAL_SQL};
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
 use crate::services::NavidromeLookupError;
 
@@ -510,33 +510,9 @@ pub(crate) async fn list_import_jobs(
     let now = chrono::Utc::now().timestamp();
     let cutoff = now - RECENT_IMPORT_JOBS_WINDOW_SECS;
 
-    let mut records: Vec<_> = store::jobs_of(&acquire.db, &ctx.id(), None, None, &[])
+    let records = store::visible_import_jobs(&acquire.db, &ctx.id(), cutoff, MAX_IMPORT_JOBS_LISTED)
         .await
-        .map_err(|e| database_failure(Stage::Input, e))?
-        .into_iter()
-        .filter(|job| {
-            job.origin == BatchOrigin::Import
-                && (!job.state.is_terminal() || job.updated_at >= cutoff)
-        })
-        .collect();
-
-    // Active jobs first (needs_source_choice at the top), then recent terminal jobs newest-first.
-    records.sort_by(|a, b| {
-        let rank = |s: JobState| -> u8 {
-            if s == JobState::NeedsSourceChoice {
-                0
-            } else if !s.is_terminal() {
-                1
-            } else {
-                2
-            }
-        };
-        rank(a.state)
-            .cmp(&rank(b.state))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-    });
-    records.truncate(MAX_IMPORT_JOBS_LISTED);
-
+        .map_err(|e| database_failure(Stage::Input, e))?;
     let views = views_of(&acquire.db, &acquire.ledger, ctx, records).await?;
     let needs_choice = views
         .iter()
@@ -652,47 +628,24 @@ pub(crate) async fn resolve_import_job_choice(
     }
 }
 
-/// Clears all finished (`done`, `failed`, `cancelled`, `dismissed`) playlist import jobs owned
-/// by `ctx` and removes any empty import batches left behind. Returns the number of jobs cleared.
+/// Hides the current revision of each finished import. A playlist may still need the job's
+/// result, even if it belongs to a different batch or has not yet stored its order.
 pub(crate) async fn clear_finished_import_jobs(
     acquire: &Acquire,
     ctx: &UserCtx,
 ) -> Result<u64, Failure> {
     let user_id = ctx.id().to_string();
-    let mut tx = acquire
-        .db
-        .begin()
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
-    let cleared = sqlx::query(
-        "DELETE FROM jobs \
-         WHERE user_id = ? \
-           AND state IN ('done', 'failed', 'cancelled', 'dismissed') \
-           AND batch_id IN (SELECT id FROM batches WHERE user_id = ? AND origin = 'import')",
-    )
+    let cleared = sqlx::query(&format!(
+        "UPDATE jobs SET import_cleared_seq = user_seq \
+         WHERE user_id = ? AND state IN {TERMINAL_SQL} AND import_cleared_seq IS NOT user_seq \
+           AND batch_id IN (SELECT id FROM batches WHERE user_id = ? AND origin = 'import')"
+    ))
     .bind(&user_id)
     .bind(&user_id)
-    .execute(&mut *tx)
+    .execute(&acquire.db)
     .await
-    .map_err(|e| database_failure(Stage::Input, e))?
-    .rows_affected();
-
-    if cleared > 0 {
-        sqlx::query(
-            "DELETE FROM batches \
-             WHERE user_id = ? AND origin = 'import' \
-               AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.batch_id = batches.id)",
-        )
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
-    Ok(cleared)
+    .map_err(|e| database_failure(Stage::Input, e))?;
+    Ok(cleared.rows_affected())
 }
 
 /// Retries a failed or cancelled `BatchOrigin::Import` job owned by `ctx`, trying the next
@@ -1004,6 +957,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleared_imports_fill_both_playlists_after_an_outage_then_expire() {
+        use crate::core::jobs::test_support::{
+            batch_of_downloads, playlist_batch_of_running, settle_done,
+        };
+        use crate::ledger::{OrderEntry, JOB_KEPT_SECS};
+        use crate::test_navidrome::native_playlist;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let ctx = test_ctx("alice");
+        let (batch, jobs) = batch_of_downloads(&acq, 1).await;
+        let linked = "linked";
+        playlist_batch_of_running(&acq, linked).await;
+        playlist_batch_of_running(&acq, "creating").await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE user_id = 'alice'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        let order = vec![OrderEntry {
+            job_id: Some(jobs[0].clone()),
+            song_ids: vec![],
+            settled: false,
+        }];
+        acq.ledger
+            .set_playlist(&batch, ADVENT, order.clone())
+            .await
+            .unwrap();
+        let other = "4sG8kPq0WmZ1xYbN4vTcDe";
+        acq.ledger.set_playlist(linked, other, order).await.unwrap();
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 0);
+        settle_done(&acq, &jobs[0], HOLY.0).await;
+        let bob = test_ctx("bob");
+        assert_eq!(clear_finished_import_jobs(&acq, &bob).await.unwrap(), 0);
+        assert_eq!(list_import_jobs(&acq, &ctx).await.unwrap().len(), 1);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
+        assert!(list_import_jobs(&acq, &ctx).await.unwrap().is_empty());
+
+        // An import still creating its playlist survives the clear too.
+        assert!(store::batch_of(&acq.db, "creating", &ctx.id())
+            .await
+            .unwrap()
+            .is_some());
+        let offline = NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+        fill::round(&acq.db, &acq.ledger, &offline).await;
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 0);
+        assert_eq!(store::batches_to_fill(&acq.db).await.unwrap().len(), 2);
+
+        // A prune before each fill must retain the result even once only the link needs it.
+        let later = chrono::Utc::now().timestamp() + JOB_KEPT_SECS + 60;
+        for (batch_id, playlist) in [(batch.as_str(), ADVENT), (linked, other)] {
+            assert_eq!(acq.ledger.prune(later).await.unwrap().jobs, 0);
+            let navi = NavidromeStub::start();
+            navi.answer("/api/song", &[&native_songs(&[(HOLY.0, false)])]);
+            navi.answer(
+                "/rest/getPlaylist",
+                &[&playlist_body(playlist, "Advent", "alice", false, "", &[])],
+            );
+            navi.answer(
+                &format!("/api/playlist/{playlist}"),
+                &[&native_playlist(playlist, "Advent", 0, false, None)],
+            );
+            navi.answer(
+                &format!("/api/playlist/{playlist}/tracks"),
+                &["[]", &playlist_rows(&[(1, HOLY.0, HOLY.1, false)])],
+            );
+            let count = fill::fill_in(&acq.db, &acq.ledger, &navi.client(), &ctx, batch_id)
+                .await
+                .unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(
+                navi.posted("/rest/updatePlaylist"),
+                vec![format!("playlistId={playlist}&songIdToAdd={}", HOLY.0)]
+            );
+        }
+        assert!(store::batches_to_fill(&acq.db).await.unwrap().is_empty());
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 0);
+        assert_eq!(acq.ledger.prune(later).await.unwrap().jobs, 1);
+        assert!(store::batches_of(&acq.db, &ctx.id(), None, None)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_failed_imports_without_results_expire_and_settle_empty() {
+        use crate::core::jobs::test_support::{batch_of_downloads, fail_slot};
+        use crate::core::sources::server_restarted_search;
+        use crate::ledger::{JobEvent, OrderEntry, JOB_KEPT_SECS};
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let ctx = test_ctx("alice");
+        let (batch, jobs) = batch_of_downloads(&acq, 2).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&batch)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        let order = jobs
+            .iter()
+            .map(|job| OrderEntry {
+                job_id: Some(job.clone()),
+                song_ids: vec![],
+                settled: false,
+            })
+            .collect();
+        acq.ledger.set_playlist(&batch, ADVENT, order).await.unwrap();
+        acq.ledger.record(JobEvent::Ended {
+            job: jobs[0].clone(),
+            state: JobState::Cancelled,
+            failure: None,
+        });
+        fail_slot(&acq, &jobs[1], server_restarted_search()).await;
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 2);
+
+        let expiry = chrono::Utc::now().timestamp() + JOB_KEPT_SECS;
+        assert_eq!(acq.ledger.prune(expiry - 60).await.unwrap().jobs, 0);
+        let navi = NavidromeStub::start();
+        let client = navi.client();
+        let fill = || fill::fill_in(&acq.db, &acq.ledger, &client, &ctx, &batch);
+        assert_eq!(fill().await.unwrap(), 0, "both imports can still be retried");
+        assert_eq!(acq.ledger.prune(expiry + 60).await.unwrap().jobs, 2);
+        assert_eq!(fill().await.unwrap(), 2);
+        let stored = store::playlist_of(&acq.db, &batch, &ctx.id())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.order.iter().all(|e| e.settled && e.song_ids.is_empty()));
+        assert!(store::batches_to_fill(&acq.db).await.unwrap().is_empty());
+        assert!(navi.posted("/rest/updatePlaylist").is_empty());
+        acq.ledger.prune(expiry + 60).await.unwrap();
+        assert!(store::batch_of(&acq.db, &batch, &ctx.id())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn list_and_resolve_import_jobs_supports_choice_cancel_and_ownership() {
         use crate::core::jobs::test_support::{choosing_track_job, view_of};
 
@@ -1039,6 +1128,16 @@ mod tests {
             .unwrap();
         let after = view_of(&acq, &job_id).await;
         assert_eq!(after.job.state, JobState::Cancelled);
+        assert_eq!(clear_finished_import_jobs(&acq, &alice_ctx).await.unwrap(), 1);
+        assert!(list_import_jobs(&acq, &alice_ctx).await.unwrap().is_empty());
+
+        // Clearing the previous revision must not hide a later result of the same job.
+        acq.ledger
+            .transition(&alice_ctx.id(), &job_id, crate::ledger::Transition::Dismiss)
+            .await
+            .unwrap();
+        let visible = list_import_jobs(&acq, &alice_ctx).await.unwrap();
+        assert_eq!(visible[0].state, "dismissed");
 
         // Second NeedsSourceChoice job: Alice approves candidate 0 to queue download.
         let job_id_2 = choosing_track_job(&acq).await;
