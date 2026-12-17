@@ -648,8 +648,8 @@ pub(crate) async fn clear_finished_import_jobs(
     Ok(cleared.rows_affected())
 }
 
-/// Retries a failed or cancelled `BatchOrigin::Import` job owned by `ctx`, trying the next
-/// untried source if available or launching a fresh search otherwise.
+/// Retry the library scan for a song already imported. For a failed or cancelled
+/// download, try the next untried source or launch a fresh search.
 pub(crate) async fn retry_import_job(
     acquire: &Arc<Acquire>,
     ctx: &UserCtx,
@@ -663,7 +663,9 @@ pub(crate) async fn retry_import_job(
     }
     let now = chrono::Utc::now().timestamp();
     let available = untried(&acquire.db, &view, now).await?;
-    let (mode, args) = if allowed(&view, &available, RetryMode::NextSource) {
+    let (mode, args) = if allowed(&view, &available, RetryMode::IndexOnly) {
+        (RetryMode::IndexOnly, None)
+    } else if allowed(&view, &available, RetryMode::NextSource) {
         (RetryMode::NextSource, None)
     } else {
         (RetryMode::NewSearch, Some(NewSearchArgs::default()))
@@ -957,6 +959,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retrying_an_import_after_a_failed_scan_keeps_the_download() {
+        use crate::core::jobs::test_support::{index_failed_track_job, view_of};
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let ctx = test_ctx("alice");
+        let job = index_failed_track_job(&acq).await;
+        let before = view_of(&acq, &job).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&before.job.batch_id)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
+        retry_import_job(&acq, &ctx, &job).await.unwrap();
+        let after = view_of(&acq, &job).await;
+        assert_eq!(after.job.state, JobState::Indexing);
+        assert_eq!(after.job.search_id, before.job.search_id);
+        assert_eq!(after.slots[0].result, before.slots[0].result);
+        assert!(effects.enqueued().is_empty());
+        assert_eq!(list_import_jobs(&acq, &ctx).await.unwrap()[0].job_id, job);
+    }
+
+    #[tokio::test]
     async fn cleared_imports_fill_both_playlists_after_an_outage_then_expire() {
         use crate::core::jobs::test_support::{
             batch_of_downloads, playlist_batch_of_running, settle_done,
@@ -1040,16 +1065,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_and_failed_imports_without_results_expire_and_settle_empty() {
-        use crate::core::jobs::test_support::{batch_of_downloads, fail_slot};
+    async fn cancelled_and_failed_imports_without_usable_results_expire_and_settle_empty() {
+        use crate::core::jobs::test_support::{batch_of_downloads, fail_slot, index_failed_track_job};
         use crate::core::sources::server_restarted_search;
         use crate::ledger::{JobEvent, OrderEntry, JOB_KEPT_SECS};
 
         let (acq, _effects) = Acquire::for_alice().await;
         let ctx = test_ctx("alice");
-        let (batch, jobs) = batch_of_downloads(&acq, 2).await;
-        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
-            .bind(&batch)
+        let (batch, mut jobs) = batch_of_downloads(&acq, 2).await;
+        // A linked job whose scan failed retains an import result for a retry.
+        jobs.push(index_failed_track_job(&acq).await);
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE user_id = 'alice'")
             .execute(&acq.db)
             .await
             .unwrap();
@@ -1068,16 +1094,16 @@ mod tests {
             failure: None,
         });
         fail_slot(&acq, &jobs[1], server_restarted_search()).await;
-        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 2);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 3);
 
         let expiry = chrono::Utc::now().timestamp() + JOB_KEPT_SECS;
         assert_eq!(acq.ledger.prune(expiry - 60).await.unwrap().jobs, 0);
         let navi = NavidromeStub::start();
         let client = navi.client();
         let fill = || fill::fill_in(&acq.db, &acq.ledger, &client, &ctx, &batch);
-        assert_eq!(fill().await.unwrap(), 0, "both imports can still be retried");
-        assert_eq!(acq.ledger.prune(expiry + 60).await.unwrap().jobs, 2);
-        assert_eq!(fill().await.unwrap(), 2);
+        assert_eq!(fill().await.unwrap(), 0, "all imports can still be retried");
+        assert_eq!(acq.ledger.prune(expiry + 60).await.unwrap().jobs, 3);
+        assert_eq!(fill().await.unwrap(), 3);
         let stored = store::playlist_of(&acq.db, &batch, &ctx.id())
             .await
             .unwrap()

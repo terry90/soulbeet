@@ -3,7 +3,7 @@
 use super::writer::import_mode_named;
 use super::{
     BatchOrigin, IndexWait, JobKind, JobOptions, JobState, OrderEntry, SlotResult, StoredImport,
-    StoredSpec, TERMINAL_SQL,
+    StoredSpec, FILLABLE_SQL, TERMINAL_SQL,
 };
 use crate::auth::{Role, UserCtx, UserId};
 use crate::models::folder::Folder;
@@ -946,9 +946,10 @@ pub async fn running_batches(
 ) -> Result<Vec<RunningBatch>, sqlx::Error> {
     // created_at has one-second resolution: insertion order breaks its ties.
     let rows: Vec<(String, Option<String>, u32)> = sqlx::query_as(&format!(
-        "SELECT b.id, b.label, COUNT(*) FROM batches b JOIN jobs j ON j.batch_id = b.id \
-         WHERE b.user_id = ? AND j.state NOT IN {TERMINAL_SQL} \
-         GROUP BY b.id ORDER BY b.created_at DESC, b.rowid DESC"
+        "SELECT selected.id, selected.label, COUNT(*) FROM batches selected \
+         JOIN jobs j ON {BATCH_JOBS} \
+         WHERE selected.user_id = ? AND j.state NOT IN {TERMINAL_SQL} \
+         GROUP BY selected.id ORDER BY selected.created_at DESC, selected.rowid DESC"
     ))
     .bind(user.to_string())
     .fetch_all(db)
@@ -1016,16 +1017,14 @@ pub struct BatchToFill {
 /// that needs the user (Navidrome no longer linked) is tried each round, so the fill goes on
 /// once the user acted.
 pub async fn batches_to_fill(db: &SqlitePool) -> Result<Vec<BatchToFill>, sqlx::Error> {
-    let rows: Vec<(String, String, String, Role, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, Role, Option<String>)> = sqlx::query_as(&format!(
         "SELECT b.id, b.user_id, u.username, u.role, b.playlist_failure \
          FROM batches b JOIN users u ON u.id = b.user_id \
-         WHERE b.playlist_id IS NOT NULL \
+         WHERE {FILLABLE_SQL} \
          AND EXISTS (SELECT 1 FROM json_each(b.playlist_order) e \
                      WHERE json_extract(e.value, '$.settled') = 0) \
-         AND (b.playlist_failure IS NULL \
-              OR json_extract(b.playlist_failure, '$.retry') IN ('same_source_later', 'needs_user')) \
          ORDER BY b.created_at, b.rowid",
-    )
+    ))
     .fetch_all(db)
     .await?;
     (rows.into_iter())
@@ -1175,6 +1174,8 @@ mod tests {
 
     #[tokio::test]
     async fn running_batches_are_the_batches_with_unfinished_jobs() {
+        use crate::core::jobs::test_support::playlist_batch_of_running;
+
         let (acq, _) = Acquire::for_alice().await;
         let db = acq.db.clone();
         crate::core::folder_of(&db, "bob").await;
@@ -1184,21 +1185,40 @@ mod tests {
             state,
             failure: None,
         };
-        acq.ledger.record(end(&jobs[0], JobState::Done));
+        acq.ledger.record(end(&jobs[1], JobState::Done));
         let ended = named_batch(&acq, "Advent").await;
         let advent = jobs_of(&db, &UserId::new("alice"), None, Some(&ended), &[])
             .await
             .unwrap();
         acq.ledger.record(end(&advent[0].id, JobState::Failed));
-        track_job_of(&acq, "bob").await;
+        let foreign = track_job_of(&acq, "bob").await;
         acq.ledger.settled().await;
+        let linked = "linked";
+        playlist_batch_of_running(&acq, linked).await;
+        // The playlist requests the same unfinished job twice.
+        let order = [&jobs[0], &jobs[0], &jobs[1], &foreign]
+            .into_iter()
+            .map(|job| OrderEntry {
+                job_id: Some(job.clone()),
+                song_ids: vec![],
+                settled: false,
+            })
+            .collect();
+        acq.ledger.set_playlist(linked, "pl", order).await.unwrap();
         assert_eq!(
             running_batches(&db, &UserId::new("alice")).await.unwrap(),
-            vec![RunningBatch {
-                batch_id: running,
-                label: Some("Winter Songs".into()),
-                unfinished_jobs: 1,
-            }]
+            vec![
+                RunningBatch {
+                    batch_id: linked.into(),
+                    label: None,
+                    unfinished_jobs: 1,
+                },
+                RunningBatch {
+                    batch_id: running,
+                    label: Some("Winter Songs".into()),
+                    unfinished_jobs: 1,
+                },
+            ]
         );
     }
 

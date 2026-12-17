@@ -1082,10 +1082,12 @@ pub(crate) async fn set_tracks(
 }
 
 fn incomplete_playlist() -> PlaylistRefusal {
+    // Files or library access can return. Keep automatic fills eligible for
+    // another round, which reads the playlist again before planning the edit.
     PlaylistRefusal::Failed(Failure::new(
         FailureCode::PlaylistChanged,
         Stage::Playlist,
-        RetryAdvice::NotRetryable,
+        RetryAdvice::NeedsUser,
         "Some songs are unavailable. You can edit this playlist when all its songs are available.",
     ))
 }

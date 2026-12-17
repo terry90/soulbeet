@@ -23,7 +23,7 @@ use crate::core::jobs::EnsureItem;
 use crate::core::library::navidrome_for;
 use crate::core::{database_failure, logged};
 use crate::ledger::store::{self, BatchPlaylist, BatchToFill};
-use crate::ledger::{JobState, Ledger, OrderEntry, SlotResult};
+use crate::ledger::{JobState, Ledger, OrderEntry, SlotResult, JOB_KEPT_SECS};
 
 /// How long the runner waits after a ledger change before its round, so a burst of changes
 /// makes one round.
@@ -209,7 +209,8 @@ pub(crate) enum JobSongs {
 /// duplicates (import_already_in_library) is a Lookup of those copies and of what its other
 /// slots imported; with any other failed slot (a download that failed before it had a result
 /// among them), or failed before any slot had a result (its search found nothing), it waits, as
-/// it can be tried again.
+/// it can be tried again. Once the retry window ends, only the slots with usable
+/// results remain eligible, keeping a partial success available during an outage.
 pub(crate) async fn songs_of_job(
     db: &SqlitePool,
     user: &UserId,
@@ -223,17 +224,24 @@ pub(crate) async fn songs_of_job(
         JobState::Done | JobState::Failed => store::tracks_of(db, job).await?,
         _ => return Ok(JobSongs::Waiting),
     };
-    let retryable = (tracks.iter()).any(|t| {
-        t.state == JobState::Failed
-            && !matches!(t.result, Some(SlotResult::AlreadyInLibrary { .. }))
-    });
-    let ended_with_nothing =
-        record.state == JobState::Failed && tracks.iter().all(|t| t.result.is_none());
-    if retryable || ended_with_nothing {
+    // Match the results retained by ledger pruning. In particular a dismissed
+    // pick can still carry the previous download's result after a new search.
+    let can_retry = record.updated_at >= chrono::Utc::now().timestamp() - JOB_KEPT_SECS;
+    let mut results = Vec::new();
+    for track in &tracks {
+        match (track.state, track.result.as_ref()) {
+            (JobState::Done, Some(result))
+            | (JobState::Failed, Some(result @ SlotResult::AlreadyInLibrary { .. })) => {
+                results.push(result);
+            }
+            (JobState::Failed, _) if can_retry => return Ok(JobSongs::Waiting),
+            _ => {}
+        }
+    }
+    if record.state == JobState::Failed && results.is_empty() {
         return Ok(JobSongs::Waiting);
     }
     // An album's import is on each of its slots: its songs and files are taken once.
-    let results: Vec<&SlotResult> = tracks.iter().filter_map(|t| t.result.as_ref()).collect();
     let mut ids: Vec<String> = Vec::new();
     let all_listed = results.iter().all(|result| match result {
         SlotResult::Imported {
@@ -453,7 +461,7 @@ mod tests {
     use crate::core::playlists::{playlist_not_found, NotEditable};
     use crate::core::sources::server_restarted_search;
     use crate::core::test_ctx;
-    use crate::ledger::{Admitted, LedgerError, JOB_KEPT_SECS, KEY_KEPT_SECS};
+    use crate::ledger::{Admitted, LedgerError, KEY_KEPT_SECS};
     use crate::ledger::{Transition, Transitioned};
     use crate::services::NavidromeLookupError;
     use crate::test_navidrome::{
@@ -685,6 +693,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_partial_album_keeps_only_usable_results_after_the_retry_window() {
+        use crate::core::jobs::test_support::duplicate_album_job;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let job = duplicate_album_job(&acq, 2).await;
+        let batch = store::job_record(&acq.db, &job, &alice())
+            .await
+            .unwrap()
+            .unwrap()
+            .batch_id;
+        acq.ledger
+            .set_playlist(&batch, ADVENT, vec![waiting(&job)])
+            .await
+            .unwrap();
+        // The first track has a usable copy, the second download failed.
+        sqlx::query("UPDATE job_tracks SET result = NULL WHERE job_id = ? AND slot = 1")
+            .bind(&job)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            songs_of_job(&acq.db, &alice(), &job).await.unwrap(),
+            JobSongs::Waiting
+        );
+        let now = chrono::Utc::now().timestamp();
+        sqlx::query("UPDATE jobs SET updated_at = ? WHERE id = ?")
+            .bind(now - JOB_KEPT_SECS - 60)
+            .bind(&job)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert_eq!(acq.ledger.prune(now).await.unwrap().jobs, 0);
+        let JobSongs::Lookup { items, .. } = songs_of_job(&acq.db, &alice(), &job).await.unwrap()
+        else {
+            panic!("the fill should look up the first song");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Track 1");
+    }
+
+    #[tokio::test]
     async fn a_job_that_failed_before_it_had_a_source_keeps_its_place_waiting() {
         let (acq, _effects) = Acquire::for_alice().await;
         let job = mcp_track_job(&acq, "Marrow Choir", "Coventry Carol", auto_options()).await;
@@ -749,6 +798,15 @@ mod tests {
             store::batches_to_fill(&db).await.unwrap().is_empty(),
             "not_retryable: no further rounds"
         );
+        // A stopped fill no longer needs its job result, even though its
+        // playlist order still has an unsettled entry.
+        let expiry = chrono::Utc::now().timestamp() + JOB_KEPT_SECS;
+        assert_eq!(acq.ledger.prune(expiry - 60).await.unwrap().jobs, 0);
+        assert_eq!(acq.ledger.prune(expiry + 60).await.unwrap().jobs, 1);
+        assert!(store::playlist_of(&db, &batch, &alice())
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -1018,47 +1076,56 @@ mod tests {
             .unwrap();
         settle_done(&acq, &jobs[0], SILENT.0).await;
         let navi = NavidromeStub::start();
-        advent(
-            &navi,
-            &[(1, HOLY.0, HOLY.1, false), (3, AWAY.0, AWAY.1, false)],
-            &[
-                (1, HOLY.0, HOLY.1, false),
-                (2, SILENT.0, SILENT.1, false),
-                (3, AWAY.0, AWAY.1, false),
-            ],
-        );
-        // Row 2 is a track of a library alice cannot see: the native record counts it.
-        navi.answer(
-            &format!("/api/playlist/{ADVENT}"),
-            &[&native_playlist(ADVENT, "Advent", 3, false, None)],
-        );
         navi.answer("/api/song", &[&native_songs(&[(SILENT.0, false)])]);
-        let ctx = test_ctx("alice");
-        let placed = fill_in(&db, &acq.ledger, &navi.client(), &ctx, &batch).await;
-        assert_eq!(placed.unwrap_err().failure().code, FailureCode::PlaylistChanged);
-        assert!(navi.posted("/rest/createPlaylist").is_empty());
-        let stored = store::playlist_of(&db, &batch, &alice())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!((stored.hidden_dropped, stored.order[1].settled), (0, false));
+        let provider = NavidromeFor(Ok(navi.client()));
+        let first = (1, HOLY.0, HOLY.1, false);
+        let last = (3, AWAY.0, AWAY.1, false);
+        let other = ("4sG8kPq0WmZ1xYbN4vTcDe", "Carol");
+        // Row 2 is hidden, then visible with its file still missing. Exercise
+        // the runner so each retry depends on the previous stored failure.
+        for rows in [
+            vec![first, last],
+            vec![first, (2, other.0, other.1, true), last],
+        ] {
+            advent(&navi, &rows, &rows);
+            navi.answer(
+                &format!("/api/playlist/{ADVENT}"),
+                &[&native_playlist(ADVENT, "Advent", 3, false, None)],
+            );
+            round(&db, &acq.ledger, &provider).await;
+            assert!(navi.posted("/rest/createPlaylist").is_empty());
+            assert!(navi.posted("/rest/updatePlaylist").is_empty());
+            let stored = store::playlist_of(&db, &batch, &alice())
+                .await
+                .unwrap()
+                .unwrap();
+            let failure = stored.failure.unwrap();
+            assert_eq!(
+                (failure.code, failure.retry),
+                (FailureCode::PlaylistChanged, RetryAdvice::NeedsUser)
+            );
+            assert_eq!((stored.hidden_dropped, stored.order[1].settled), (0, false));
+            assert_eq!(store::batches_to_fill(&db).await.unwrap()[0].batch_id, batch);
+        }
+        let later = chrono::Utc::now().timestamp() + JOB_KEPT_SECS + 60;
+        assert_eq!(acq.ledger.prune(later).await.unwrap().jobs, 0);
 
         advent(
             &navi,
-            &[(1, HOLY.0, HOLY.1, false), (2, AWAY.0, AWAY.1, false)],
+            &[first, (2, other.0, other.1, false), last],
             &[
-                (1, HOLY.0, HOLY.1, false),
+                first,
                 (2, SILENT.0, SILENT.1, false),
-                (3, AWAY.0, AWAY.1, false),
+                (3, other.0, other.1, false),
+                (4, AWAY.0, AWAY.1, false),
             ],
         );
-        let placed = fill_in(&db, &acq.ledger, &navi.client(), &ctx, &batch).await;
-        assert_eq!(placed.unwrap(), 1);
+        round(&db, &acq.ledger, &provider).await;
         assert_eq!(
             navi.posted("/rest/createPlaylist"),
             vec![format!(
-                "playlistId={ADVENT}&songId={}&songId={}&songId={}",
-                HOLY.0, SILENT.0, AWAY.0
+                "playlistId={ADVENT}&songId={}&songId={}&songId={}&songId={}",
+                HOLY.0, SILENT.0, other.0, AWAY.0
             )]
         );
         let stored = store::playlist_of(&db, &batch, &alice())
@@ -1066,6 +1133,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((stored.hidden_dropped, stored.order[1].settled), (0, true));
+        assert_eq!(stored.failure, None);
+        assert!(store::batches_to_fill(&db).await.unwrap().is_empty());
     }
 
     #[tokio::test]

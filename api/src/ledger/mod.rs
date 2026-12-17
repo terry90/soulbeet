@@ -57,6 +57,11 @@ const TERMINAL: [JobState; 4] = [
 /// writer.
 pub(crate) const TERMINAL_SQL: &str = "('done', 'failed', 'cancelled', 'dismissed')";
 
+/// A batch `b` can still fill its playlist. Only these batches need their
+/// unsettled entries and job results kept past the normal retention window.
+const FILLABLE_SQL: &str = "b.playlist_id IS NOT NULL AND (b.playlist_failure IS NULL \
+    OR json_extract(b.playlist_failure, '$.retry') IN ('same_source_later', 'needs_user'))";
+
 impl JobState {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1131,7 +1136,7 @@ impl Ledger {
     /// waiting for a source whose search is gone or expired (D11) and stamps
     /// their updated_at with `now`, deletes terminal jobs with
     /// updated_at < now - JOB_KEPT_SECS unless a playlist needs their results, then
-    /// empty batches made before now - JOB_KEPT_SECS with no waiting entries, those with
+    /// empty batches made before now - JOB_KEPT_SECS with no pending fill, those with
     /// no job and no playlist order made before now - KEY_KEPT_SECS, and
     /// request keys reserved before now - KEY_KEPT_SECS.
     pub async fn prune(&self, now: i64) -> Result<Pruned, LedgerError> {
