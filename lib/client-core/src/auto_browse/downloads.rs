@@ -70,7 +70,8 @@ impl AutoBrowseEngine {
         }
     }
 
-    pub(super) async fn offline_track_set_for<'a>(
+    /// Return just the requested tracks that have a complete audio file on disk.
+    pub async fn offline_track_set_for<'a>(
         &self,
         track_ids: impl IntoIterator<Item = &'a str>,
     ) -> CoreResult<HashSet<String>> {

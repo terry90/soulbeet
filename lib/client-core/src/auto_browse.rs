@@ -217,8 +217,8 @@ impl AutoBrowseEngine {
             if !saved.is_empty() {
                 let names: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
                     "SELECT DISTINCT ar.name, al.name FROM tracks t
-                     LEFT JOIN artists ar ON ar.id = t.artist_id
                      LEFT JOIN albums al ON al.id = t.album_id
+                     LEFT JOIN artists ar ON ar.id = al.artist_id
                      WHERE t.id IN (SELECT value FROM json_each(?))",
                 )
                 .bind(serde_json::to_string(&saved)?)
@@ -971,17 +971,29 @@ impl AutoBrowseEngine {
 
         // Try the literal name as well as spoken variants like "my Noël mix".
         let short = strip_voice_article(&query);
-        let short = short.strip_suffix(" mix").unwrap_or(short);
         let mut query_variants = vec![query.as_str()];
         if short != query && !short.is_empty() {
             query_variants.push(short);
+        }
+        if let Some(name) = short.strip_suffix(" mix") {
+            query_variants.push(name);
         }
         let name_score = |name: &str| {
             let name = normalize_match_text(name);
             query_variants
                 .iter()
-                .filter_map(|q| score_voice_match(&name, q))
+                .filter_map(|&q| {
+                    let (tier, coverage) = score_voice_match(&name, q)?;
+                    Some((tier, q == query, coverage))
+                })
                 .max()
+        };
+        let alias_match = |aliases: &[&str]| {
+            query_variants
+                .iter()
+                .copied()
+                .find(|q| aliases.contains(q))
+                .map(|q| q == query)
         };
 
         let mut best: Option<VoiceCandidate> = None;
@@ -998,7 +1010,7 @@ impl AutoBrowseEngine {
             for pl in playlists {
                 let name = name_score(&pl.name);
                 let slug = pl.slug.as_deref().and_then(name_score);
-                let Some((tier, coverage)) = name.max(slug) else {
+                let Some((tier, literal, coverage)) = name.max(slug) else {
                     continue;
                 };
                 let priority = match pl.kind.as_str() {
@@ -1007,7 +1019,7 @@ impl AutoBrowseEngine {
                     "discovery" => 1,
                     _ => 0,
                 };
-                let score = (tier, 3, priority, coverage);
+                let score = (tier, literal, 3, priority, coverage);
                 if best.as_ref().is_none_or(|b| score > b.score) {
                     let track_ids = self.playlist_track_ids(&pl.id, offline_only).await?;
                     if !track_ids.is_empty() {
@@ -1024,14 +1036,14 @@ impl AutoBrowseEngine {
         }
 
         // Built-in mixes yield to a playlist with the same name.
-        if scope.allows(VoiceScope::Playlist) && !has_exact_voice_match(&best) {
-            if query_variants.iter().any(|q| *q == "drive" || *q == "drive mix") {
+        if scope.allows(VoiceScope::Playlist) && best.as_ref().is_none_or(|b| b.score.0 != 4) {
+            if let Some(literal) = alias_match(&["drive", "drive mix"]) {
                 let tracks = self.drive_mix_tracks(offline_only).await?;
                 if !tracks.is_empty() {
                     consider(
                         &mut best,
                         VoiceCandidate {
-                            score: (4, 3, 2, 10_000),
+                            score: (4, literal, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_FOR_YOU_DRIVE_MIX.to_string(),
                             label: "Drive Mix".to_string(),
@@ -1039,16 +1051,15 @@ impl AutoBrowseEngine {
                         },
                     );
                 }
-            } else if query_variants
-                .iter()
-                .any(|q| *q == "starred" || *q == "starred favorites" || *q == "favorites" || *q == "liked")
+            } else if let Some(literal) =
+                alias_match(&["starred", "starred favorites", "favorites", "liked"])
             {
                 let nodes = self.starred_track_nodes(offline_only).await?;
                 if !nodes.is_empty() {
                     consider(
                         &mut best,
                         VoiceCandidate {
-                            score: (4, 3, 2, 10_000),
+                            score: (4, literal, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_PLAYLIST_STARRED.to_string(),
                             label: "Starred Favorites".to_string(),
@@ -1059,16 +1070,13 @@ impl AutoBrowseEngine {
                         },
                     );
                 }
-            } else if query_variants
-                .iter()
-                .any(|q| *q == "shuffle" || *q == "library shuffle")
-            {
+            } else if let Some(literal) = alias_match(&["shuffle", "library shuffle"]) {
                 let nodes = self.shuffle_track_nodes(offline_only).await?;
                 if !nodes.is_empty() {
                     consider(
                         &mut best,
                         VoiceCandidate {
-                            score: (4, 3, 1, 10_000),
+                            score: (4, literal, 3, 1, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_RADIO_SHUFFLE.to_string(),
                             label: "Library Shuffle".to_string(),
@@ -1089,10 +1097,10 @@ impl AutoBrowseEngine {
                 .fetch_all(&self.pool)
                 .await?;
             for artist in artists {
-                let Some((tier, coverage)) = name_score(&artist.name) else {
+                let Some((tier, literal, coverage)) = name_score(&artist.name) else {
                     continue;
                 };
-                let score = (tier, 2, 0, coverage);
+                let score = (tier, literal, 2, 0, coverage);
                 if best.as_ref().is_none_or(|b| score > b.score) {
                     // Stations resolve from their browse ID on the service, even
                     // before this artist's individual tracks have synced.
@@ -1125,10 +1133,10 @@ impl AutoBrowseEngine {
                 .fetch_all(&self.pool)
                 .await?;
             for album in albums {
-                let Some((tier, coverage)) = name_score(&album.name) else {
+                let Some((tier, literal, coverage)) = name_score(&album.name) else {
                     continue;
                 };
-                let score = (tier, 1, 0, coverage);
+                let score = (tier, literal, 1, 0, coverage);
                 if best.as_ref().is_none_or(|b| score > b.score) {
                     let track_ids = self.album_track_ids(&album.id, offline_only).await?;
                     if !track_ids.is_empty() {
@@ -1145,11 +1153,25 @@ impl AutoBrowseEngine {
         }
 
         if scope.allows(VoiceScope::Track) && !has_exact_voice_match(&best) {
-            if let Some(track) = self
-                .voice_track_match(&subject, scope == VoiceScope::Track, offline_only)
-                .await?
-            {
-                consider(&mut best, track);
+            // Preserve titles such as "My Way" before treating "my" as a request word.
+            let bare = strip_voice_article(&subject);
+            let variants =
+                std::iter::once(subject.as_str()).chain((bare != subject).then_some(bare));
+            for variant in variants {
+                if let Some(track) = self
+                    .voice_track_match(
+                        variant,
+                        variant == subject,
+                        scope == VoiceScope::Track,
+                        offline_only,
+                    )
+                    .await?
+                {
+                    consider(&mut best, track);
+                    if has_exact_voice_match(&best) {
+                        break;
+                    }
+                }
             }
         }
 
@@ -1165,21 +1187,37 @@ impl AutoBrowseEngine {
     async fn voice_track_match(
         &self,
         subject: &str,
+        literal: bool,
         title_only: bool,
         offline_only: bool,
     ) -> CoreResult<Option<VoiceCandidate>> {
         let Some(full) = build_fts5_query(subject) else {
             return Ok(None);
         };
-        // Keep the literal title in contention ("Stand By Me"). Splitting on the
-        // last connector also handles "Stand By Me by Ben E. King".
-        let (title, artist) = subject.rsplit_once(" by ").unwrap_or((subject, ""));
-        let fts = match (build_fts5_query(title), build_fts5_query(artist)) {
-            (Some(title), Some(artist)) => format!(
-                "title : ({full}) OR (title : ({title}) AND artist_name : ({artist}))"
-            ),
-            _ if title_only => format!("title : ({full})"),
-            _ => full,
+        // "By" can belong to the song, the artist, or both. Search the literal
+        // title and each possible split together, bounded like the FTS tokenizer.
+        let mut titles = Vec::new();
+        let mut artists = Vec::new();
+        let mut clauses = Vec::new();
+        let splits = subject.match_indices(" by").filter_map(|(index, _)| {
+            Some((&subject[..index], subject[index..].strip_prefix(" by ")?))
+        });
+        for (title, artist) in splits.take(16) {
+            if let (Some(song), Some(performer)) =
+                (build_fts5_query(title), build_fts5_query(artist))
+            {
+                clauses.push(format!("(title : ({song}) AND artist_name : ({performer}))"));
+                titles.push(title);
+                artists.push(artist);
+            }
+        }
+        let fts = if !clauses.is_empty() {
+            clauses.push(format!("title : ({full})"));
+            clauses.join(" OR ")
+        } else if title_only {
+            format!("title : ({full})")
+        } else {
+            full
         };
 
         // Verify files only for matching tracks. Stale rows must not displace
@@ -1199,8 +1237,8 @@ impl AutoBrowseEngine {
             WHERE tracks_fts MATCH ?1
               AND (?2 IS NULL OR t.id IN (SELECT value FROM json_each(?2)))
             ORDER BY (t.title = ?3 COLLATE NOCASE) DESC,
-                     (t.title = ?4 COLLATE NOCASE) DESC,
-                     (t.artist_name = ?5 COLLATE NOCASE) DESC,
+                     (t.title COLLATE NOCASE IN (SELECT value FROM json_each(?4))) DESC,
+                     (t.artist_name COLLATE NOCASE IN (SELECT value FROM json_each(?5))) DESC,
                      bm25(tracks_fts, 10.0, 6.0, 3.0, 1.0), t.id
             LIMIT 25
             "#,
@@ -1208,25 +1246,29 @@ impl AutoBrowseEngine {
         .bind(fts)
         .bind(downloads)
         .bind(subject)
-        .bind(title)
-        .bind(artist)
+        .bind(serde_json::to_string(&titles)?)
+        .bind(serde_json::to_string(&artists)?)
         .fetch_all(&self.pool)
         .await?;
 
         let full = normalize_match_text(subject);
-        let title = normalize_match_text(title);
-        let artist = normalize_match_text(artist);
+        let splits: Vec<_> = titles
+            .into_iter()
+            .zip(artists)
+            .map(|(title, artist)| (normalize_match_text(title), normalize_match_text(artist)))
+            .collect();
         let score = |(_, name, performer): &(String, String, String)| {
             let name = normalize_match_text(name);
-            let literal = score_voice_match(&name, &full);
-            let qualified = if artist.is_empty() {
-                None
-            } else {
-                score_voice_match(&name, &title)
-                    .zip(score_voice_match(&normalize_match_text(performer), &artist))
-                    .map(|(song, artist)| song.min(artist))
-            };
-            literal.max(qualified).unwrap_or_default()
+            let performer = normalize_match_text(performer);
+            splits
+                .iter()
+                .filter_map(|(title, artist)| {
+                    let song = score_voice_match(&name, title)?;
+                    Some(song.min(score_voice_match(&performer, artist)?))
+                })
+                .chain(score_voice_match(&name, &full))
+                .max()
+                .unwrap_or_default()
         };
         tracks.sort_by_cached_key(|track| std::cmp::Reverse(score(track)));
         let Some(first) = tracks.first() else {
@@ -1240,7 +1282,7 @@ impl AutoBrowseEngine {
             tracks.truncate(1);
         }
         Ok(Some(VoiceCandidate {
-            score: (tier, 0, 0, coverage),
+            score: (tier, literal, 0, 0, coverage),
             kind: VoiceMatchKind::Track,
             target_id,
             label,
@@ -1872,8 +1914,9 @@ impl VoiceScope {
 }
 
 struct VoiceCandidate {
-    // Match tier precedes media type, playlist subtype and word coverage.
-    score: (u8, u8, u8, u32),
+    // At equal strength, prefer the literal request over a shortened variant,
+    // then compare media type, playlist subtype and word coverage.
+    score: (u8, bool, u8, u8, u32),
     kind: VoiceMatchKind,
     target_id: String,
     label: String,
@@ -1881,7 +1924,7 @@ struct VoiceCandidate {
 }
 
 fn has_exact_voice_match(best: &Option<VoiceCandidate>) -> bool {
-    best.as_ref().is_some_and(|b| b.score.0 == 4)
+    best.as_ref().is_some_and(|b| b.score.0 == 4 && b.score.1)
 }
 
 fn strip_voice_article(query: &str) -> &str {
@@ -2145,6 +2188,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn voice_search_keeps_literal_names_ahead_of_spoken_shortcuts() {
+        let engine = voice_library().await;
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO artists (id, name, updated_at)
+                VALUES ('voices', 'Guided By Voices', 1), ('the_way', 'The Way', 1);
+            INSERT INTO tracks (id, title, artist_id, artist_name, album_name, updated_at)
+            VALUES
+                ('haze', 'Purple Haze', NULL, 'Jimi Hendrix', 'Are You Experienced', 1),
+                ('my_way', 'My Way', NULL, 'Frank Sinatra', 'My Way', 1),
+                ('game', 'Game of Pricks', 'voices', 'Guided By Voices', 'Alien Lanes', 1),
+                ('both', 'Side By Side', 'voices', 'Guided By Voices', 'Live', 1),
+                ('way', 'High Road', 'the_way', 'The Way', 'Live', 1);
+            INSERT INTO playlists (id, name, updated_at) VALUES ('short', 'Way', 1);
+            INSERT INTO playlist_tracks (playlist_id, position, track_id)
+                VALUES ('short', 0, 'other');
+            "#,
+        )
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+        for (request, expected) in [
+            ("Play some Purple Haze", "haze"),
+            ("Play the Purple Haze", "haze"),
+            ("Play my Purple Haze by Jimi Hendrix", "haze"),
+            ("Play My Way", "my_way"),
+            ("song Game of Pricks by Guided By Voices", "game"),
+            ("Play Side By Side by Guided By Voices", "both"),
+        ] {
+            let found = engine.voice_search(request, false).await.unwrap().unwrap();
+            assert_eq!(found.kind, VoiceMatchKind::Track, "{request}");
+            assert_eq!(found.track_ids, [expected], "{request}");
+        }
+        for (request, expected) in [
+            ("Play The Way", "the_way"),
+            ("Play Guided By Voices", "voices"),
+        ] {
+            let found = engine.voice_search(request, false).await.unwrap().unwrap();
+            assert_eq!(found.kind, VoiceMatchKind::Artist, "{request}");
+            assert_eq!(found.target_id, expected, "{request}");
+        }
+    }
+
+    #[tokio::test]
     async fn voice_search_ranks_exact_songs_and_honors_explicit_media_types() {
         let engine = voice_library().await;
         let song = engine
@@ -2218,6 +2305,8 @@ mod tests {
 
         let requests = [
             "Play Get Lucky",
+            "Play some Get Lucky",
+            "Play my Get Lucky by The Covers",
             "Play Get Lucky playlist",
             "Play artist The Covers",
             "Play album Get Lucky Sessions",

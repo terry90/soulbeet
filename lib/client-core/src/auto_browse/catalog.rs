@@ -28,10 +28,12 @@ impl Catalog {
         }
     }
 
-    fn track_column(self) -> &'static str {
+    // Artist tiles expand through their albums. A guest on a compilation
+    // doesn't own that album, even when the song credits them as the performer.
+    fn track_source(self) -> (&'static str, &'static str) {
         match self {
-            Self::Artists => "artist_id",
-            Self::Albums => "album_id",
+            Self::Artists => ("a.artist_id", "tracks t JOIN albums a ON a.id = t.album_id"),
+            Self::Albums => ("t.album_id", "tracks t"),
         }
     }
 
@@ -54,9 +56,9 @@ impl Catalog {
     fn source(self, offline: bool) -> String {
         let mut sql = format!("FROM {} c WHERE 1", self.table());
         if offline {
+            let (key, tracks) = self.track_source();
             sql.push_str(&format!(
-                " AND c.id IN (SELECT {} FROM tracks WHERE id IN (SELECT value FROM json_each(?)))",
-                self.track_column()
+                " AND c.id IN (SELECT {key} FROM {tracks} WHERE t.id IN (SELECT value FROM json_each(?)))"
             ));
         }
         sql
@@ -239,16 +241,24 @@ impl AutoBrowseEngine {
 
         // Online, check just the files belonging to this page, not every saved song.
         let ids = serde_json::to_string(&items.iter().map(|row| &row.id).collect::<Vec<_>>())?;
-        let key = catalog.track_column();
-        let selection = format!("t.{key} IN (SELECT value FROM json_each(?))");
+        let (key, tracks) = catalog.track_source();
+        let selection = format!("{key} IN (SELECT value FROM json_each(?))");
         let offline = downloads.is_some();
         let available = match downloads {
             Some(ids) => ids,
-            None => self.downloaded_json(&selection, Some(&ids)).await?,
+            None => {
+                let filter = match catalog {
+                    Catalog::Artists => {
+                        format!("t.album_id IN (SELECT a.id FROM albums a WHERE {selection})")
+                    }
+                    Catalog::Albums => selection.clone(),
+                };
+                self.downloaded_json(&filter, Some(&ids)).await?
+            }
         };
         let sql = format!(
-            "SELECT t.{key}, COUNT(*), SUM(t.id IN (SELECT value FROM json_each(?)))
-             FROM tracks t WHERE {selection} GROUP BY t.{key}"
+            "SELECT {key}, COUNT(*), SUM(t.id IN (SELECT value FROM json_each(?)))
+             FROM {tracks} WHERE {selection} GROUP BY {key}"
         );
         let counts: Vec<(String, i64, i64)> = sqlx::query_as(&sql)
             .bind(available)

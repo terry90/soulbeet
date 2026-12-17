@@ -10985,6 +10985,59 @@ async fn auto_collections_only_count_playable_downloads_and_preserve_playlist_ar
 }
 
 #[tokio::test]
+async fn auto_artist_downloads_follow_the_album_artist_on_compilations() {
+    use client_core::auto_browse::AUTO_LIB_RECENT_ARTISTS;
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO artists (id, name, album_count, updated_at)
+            VALUES ('guest', 'Arc', 1, 1), ('various', 'Various Artists', 1, 1);
+         INSERT INTO albums (id, name, artist_id, artist_name, song_count, updated_at)
+            VALUES ('solo', 'Solo', 'guest', 'Arc', 1, 1),
+                   ('comp', 'Collection', 'various', 'Various Artists', 2, 1);
+         INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at)
+            VALUES ('one', 'First', 'guest', 'Arc', 'comp', 'Collection', 1),
+                   ('two', 'Second', NULL, 'Another Artist', 'comp', 'Collection', 1),
+                   ('three', 'Third', 'guest', 'Arc', 'solo', 'Solo', 1);",
+    )
+    .execute(core.pool())
+    .await
+    .unwrap();
+    let path = dir.path().join("one.flac");
+    tokio::fs::write(&path, [1u8; 10]).await.unwrap();
+    core.cache()
+        .register_cached_file("one", &path, "flac", None, 10, true, None, 1)
+        .await
+        .unwrap();
+
+    let engine = core.auto_browse();
+    let online = engine.children("az:u-z", false).await.unwrap();
+    assert_eq!(online[0].subtitle.as_deref(), Some("1 of 2 downloaded"));
+    assert!(!online[0].is_offline_ready);
+    let guest = engine.children("az:a-d", false).await.unwrap();
+    assert_eq!(guest[0].subtitle.as_deref(), Some("1 album"));
+
+    let root = engine.children(AUTO_TAB_LIBRARY, true).await.unwrap();
+    assert!(root.iter().any(|row| row.id == "az:u-z"));
+    assert!(root.iter().all(|row| row.id != "az:a-d"));
+    assert!(engine.children("az:a-d", true).await.unwrap().is_empty());
+    for parent in [AUTO_LIB_RECENT_ARTISTS, "az:u-z"] {
+        let artists = engine.children(parent, true).await.unwrap();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].id, "artist:various");
+        assert_eq!(artists[0].subtitle.as_deref(), Some("1 downloaded"));
+        let albums = engine.children(&artists[0].id, true).await.unwrap();
+        assert_eq!(albums[0].id, "album:comp");
+        let songs = engine.children(&albums[0].id, true).await.unwrap();
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].id, "track:one");
+    }
+}
+
+#[tokio::test]
 async fn auto_catalog_indexes_existing_rows_and_keeps_all_names_reachable() {
     use client_core::auto_browse::{AutoBrowseEngine, AUTO_BUCKET_ALBUMS_LIMIT};
     let dir = TempDir::new().unwrap();
@@ -11007,7 +11060,8 @@ async fn auto_catalog_indexes_existing_rows_and_keeps_all_names_reachable() {
     sqlx::raw_sql(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 51)
          INSERT INTO artists (id, name, updated_at) SELECT printf('id%02d',i), printf('The Écho %02d',i), 1 FROM n;
-         INSERT INTO albums (id, name, artist_name, updated_at) SELECT id, name, name, 1 FROM artists;
+         INSERT INTO albums (id, name, artist_id, artist_name, updated_at)
+            SELECT id, name, id, name, 1 FROM artists;
          INSERT INTO artists (id, name, updated_at) VALUES ('number', '2Pac', 1);"
     ).execute(&pool).await.unwrap();
     pool.close().await;
