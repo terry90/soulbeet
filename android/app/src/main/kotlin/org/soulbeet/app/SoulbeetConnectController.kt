@@ -305,6 +305,7 @@ class SoulbeetConnectController internal constructor(
     private val commandGeneration = AtomicLong(0L)
     private val commandChannel = Channel<QueuedConnectCommand>(Channel.UNLIMITED)
     private val commandWorkerLock = Any()
+    private var activeQueueCommand: Job? = null
 
     private val connectWsJob = AtomicReference<Job?>(null)
     private val connectWsGen = AtomicLong(0L)
@@ -381,12 +382,38 @@ class SoulbeetConnectController internal constructor(
         ref.getAndSet(null)?.cancel()
     }
 
+    // Preserve FIFO for additive edits. A pause or replacement can cancel even the current
+    // network batch without stopping this worker or allowing a stale edit to reach the player.
+    private suspend fun runQueueCommand(queued: QueuedConnectCommand) = coroutineScope {
+        val task = synchronized(commandWorkerLock) {
+            if (queued.generation != commandGeneration.get()) return@coroutineScope
+            launch(start = CoroutineStart.LAZY) {
+                handleConnectCommand(queued.command, queued.generation)
+            }.also { activeQueueCommand = it }
+        }
+        try {
+            task.join()
+        } finally {
+            synchronized(commandWorkerLock) {
+                if (activeQueueCommand === task) activeQueueCommand = null
+            }
+        }
+    }
+
     private fun ensureCommandWorkerRunning() {
         synchronized(commandWorkerLock) {
             if (commandWorkerJob.get()?.isActive == true) return
             val job = appScope.launch(start = CoroutineStart.LAZY) {
                 for (queued in commandChannel) {
-                    handleConnectCommand(queued.command, queued.generation)
+                    when (queued.command) {
+                        is FfiConnectCommand.EnqueueNext,
+                        is FfiConnectCommand.EnqueueLast,
+                        is FfiConnectCommand.ReplaceUpcoming,
+                        is FfiConnectCommand.LoadQueue,
+                        is FfiConnectCommand.TransferPlayback,
+                        -> runQueueCommand(queued)
+                        else -> handleConnectCommand(queued.command, queued.generation)
+                    }
                 }
             }
             if (replaceJobGuarded(commandWorkerJob, job, requireAttached = false)) {
@@ -401,7 +428,11 @@ class SoulbeetConnectController internal constructor(
             is FfiConnectCommand.LoadQueue,
             is FfiConnectCommand.TransferPlayback,
             is FfiConnectCommand.ReplaceUpcoming,
-            -> commandGeneration.incrementAndGet()
+            -> synchronized(commandWorkerLock) {
+                val next = commandGeneration.incrementAndGet()
+                activeQueueCommand?.cancel()
+                next
+            }
             else -> commandGeneration.get()
         }
         ensureCommandWorkerRunning()
@@ -675,6 +706,7 @@ class SoulbeetConnectController internal constructor(
         cancelJob(snapshotPublishJob)
         synchronized(commandWorkerLock) {
             cancelJob(commandWorkerJob)
+            activeQueueCommand = null
         }
         while (commandChannel.tryReceive().isSuccess) {
             // Drain any stale queued commands from the detached session.
@@ -1083,13 +1115,13 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.EnqueueNext -> {
-                    enqueueRemoteSongs(songIds = cmd.songIds, next = true)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueNext)
                 }
                 is FfiConnectCommand.EnqueueLast -> {
-                    enqueueRemoteSongs(songIds = cmd.songIds, next = false)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueLast)
                 }
                 is FfiConnectCommand.ReplaceUpcoming -> {
-                    replaceUpcomingRemoteSongs(songIds = cmd.songIds, expectedGeneration = generation)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::replaceUpcoming)
                 }
                 is FfiConnectCommand.LoadQueue -> {
                     applyIncomingConnectQueue(
@@ -1210,37 +1242,10 @@ class SoulbeetConnectController internal constructor(
         return seen.values.toList()
     }
 
-    private suspend fun enqueueRemoteSongs(songIds: List<String>, next: Boolean) {
-        val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleaned.isEmpty()) return
-        val core = coreAwaitProvider() ?: return
-        val knownFallbacks = collectKnownRemoteQueueItems()
-        val tracks = withContext(ioDispatcher) {
-            hydrateConnectTracks(
-                core = core,
-                songIds = cleaned,
-                fallbackItems = knownFallbacks,
-                syncMissingForPlayback = { true },
-            )
-        }
-        if (tracks.isEmpty()) return
-        val offlineIds = withContext(ioDispatcher) {
-            runCatching { core.listOfflineTracks().mapTo(HashSet()) { it.trackId } }
-                .getOrDefault(emptySet())
-        }
-        withContext(mainDispatcher) {
-            if (next) {
-                playbackBridge.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
-            } else {
-                playbackBridge.enqueueLast(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
-            }
-        }
-        scheduleSnapshotPublish()
-    }
-
-    private suspend fun replaceUpcomingRemoteSongs(
+    private suspend fun editRemoteQueue(
         songIds: List<String>,
         expectedGeneration: Long,
+        edit: (List<FfiTrack>, Set<String>, String?) -> Unit,
     ) {
         if (commandGeneration.get() != expectedGeneration) return
         val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
@@ -1265,7 +1270,7 @@ class SoulbeetConnectController internal constructor(
         var applied = false
         withContext(mainDispatcher) {
             if (commandGeneration.get() != expectedGeneration) return@withContext
-            playbackBridge.replaceUpcoming(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
+            edit(tracks, offlineIds, "Connect")
             applied = true
         }
         if (!applied || commandGeneration.get() != expectedGeneration) return

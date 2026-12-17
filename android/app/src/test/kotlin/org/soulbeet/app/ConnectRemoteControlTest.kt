@@ -586,6 +586,49 @@ class ConnectRemoteControlTest {
     }
 
     @Test
+    fun pauseCancelsEnqueueDuringSongSyncAndWorkerAcceptsNewEditsInOrder() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val releaseSync = CompletableDeferred<Unit>()
+        val core = StubCoreClient(
+            tracks = listOf("a", "b").associateWith { sampleTrack(it, it, "Artist") },
+            onSongSync = { releaseSync.await() },
+        )
+        val bridge = FakeConnectPlaybackBridge()
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = controllerScope,
+            playbackBridge = bridge,
+            mediaRepository = SoulbeetMediaRepository(),
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        try {
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueLast(List(500) { "remote-$it" }))
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("b")))
+            advanceUntilIdle()
+            val firstBatch = core.syncedSongIds.toList()
+            assertTrue(firstBatch.isNotEmpty())
+
+            controller.enqueueConnectCommand(FfiConnectCommand.Pause)
+            advanceUntilIdle()
+            assertEquals("Pause must not wait for song sync", 1, bridge.pauseCount)
+            assertTrue(bridge.enqueueCalls.isEmpty())
+
+            releaseSync.complete(Unit)
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("a", "a")))
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueLast(listOf("b")))
+            advanceUntilIdle()
+            assertEquals(firstBatch, core.syncedSongIds)
+            assertEquals(listOf(listOf("a", "a"), listOf("b")), bridge.enqueueCalls)
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
+    @Test
     fun transferPlaybackFollowedByPauseDuringHydrationDoesNotStartPlayback() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1357,6 +1400,7 @@ class ConnectRemoteControlTest {
         var playCount = 0
         var pauseCount = 0
         val playQueueCalls = mutableListOf<PlayQueueCall>()
+        val enqueueCalls = mutableListOf<List<String>>()
         val replaceUpcomingCalls = mutableListOf<List<String>>()
         val endlessCalls = mutableListOf<Boolean>()
 
@@ -1371,8 +1415,12 @@ class ConnectRemoteControlTest {
         override fun setEndlessEnabled(enabled: Boolean) { endlessCalls.add(enabled) }
         override fun playQueueIndex(index: Int) = Unit
         override fun removeQueueItemAt(index: Int) = Unit
-        override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
-        override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
+        override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
+            enqueueCalls.add(tracks.map { it.id })
+        }
+        override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
+            enqueueCalls.add(tracks.map { it.id })
+        }
         override fun replaceUpcoming(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
             replaceUpcomingCalls.add(tracks.map { it.id })
         }
@@ -1406,6 +1454,7 @@ class ConnectRemoteControlTest {
         private val onGetTracksByIds: (suspend (List<String>) -> Unit)? = null,
         private val transferFailure: Throwable? = null,
         private val remoteTracks: Map<String, FfiTrack> = emptyMap(),
+        private val onSongSync: (suspend () -> Unit)? = null,
     ) : CoreClient {
         val syncedSongIds = mutableListOf<String>()
         var capturedEventListener: CoreEventListener? = null
@@ -1531,6 +1580,7 @@ class ConnectRemoteControlTest {
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
         override suspend fun syncSongById(songId: String): FfiTrack? {
             syncedSongIds.add(songId)
+            onSongSync?.invoke()
             return remoteTracks[songId] ?: tracks[songId]
         }
         override suspend fun transferSnapshot(): FfiTransferSnapshot = throw UnsupportedOperationException()
