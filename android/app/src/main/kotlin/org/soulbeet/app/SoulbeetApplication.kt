@@ -19,6 +19,7 @@ import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
+import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.SoulbeetWorkScheduler
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -104,7 +105,12 @@ class SoulbeetApplication : Application() {
         )
 
         appScope.launch {
-            SoulbeetCoreProvider.awaitOrNull()
+            val client = SoulbeetCoreProvider.awaitOrNull() ?: return@launch
+            runCatching {
+                if (ManualPinDownloads.restore(client) && !client.isOfflineOnly()) {
+                    SoulbeetWorkScheduler.enqueueManualPins(this@SoulbeetApplication, onlyIfIdle = true)
+                }
+            }.onFailure { android.util.Log.w("SoulbeetSync", "Could not resume downloads", it) }
         }
     }
 
@@ -131,7 +137,7 @@ class SoulbeetApplication : Application() {
         }
 
         val config = snapshot.toFfiClientConfig(this)
-        val client = SoulbeetCoreProvider.open(config)
+        val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
         client.setOfflineOnly(snapshot.offlineOnly)
 
         val switchedAccount = runCatching {

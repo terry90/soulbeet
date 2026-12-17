@@ -208,6 +208,30 @@ pub async fn remove_playlist_tracks(
     Ok(result_from_written(written))
 }
 
+/// Edit the occurrence at `from` in the displayed order. The snapshot is a
+/// precondition only, never a list of tracks to write.
+#[post("/api/playlists/edit-entry", auth: AuthSession)]
+pub async fn edit_playlist_entry(
+    playlist_id: String,
+    expected_song_ids: Vec<String>,
+    from: usize,
+    to: Option<usize>,
+) -> Result<PlaylistMutationResult, ServerFnError> {
+    let playlist_id = validate_playlist_id(&playlist_id).map_err(failure_error)?;
+    if expected_song_ids.len() > playlists::POSITION_MAX as usize + 1 {
+        return Err(failure_error(invalid_input(
+            "This playlist is too long to edit here.",
+        )));
+    }
+    let navi = navidrome_for(&ServerNavidrome, &auth.0, Stage::Playlist)
+        .await
+        .map_err(failure_error)?;
+    let written = playlists::edit_entry(&navi, &auth.0, playlist_id, &expected_song_ids, from, to)
+        .await
+        .map_err(|r| failure_error(r.failure()))?;
+    Ok(result_from_written(written))
+}
+
 #[post("/api/playlists/set-tracks", auth: AuthSession)]
 pub async fn set_playlist_tracks(
     playlist_id: String,

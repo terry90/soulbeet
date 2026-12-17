@@ -25,7 +25,7 @@ import kotlin.math.sin
 /**
  * Pure Android Canvas procedural renderer for Soulbeet's Midnight Studio artwork on Android Auto.
  *
- * Generates crisp 512x512 PNG files (disk-cached under `cacheDir/auto_sleeves_v2/`) with:
+ * Generates crisp 512x512 PNG files (disk-cached under `cacheDir/auto_sleeves_v3/`) with:
  * - Optical centering around (256, 256) inside a 12.5% safe-zone margin (`[64..448]`) so rounded
  *   and circular head-unit crops never clip core artwork.
  * - Bespoke Midnight Studio vector motifs for all 43 built-in mix sleeves (including Daily Mixes)
@@ -37,11 +37,10 @@ import kotlin.math.sin
  */
 object AutoArtworkRenderer {
 
-    const val RENDER_VERSION: Int = 2
+    const val RENDER_VERSION: Int = 3
 
     internal const val RENDER_SIZE_PX: Int = 512
     internal const val CACHE_DIR_NAME: String = "auto_sleeves_v$RENDER_VERSION"
-    internal const val LEGACY_CACHE_DIR_NAME: String = "auto_sleeves_v1"
 
     private const val SAFE_INSET_FRAC: Float = 0.125f
     private const val LOCK_STRIPES: Int = 32
@@ -230,11 +229,8 @@ object AutoArtworkRenderer {
         val root = cacheRoot ?: return
         val key = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
         if (!cleanedCacheRoots.add(key)) return
-        runCatching {
-            val legacyDir = File(root, LEGACY_CACHE_DIR_NAME)
-            if (legacyDir.exists()) {
-                legacyDir.deleteRecursively()
-            }
+        for (version in 1 until RENDER_VERSION) {
+            runCatching { File(root, "auto_sleeves_v$version").deleteRecursively() }
         }
     }
 
@@ -753,73 +749,36 @@ object AutoArtworkRenderer {
             floatArrayOf(0f, 0.52f, 1f),
         )
 
-        // Clean inset concentric sunrise arcs strictly inside safe zone (max r = 74 -> y >= 24)
-        for (i in 1..3) {
-            val r = 24f + i * 16.5f
-            val alpha = (0xA8 - i * 0x24).coerceAtLeast(0x36)
-            val arcPaint = strokePaint(withAlpha(p.accent, alpha), vb.s(2.1f - i * 0.25f))
-            canvas.drawArc(vb.circleRect(100f, horizonVy, r), 192f, 156f, false, arcPaint)
+        // A wide, solid sunrise and two arcs stay distinct at dashboard thumbnail sizes.
+        for ((radius, opacity) in listOf(49f to 0xC0, 70f to 0x78)) {
+            canvas.drawArc(
+                vb.circleRect(100f, horizonVy, radius), 193f, 154f, false,
+                strokePaint(withAlpha(p.accent, opacity), vb.s(5f)),
+            )
         }
-
-        // Glowing half-sun resting on horizon
         val halfSun = fillPaint(Color.WHITE).apply {
             shader = LinearGradient(
-                0f,
-                vb.y(horizonVy - 22f),
-                0f,
-                horizonY,
-                intArrayOf(withAlpha(p.accent, 0x88), withAlpha(p.accentSoft, 0x22)),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
+                cx, vb.y(horizonVy - 32f), cx, horizonY,
+                p.accent, withAlpha(p.accentSoft, 0x95), Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawArc(vb.circleRect(100f, horizonVy, 22f), 180f, 180f, true, halfSun)
-
-        // Crisp horizon line fading gracefully at both ends
-        val horizonLine = strokePaint(Color.WHITE, vb.s(2.0f)).apply {
+        canvas.drawArc(vb.circleRect(100f, horizonVy, 32f), 180f, 180f, true, halfSun)
+        val horizon = strokePaint(Color.WHITE, vb.s(4f)).apply {
             shader = LinearGradient(
-                vb.x(14f),
-                horizonY,
-                vb.x(186f),
-                horizonY,
-                intArrayOf(0x0033FFB0, withAlpha(p.accent, 0xA8), 0x0033FFB0),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP,
+                vb.x(10f), horizonY, vb.x(190f), horizonY,
+                intArrayOf(withAlpha(p.accent, 0), p.accent, withAlpha(p.accent, 0)),
+                null, Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawLine(vb.x(14f), horizonY, vb.x(186f), horizonY, horizonLine)
+        canvas.drawLine(vb.x(10f), horizonY, vb.x(190f), horizonY, horizon)
 
-        // Symmetrical perspective highway rails & grid lanes terminating at vy = 178
-        val bottomVy = 178f
-        val lanePaint = strokePaint(withAlpha(p.accent, 0x44), vb.s(1.4f))
-        canvas.drawLine(vb.x(84f), horizonY, vb.x(22f), vb.y(bottomVy), lanePaint)
-        canvas.drawLine(vb.x(116f), horizonY, vb.x(178f), vb.y(bottomVy), lanePaint)
-
-        val roadPaint = strokePaint(withAlpha(p.accent, 0xCC), vb.s(2.6f))
-        canvas.drawLine(vb.x(92f), horizonY, vb.x(48f), vb.y(bottomVy), roadPaint)
-        canvas.drawLine(vb.x(108f), horizonY, vb.x(152f), vb.y(bottomVy), roadPaint)
-
-        // Horizontal perspective depth lines
-        val gridYs = floatArrayOf(114f, 134f, 158f)
-        for ((idx, gy) in gridYs.withIndex()) {
-            val frac = (gy - horizonVy) / (bottomVy - horizonVy)
-            val halfSpan = 22f + frac * 60f
-            val gPaint = strokePaint(withAlpha(p.accentSoft, 0x52 - idx * 0x0E), vb.s(1.3f))
-            canvas.drawLine(vb.x(100f - halfSpan), vb.y(gy), vb.x(100f + halfSpan), vb.y(gy), gPaint)
-        }
-
-        // Perspective dashed center highway line
-        var vy = horizonVy + 8f
-        var seg = 7f
-        while (vy < bottomVy - 2f) {
-            val yEnd = minOf(vy + seg, bottomVy)
-            canvas.drawLine(cx, vb.y(vy), cx, vb.y(yEnd), roadPaint)
-            vy = yEnd + seg * 0.72f
-            seg *= 1.32f
-        }
-
-        // Luminous vanishing-point beacon
-        canvas.drawCircle(cx, horizonY, vb.s(4.2f), fillPaint(withAlpha(p.accent, 0xF0)))
+        val rail = strokePaint(p.accent, vb.s(6f))
+        canvas.drawLine(vb.x(90f), horizonY, vb.x(41f), vb.y(174f), rail)
+        canvas.drawLine(vb.x(110f), horizonY, vb.x(159f), vb.y(174f), rail)
+        val marking = strokePaint(p.accentSoft, vb.s(5f))
+        canvas.drawLine(cx, vb.y(109f), cx, vb.y(116f), marking)
+        canvas.drawLine(cx, vb.y(128f), cx, vb.y(140f), marking)
+        canvas.drawLine(cx, vb.y(155f), cx, vb.y(174f), marking)
     }
 
     private fun drawMorning(canvas: Canvas, vb: SquareViewBox) {
@@ -1470,44 +1429,23 @@ object AutoArtworkRenderer {
             floatArrayOf(0f, 0.56f, 1f),
         )
 
-        // Luminous discovery sweep wedge
-        canvas.drawArc(
-            vb.circleRect(100f, 100f, 74f),
-            -46f,
-            48f,
-            true,
-            fillPaint(0x2833FFB0),
-        )
+        // Two continuous rings frame the sweep even after the host downsamples the tile.
+        val radius = 75f
+        canvas.drawArc(vb.circleRect(100f, 100f, radius), -48f, 62f, true, fillPaint(0x5533FFB0))
+        canvas.drawCircle(cx, cy, vb.s(37f), strokePaint(0x94F472F4.toInt(), vb.s(5f)))
+        canvas.drawCircle(cx, cy, vb.s(radius), strokePaint(0xDBF472F4.toInt(), vb.s(5.5f)))
 
-        // Subtle crosshairs
-        val axisPaint = strokePaint(0x2CF472F4, vb.s(1.2f))
-        canvas.drawLine(vb.x(22f), cy, vb.x(178f), cy, axisPaint)
-        canvas.drawLine(cx, vb.y(22f), cx, vb.y(178f), axisPaint)
-
-        // 3 concentric radar rings (middle ring dashed)
-        canvas.drawCircle(cx, cy, vb.s(26f), strokePaint(0x88F472F4.toInt(), vb.s(2.0f)))
-        canvas.drawCircle(
-            cx,
-            cy,
-            vb.s(50f),
-            strokePaint(0x64F472F4, vb.s(1.8f), floatArrayOf(vb.s(18f), vb.s(10f))),
-        )
-        canvas.drawCircle(cx, cy, vb.s(74f), strokePaint(0x46F472F4, vb.s(1.6f)))
-
-        // Sweep arm
-        val angle = Math.toRadians(-46.0)
+        val angle = Math.toRadians(-48.0)
         canvas.drawLine(
             cx,
             cy,
-            vb.x(100f + cos(angle).toFloat() * 74f),
-            vb.y(100f + sin(angle).toFloat() * 74f),
-            strokePaint(0xCC33FFB0.toInt(), vb.s(2.4f)),
+            vb.x(100f + cos(angle).toFloat() * radius),
+            vb.y(100f + sin(angle).toFloat() * radius),
+            strokePaint(0xFF33FFB0.toInt(), vb.s(7f)),
         )
-
-        // Glowing discovery blips & core
-        canvas.drawCircle(vb.x(138f), vb.y(72f), vb.s(4.2f), fillPaint(0xD8F472F4.toInt()))
-        canvas.drawCircle(vb.x(64f), vb.y(124f), vb.s(3.2f), fillPaint(0xAA33FFB0.toInt()))
-        canvas.drawCircle(cx, cy, vb.s(5.5f), fillPaint(0xEC33FFB0.toInt()))
+        canvas.drawCircle(vb.x(154f), vb.y(90f), vb.s(9f), fillPaint(0xFFFBA5FF.toInt()))
+        canvas.drawCircle(vb.x(58f), vb.y(134f), vb.s(8f), fillPaint(0xFF33FFB0.toInt()))
+        canvas.drawCircle(cx, cy, vb.s(8f), fillPaint(0xFF33FFB0.toInt()))
     }
 
     private fun drawDeepCuts(canvas: Canvas, vb: SquareViewBox) {

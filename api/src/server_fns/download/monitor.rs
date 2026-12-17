@@ -11,7 +11,7 @@ use dioxus::logger::tracing::{debug, info, warn};
 use shared::download::{DownloadEvent, DownloadProgress, DownloadState, JobSlot, QueuedDownload};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use soulbeet::{BackendError, DownloadBackend, ImportMode, VerifyPolicy};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -26,10 +26,12 @@ use super::process::{
     album_jobs, find_on_disk_async, import_job, resolve_on_disk, unresolved_row, Downloaded,
     ResolvedSlot,
 };
-use super::utils::{file_id, FileId, Unresolved};
+use super::utils::{is_inside, FileId, Unresolved};
+#[cfg(test)]
+use super::utils::file_id;
 use crate::config::CONFIG;
 use crate::globals::{send_user_event, send_user_event_now};
-use crate::import_queue::IMPORT_QUEUE;
+use crate::import_queue::{ImportHandle, IMPORT_QUEUE};
 use crate::ledger::{DuplicateRule, JobEvent, JobState, Ledger};
 use crate::services::{BackendLookupError, Backends};
 use crate::transfer_registry::{AddedSlot, BatchRef, TransferKey, TransferOwner, TransferRegistry};
@@ -275,12 +277,13 @@ fn list_unreadable(e: &BackendError, service: &str) -> Failure {
     )
 }
 
-/// Where a slot is in its life. Only a `Watching` slot is looked at, shown
-/// or rebound: the others belong to the import queue or are finished.
+/// Only a `Watching` slot can be rebound to another transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotPhase {
     /// Its transfer is being watched.
     Watching,
+    /// Its verified file is held for album import, independent of slskd's listing.
+    Verified,
     /// Its file went to the import queue, which shows its row from then on.
     HandedOff,
     /// It ran past the per-track timeout or the remote queue limit with no
@@ -331,9 +334,6 @@ struct TrackState {
     /// When a completed singleton transfer with alternates was first seen
     /// completed before its file appeared on disk.
     completed_since: Option<Instant>,
-    /// Path already resolved and verified for a completed album slot while
-    /// waiting on sibling tracks.
-    verified_path: Option<PathBuf>,
     phase: SlotPhase,
 }
 
@@ -376,7 +376,6 @@ impl TrackState {
             speed_samples: VecDeque::new(),
             dead_trickle_since: None,
             completed_since: None,
-            verified_path: None,
             phase: SlotPhase::Watching,
         }
     }
@@ -531,6 +530,44 @@ struct TrackedFile {
     expected_duration_s: Option<u32>,
 }
 
+/// The identity and contents of a file can change independently while an
+/// album waits for its last track. An in-place rewrite retains its file id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileStamp {
+    id: FileId,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl FileStamp {
+    pub(crate) fn read(path: &std::path::Path) -> Option<Self> {
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        Self::from_metadata(&metadata)
+    }
+
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        metadata.is_file().then_some(Self {
+            id: FileId::from_metadata(metadata),
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AlbumFileCheck {
+    Ready,
+    Unresolved(Unresolved),
+    Changed,
+}
+
+struct VerifiedAlbumFile {
+    /// Recovered files have no live transfer to release.
+    slot: Option<usize>,
+    file: ResolvedSlot,
+    stamp: FileStamp,
+}
+
 /// Monitors download progress from slskd and hands finished files to the
 /// import queue.
 pub struct DownloadMonitor {
@@ -568,10 +605,9 @@ pub struct DownloadMonitor {
     completed_seen: HashSet<(String, String)>,
     /// Where every row the monitor sends is recorded with its slot's state.
     ledger: Ledger,
-    /// Finished files of an album batch found on disk before it was watched
-    /// (a resumed batch's): imported with the batch's album once every slot
-    /// settled, or when it stops early (`stop_early`).
-    found: Vec<ResolvedSlot>,
+    /// Verified files, including those recovered before polling began. They
+    /// stay here until album handoff even if slskd clears the transfer.
+    found: Vec<VerifiedAlbumFile>,
     /// Each slot's transfer as the last readable listing showed it, paired
     /// with the slot: what a batch that stops early knows finished.
     last_listed: Vec<(usize, DownloadProgress)>,
@@ -655,11 +691,20 @@ impl DownloadMonitor {
     /// they are imported with the files it watches once every one of those
     /// settled, or with the ones that finished when the monitor stops before
     /// that, and are never resolved again for another slot.
-    pub fn with_found(mut self, found: Vec<ResolvedSlot>) -> Self {
+    pub(crate) fn with_found(mut self, found: Vec<(ResolvedSlot, FileStamp)>) -> Self {
+        // Keep the identity captured during verification. A fresh lookup
+        // here could bless a replacement that arrived during recovery.
+        self.found = found
+            .into_iter()
+            .map(|(file, stamp)| VerifiedAlbumFile {
+                slot: None,
+                stamp,
+                file,
+            })
+            .collect();
         let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
-        claimed.extend(found.iter().filter_map(|f| file_id(&f.path)));
+        claimed.extend(self.found.iter().map(|f| f.stamp.id));
         drop(claimed);
-        self.found = found;
         self
     }
 
@@ -1337,6 +1382,9 @@ impl DownloadMonitor {
     ) -> Vec<(usize, DownloadProgress)> {
         let mut matched = Vec::new();
         for slot in 0..self.tracked_files.len() {
+            if self.track_states[slot].phase == SlotPhase::Verified {
+                continue;
+            }
             let tracked = &self.tracked_files[slot];
             let own = transfer_by_id(downloads, &tracked.source, &tracked.transfer_id);
             let usable = own.is_some_and(|dl| !is_failed(&dl.state));
@@ -1470,7 +1518,13 @@ impl DownloadMonitor {
         let entries: Vec<DownloadProgress> = matched
             .iter()
             .filter(|(slot, dl)| {
-                self.watching(*slot) && self.is_current(*slot, dl) && !is_failed(&dl.state)
+                // A just-verified album slot gets a final completed row on
+                // this poll. Future listings no longer match it.
+                matches!(
+                    self.track_states[*slot].phase,
+                    SlotPhase::Watching | SlotPhase::Verified
+                ) && self.is_current(*slot, dl)
+                    && !is_failed(&dl.state)
             })
             .map(|(slot, dl)| self.stamp(*slot, dl.clone()))
             .collect();
@@ -1633,17 +1687,20 @@ impl DownloadMonitor {
                     Ok(path) => {
                         let policy = self.batch.verify_policy;
                         let expected_s = self.tracked_files[slot].expected_duration_s;
-                        match verify_downloaded_file(path.clone(), policy, expected_s).await {
-                            Ok(()) => {
+                        match verify_with_stamp_for_cleanup(path.clone(), policy, expected_s).await
+                        {
+                            Ok(stamp) => {
                                 info!(
                                     "Track completed and verified, handing off (singleton mode): {}",
                                     download.item
                                 );
-                                self.start_hand_off_verified(slot, download, path, backend);
+                                self.start_hand_off_verified(slot, download, path, stamp, backend);
                             }
-                            Err(failure) => {
-                                self.handle_verify_failure(slot, download, path, failure, backend)
-                                    .await;
+                            Err((failure, stamp)) => {
+                                self.handle_verify_failure(
+                                    slot, download, path, failure, stamp, backend, true,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -1672,27 +1729,15 @@ impl DownloadMonitor {
 
             // Album mode: verify completed slots as soon as they appear on disk so
             // corrupt tracks fail over immediately while sibling tracks download.
-            if self.batch.import_mode == ImportMode::Album
-                && is_completed(&download.state)
-                && self.track_states[slot].verified_path.is_none()
-            {
+            if self.batch.import_mode == ImportMode::Album && is_completed(&download.state) {
                 let dest = self.tracked_files[slot].destination.as_deref();
                 if let Ok(path) =
                     find_on_disk_async(&download.item, &self.download_base, dest, &self.claimed)
                         .await
                 {
-                    let policy = self.batch.verify_policy;
-                    let expected_s = self.tracked_files[slot].expected_duration_s;
-                    match verify_downloaded_file(path.clone(), policy, expected_s).await {
-                        Ok(()) => {
-                            self.track_states[slot].verified_path = Some(path);
-                        }
-                        Err(failure) => {
-                            self.handle_verify_failure(slot, download, path, failure, backend)
-                                .await;
-                            continue;
-                        }
-                    }
+                    self.verify_album_slot(slot, download, path, backend, true)
+                        .await;
+                    continue;
                 }
             }
 
@@ -1767,16 +1812,61 @@ impl DownloadMonitor {
         self.report_settled(vec![self.stamp(slot, row)]);
     }
 
+    /// Once verified, the file belongs to this slot until handoff. No
+    /// subsequent poll can time it out, cancel it or adopt another transfer.
+    async fn verify_album_slot(
+        &mut self,
+        slot: usize,
+        download: &DownloadProgress,
+        path: PathBuf,
+        backend: &Arc<dyn DownloadBackend>,
+        allow_failover: bool,
+    ) -> bool {
+        let expected_s = self.tracked_files[slot].expected_duration_s;
+        match verify_with_stamp_for_cleanup(path.clone(), self.batch.verify_policy, expected_s)
+            .await
+        {
+            Ok(stamp) => {
+                self.track_states[slot].phase = SlotPhase::Verified;
+                self.found.push(VerifiedAlbumFile {
+                    slot: Some(slot),
+                    stamp,
+                    file: ResolvedSlot {
+                        row: self.stamp(slot, download.clone()),
+                        path,
+                        destination: self.tracked_files[slot].destination.clone(),
+                    },
+                });
+                false
+            }
+            Err((failure, stamp)) => {
+                self.handle_verify_failure(
+                    slot,
+                    download,
+                    path,
+                    failure,
+                    stamp,
+                    backend,
+                    allow_failover,
+                )
+                .await
+            }
+        }
+    }
+
     /// Deletes a downloaded file that failed verification, removes its slskd
     /// transfer record, records the typed `Failure`, and fails over to the next
     /// source if available. Returns `true` when the slot was rebound to an alternate.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_verify_failure(
         &mut self,
         slot: usize,
         download: &DownloadProgress,
         path: PathBuf,
         failure: Failure,
+        stamp: Option<FileStamp>,
         backend: &Arc<dyn DownloadBackend>,
+        allow_failover: bool,
     ) -> bool {
         warn!(
             "Post-download verification failed for {} ({}): {}",
@@ -1784,13 +1874,21 @@ impl DownloadMonitor {
             failure.code.as_str(),
             failure.message
         );
-        if let Some(id) = file_id(&path) {
-            self.claimed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
+        if failure.code != FailureCode::SourceFileChanged {
+            if let Some(stamp) = stamp {
+                self.claimed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&stamp.id);
+                let stamps = HashMap::from([(path.clone(), stamp)]);
+                let _ = crate::core::acquire::discard_files_with_stamps(
+                    &[path],
+                    &self.download_base,
+                    Some(&stamps),
+                )
+                .await;
+            }
         }
-        let _ = crate::core::acquire::discard_files(&[path], &self.download_base).await;
         let tracked = &self.tracked_files[slot];
         if let Err(e) = backend
             .cancel_download(&tracked.source, &tracked.transfer_id, true)
@@ -1810,9 +1908,10 @@ impl DownloadMonitor {
         .failed_with(failure);
         // Transfer record was already removed above with `remove = true`; do not
         // issue a redundant `cancel_download(..., false)` via `abandon`.
-        if self
-            .try_failover_with_abandon(slot, backend, failed_row.clone(), false)
-            .await
+        if allow_failover
+            && self
+                .try_failover_with_abandon(slot, backend, failed_row.clone(), false)
+                .await
         {
             return true;
         }
@@ -1828,6 +1927,7 @@ impl DownloadMonitor {
         slot: usize,
         download: &DownloadProgress,
         path: PathBuf,
+        stamp: FileStamp,
         backend: &Arc<dyn DownloadBackend>,
     ) {
         let row = self.stamp(slot, download.clone());
@@ -1836,7 +1936,7 @@ impl DownloadMonitor {
         let handoff = Handoff {
             row,
             destination: self.tracked_files[slot].destination.clone(),
-            resolved_path: Some(path),
+            resolved_path: Some((path, stamp)),
             verify_policy: self.batch.verify_policy,
             expected_duration_s: self.tracked_files[slot].expected_duration_s,
             key: self.slot_key(slot, backend.id()),
@@ -1993,16 +2093,12 @@ impl DownloadMonitor {
         if self.batch.import_mode != ImportMode::Album {
             return;
         }
-        match backend {
-            Some(backend) => {
-                let listed = std::mem::take(&mut self.last_listed);
-                self.finish_album(&listed, backend).await;
-            }
-            None => {
-                let found = std::mem::take(&mut self.found);
-                self.import_album(found).await;
-            }
+        if let Some(backend) = backend {
+            let listed = std::mem::take(&mut self.last_listed);
+            self.verify_remaining_album_slots(&listed, backend, false)
+                .await;
         }
+        self.finish_album(backend).await;
     }
 
     /// Mark every watched track as failed and notify the UI, except a
@@ -2035,9 +2131,9 @@ impl DownloadMonitor {
     /// for a batch that cannot): its watched slots, the ones joining
     /// requests added, and the files it was handed found.
     ///
-    /// A track is settled when it left `Watching`, or in album mode when its
-    /// transfer completed successfully (completed album slots stay `Watching`
-    /// until the whole batch is handled). Singleton slots stay `Watching` while
+    /// An album slot leaves `Watching` once verified. If slskd says a file
+    /// finished before it appeared, resolve it below when all other tracks
+    /// have finished too. Singleton slots stay `Watching` while
     /// awaiting deferred pre-handoff verification on disk, so they are only
     /// settled once they leave `Watching`.
     /// Failed states settle through the phase only, after process_tracks
@@ -2058,7 +2154,9 @@ impl DownloadMonitor {
         // In album mode, resolve and verify any remaining completed slots before
         // closing the inbox so a corrupt file can still fail over cleanly.
         if self.batch.import_mode == ImportMode::Album
-            && self.verify_remaining_album_slots(matched, backend).await
+            && self
+                .verify_remaining_album_slots(matched, backend, true)
+                .await
         {
             return false;
         }
@@ -2067,7 +2165,7 @@ impl DownloadMonitor {
         // slots wait to be drained: finishing now would leave them unwatched.
         if self.batch.inbox.close_if_idle() {
             if self.batch.import_mode == ImportMode::Album {
-                self.finish_album(matched, backend).await;
+                self.finish_album(Some(backend)).await;
             }
             info!("All downloads finished");
             return true;
@@ -2076,22 +2174,19 @@ impl DownloadMonitor {
         false
     }
 
-    /// Resolves and verifies any completed album slots that did not already have
-    /// `verified_path` populated. Returns `true` if at least one slot failed
-    /// verification and failed over to an alternate peer (meaning the batch is
-    /// still active).
+    /// Resolves completed slots whose files were slow to appear. Returns
+    /// true if an alternate transfer was started. No new transfers may be
+    /// started while stopping early.
     async fn verify_remaining_album_slots(
         &mut self,
         matched: &[(usize, DownloadProgress)],
         backend: &Arc<dyn DownloadBackend>,
+        allow_failover: bool,
     ) -> bool {
         let pending: Vec<(usize, DownloadProgress, Option<String>)> = matched
             .iter()
             .filter(|(slot, dl)| {
-                self.watching(*slot)
-                    && self.is_current(*slot, dl)
-                    && is_completed(&dl.state)
-                    && self.track_states[*slot].verified_path.is_none()
+                self.watching(*slot) && self.is_current(*slot, dl) && is_completed(&dl.state)
             })
             .map(|(slot, dl)| {
                 (
@@ -2117,21 +2212,9 @@ impl DownloadMonitor {
         for ((slot, dl, _), path_res) in pending.into_iter().zip(resolved_paths) {
             match path_res {
                 Ok(path) => {
-                    let policy = self.batch.verify_policy;
-                    let expected_s = self.tracked_files[slot].expected_duration_s;
-                    match verify_downloaded_file(path.clone(), policy, expected_s).await {
-                        Ok(()) => {
-                            self.track_states[slot].verified_path = Some(path);
-                        }
-                        Err(failure) => {
-                            if self
-                                .handle_verify_failure(slot, &dl, path, failure, backend)
-                                .await
-                            {
-                                retried = true;
-                            }
-                        }
-                    }
+                    retried |= self
+                        .verify_album_slot(slot, &dl, path, backend, allow_failover)
+                        .await;
                 }
                 Err(why) => {
                     self.settle(slot, SlotPhase::Settled, backend.id());
@@ -2154,114 +2237,42 @@ impl DownloadMonitor {
         retried
     }
 
-    /// Import every finished slot of an album batch together, with the files
-    /// it was handed found (`with_found`). The slskd records are only removed
-    /// once every file was looked for on disk, and the keys only once the
-    /// imports are done.
-    async fn finish_album(
-        &mut self,
-        matched: &[(usize, DownloadProgress)],
-        backend: &Arc<dyn DownloadBackend>,
-    ) {
-        let finished_slots: Vec<(usize, DownloadProgress, Option<String>)> = matched
-            .iter()
-            .filter(|(slot, dl)| {
-                self.watching(*slot) && self.is_current(*slot, dl) && is_completed(&dl.state)
-            })
-            .map(|(slot, dl)| {
-                (
-                    *slot,
-                    self.stamp(*slot, dl.clone()),
-                    self.tracked_files[*slot].destination.clone(),
-                )
-            })
-            .collect();
-        let finished: Vec<(usize, DownloadProgress, Option<String>, Option<PathBuf>)> =
-            finished_slots
-                .into_iter()
-                .map(|(slot, row, destination)| {
-                    let verified = self.track_states[slot].verified_path.take();
-                    (slot, row, destination, verified)
-                })
-                .collect();
-        if finished.is_empty() && self.found.is_empty() {
-            info!("Album mode: No successful downloads to process");
+    /// Hand off each verified file once, including recovered files. The
+    /// transfer listing is no longer needed, even for an early stop.
+    async fn finish_album(&mut self, backend: Option<&Arc<dyn DownloadBackend>>) {
+        let mut files = std::mem::take(&mut self.found);
+        if files.is_empty() {
             return;
         }
-
-        let base = self.download_base.clone();
-        let claimed = Arc::clone(&self.claimed);
-        let paths = futures::future::join_all(finished.iter().map(|(_, row, destination, pre)| {
-            let base = base.clone();
-            let claimed = Arc::clone(&claimed);
-            let pre = pre.clone();
-            let item = row.item.clone();
-            let destination = destination.clone();
-            async move {
-                if let Some(p) = pre {
-                    (Ok(p), true)
-                } else {
-                    (
-                        resolve_on_disk(&item, &base, destination.as_deref(), &claimed).await,
-                        false,
-                    )
-                }
-            }
-        }))
-        .await;
-
+        // Preserve the original slot order even when tracks finished out of order.
+        files.sort_by_key(|file| file.slot);
+        let checks = self.check_album_files(&files).await;
+        let mut stamps = HashMap::new();
         let mut resolved = Vec::new();
         let mut resolved_slots = Vec::new();
         let mut failed_rows = Vec::new();
-        for ((slot, row, destination, _), (path_res, already_verified)) in
-            finished.into_iter().zip(paths)
-        {
-            match path_res {
-                Ok(path) => {
-                    if !already_verified {
-                        let policy = self.batch.verify_policy;
-                        let expected_s = self.tracked_files[slot].expected_duration_s;
-                        if let Err(failure) =
-                            verify_downloaded_file(path.clone(), policy, expected_s).await
-                        {
-                            warn!(
-                                "Album post-download verification failed for {} ({}): {}",
-                                row.item,
-                                failure.code.as_str(),
-                                failure.message
-                            );
-                            if let Some(id) = file_id(&path) {
-                                self.claimed
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&id);
-                            }
-                            let _ = crate::core::acquire::discard_files(
-                                &[path],
-                                &self.download_base,
-                            )
-                            .await;
-                            let tracked = &self.tracked_files[slot];
-                            let _ = backend
-                                .cancel_download(&tracked.source, &tracked.transfer_id, true)
-                                .await;
-                            self.settle(slot, SlotPhase::Settled, backend.id());
-                            failed_rows.push(row.failed_with(failure));
-                            continue;
-                        }
-                    }
-                    resolved.push(ResolvedSlot {
-                        row,
-                        path,
-                        destination,
-                    });
-                    resolved_slots.push(slot);
+        for (verified, check) in files.into_iter().zip(checks) {
+            let file = verified.file;
+            let failed = match check {
+                AlbumFileCheck::Ready => {
+                    stamps.insert(file.path.clone(), verified.stamp);
+                    resolved.push(file);
+                    resolved_slots.extend(verified.slot);
+                    continue;
                 }
-                Err(why) => {
-                    self.settle(slot, SlotPhase::Settled, backend.id());
-                    failed_rows.push(unresolved_row(row, &self.download_base, why));
+                AlbumFileCheck::Unresolved(why) => {
+                    unresolved_row(file.row, &self.download_base, why)
                 }
+                AlbumFileCheck::Changed => file.row.failed_with(source_changed()),
+            };
+            if let (Some(slot), Some(backend)) = (verified.slot, backend) {
+                self.settle(slot, SlotPhase::Settled, backend.id());
             }
+            failed_rows.push(failed);
+        }
+        let handles = self.submit_album(resolved, stamps).await;
+        for &slot in &resolved_slots {
+            self.track_states[slot].phase = SlotPhase::HandedOff;
         }
         if !failed_rows.is_empty() {
             send_user_event(
@@ -2275,36 +2286,86 @@ impl DownloadMonitor {
             });
         }
 
-        for slot in &resolved_slots {
-            let tracked = &self.tracked_files[*slot];
-            if let Err(e) = backend
-                .cancel_download(&tracked.source, &tracked.transfer_id, true)
-                .await
-            {
-                warn!(
-                    "Failed to remove finished transfer {} from {}: {}",
-                    tracked.transfer_id,
-                    backend.id(),
-                    e
-                );
+        if let Some(backend) = backend {
+            for &slot in &resolved_slots {
+                let tracked = &self.tracked_files[slot];
+                if let Err(e) = backend
+                    .cancel_download(&tracked.source, &tracked.transfer_id, true)
+                    .await
+                {
+                    warn!(
+                        "Failed to remove finished transfer {} from {}: {}",
+                        tracked.transfer_id,
+                        backend.id(),
+                        e
+                    );
+                }
             }
-            self.track_states[*slot].phase = SlotPhase::HandedOff;
         }
-
-        let mut album = std::mem::take(&mut self.found);
-        album.append(&mut resolved);
-        self.import_album(album).await;
-        let registry = TransferRegistry::global();
-        for slot in resolved_slots {
-            registry.release(&self.slot_key(slot, backend.id()), &self.batch.owner);
+        for handle in handles {
+            handle.wait().await;
+        }
+        if let Some(backend) = backend {
+            let registry = TransferRegistry::global();
+            for slot in resolved_slots {
+                registry.release(&self.slot_key(slot, backend.id()), &self.batch.owner);
+            }
         }
     }
 
-    /// Queue the imports of an album batch's finished files (`album_jobs`)
-    /// and wait until they are done.
-    async fn import_album(&self, resolved: Vec<ResolvedSlot>) {
+    /// Check the exact paths that passed verification. Resolving by name
+    /// again could credit a different download of the same track.
+    async fn check_album_files(&self, files: &[VerifiedAlbumFile]) -> Vec<AlbumFileCheck> {
+        let base = self.download_base.clone();
+        let stamps: Vec<_> = files
+            .iter()
+            .map(|f| (f.file.path.clone(), f.stamp))
+            .collect();
+        let claimed = self
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            let mut credited = HashSet::new();
+            stamps
+                .into_iter()
+                .map(|(path, original)| {
+                    if let Some(stamp) = FileStamp::read(&path) {
+                        if stamp != original
+                            || !claimed.contains(&stamp.id)
+                            || !is_inside(&path, &base)
+                        {
+                            return AlbumFileCheck::Changed;
+                        }
+                        if !credited.insert(stamp.id) {
+                            return AlbumFileCheck::Unresolved(Unresolved::Claimed);
+                        }
+                        AlbumFileCheck::Ready
+                    } else if std::fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        AlbumFileCheck::Unresolved(Unresolved::NotOnDisk)
+                    } else {
+                        AlbumFileCheck::Changed
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|e| {
+            warn!("Could not check album files before import: {e}");
+            vec![AlbumFileCheck::Changed; files.len()]
+        })
+    }
+
+    async fn submit_album(
+        &self,
+        resolved: Vec<ResolvedSlot>,
+        stamps: HashMap<PathBuf, FileStamp>,
+    ) -> Vec<ImportHandle> {
         if resolved.is_empty() {
-            return;
+            return Vec::new();
         }
         let files = resolved.len();
         let jobs = album_jobs(
@@ -2322,11 +2383,10 @@ impl DownloadMonitor {
         );
         let mut handles = Vec::new();
         for job in jobs {
-            handles.push(IMPORT_QUEUE.submit(job).await);
+            let verified = job.files.iter().map(|file| stamps[file]).collect();
+            handles.push(IMPORT_QUEUE.submit_verified(job, verified).await);
         }
-        for handle in handles {
-            handle.wait().await;
-        }
+        handles
     }
 }
 
@@ -2345,7 +2405,10 @@ impl Drop for DownloadMonitor {
         );
         let mut stranded = Vec::new();
         for slot in 0..self.tracked_files.len() {
-            if self.watching(slot) {
+            if matches!(
+                self.track_states[slot].phase,
+                SlotPhase::Watching | SlotPhase::Verified
+            ) {
                 self.track_states[slot].phase = SlotPhase::Settled;
                 let row = make_failed_progress(&self.tracked_files[slot], failure.clone());
                 stranded.push(self.stamp(slot, row));
@@ -2358,22 +2421,57 @@ impl Drop for DownloadMonitor {
     }
 }
 
-/// Runs pure-Rust post-download audio verification on the blocking threadpool.
-async fn verify_downloaded_file(
+pub(crate) fn source_changed() -> Failure {
+    Failure::new(
+        FailureCode::SourceFileChanged,
+        Stage::Verify,
+        RetryAdvice::SameSourceLater,
+        "The downloaded file changed before it could be imported",
+    )
+}
+
+/// Keep the identity that passed verification, even when a sibling takes
+/// a long time to download or the import sits in a queue.
+pub(crate) async fn verify_with_stamp(
     path: PathBuf,
     policy: VerifyPolicy,
     expected_duration_s: Option<u32>,
-) -> Result<(), Failure> {
+) -> Result<FileStamp, Failure> {
+    verify_with_stamp_for_cleanup(path, policy, expected_duration_s)
+        .await
+        .map_err(|(failure, _)| failure)
+}
+
+/// Like [`verify_with_stamp`], also returning the verified [`FileStamp`] on
+/// non-`SourceFileChanged` verification errors so cleanup can check the stamp
+/// before deleting the rejected file.
+async fn verify_with_stamp_for_cleanup(
+    path: PathBuf,
+    policy: VerifyPolicy,
+    expected_duration_s: Option<u32>,
+) -> Result<FileStamp, (Failure, Option<FileStamp>)> {
     tokio::task::spawn_blocking(move || {
-        soulbeet::verify_downloaded_audio(&path, policy, expected_duration_s).map(|_| ())
+        let stamp = FileStamp::read(&path).ok_or_else(|| (source_changed(), None))?;
+        let verified = soulbeet::verify_downloaded_audio(&path, policy, expected_duration_s);
+        // Even a failed verification must not delete an unrelated replacement.
+        if FileStamp::read(&path) != Some(stamp) {
+            return Err((source_changed(), None));
+        }
+        match verified {
+            Ok(_) => Ok(stamp),
+            Err(failure) => Err((failure, Some(stamp))),
+        }
     })
     .await
     .map_err(|e| {
-        Failure::new(
-            FailureCode::AudioCorrupt,
-            Stage::Verify,
-            RetryAdvice::OtherSource,
-            format!("Audio verification task failed: {e}"),
+        (
+            Failure::new(
+                FailureCode::AudioCorrupt,
+                Stage::Verify,
+                RetryAdvice::OtherSource,
+                format!("Audio verification task failed: {e}"),
+            ),
+            None,
         )
     })?
 }
@@ -2384,7 +2482,7 @@ struct Handoff {
     row: DownloadProgress,
     destination: Option<String>,
     /// Already resolved and verified on disk when `Some`.
-    resolved_path: Option<PathBuf>,
+    resolved_path: Option<(PathBuf, FileStamp)>,
     verify_policy: VerifyPolicy,
     expected_duration_s: Option<u32>,
     key: TransferKey,
@@ -2404,8 +2502,8 @@ struct Handoff {
 /// incomplete folder.
 async fn hand_off(h: Handoff, backend: Arc<dyn DownloadBackend>) {
     let registry = TransferRegistry::global();
-    let (path, already_verified) = match h.resolved_path {
-        Some(path) => (path, true),
+    let (path, stamp) = match h.resolved_path {
+        Some((path, stamp)) => (path, Some(stamp)),
         None => match resolve_on_disk(
             &h.row.item,
             &h.download_base,
@@ -2414,7 +2512,7 @@ async fn hand_off(h: Handoff, backend: Arc<dyn DownloadBackend>) {
         )
         .await
         {
-            Ok(path) => (path, false),
+            Ok(path) => (path, None),
             Err(why) => {
                 let row = unresolved_row(h.row, &h.download_base, why);
                 send_user_event(&h.owner.user_id, DownloadEvent::Progress(vec![row.clone()])).await;
@@ -2427,36 +2525,55 @@ async fn hand_off(h: Handoff, backend: Arc<dyn DownloadBackend>) {
             }
         },
     };
-    if !already_verified {
-        if let Err(failure) =
-            verify_downloaded_file(path.clone(), h.verify_policy, h.expected_duration_s).await
-        {
-            warn!(
-                "Deferred post-download verification failed for {} ({}): {}",
-                h.row.item,
-                failure.code.as_str(),
-                failure.message
-            );
-            if let Some(id) = file_id(&path) {
-                h.claimed
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+    let stamp = match stamp {
+        Some(stamp) => stamp,
+        None => {
+            match verify_with_stamp_for_cleanup(
+                path.clone(),
+                h.verify_policy,
+                h.expected_duration_s,
+            )
+            .await
+            {
+                Ok(stamp) => stamp,
+                Err((failure, stamp)) => {
+                    warn!(
+                        "Deferred post-download verification failed for {} ({}): {}",
+                        h.row.item,
+                        failure.code.as_str(),
+                        failure.message
+                    );
+                    if failure.code != FailureCode::SourceFileChanged {
+                        if let Some(stamp) = stamp {
+                            h.claimed
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&stamp.id);
+                            let stamps = HashMap::from([(path.clone(), stamp)]);
+                            let _ = crate::core::acquire::discard_files_with_stamps(
+                                &[path],
+                                &h.download_base,
+                                Some(&stamps),
+                            )
+                            .await;
+                        }
+                    }
+                    let _ = backend
+                        .cancel_download(&h.row.source, &h.row.id, true)
+                        .await;
+                    let row = h.row.failed_with(failure);
+                    send_user_event(&h.owner.user_id, DownloadEvent::Progress(vec![row.clone()]))
+                        .await;
+                    h.ledger.record(JobEvent::Slots {
+                        state: JobState::Failed,
+                        rows: vec![row],
+                    });
+                    registry.release(&h.key, &h.owner);
+                    return;
+                }
             }
-            let _ = crate::core::acquire::discard_files(&[path], &h.download_base).await;
-            let _ = backend
-                .cancel_download(&h.row.source, &h.row.id, true)
-                .await;
-            let row = h.row.failed_with(failure);
-            send_user_event(&h.owner.user_id, DownloadEvent::Progress(vec![row.clone()])).await;
-            h.ledger.record(JobEvent::Slots {
-                state: JobState::Failed,
-                rows: vec![row],
-            });
-            registry.release(&h.key, &h.owner);
-            return;
         }
-    }
+    };
     if let Err(e) = backend
         .cancel_download(&h.row.source, &h.row.id, true)
         .await
@@ -2476,7 +2593,11 @@ async fn hand_off(h: Handoff, backend: Arc<dyn DownloadBackend>) {
         &h.duplicates,
         &h.download_base,
     );
-    IMPORT_QUEUE.submit(job).await.wait().await;
+    IMPORT_QUEUE
+        .submit_verified(job, vec![stamp])
+        .await
+        .wait()
+        .await;
     registry.release(&h.key, &h.owner);
 }
 
@@ -5392,16 +5513,202 @@ mod tests {
         assert!((0..2).all(|slot| phase(&m, slot) == SlotPhase::HandedOff));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn cleared_album_transfer_stays_verified_while_a_sibling_downloads() {
+        let (m, base, mut imports, mut recorded) = disk_monitor(
+            &UserId::new("monitor-album-cleared"),
+            &["01.flac", "02.flac"],
+            &["01.flac"],
+        )
+        .await;
+        let mut m = m.with_failover(SourcePool::resumed(vec![
+            (
+                vec![item("peer_b", "One", "alt/01.flac")],
+                1,
+                MAX_SOURCES_PER_TRACK,
+            ),
+            (vec![], 1, MAX_SOURCES_PER_TRACK),
+        ]));
+        let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let mut empty = 0;
+        let second = listed("peer_a", "02.flac", DownloadState::InProgress);
+        let both = vec![
+            listed("peer_a", "01.flac", DownloadState::Completed),
+            second.clone(),
+        ];
+        assert!(!m.process_poll_result(both, &mut empty, 1, &backend).await);
+        // The user clears completed downloads in slskd. The second track
+        // keeps downloading past the timeout for a vanished transfer.
+        assert!(
+            !m.process_poll_result(vec![second.clone()], &mut empty, 2, &backend)
+                .await
+        );
+        tokio::time::advance(ABSENT_TRACK_TIMEOUT + Duration::from_secs(1)).await;
+        assert!(
+            !m.process_poll_result(vec![second], &mut empty, 3, &backend)
+                .await
+        );
+        assert_eq!(phase(&m, 0), SlotPhase::Verified);
+        assert!(stub.destinations().is_empty(), "no alternate should run");
+        assert!(import_events(&mut imports).is_empty());
+
+        std::fs::write(
+            base.path().join(&m.batch.destination).join("02.flac"),
+            valid_test_audio(),
+        )
+        .unwrap();
+        let done = vec![listed("peer_a", "02.flac", DownloadState::Completed)];
+        assert!(m.process_poll_result(done, &mut empty, 4, &backend).await);
+        assert_eq!(import_jobs(&mut imports), vec![vec!["01.flac", "02.flac"]]);
+        assert!((0..2).all(|s| phase(&m, s) == SlotPhase::HandedOff));
+        assert!(recorded_rows(&mut recorded)
+            .iter()
+            .all(|(state, ..)| *state != JobState::Failed));
+    }
+
+    #[tokio::test]
+    async fn a_replacement_at_a_verified_path_is_never_imported_or_deleted() {
+        let (mut m, base, mut imports, mut recorded) = disk_monitor(
+            &UserId::new("monitor-album-replaced"),
+            &["01.flac", "02.flac"],
+            &["01.flac", "02.flac"],
+        )
+        .await;
+        let stub = StubBackend::new(vec![]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let mut empty = 0;
+        let both = vec![
+            listed("peer_a", "01.flac", DownloadState::Completed),
+            listed("peer_a", "02.flac", DownloadState::InProgress),
+        ];
+        assert!(!m.process_poll_result(both, &mut empty, 1, &backend).await);
+
+        let first = base.path().join(&m.batch.destination).join("01.flac");
+        std::fs::rename(&first, base.path().join("original.flac")).unwrap();
+        std::fs::write(&first, valid_test_audio()).unwrap();
+        let done = vec![listed("peer_a", "02.flac", DownloadState::Completed)];
+        assert!(m.process_poll_result(done, &mut empty, 2, &backend).await);
+        assert!(first.exists());
+        assert_eq!(
+            stub.cancelled(),
+            vec![Cancel::removing("peer_a", &id_of("02.flac"))]
+        );
+        assert_eq!(phase(&m, 0), SlotPhase::Settled);
+        assert_eq!(phase(&m, 1), SlotPhase::HandedOff);
+        let failed = recorded_rows(&mut recorded)
+            .into_iter()
+            .filter(|(state, ..)| *state == JobState::Failed)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed,
+            vec![(
+                JobState::Failed,
+                "01.flac".to_owned(),
+                Some(FailureCode::SourceFileChanged)
+            )]
+        );
+        assert_eq!(handed_off(&mut imports), vec!["01.flac", "02.flac"]);
+    }
+
     /// `file` of slot `slot` of job j1, found in `m`'s batch folder under
     /// `base` before `m` watched anything, its record gone from slskd.
-    fn found_in(m: &DownloadMonitor, base: &Path, file: &str, slot: u32) -> ResolvedSlot {
-        ResolvedSlot {
+    fn found_in(
+        m: &DownloadMonitor,
+        base: &Path,
+        file: &str,
+        slot: u32,
+    ) -> (ResolvedSlot, FileStamp) {
+        let resolved = ResolvedSlot {
             row: listed("peer_a", file, DownloadState::Completed)
                 .with_batch(m.batch.owner.batch_id.clone(), m.batch.label.clone())
                 .with_job(slot_of_j1(slot)),
             path: base.join(&m.batch.destination).join(file),
             destination: Some(m.batch.destination.clone()),
-        }
+        };
+        let stamp = FileStamp::read(&resolved.path).unwrap();
+        (resolved, stamp)
+    }
+
+    #[tokio::test]
+    async fn a_replacement_before_recovery_handoff_is_not_reverified_by_name() {
+        let (m, base, _imports, mut recorded) = disk_monitor(
+            &UserId::new("monitor-album-recovery-replaced"),
+            &[],
+            &["01.flac"],
+        )
+        .await;
+        let one = found_in(&m, base.path(), "01.flac", 0);
+        let path = one.0.path.clone();
+        std::fs::rename(&path, base.path().join("original.flac")).unwrap();
+        std::fs::write(&path, valid_test_audio()).unwrap();
+        let mut m = m.with_found(vec![one]);
+        let backend: Arc<dyn DownloadBackend> = StubBackend::new(vec![]);
+        assert!(m.check_completion(&[], &backend).await);
+        assert!(path.exists());
+        assert_eq!(
+            recorded_rows(&mut recorded),
+            vec![(
+                JobState::Failed,
+                "01.flac".to_owned(),
+                Some(FailureCode::SourceFileChanged)
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_recovered_file_is_not_credited_when_its_sibling_finishes() {
+        let (m, base, _imports, mut recorded) = disk_monitor(
+            &UserId::new("monitor-album-recovered-missing"),
+            &["02.flac"],
+            &["01.flac", "02.flac"],
+        )
+        .await;
+        let one = found_in(&m, base.path(), "01.flac", 1);
+        let path = one.0.path.clone();
+        let mut m = m.with_found(vec![one]);
+        std::fs::remove_file(path).unwrap();
+        let backend: Arc<dyn DownloadBackend> = StubBackend::new(vec![]);
+        let done = vec![listed("peer_a", "02.flac", DownloadState::Completed)];
+        assert!(m.process_poll_result(done, &mut 0, 1, &backend).await);
+        assert_eq!(phase(&m, 0), SlotPhase::HandedOff);
+        assert!(recorded_rows(&mut recorded).contains(&(
+            JobState::Failed,
+            "01.flac".to_owned(),
+            Some(FailureCode::FileNotFoundAfterDownload),
+        )));
+    }
+
+    #[tokio::test]
+    async fn two_recovered_slots_claiming_one_file_get_only_one_import_credit() {
+        let (m, base, mut imports, mut recorded) =
+            disk_monitor(&UserId::new("monitor-album-duplicate"), &[], &["01.flac"]).await;
+        let found = vec![
+            found_in(&m, base.path(), "01.flac", 0),
+            found_in(&m, base.path(), "01.flac", 1),
+        ];
+        let mut m = m.with_found(found);
+        let backend: Arc<dyn DownloadBackend> = StubBackend::new(vec![]);
+        assert!(m.check_completion(&[], &backend).await);
+
+        assert_eq!(
+            slots_recorded(&mut recorded),
+            vec![(
+                JobState::Failed,
+                vec![("01.flac".to_owned(), Some(slot_of_j1(1)))]
+            )]
+        );
+        let imported: Vec<_> = import_events(&mut imports)
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                !row.failure
+                    .as_ref()
+                    .is_some_and(|f| f.code == FailureCode::FileNotFoundAfterDownload)
+            })
+            .map(|row| row.job)
+            .collect();
+        assert_eq!(imported, vec![Some(slot_of_j1(0))]);
     }
 
     #[tokio::test]
@@ -6318,5 +6625,54 @@ mod tests {
             vec![Cancel::removing("peer_a", &id_of("bad.flac"))],
             "handle_verify_failure already removed the transfer; try_failover must not call cancel_download(..., false)"
         );
+    }
+
+    #[tokio::test]
+    async fn verify_failure_cleanup_preserves_file_replaced_after_verification() {
+        let (mut m, base, _imports, _recorded) = disk_monitor(
+            &UserId::new("monitor-verify-toctou-stamp"),
+            &["bad.flac"],
+            &[],
+        )
+        .await;
+        m.batch.import_mode = ImportMode::Singleton;
+        let bad_path = base.path().join(&m.batch.destination).join("bad.flac");
+        std::fs::write(&bad_path, b"<html>corrupt</html>").unwrap();
+
+        let (failure, stamp) =
+            verify_with_stamp_for_cleanup(bad_path.clone(), VerifyPolicy::Standard, None)
+                .await
+                .expect_err("corrupt file must fail verification");
+        let stamp = stamp.expect("non-SourceFileChanged failure must carry verified FileStamp");
+        assert_ne!(failure.code, FailureCode::SourceFileChanged);
+
+        // Simulate an unrelated file replacing `bad_path` before cleanup runs.
+        std::fs::remove_file(&bad_path).unwrap();
+        std::fs::write(&bad_path, b"unrelated replacement content that is longer").unwrap();
+        let replacement_id = file_id(&bad_path).unwrap();
+        {
+            let mut claimed = m.claimed.lock().unwrap();
+            claimed.insert(stamp.id);
+            claimed.insert(replacement_id);
+        }
+
+        let stub = StubBackend::new(vec![]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let dl = listed("peer_a", "bad.flac", DownloadState::Completed);
+
+        m.handle_verify_failure(0, &dl, bad_path.clone(), failure, Some(stamp), &backend, false)
+            .await;
+
+        assert!(
+            bad_path.exists(),
+            "replacement file with a different FileStamp must not be deleted"
+        );
+        assert_eq!(
+            std::fs::read(&bad_path).unwrap(),
+            b"unrelated replacement content that is longer"
+        );
+        let claimed = m.claimed.lock().unwrap();
+        assert!(!claimed.contains(&stamp.id));
+        assert!(claimed.contains(&replacement_id));
     }
 }

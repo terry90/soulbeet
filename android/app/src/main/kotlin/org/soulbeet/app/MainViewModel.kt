@@ -1,13 +1,9 @@
 package org.soulbeet.app
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.Constraints
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -17,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -29,9 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AcquireAndPlayOutcome
@@ -45,6 +38,7 @@ import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.data.DevicePairingController
 import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.data.DiscoverStudioMode
@@ -151,10 +145,12 @@ import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
-import org.soulbeet.media.OfflineSyncWorker
+import org.soulbeet.media.ManualPinDownloads
+import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
+import org.soulbeet.media.isPlayableOffline
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
 import java.io.File
@@ -217,17 +213,7 @@ data class UiNotice(
     val isError: Boolean = false,
 )
 
-data class PinDownloadProgress(
-    val completed: Int = 0,
-    val total: Int = 0,
-) {
-    /**
-     * Determinate progress fraction in `[0.08f, 1f]` when [total] > 0, or `null` when
-     * resolving missing tracks (indeterminate spinner).
-     */
-    val fraction: Float?
-        get() = if (total > 0) (completed.toFloat() / total.toFloat()).coerceIn(0.08f, 1f) else null
-}
+typealias PinDownloadProgress = org.soulbeet.media.PinDownloadProgress
 
 /**
  * Returns `true` only when [playlist] is a static user-created playlist owned by [username]
@@ -445,6 +431,18 @@ sealed interface PlaybackOrigin {
     data class Playlist(val playlistId: String, val sleeveSlug: String? = null) : PlaybackOrigin
     data object NonMix : PlaybackOrigin
     data object UnknownExternal : PlaybackOrigin
+}
+
+/** Map the selected occurrence through the offline filter, including repeated songs. */
+internal fun playableQueueIndex(
+    tracks: List<FfiTrack>,
+    startIndex: Int,
+    offlineIds: Set<String>?,
+): Int? {
+    val selected = tracks.getOrNull(startIndex) ?: return null
+    if (offlineIds == null) return startIndex
+    if (selected.id !in offlineIds) return null
+    return tracks.subList(0, startIndex).count { it.id in offlineIds }
 }
 
 internal data class PendingOriginDispatch(
@@ -840,12 +838,17 @@ data class AppUiState(
         get() {
             val tracks = effectiveQueueTracks
             if (isRemoteControlling) {
+                val snapshot = controlledSnapshot
+                val firstSlot = snapshot?.let { remoteQueueBaseOffset(it) - it.queueWindowStart.toInt() } ?: 0
                 return tracks.mapIndexed { idx, track ->
+                    val slot = firstSlot + idx
                     QueueTrack(
                         index = idx,
                         track = track,
                         displayIndex = idx,
-                        isEndless = false,
+                        isEndless = snapshot != null &&
+                            snapshot.queueSongIds.getOrNull(slot) == track.id &&
+                            snapshot.queueEndless.getOrNull(slot) == true,
                         reasonLabel = null,
                     )
                 }
@@ -1212,6 +1215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
     private val pinOperationJobs = ConcurrentHashMap<FfiPinTarget, Job>()
+    private val pinLabels = mutableMapOf<FfiPinTarget, String>()
 
     private val shareController = ShareController(
         scope = viewModelScope,
@@ -1395,6 +1399,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.isConnectingTransfersWs.collect { connecting ->
                 _uiState.update { it.copy(isConnectingTransfersWs = connecting) }
+            }
+        }
+        viewModelScope.launch {
+            ManualPinDownloads.savedTracks.collect { ids ->
+                _uiState.update { it.copy(offlineTrackIds = it.offlineTrackIds + ids) }
+            }
+        }
+        viewModelScope.launch {
+            var previous = ManualPinDownloads.progress.value
+            ManualPinDownloads.progress.collect { progress ->
+                _uiState.update { state ->
+                    val pins = state.pinnedTargets.mapTo(HashSet()) { it.target }
+                    val active = progress.filterKeys { it in pins && it !in state.unpinningTargets }
+                    val launching = state.pinningTargets.filterKeys { pinOperationJobs.containsKey(it) }
+                    state.copy(pinningTargets = launching + active)
+                }
+                val finished = previous.keys - progress.keys
+                for (target in finished) {
+                    val label = pinLabels.remove(target) ?: continue
+                    if (isPinned(target)) showNotice("$label is ready offline")
+                }
+                val stopped = previous.any { (target, status) ->
+                    status.phase == PinDownloadPhase.DOWNLOADING &&
+                        progress[target]?.phase != PinDownloadPhase.DOWNLOADING
+                }
+                if (finished.isNotEmpty() || stopped) refreshLibrarySnapshot()
+                previous = progress
             }
         }
         viewModelScope.launch {
@@ -1745,7 +1776,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
-                val opened = SoulbeetCoreProvider.open(candidateConfig.toFfiClientConfig(appContext))
+                val opened = SoulbeetCoreProvider.open(
+                    candidateConfig.toFfiClientConfig(appContext),
+                    prefsStore.audioStorage,
+                )
                 if (preloadedNavidrome != null && username.isNotBlank()) {
                     opened.setNavidromeCredentials(preloadedNavidrome)
                     Triple(opened, username, preloadedNavidrome)
@@ -1754,14 +1788,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         opened.fetchBootstrap()
                     } catch (e: Exception) {
                         runCatching { opened.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                         throw e
                     }
                     if (boot == null) {
                         runCatching { opened.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                         throw IllegalStateException("Could not load your library details from the server. Try again.")
                     }
                     boot.navidrome?.let { opened.setNavidromeCredentials(it) }
@@ -1794,8 +1826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: Exception) {
                     withContext(Dispatchers.IO) {
                         runCatching { core.shutdown() }
-                        SoulbeetCoreProvider.clear(closeExisting = true)
-                        SoulbeetCoreProvider.markUnconfigured()
+                        SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                     }
                     throw e
                 }
@@ -1826,7 +1857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val syncSucceeded = withContext(Dispatchers.IO) {
                     pushWeatherCoordinatesToCore(core, savedConfig)
-                    runCatching { core.syncNow(forceFull = false) }.isSuccess
+                    runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }.isSuccess
                 }
                 _uiState.update { it.copy(isSyncing = false) }
                 if (syncSucceeded) {
@@ -1997,6 +2028,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coverArtWarmJob = null
             pinOperationJobs.values.forEach { it.cancel() }
             pinOperationJobs.clear()
+            pinLabels.clear()
+            ManualPinDownloads.clear()
             shareController.reset()
             pendingOriginDispatch = null
             _uiState.update {
@@ -2037,8 +2070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { core.disconnectTransfersWs() }
                     runCatching { core.shutdown() }
                 }
-                SoulbeetCoreProvider.clear(closeExisting = true)
-                SoulbeetCoreProvider.markUnconfigured()
+                SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
 
                 // 3. Cancel scheduled background sync, auto-cache, and share notification jobs
                 runCatching {
@@ -2046,7 +2078,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_SYNC)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
-                    wm.cancelUniqueWork(WORK_IMMEDIATE_AUTO_CACHE)
+                    wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_OUTBOX_RETRY)
+                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_MANUAL_PINS)
                 }
                 runCatching { cancelShareNotificationWorkAction() }
                 runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
@@ -2248,6 +2281,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (core != null) {
                     connectWsIfOnline(core)
                     runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                    runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
                     scheduleCoreDomainSync(delayMs = 500L)
                     refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
                     shareController.onReturnOnline()
@@ -2264,7 +2298,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeQuery.isNotEmpty()) {
                 launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
             }
-            showNotice(if (next) "Offline Only mode active" else "Back online")
+            if (!next || !warnIfDownloadFolderUnavailable()) {
+                showNotice(if (next) "Offline Only mode active" else "Back online")
+            }
         }
     }
 
@@ -2505,6 +2541,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistCurrentEndlessSettingsToCore()
     }
 
+    private suspend fun warnIfDownloadFolderUnavailable(): Boolean {
+        val saved = _uiState.value.config.downloadTreeUri ?: return false
+        val available = withContext(ioDispatcher) {
+            DeviceAudioStorage.canWrite(appContext.contentResolver, Uri.parse(saved))
+        }
+        if (available || saved != _uiState.value.config.downloadTreeUri) return false
+        showNotice("Can’t reach your downloads. Choose the folder again in Settings.", isError = true)
+        return true
+    }
+
+    fun setDownloadFolder(tree: Uri?) {
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { prefsStore.setDownloadFolder(tree) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showNotice("Choose a folder on this device and allow Soulbeet to save music there.", isError = true)
+                return@launch
+            }
+            showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
+            // Re-selecting a folder restores access even when the preference itself didn't change.
+            refreshLibrarySnapshot()
+            val core = coreClientProvider() ?: return@launch
+            try {
+                if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) {
+                    SoulbeetWorkScheduler.enqueueManualPins(appContext)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showNotice("Couldn’t resume downloads. Try saving the music again.", isError = true)
+            }
+        }
+    }
+
     fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
         viewModelScope.launch {
@@ -2522,7 +2594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshLibrarySnapshot(refreshTracks = false)
             }
-            showNotice("Offline cache limit set to ${FormattingUtils.formatBytes(maxBytes)}")
+            showNotice("Storage limit for offline music set to ${FormattingUtils.formatBytes(maxBytes)}")
         }
     }
 
@@ -2556,7 +2628,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clearFailed -> showNotice("Failed to clear unpinned cache")
                 clearedBytes > 0L ->
                     showNotice("Cleared ${FormattingUtils.formatBytes(clearedBytes)} of unpinned cache")
-                else -> showNotice("No unpinned cache to clear")
+                else -> showNotice("There’s no extra music to clear.")
             }
         }
     }
@@ -3988,6 +4060,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
+        if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
+            viewModelScope.launch { warnIfDownloadFolderUnavailable() }
+        }
         if (!cfg.isConfigured || cfg.offlineOnly) return
         val nowMs = System.currentTimeMillis()
         val elapsedSinceLastForegroundMs = nowMs - lastForegroundedAtMs
@@ -4184,8 +4259,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pushWeatherCoordinatesToCore(core, cfg)
                     withContext(Dispatchers.IO) {
                         runCatching {
-                            core.drainOutbox()
-                            core.syncNow(forceFull = false)
+                            SoulbeetWorkScheduler.drainOutbox(appContext, core)
+                            SoulbeetWorkScheduler.syncLibrary(appContext, core)
                         }
                     }
                     if (discoverRefreshGen.get() == gen) {
@@ -4212,8 +4287,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pushWeatherCoordinatesToCore(core, _uiState.value.config)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    core.drainOutbox()
-                    core.syncNow(forceFull = forceFull)
+                    SoulbeetWorkScheduler.drainOutbox(appContext, core)
+                    SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
                 }
             }
             _uiState.update { it.copy(isSyncing = false) }
@@ -4237,7 +4312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val report = withContext(Dispatchers.IO) {
                 runCatching {
                     core.retryDeadLetters()
-                    core.drainOutbox()
+                    SoulbeetWorkScheduler.drainOutbox(appContext, core)
                 }.getOrNull()
             }
             refreshOutboxAndCacheStats()
@@ -4254,7 +4329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val report = withContext(Dispatchers.IO) {
                 runCatching {
                     core.retryDeadLetters()
-                    core.drainOutbox()
+                    SoulbeetWorkScheduler.drainOutbox(appContext, core)
                 }.getOrNull()
             }
             refreshOutboxAndCacheStats()
@@ -5020,7 +5095,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val offlineIds = _uiState.value.offlineTrackIds
         if (_uiState.value.config.offlineOnly && !offlineIds.contains(track.id)) {
-            showNotice("Not cached offline")
+            showNotice("Download this song first to play it offline.")
             return
         }
         recordPlaybackDispatch(
@@ -5053,27 +5128,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             return
         }
-        val offlineIds = _uiState.value.offlineTrackIds
-        val playable = if (_uiState.value.config.offlineOnly) {
-            tracks.filter { offlineIds.contains(it.id) }
-        } else {
-            tracks
-        }
+        val state = _uiState.value
+        val offlineIds = state.offlineTrackIds
+        val available = offlineIds.takeIf { state.config.offlineOnly }
+        val playable = if (available == null) tracks else tracks.filter { it.id in available }
         if (playable.isEmpty()) {
-            showNotice("No offline-cached tracks in this list")
+            showNotice("No songs in this list are downloaded yet.")
             return
         }
-        val targetTrack = tracks.getOrNull(startIndex)
-        val matchedIndex = if (targetTrack != null) {
-            playable.indexOfFirst { it.id == targetTrack.id }
-        } else {
-            -1
-        }
-        val adjustedStart = when {
-            matchedIndex >= 0 -> matchedIndex
-            shuffle == true -> playable.indices.random()
-            else -> 0
-        }
+        val adjustedStart = playableQueueIndex(tracks, startIndex, available)
+            ?: if (shuffle == true) playable.indices.random() else 0
         val normalizedOrigin = when (origin) {
             is PlaybackOrigin.Mix -> origin.copy(
                 slug = normalizeMixSlug(origin.slug),
@@ -5145,7 +5209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (playableDeck.isEmpty()) {
             if (currentState.config.offlineOnly) {
-                showNotice("No offline-cached tracks in this list")
+                showNotice("No songs in this list are downloaded yet.")
             } else {
                 playTrack(selected, sourceLabel = "Discovery Triage")
             }
@@ -5457,9 +5521,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Switch to this phone to start Track Radio")
             return
         }
+        val trackId = _uiState.value.playback.currentTrackId ?: return
         showNotice("Starting track radio...")
         viewModelScope.launch {
-            val started = mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO)
+            val started = mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO, trackId)
             if (started) {
                 recordPlaybackDispatch(
                     origin = PlaybackOrigin.NonMix,
@@ -5875,7 +5940,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val core = SoulbeetCoreProvider.getOrNull()
                     ?: throw IllegalStateException("Still connecting to your library. Try again in a moment.")
                 val handledBySession = if (hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
-                    mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_KEEP_DISCOVERY)
+                    mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_KEEP_DISCOVERY, trackId)
                 } else {
                     false
                 }
@@ -6012,7 +6077,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val handledBySession = if (_uiState.value.playback.currentTrackId == trackId) {
-                mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE)
+                mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, trackId)
             } else {
                 false
             }
@@ -7522,7 +7587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching { core?.syncSongById(songId) }.getOrNull()
                                 ?: run {
                                     pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                                    runCatching { core?.syncNow(forceFull = false) }
+                                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                                     runCatching { core?.getTrack(songId) }.getOrNull()
                                 }
                         }
@@ -7548,7 +7613,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         withContext(ioDispatcher) {
                             pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                            runCatching { core?.syncNow(forceFull = false) }
+                            runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                         }
                         if (sessionGen.get() != mySessionGen) return@launch
                         val resolvedLocal = core?.let {
@@ -8243,7 +8308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { core?.syncSongById(songId) }.getOrNull()
             } ?: run {
                 pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                runCatching { core?.syncNow(forceFull = false) }
+                runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
                 core?.getTrack(songId)
             }
         }
@@ -8505,6 +8570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentlyUnpinning = currentState.unpinningTargets.contains(target)
 
         if ((currentlyPinned || currentlyDownloading) && !currentlyUnpinning) {
+            pinLabels.remove(target)
             val priorJob = pinOperationJobs[target]
             priorJob?.cancel()
             _uiState.update { state ->
@@ -8519,7 +8585,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedContainer = nextContainer,
                 )
             }
-            showNotice("Removed offline download for $label")
             lateinit var unpinJob: Job
             unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 var cancelledByNewerOp = false
@@ -8536,11 +8601,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unpinResult.exceptionOrNull()?.let { err ->
                         if (err is CancellationException) throw err
                     }
-                    unpinResult.onFailure { err ->
-                        showNotice(
-                            err.localizedMessage ?: "Failed to remove offline download for $label",
-                            isError = true,
-                        )
+                    unpinResult.onSuccess {
+                        ManualPinDownloads.forget(target)
+                        showNotice("Removed offline download for $label")
+                    }.onFailure {
+                        showNotice("Couldn’t remove the offline download for $label", isError = true)
                     }
                 } catch (ce: CancellationException) {
                     cancelledByNewerOp = true
@@ -8597,7 +8662,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pinResult.exceptionOrNull()?.let { err ->
                     if (err is CancellationException) throw err
                 }
-                val missing = pinResult.getOrElse { err ->
+                val missing = pinResult.getOrElse {
                     _uiState.update { state ->
                         val nextContainer = state.selectedContainer?.let { cur ->
                             if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
@@ -8609,113 +8674,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     showNotice(
-                        err.localizedMessage ?: "Failed to download $label for offline",
+                        "Couldn’t save $label for offline listening",
                         isError = true,
                     )
                     return@launch
                 }
 
                 if (missing.isEmpty()) {
+                    ManualPinDownloads.forget(target)
                     showNotice("$label is ready offline")
                     return@launch
                 }
 
+                pinLabels[target] = label
+                ManualPinDownloads.queue(target, missing.size)
                 if (core.isOfflineOnly()) {
-                    val unit = if (missing.size == 1) "track" else "tracks"
-                    showNotice("Saved $label for offline · ${missing.size} $unit will download when online")
-                    return@launch
-                }
-
-                val immediateBatch = missing.take(IMMEDIATE_PIN_DOWNLOAD_CAP)
-                val batchTotal = immediateBatch.size
-                _uiState.update { state ->
-                    if (pinOperationJobs[target] === downloadJob) {
-                        state.copy(
-                            pinningTargets = state.pinningTargets + (target to PinDownloadProgress(0, batchTotal)),
-                        )
-                    } else {
-                        state
-                    }
-                }
-                val startMsg = if (missing.size > IMMEDIATE_PIN_DOWNLOAD_CAP) {
-                    "Downloading $label for offline (${missing.size} tracks)..."
+                    showNotice("$label will download when you go online")
                 } else {
-                    val unit = if (missing.size == 1) "track" else "tracks"
-                    "Downloading $label for offline (${missing.size} $unit)..."
-                }
-                showNotice(startMsg)
-
-                val isUnmetered = OfflineSyncWorker.isUnmeteredConnection(appContext)
-                val profile = _uiState.value.config.toQualityProfile(isUnmetered = isUnmetered)
-                val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
-                val succeededCount = java.util.concurrent.atomic.AtomicInteger(0)
-                val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
-                val downloadSemaphore = Semaphore(3)
-
-                withContext(Dispatchers.IO) {
-                    coroutineScope {
-                        immediateBatch.map { trackId ->
-                            async {
-                                downloadSemaphore.withPermit {
-                                    ensureActive()
-                                    val outcome = runCatching {
-                                        core.downloadTrack(
-                                            trackId = trackId,
-                                            profile = profile,
-                                            pinned = false,
-                                            pinSource = label,
-                                        )
-                                    }
-                                    outcome.exceptionOrNull()?.let { err ->
-                                        if (err is CancellationException) throw err
-                                    }
-                                    val succeeded = outcome.isSuccess
-                                    if (succeeded) {
-                                        succeededCount.incrementAndGet()
-                                    } else {
-                                        failedCount.incrementAndGet()
-                                    }
-                                    val done = completedCount.incrementAndGet()
-                                    _uiState.update { state ->
-                                        val nextOffline = if (succeeded) {
-                                            state.offlineTrackIds + trackId
-                                        } else {
-                                            state.offlineTrackIds
-                                        }
-                                        val nextPinning = if (state.pinningTargets.containsKey(target)) {
-                                            state.pinningTargets + (target to PinDownloadProgress(done, batchTotal))
-                                        } else {
-                                            state.pinningTargets
-                                        }
-                                        state.copy(
-                                            offlineTrackIds = nextOffline,
-                                            pinningTargets = nextPinning,
-                                        )
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }
-                }
-
-                val succeeded = succeededCount.get()
-                val failed = failedCount.get()
-                when {
-                    succeeded == 0 && failed > 0 -> {
-                        showNotice("Failed to download $label for offline", isError = true)
-                    }
-                    failed > 0 -> {
-                        showNotice(
-                            "Downloaded $succeeded of $batchTotal tracks for $label ($failed failed)",
-                            isError = true,
-                        )
-                    }
-                    missing.size > IMMEDIATE_PIN_DOWNLOAD_CAP -> {
-                        enqueueImmediateAutoCache(_uiState.value.config.qualityProfileKey)
-                        showNotice("Downloaded $batchTotal tracks for $label · caching remaining in background")
-                    }
-                    else -> {
-                        showNotice("$label is ready offline")
+                    runCatching {
+                        SoulbeetWorkScheduler.enqueueManualPins(appContext)
+                    }.onSuccess {
+                        val unit = if (missing.size == 1) "track" else "tracks"
+                        showNotice("Queued $label for offline listening · ${missing.size} $unit")
+                    }.onFailure {
+                        ManualPinDownloads.markIncomplete(target)
+                        showNotice("Couldn’t start downloading $label", isError = true)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -8724,7 +8707,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (pinOperationJobs[target] === downloadJob) {
                     pinOperationJobs.remove(target)
-                    _uiState.update { it.copy(pinningTargets = it.pinningTargets - target) }
+                    _uiState.update { state ->
+                        val status = ManualPinDownloads.progress.value[target]
+                        state.copy(
+                            pinningTargets = if (status == null) state.pinningTargets - target
+                            else state.pinningTargets + (target to status),
+                        )
+                    }
                     if (!cancelledByUser) {
                         refreshLibrarySnapshot()
                     }
@@ -8733,29 +8722,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         pinOperationJobs[target] = downloadJob
         downloadJob.start()
-    }
-
-    private fun enqueueImmediateAutoCache(qualityProfile: String) {
-        runCatching {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val input = Data.Builder()
-                .putBoolean(OfflineSyncWorker.KEY_DRAIN_OUTBOX, false)
-                .putBoolean(OfflineSyncWorker.KEY_RUN_SYNC, false)
-                .putBoolean(OfflineSyncWorker.KEY_RUN_AUTO_CACHE, true)
-                .putString(OfflineSyncWorker.KEY_QUALITY_PROFILE, qualityProfile)
-                .build()
-            val request = OneTimeWorkRequestBuilder<OfflineSyncWorker>()
-                .setConstraints(constraints)
-                .setInputData(input)
-                .build()
-            WorkManager.getInstance(appContext).enqueueUniqueWork(
-                WORK_IMMEDIATE_AUTO_CACHE,
-                ExistingWorkPolicy.REPLACE,
-                request,
-            )
-        }
     }
 
     fun openPlaylistDetail(playlist: FfiPlaylist) {
@@ -9272,7 +9238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (core != null && !core.isOfflineOnly()) {
             pushWeatherCoordinatesToCore(core, _uiState.value.config)
             withContext(Dispatchers.IO) {
-                runCatching { core.syncNow(forceFull = false) }
+                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }
             }
         }
         refreshLibrarySnapshot()
@@ -9996,7 +9962,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeCore.isOfflineOnly()) return@launch
             pushWeatherCoordinatesToCore(activeCore, cfg)
             withContext(Dispatchers.IO) {
-                runCatching { activeCore.syncNow(forceFull = false) }
+                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, activeCore) }
             }
         }
     }
@@ -10110,7 +10076,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val starred = runCatching { core.listStarredTracks() }.getOrDefault(emptyList())
             val discovery = runCatching { core.listDiscoveryTriage(pendingOnly = true) }
                 .getOrDefault(emptyList())
-            val offlineEntries = runCatching { core.listOfflineTracks() }.getOrDefault(emptyList())
+            val offlineEntries = runCatching {
+                core.listOfflineTracks().filter { it.isPlayableOffline() }
+            }.getOrDefault(emptyList())
             val offlineIds = offlineEntries.mapTo(HashSet()) { it.trackId }
             val offlineTrackObjs = if (offlineIds.isNotEmpty()) {
                 runCatching { core.getTracksByIds(offlineEntries.map { it.trackId }) }
@@ -10444,7 +10412,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val existing = mapTo(HashSet()) { it.target }
                     val nowSecs = System.currentTimeMillis() / 1000L
                     for (activeTarget in state.pinningTargets.keys) {
-                        if (activeTarget !in existing && activeTarget !in state.unpinningTargets) {
+                        if (pinOperationJobs.containsKey(activeTarget) &&
+                            activeTarget !in existing && activeTarget !in state.unpinningTargets
+                        ) {
                             add(FfiPinState(target = activeTarget, pinnedAt = nowSecs))
                         }
                     }
@@ -10541,6 +10511,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     offlineTrackIds = offlineIds,
                     offlineTracks = offlineTrackObjs,
                     pinnedTargets = mergedPins,
+                    pinningTargets = state.pinningTargets.filterKeys { pinOperationJobs.containsKey(it) } +
+                        ManualPinDownloads.progress.value.filterKeys { target -> mergedPins.any { it.target == target } },
                     selectedContainer = nextContainer,
                     selectedMixDetail = nextMixDetail,
                     inlineMixPreview = nextInlinePreview,
@@ -11278,10 +11250,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val IMMEDIATE_PIN_DOWNLOAD_CAP = 25
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
-        private const val WORK_IMMEDIATE_AUTO_CACHE = "soulbeet_immediate_auto_cache"
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05

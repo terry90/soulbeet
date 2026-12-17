@@ -21,8 +21,7 @@ use super::{
 use crate::auth::UserCtx;
 use crate::core::acquire::{backend_of, numbered, AUTO_SELECT_SCORE_THRESHOLD};
 use crate::core::sources::{
-    self, candidate_not_found, owned_search, parse_candidate_id, search_not_found, start_stored,
-    view, SearchRun,
+    self, candidate_not_found, owned_search, parse_candidate_id, search_not_found, view, SearchRun,
 };
 use crate::core::{backend_unavailable, backend_unavailable_at, database_failure, logged};
 use crate::import_queue::FileLeft;
@@ -32,7 +31,6 @@ use crate::ledger::{
     StoredSpec, Transition, Transitioned,
 };
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
-use crate::services::DEFAULT_DOWNLOAD_BACKEND;
 
 /// What a call on a job did.
 #[derive(Debug)]
@@ -367,8 +365,8 @@ fn kind_expected(what: &str, kind: JobKind) -> String {
 
 /// new_search: the job searches again, with `args.search_id` (the caller's live search of the
 /// job's kind, which the runner reads, waiting for it while it runs), else under a new id, the
-/// search started here with `args.query_text` and the filters given or the job's. Filters given
-/// become the job's.
+/// search started here with `args.query_text` and the filters given or the job's. The search's
+/// filters become the job's because the runner and later choices read the unfiltered groups.
 async fn search_again(
     acquire: &Arc<Acquire>,
     ctx: &UserCtx,
@@ -377,12 +375,15 @@ async fn search_again(
     action: &str,
 ) -> Result<RetryAnswer, Failure> {
     let job = &view.job;
+    let Some(options) = &job.options else {
+        return Ok(web_page_refusal());
+    };
     let NewSearchArgs {
         query_text,
         filters,
         search_id,
     } = args;
-    let (search_id, start) = match search_id {
+    let (search_id, filters, start) = match search_id {
         Some(id) => {
             let facts = Map::from_iter([("search_id".to_string(), json!(id))]);
             let stored = match owned_search(&acquire.db, ctx, &id).await {
@@ -390,16 +391,16 @@ async fn search_again(
                 Err(f) => return Ok(search_refused(f, facts)),
             };
             // A web UI search was no tool's.
-            if stored.spec.is_none() {
+            let Some(spec) = &stored.spec else {
                 return Ok(RetryAnswer::Refused(search_not_found(), facts));
-            }
+            };
             if kind_of(&stored) != job.kind {
                 return Ok(RetryAnswer::InvalidInput {
                     field: "search_id",
                     expected: kind_expected("the id of", job.kind),
                 });
             }
-            (id, None)
+            (id, spec.filters.clone(), None)
         }
         None => {
             let mut query = job.wanted.clone();
@@ -408,22 +409,15 @@ async fn search_again(
                     return Ok(RetryAnswer::Unavailable(f, Map::new()));
                 }
             }
-            let found = (acquire.effects.backends())
-                .get(DEFAULT_DOWNLOAD_BACKEND)
-                .await;
-            let backend = match found {
-                Ok(backend) => backend,
-                Err(e) => {
-                    let f = backend_unavailable(Stage::SourceSearch, &e);
-                    return Ok(RetryAnswer::Unavailable(f, Map::new()));
-                }
+            let usable = match acquire.effects.usable_backends(ctx).await {
+                Ok(usable) => usable,
+                Err(f) => return Ok(RetryAnswer::Unavailable(f, Map::new())),
             };
-            let job_filters = job.options.as_ref().map(|o| o.filters.clone());
+            let filters = filters.unwrap_or_else(|| options.filters.clone());
             let spec = StoredSpec {
                 text: query_text,
-                keep_below_floor: false,
-                filters: (filters.clone()).or(job_filters).unwrap_or_default(),
-                reference: Value::Null,
+                filters: filters.clone(),
+                ..StoredSpec::default()
             };
             let id = uuid::Uuid::new_v4().to_string();
             let run = SearchRun {
@@ -431,12 +425,12 @@ async fn search_again(
                 query,
                 spec,
             };
-            (id, Some((backend, run)))
+            (id, filters, Some((usable, run)))
         }
     };
     let change = Transition::Search {
         search_id: search_id.clone(),
-        filters,
+        filters: Some(filters),
     };
     let changed = (acquire.ledger.transition(&ctx.id(), &job.id, change).await)
         .map_err(|e| database_failure(Stage::Input, e))?;
@@ -450,9 +444,11 @@ async fn search_again(
         Transitioned::NoOptions => return Ok(web_page_refusal()),
     }
     // Started before the runner, which then waits for it: a cancel between the two leaves a
-    // stop mark that start_stored takes (D9).
-    if let Some((backend, run)) = start {
-        let started = start_stored(&acquire.searches, &acquire.ledger, ctx, backend, run).await;
+    // stop mark that the search takes (D9).
+    if let Some((usable, run)) = start {
+        let started = acquire
+            .start_job_search(ctx, usable, run, options.min_score, &job.excluded_sources)
+            .await;
         if let Err(failure) = started {
             return Ok(search_not_started(acquire, ctx, &job.id, &search_id, failure).await);
         }
@@ -813,12 +809,18 @@ mod tests {
         in_progress, index_failed_track_job, kept_album_job, mcp_track_job, queued_track_jobs,
         stop_slots, view_of,
     };
-    use crate::core::sources::{search_stopped, server_restarted_search, SearchProgress, Searches};
+    use crate::core::sources::{
+        search_stopped, server_restarted_search, start_stored, SearchProgress, Searches,
+    };
     use crate::core::test_ctx;
     use crate::ledger::{store, JobEvent};
-    use crate::server_fns::download::test_support::{item, search_result, track, transfer};
+    use crate::server_fns::download::test_support::{
+        group, item, item_on, search_result, track, transfer, StubBackend,
+    };
+    use crate::services::{BackendLookupError, DEFAULT_DOWNLOAD_BACKEND};
     use crate::transfer_registry::TransferRegistry;
     use shared::download::{DownloadQuery, DownloadState, JobSlot, SearchState};
+    use soulbeet::error::{MissingSetting, SoulseekError};
     use soulbeet::DownloadBackend;
 
     // On the real clock: the database answers from its own thread (a paused clock times its pool
@@ -1020,6 +1022,172 @@ mod tests {
             effects.stub().specs()[1].text.as_deref(),
             Some("Marrow Choir O Holy Night choir")
         );
+    }
+
+    /// An unrestricted job reuses a search whose highest-scoring group is hidden.
+    async fn retry_with_lossless_search(acq: &Arc<Acquire>, pick: Pick) -> (String, String) {
+        let title = "O Holy Night";
+        let options = JobOptions {
+            pick,
+            ..auto_options()
+        };
+        let job = mcp_track_job(acq, "Marrow Choir", title, options).await;
+        let fail = Transition::Fail {
+            failure: server_restarted_search(),
+            search_id: None,
+            change: None,
+        };
+        let failed = acq.ledger.transition(&alice().id(), &job, fail).await;
+        assert!(matches!(failed, Ok(Transitioned::Applied { .. })));
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let filters = SourceFilters {
+            lossless_only: true,
+            ..SourceFilters::default()
+        };
+        acq.ledger
+            .record_search(crate::ledger::NewSearch {
+                id: id.clone(),
+                user: alice().id(),
+                backend: Some(DEFAULT_DOWNLOAD_BACKEND.into()),
+                query: DownloadQuery::new(vec![track("Marrow Choir", title)]),
+                spec: Some(StoredSpec {
+                    filters: filters.clone(),
+                    ..StoredSpec::default()
+                }),
+            })
+            .await
+            .unwrap();
+        let result = |source: &str, ext: &str, score| {
+            let mut file = item(source, title, &format!("{source}/03.{ext}"));
+            file.facts.extension = Some(ext.to_string());
+            file.quality = ext.to_uppercase();
+            group(source, vec![file], score)
+        };
+        let groups = vec![
+            result("peer_a", "mp3", 0.99),
+            result("peer_b", "flac", 0.85),
+        ];
+        acq.ledger
+            .search_ended(&id, Ok((groups, Some(Default::default()))))
+            .await
+            .unwrap();
+        let args = NewSearchArgs {
+            search_id: Some(id.clone()),
+            ..NewSearchArgs::default()
+        };
+        let answer = retry(acq, &alice(), &job, RetryMode::NewSearch, Some(args))
+            .await
+            .unwrap();
+        let RetryAnswer::Applied(view) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(view.job.options.as_ref().unwrap().filters, filters);
+        (job, id)
+    }
+
+    #[tokio::test]
+    async fn saved_search_filters_apply_to_the_automatic_pick_and_alternates() {
+        let (acq, effects) = Acquire::for_alice().await;
+        retry_with_lossless_search(&acq, Pick::Auto).await;
+        let sent = enqueued(&effects, 1).await;
+        assert_eq!(sent[0].1.items[0].1.source, "peer_b");
+        assert!(sent[0].1.alternates.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saved_search_filters_apply_to_review_and_manual_selection() {
+        let (acq, effects) = Acquire::for_alice().await;
+        let (job, id) = retry_with_lossless_search(&acq, Pick::Review).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while store::job_state(&acq.db, &job).await == Some(JobState::Searching) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the runner finished reviewing the search");
+        let view = view_of(&acq, &job).await;
+        assert_eq!(view.job.state, JobState::NeedsSourceChoice);
+        let choices = untried(&acq.db, &view, chrono::Utc::now().timestamp())
+            .await
+            .unwrap();
+        assert_eq!(choices.candidates.len(), 1);
+        assert_eq!(choices.candidates[0].id, sources::candidate_id(&id, 1));
+        let hidden_id = sources::candidate_id(&id, 0);
+        let hidden = download_source(&acq, &alice(), SourceTarget::Job(job.clone()), &hidden_id)
+            .await
+            .unwrap();
+        assert!(matches!(hidden, RetryAnswer::Refused(f, _) if f == candidate_not_found()));
+        assert!(effects.enqueued().is_empty());
+        let target = SourceTarget::Job(job);
+        let picked = download_source(&acq, &alice(), target, &choices.candidates[0].id)
+            .await
+            .unwrap();
+        assert!(matches!(picked, RetryAnswer::Applied(_)), "{picked:?}");
+        let sent = enqueued(&effects, 1).await;
+        assert_eq!(sent[0].1.items[0].1.source, "peer_b");
+        assert!(sent[0].1.alternates.is_empty());
+    }
+
+    async fn retry_with_archive(acq: &Arc<Acquire>, effects: &TestEffects, job: &str) {
+        let archive = StubBackend::new(vec![]);
+        effects
+            .stub_backends()
+            .insert(shared::archive::BACKEND_ID, archive.clone());
+        effects.set_enabled_backends(vec![&shared::backends::SLSKD, &shared::backends::ARCHIVE]);
+        let file = item_on(
+            shared::archive::BACKEND_ID,
+            "archive",
+            "O Holy Night",
+            "03.flac",
+        );
+        archive.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![group("archive", vec![file], 0.95)],
+        ))]);
+        let answer = retry(acq, &alice(), job, RetryMode::NewSearch, None)
+            .await
+            .unwrap();
+        assert!(matches!(answer, RetryAnswer::Applied(_)), "{answer:?}");
+        let sent = enqueued(effects, 1).await;
+        assert_eq!(archive.specs().len(), 1);
+        assert_eq!(sent[0].0.backend, shared::archive::BACKEND_ID);
+    }
+
+    #[tokio::test]
+    async fn fresh_retry_needs_one_available_backend_but_does_not_require_slskd() {
+        let (acq, effects) = Acquire::for_alice().await;
+        let job = failed_track_job(&acq).await;
+        effects.fail_backend(BackendLookupError::Backend(
+            SoulseekError::NotConfigured(MissingSetting::Url).into(),
+        ));
+        let before = view_of(&acq, &job).await;
+        let unavailable = retry(&acq, &alice(), &job, RetryMode::NewSearch, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            unavailable,
+            RetryAnswer::Unavailable(f, _) if f.code == FailureCode::BackendNotConfigured
+        ));
+        assert_eq!(view_of(&acq, &job).await.job, before.job);
+
+        retry_with_archive(&acq, &effects, &job).await;
+        assert!(effects.stub().specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fresh_retry_compares_matches_from_both_primary_backends() {
+        let (acq, effects) = Acquire::for_alice().await;
+        let job = failed_track_job(&acq).await;
+        let file = item("peer_d", "O Holy Night", "d/03.flac");
+        effects.stub().script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![group("peer_d", vec![file], 0.8)],
+        ))]);
+        retry_with_archive(&acq, &effects, &job).await;
+        assert_eq!(effects.stub().specs().len(), 1);
     }
 
     #[tokio::test]

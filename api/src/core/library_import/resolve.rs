@@ -5,11 +5,13 @@ use crate::core::database_failure;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::runner::{
     classify_import_result, emit_batch_event, get_batch_detail_in, is_source_in_place,
-    match_annotations_to_imported, restore_navidrome_annotations, snapshot_navidrome_annotations,
+    match_annotations_to_imported, record_import_result_in, remaining_files,
+    restore_navidrome_annotations, snapshot_navidrome_annotations,
     trigger_navidrome_scan_best_effort, LibraryImportCoordinator, ANNOTATION_RESTORE_SCAN_WAIT_MAX,
     COORDINATOR,
 };
-use crate::core::library_import::scan::validate_unit_before_beets;
+use crate::core::library_import::scan::validated_unit_files_in;
+use crate::core::library_import::tag_edits::PendingTagEdits;
 use crate::db::DB;
 use crate::import_queue::{
     musicbrainz_id, stamp_tags_on_files, validate_tag_overrides_for_mode, Duplicates, ImportJob,
@@ -17,6 +19,7 @@ use crate::import_queue::{
 };
 use crate::models::library_import::{
     claim_item_for_resolve_in, dismiss_item_cas_in, get_item_for_user_in, update_item_result_in,
+    update_item_result_with_remaining_in, ManifestFile,
 };
 use shared::download::{AsIsTagOverrides, ImportChoice};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -24,7 +27,6 @@ use shared::library_import::{
     LibraryImportBatchDetail, LibraryImportItem, LibraryImportItemStatus, LibraryImportMode,
     LibraryImportResolveAction,
 };
-use soulbeet::audio::collect_audio_files;
 use soulbeet::{
     DriverChoice, DuplicateRun, ImportMode, ImportOutcome, ImportPlacement, RegisterDuplicates,
 };
@@ -38,12 +40,19 @@ struct TempStagingDir(PathBuf);
 
 impl TempStagingDir {
     fn create() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "soulbeet-import-stage-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(parent: &Path) -> std::io::Result<Self> {
+        let raw = parent.join(format!("soulbeet-import-stage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&raw)?;
+        match std::fs::canonicalize(&raw) {
+            Ok(path) => Ok(Self(path)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&raw);
+                Err(e)
+            }
+        }
     }
 
     fn path(&self) -> &Path {
@@ -164,7 +173,8 @@ pub(crate) async fn resolve_item_in(
 
             // Validate before claiming so symlink/escape/missing-file errors fail cleanly
             // without transitioning the item into importing.
-            validate_unit_before_beets(&batch, &item).await?;
+            let (_, originals) = validated_unit_files_in(db, &batch, &item).await?;
+            let original_files: Vec<_> = originals.into_iter().map(|entry| entry.path).collect();
 
             // Atomically claim the item (CAS) before writing tags or submitting to beets.
             let claimed = claim_item_for_resolve_in(db, &item.id)
@@ -186,47 +196,45 @@ pub(crate) async fn resolve_item_in(
             let handle = tokio::spawn(async move {
                 let _resolving_guard = resolving_guard;
 
-                let canon_item_path = match validate_unit_before_beets(&batch_bg, &item_bg).await {
-                    Ok(p) => p,
-                    Err(failure) => {
-                        if let Ok((b, updated)) = update_item_result_in(
-                            &db_bg,
-                            &batch_bg.id,
-                            &item_bg.id,
-                            LibraryImportItemStatus::Failed,
-                            None,
-                            Some(&failure),
-                            None,
-                        )
-                        .await
-                        {
-                            emit_batch_event(&b, Some(updated)).await;
-                        }
-                        return Err(failure);
-                    }
-                };
-
                 let in_place = is_source_in_place(&batch_bg.source_path, &batch_bg.target_path);
-                let mut _staging_guard: Option<TempStagingDir> = None;
-                let effective_item_path = if let Some(overrides) = tag_overrides {
-                    if in_place {
-                        if let Err(failure) = stamp_in_place_tags_with_cow(
-                            queue_bg.folder_locks(),
-                            Path::new(&batch_bg.target_path),
-                            &canon_item_path,
-                            import_mode,
-                            &overrides,
+                let target_path = PathBuf::from(&batch_bg.target_path);
+                let user_id = UserId::new(&batch_bg.user_id);
+                let music_path = crate::config::CONFIG
+                    .navidrome_music_path()
+                    .map(PathBuf::from);
+                // Navidrome validates the file size. Snapshot before even a
+                // manual tag edit, then revalidate the files after the wait.
+                let mut saved_annotations =
+                    if in_place && batch_bg.mode == LibraryImportMode::TagAndOrganize {
+                        snapshot_navidrome_annotations(
+                            &db_bg,
+                            navidrome.as_ref(),
+                            &user_id,
+                            Path::new(&batch_bg.source_path),
+                            &original_files,
+                            music_path.as_deref(),
                         )
                         .await
-                        {
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                let edit_guard = if in_place && tag_overrides.is_some() {
+                    Some(queue_bg.folder_locks().write(&target_path).await)
+                } else {
+                    None
+                };
+                let (canon_item_path, mut manifest) =
+                    match validated_unit_files_in(&db_bg, &batch_bg, &item_bg).await {
+                        Ok(p) => p,
+                        Err(failure) => {
                             if let Ok((b, updated)) = update_item_result_in(
                                 &db_bg,
                                 &batch_bg.id,
                                 &item_bg.id,
-                                item_bg.status,
-                                item_bg.skip_kind.as_deref(),
+                                LibraryImportItemStatus::Failed,
+                                None,
                                 Some(&failure),
-                                item_bg.choices.as_ref(),
+                                None,
                             )
                             .await
                             {
@@ -234,21 +242,56 @@ pub(crate) async fn resolve_item_in(
                             }
                             return Err(failure);
                         }
-                        canon_item_path
+                    };
+
+                let unit_files: Vec<_> = manifest.iter().map(|entry| entry.path.clone()).collect();
+                let mut _staging_guard: Option<TempStagingDir> = None;
+                let mut pending_edits = None;
+                let effective_files = if let Some(overrides) = tag_overrides {
+                    if let Some(guard) = edit_guard {
+                        match stamp_in_place_tags_with_cow(
+                            guard,
+                            &mut manifest,
+                            import_mode,
+                            &overrides,
+                        )
+                        .await
+                        {
+                            Ok(edits) => pending_edits = Some(edits),
+                            Err(failure) => {
+                                if let Ok((b, updated)) = update_item_result_with_remaining_in(
+                                    &db_bg,
+                                    &batch_bg.id,
+                                    &item_bg.id,
+                                    item_bg.status,
+                                    item_bg.skip_kind.as_deref(),
+                                    Some(&failure),
+                                    item_bg.choices.as_ref(),
+                                    Some(&manifest),
+                                )
+                                .await
+                                {
+                                    emit_batch_event(&b, Some(updated)).await;
+                                }
+                                return Err(failure);
+                            }
+                        }
+                        unit_files.clone()
                     } else {
                         // External source folder: NEVER mutate the original file(s). Stage a
                         // copy in a temporary directory, write tags on the copy, and let
                         // beets CopyOnly from the staged copy before dropping the temp dir.
                         match stage_and_tag_external_item(
                             &canon_item_path,
+                            &unit_files,
                             import_mode,
                             &overrides,
                         )
                         .await
                         {
-                            Ok((staging, staged_path)) => {
+                            Ok((staging, staged_files)) => {
                                 _staging_guard = Some(staging);
-                                staged_path
+                                staged_files
                             }
                             Err(failure) => {
                                 if let Ok((b, updated)) = update_item_result_in(
@@ -269,33 +312,11 @@ pub(crate) async fn resolve_item_in(
                         }
                     }
                 } else {
-                    canon_item_path
+                    unit_files.clone()
                 };
-
-                let target_path = PathBuf::from(&batch_bg.target_path);
-                let user_id = UserId::new(&batch_bg.user_id);
-                let music_path = crate::config::CONFIG.navidrome_music_path().map(PathBuf::from);
-                let mut tracked_files: Vec<PathBuf> = Vec::new();
-                let mut saved_annotations = std::collections::HashMap::new();
 
                 let result = match batch_bg.mode {
                     LibraryImportMode::TagAndOrganize => {
-                        let files = collect_audio_files(&[effective_item_path.as_path()]).await;
-                        if in_place {
-                            let source_root = PathBuf::from(&batch_bg.source_path);
-                            saved_annotations = snapshot_navidrome_annotations(
-                                &db_bg,
-                                navidrome.as_ref(),
-                                &user_id,
-                                &source_root,
-                                std::slice::from_ref(&effective_item_path),
-                                music_path.as_deref(),
-                            )
-                            .await;
-                            if !saved_annotations.is_empty() {
-                                tracked_files = files.clone();
-                            }
-                        }
                         let placement = if in_place {
                             ImportPlacement::MoveInPlace
                         } else {
@@ -303,8 +324,9 @@ pub(crate) async fn resolve_item_in(
                         };
                         queue_bg
                             .submit(ImportJob {
-                                sources: vec![effective_item_path],
-                                files,
+                                sources: effective_files.clone(),
+                                files: effective_files.clone(),
+                                stamps: None,
                                 target: target_path.clone(),
                                 mode: import_mode,
                                 owner: None,
@@ -326,7 +348,7 @@ pub(crate) async fn resolve_item_in(
                         queue_bg
                             .import_in_place(
                                 &target_path,
-                                vec![effective_item_path],
+                                effective_files.clone(),
                                 import_mode,
                                 driver_choice,
                                 DuplicateRun::Skip,
@@ -337,7 +359,7 @@ pub(crate) async fn resolve_item_in(
                         queue_bg
                             .rematch_in_place(
                                 &target_path,
-                                vec![effective_item_path],
+                                effective_files.clone(),
                                 import_mode,
                                 driver_choice,
                                 false,
@@ -348,7 +370,7 @@ pub(crate) async fn resolve_item_in(
                         queue_bg
                             .register_in_place_batch(
                                 &target_path,
-                                vec![effective_item_path],
+                                effective_files.clone(),
                                 import_mode,
                                 RegisterDuplicates::Skip,
                             )
@@ -356,45 +378,77 @@ pub(crate) async fn resolve_item_in(
                     }
                 };
 
+                let remaining = remaining_files(&result, &unit_files, &effective_files);
+                let backup_identities = pending_edits
+                    .as_ref()
+                    .map(PendingTagEdits::backup_identities);
+                let edit_failure = if let Some(edits) = pending_edits {
+                    edits
+                        .finish(
+                            queue_bg.folder_locks(),
+                            &target_path,
+                            &result.outcome,
+                            &remaining,
+                        )
+                        .await
+                        .err()
+                } else {
+                    None
+                };
+
                 // Drop temporary staging directory now that beets has finished copying.
                 drop(_staging_guard);
 
-                let (status, skip_kind, failure, choices) =
-                    classify_import_result(&result, item_bg.is_album_dir, item_bg.choices.as_ref());
-
-                let pending_restores = if status == LibraryImportItemStatus::Imported
-                    && !tracked_files.is_empty()
-                    && !saved_annotations.is_empty()
+                if !remaining.is_empty() {
+                    manifest.retain(|entry| remaining.contains(&entry.path));
+                } else if backup_identities.is_none()
+                    || matches!(result.outcome, ImportOutcome::Imported { .. })
                 {
-                    if let ImportOutcome::Imported { items, .. } = &result.outcome {
-                        match_annotations_to_imported(
-                            &tracked_files,
-                            item_bg.is_album_dir,
-                            &target_path,
-                            items,
-                            &mut saved_annotations,
-                        )
-                    } else {
-                        Vec::new()
+                    manifest.clear();
+                }
+                if edit_failure.is_none() {
+                    if let Some(restored) = backup_identities {
+                        for entry in &mut manifest {
+                            if let Some(identity) = restored.get(&entry.path) {
+                                entry.identity = *identity;
+                            }
+                        }
                     }
+                }
+                let (status, skip_kind, failure, choices) = if let Some(failure) = edit_failure {
+                    (LibraryImportItemStatus::Failed, None, Some(failure), None)
                 } else {
-                    Vec::new()
+                    classify_import_result(
+                        &result,
+                        item_bg.is_album_dir,
+                        item_bg.choices.as_ref(),
+                        remaining.len(),
+                    )
                 };
 
-                let (updated_batch, updated_item) = update_item_result_in(
+                let pending_restores = match_annotations_to_imported(
+                    &unit_files,
+                    &target_path,
+                    &result,
+                    &mut saved_annotations,
+                );
+
+                let (updated_batch, updated_item) = record_import_result_in(
                     &db_bg,
-                    &batch_bg.id,
-                    &item_bg.id,
+                    &batch_bg,
+                    &item_bg,
                     status,
                     skip_kind.as_deref(),
                     failure.as_ref(),
                     choices.as_ref(),
+                    (!manifest.is_empty()).then_some(manifest.as_slice()),
+                    &pending_restores,
                 )
                 .await
                 .map_err(|e| database_failure(Stage::Import, e))?;
 
                 emit_batch_event(&updated_batch, Some(updated_item)).await;
-                if status == LibraryImportItemStatus::Imported {
+                if matches!(result.outcome, ImportOutcome::Imported { .. }) {
                     crate::events::notify_user(
                         &user_id,
                         &[
@@ -492,7 +546,13 @@ fn resolve_choice(
             Ok((driver, None))
         }
         ImportChoice::AsIsWithTags(overrides) => {
-            let valid = validate_tag_overrides_for_mode(overrides, mode).map_err(|r| r.failure)?;
+            let mut valid =
+                validate_tag_overrides_for_mode(overrides, mode).map_err(|r| r.failure)?;
+            // Validation defaults a blank artist to the album artist for
+            // downloads. Keep per-track credits when editing just the album.
+            if mode == ImportMode::Album && overrides.artist.trim().is_empty() {
+                valid.artist.clear();
+            }
             Ok((DriverChoice::AsIs, Some(valid)))
         }
         ImportChoice::Candidate { data_source, id } => {
@@ -537,40 +597,40 @@ fn resolve_choice(
     }
 }
 
-/// Breaks any shared hardlink via CoW and writes tags onto a validated in-place
-/// singleton file or album directory under the folder's write lock.
+/// Hold the write lock through backup and tagging, then release it so the
+/// queue can take the same lock while importing.
 async fn stamp_in_place_tags_with_cow(
-    folder_locks: &crate::core::tracks::cow::FolderMutationLocks,
-    folder_root: &Path,
-    canon_item: &Path,
+    write_guard: tokio::sync::OwnedRwLockWriteGuard<()>,
+    manifest: &mut [ManifestFile],
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
-) -> Result<(), Failure> {
-    let _write_guard = folder_locks.write(folder_root).await;
-    let files = match mode {
-        ImportMode::Singleton => vec![canon_item.to_path_buf()],
-        ImportMode::Album => collect_audio_files(&[canon_item]).await,
-    };
+) -> Result<PendingTagEdits, Failure> {
+    let mut files = manifest.to_vec();
     let overrides = overrides.clone();
 
-    tokio::task::spawn_blocking(move || stamp_tags_on_files(&files, mode, &overrides, true))
-        .await
-        .map_err(|e| {
-            Failure::new(
-                FailureCode::ImportBeetsFailed,
-                Stage::Import,
-                RetryAdvice::SameSourceLater,
-                format!("Tag writer task panicked: {e}"),
-            )
-        })?
-        .map_err(|e| {
-            Failure::new(
-                FailureCode::ImportChoiceInvalid,
-                Stage::Import,
-                RetryAdvice::NeedsDecision,
-                format!("Could not write tags before as-is import: {e}"),
-            )
-        })
+    let (result, files) = tokio::task::spawn_blocking(move || {
+        let _write_guard = write_guard;
+        let result = PendingTagEdits::apply(&mut files, mode, &overrides);
+        (result, files)
+    })
+    .await
+    .map_err(|e| {
+        Failure::new(
+            FailureCode::ImportBeetsFailed,
+            Stage::Import,
+            RetryAdvice::SameSourceLater,
+            format!("Tag writer task panicked: {e}"),
+        )
+    })?;
+    result.map_err(|e| {
+        manifest.clone_from_slice(&files);
+        Failure::new(
+            FailureCode::ImportChoiceInvalid,
+            Stage::Import,
+            RetryAdvice::NeedsDecision,
+            format!("Could not write tags before as-is import: {e}"),
+        )
+    })
 }
 
 /// Copies a validated external singleton file or album directory into a fresh temporary
@@ -578,22 +638,23 @@ async fn stamp_in_place_tags_with_cow(
 /// source files are never mutated.
 async fn stage_and_tag_external_item(
     canon_item: &Path,
+    files: &[PathBuf],
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
-) -> Result<(TempStagingDir, PathBuf), Failure> {
+) -> Result<(TempStagingDir, Vec<PathBuf>), Failure> {
     let source = canon_item.to_path_buf();
-    let audio_files = match mode {
-        ImportMode::Singleton => vec![source.clone()],
-        ImportMode::Album => collect_audio_files(&[canon_item]).await,
-    };
+    let audio_files = files.to_vec();
     let overrides = overrides.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<(TempStagingDir, PathBuf), String> {
+    tokio::task::spawn_blocking(move || -> Result<(TempStagingDir, Vec<PathBuf>), String> {
         if audio_files.is_empty() {
             return Err("No audio files found to stage and tag".to_string());
         }
         let staging = TempStagingDir::create()
             .map_err(|e| format!("Could not create temporary staging directory: {e}"))?;
+        let merge_staged = |path: &Path, tags: &soulbeet::tags::WantedTags| {
+            soulbeet::tags::merge_tags(path, tags).map_err(|e| e.to_string())
+        };
         match mode {
             ImportMode::Singleton => {
                 let file_name = source
@@ -602,8 +663,13 @@ async fn stage_and_tag_external_item(
                 let staged_path = staging.path().join(file_name);
                 std::fs::copy(&source, &staged_path)
                     .map_err(|e| format!("Could not copy external source file to staging: {e}"))?;
-                stamp_tags_on_files(std::slice::from_ref(&staged_path), mode, &overrides, false)?;
-                Ok((staging, staged_path))
+                stamp_tags_on_files(
+                    std::slice::from_ref(&staged_path),
+                    mode,
+                    &overrides,
+                    merge_staged,
+                )?;
+                Ok((staging, vec![staged_path]))
             }
             ImportMode::Album => {
                 let dir_name = source
@@ -627,8 +693,8 @@ async fn stage_and_tag_external_item(
                     })?;
                     staged_files.push(dest);
                 }
-                stamp_tags_on_files(&staged_files, mode, &overrides, false)?;
-                Ok((staging, staged_album_dir))
+                stamp_tags_on_files(&staged_files, mode, &overrides, merge_staged)?;
+                Ok((staging, staged_files))
             }
         }
     })
@@ -655,6 +721,7 @@ async fn stage_and_tag_external_item(
 mod tests {
     use super::*;
     use crate::auth::Role;
+    use crate::core::delete_guard::unlink::FileId;
     use crate::db::test_db;
     use crate::import_queue::test_support::{
         candidate, imported, track_choices, RecordingDeps, StubImporter,
@@ -719,6 +786,16 @@ mod tests {
         out
     }
 
+    fn manifest_for(files: &[PathBuf]) -> Vec<ManifestFile> {
+        files
+            .iter()
+            .map(|path| ManifestFile {
+                path: path.clone(),
+                identity: FileId::of(&path.symlink_metadata().unwrap()),
+            })
+            .collect()
+    }
+
     async fn seed_needs_decision_item(
         db: &SqlitePool,
         lib: &Path,
@@ -770,7 +847,7 @@ mod tests {
                 source_path: item_path.to_string_lossy().into_owned(),
                 display_name: "track.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![item_path.to_path_buf()],
             }],
         )
         .await
@@ -849,6 +926,185 @@ mod tests {
         );
         assert_eq!(std::fs::read(&bob_file).unwrap(), bytes);
         assert_ne!(std::fs::read(&alice_file).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refused_tag_import_restores_file_and_original_hardlink() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let lib = root.join("music");
+        std::fs::create_dir(&lib).unwrap();
+        let file = lib.join("track.flac");
+        let shared = root.join("shared.flac");
+        let bytes = minimal_flac();
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::hard_link(&file, &shared).unwrap();
+
+        let db = test_db::migrated().await;
+        let (_, item) = seed_needs_decision_item(&db, &lib, &file).await;
+        let stub = Arc::new(StubImporter::new());
+        stub.script(soulbeet::ImportResult::refused("Unavailable".into()));
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let detail = resolve_item_in(
+            Arc::new(LibraryImportCoordinator::default()),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &item,
+            LibraryImportResolveAction::Choose(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Burial".into(),
+                title: "Archangel".into(),
+                album: None,
+                album_artist: None,
+                year: None,
+            })),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stub.choices(), vec![DriverChoice::AsIs]);
+        assert_eq!(detail.items[0].status, LibraryImportItemStatus::Failed);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(
+            file.metadata().unwrap().ino(),
+            shared.metadata().unwrap().ino()
+        );
+        assert_eq!(lib.read_dir().unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn early_album_write_failure_updates_only_the_restored_identity() {
+        use crate::core::tracks::cow::FolderMutationLocks;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files = [root.join("01.flac"), root.join("02.flac")];
+        let bytes = minimal_flac();
+        for path in &files {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let mut manifest = manifest_for(&files);
+        let scanned = manifest.clone();
+        // A different, readable track arrives after validation. The first
+        // write succeeds before we detect the replacement on the second.
+        let saved = root.join("saved");
+        std::fs::rename(&files[1], &saved).unwrap();
+        std::fs::write(&files[1], &bytes).unwrap();
+        let replacement = FileId::of(&files[1].metadata().unwrap());
+        let overrides = AsIsTagOverrides {
+            artist: "Burial".into(),
+            title: String::new(),
+            album: Some("Untrue".into()),
+            album_artist: None,
+            year: None,
+        };
+        let locks = FolderMutationLocks::new();
+        assert!(stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest,
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+        assert_ne!(manifest[0].identity, scanned[0].identity);
+        assert_eq!(
+            manifest[0].identity,
+            FileId::of(&files[0].metadata().unwrap())
+        );
+        assert_eq!(manifest[1].identity, scanned[1].identity);
+        assert_eq!(FileId::of(&files[1].metadata().unwrap()), replacement);
+        assert_ne!(manifest[1].identity, replacement);
+
+        std::fs::rename(&saved, &files[1]).unwrap();
+        let edits = stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest,
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .unwrap();
+        drop(edits);
+        assert_eq!(root.read_dir().unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_partial_album_edits_restore_unaccepted_files() {
+        use crate::core::tracks::cow::FolderMutationLocks;
+        use soulbeet::tags::{read_tags, write_tags, WantedTags};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files = [root.join("01.flac"), root.join("02.flac")];
+        let original = WantedTags {
+            title: "Dawn".into(),
+            artist: "Guest".into(),
+            album: "Old album".into(),
+            album_artist: "Original credit".into(),
+            date: Some("2004-01-03".into()),
+            track_no: Some(7),
+            track_total: Some(14),
+            disc_no: Some(2),
+            disc_total: Some(3),
+            ..Default::default()
+        };
+        for path in &files {
+            std::fs::write(path, minimal_flac()).unwrap();
+            write_tags(path, &original).unwrap();
+        }
+        let before = std::fs::read(&files[0]).unwrap();
+        let mut expected = read_tags(&files[0]).unwrap();
+        let overrides = AsIsTagOverrides {
+            artist: "Various Artists".into(),
+            title: String::new(),
+            album: Some("New album".into()),
+            album_artist: None,
+            year: None,
+        };
+        let locks = FolderMutationLocks::new();
+        let edits = stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest_for(&files),
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .unwrap();
+        assert_ne!(std::fs::read(&files[0]).unwrap(), before);
+        drop(edits);
+        for path in &files {
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        assert_eq!(root.read_dir().unwrap().count(), 2);
+
+        let edits = stamp_in_place_tags_with_cow(
+            locks.write(&root).await,
+            &mut manifest_for(&files),
+            ImportMode::Album,
+            &overrides,
+        )
+        .await
+        .unwrap();
+        let mut result = imported();
+        result.tasks.total = 2;
+        result.imported_source_paths.push(files[0].clone());
+        result.skipped_source_paths.push(files[1].clone());
+        let remaining = remaining_files(&result, &files, &files);
+        edits
+            .finish(&locks, &root, &result.outcome, &remaining)
+            .await
+            .unwrap();
+
+        expected.album = overrides.album;
+        assert_eq!(read_tags(&files[0]).unwrap(), expected);
+        assert_eq!(std::fs::read(&files[1]).unwrap(), before);
+        assert_eq!(root.read_dir().unwrap().count(), 2);
     }
 
     #[cfg(unix)]
@@ -977,7 +1233,7 @@ mod tests {
                 source_path: external_file.to_string_lossy().into_owned(),
                 display_name: "untagged.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![external_file.to_path_buf()],
             }],
         )
         .await
@@ -1177,7 +1433,7 @@ mod tests {
                 source_path: reg_file.to_string_lossy().into_owned(),
                 display_name: "reg.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![reg_file.to_path_buf()],
             }],
         )
         .await
@@ -1216,7 +1472,7 @@ mod tests {
                 source_path: bad_album.to_string_lossy().into_owned(),
                 display_name: "Artist/BadAlbum".into(),
                 is_album_dir: true,
-                file_count: 1,
+                audio_files: vec![bad_album.join("01.flac")],
             }],
         )
         .await
@@ -1320,6 +1576,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_album_tags_only_touch_the_scanned_files() {
+        use crate::core::library_import::runner::start_batch_in;
+        use crate::import_queue::test_support::no_match;
+        use crate::models::library_import::{get_batch_in, list_items_for_batch_in};
+        use sha2::{Digest, Sha256};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let lib = root.join("alice");
+        let album = lib.join("Artist/Album");
+        std::fs::create_dir_all(album.join(".backup")).unwrap();
+        let first = album.join("01 Dawn.flac");
+        let second = album.join("02 Dusk.flac");
+        let hidden = album.join(".backup/03 Spare.flac");
+        let late = album.join("04 Late.flac");
+        let original = minimal_flac();
+        let hash = Sha256::digest(&original);
+        for file in [&first, &second, &hidden] {
+            std::fs::write(file, &original).unwrap();
+        }
+
+        let db = test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ('alice', 'alice', 'x', 'user')")
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO folder_roots (path) VALUES (?)")
+            .bind(root.to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'alice', 'Music', ?)",
+        )
+        .bind(lib.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+        let stub = Arc::new(StubImporter::new());
+        stub.script(no_match(0));
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            queue.clone(),
+            test_navidrome(),
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagInPlace,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        assert_eq!((batch.total_units, batch.total_files), (1, 2));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while get_batch_in(&db, &batch.id).await.unwrap().unwrap().status
+                != LibraryImportBatchStatus::Completed
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(items[0].status, LibraryImportItemStatus::NeedsDecision);
+        std::fs::write(&late, &original).unwrap();
+        let action =
+            LibraryImportResolveAction::Choose(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Four Tet".into(),
+                title: String::new(),
+                album: Some("Parallel".into()),
+                album_artist: None,
+                year: Some("2020".into()),
+            }));
+        // A missing approved song cannot be replaced with a new arrival.
+        let held = root.join("original.flac");
+        std::fs::rename(&second, &held).unwrap();
+        assert!(resolve_item_in(
+            coord.clone(),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &items[0].id,
+            action.clone(),
+        )
+        .await
+        .is_err());
+        assert_eq!(stub.calls(), 1);
+        assert_eq!(Sha256::digest(std::fs::read(&first).unwrap()), hash);
+        // Even a regular file of the same size at the same path is a replacement.
+        std::fs::write(&second, &original).unwrap();
+        assert!(resolve_item_in(
+            coord.clone(),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &items[0].id,
+            action.clone(),
+        )
+        .await
+        .is_err());
+        assert_eq!(stub.calls(), 1);
+        std::fs::rename(held, &second).unwrap();
+        let detail = resolve_item_in(
+            coord,
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &items[0].id,
+            action,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.items[0].status, LibraryImportItemStatus::Imported);
+        assert_eq!(stub.calls(), 2);
+        for (sources, _) in stub.seen() {
+            assert_eq!(sources, vec![first.clone(), second.clone()]);
+        }
+        for file in [&first, &second] {
+            assert_ne!(Sha256::digest(std::fs::read(file).unwrap()), hash);
+            let tags = soulbeet::tags::read_tags(file).unwrap();
+            assert_eq!(tags.album.as_deref(), Some("Parallel"));
+            assert_eq!(tags.track_total, Some(2));
+        }
+        for file in [&hidden, &late] {
+            assert_eq!(Sha256::digest(std::fs::read(file).unwrap()), hash);
+        }
+    }
+
+    #[tokio::test]
     async fn resolve_album_and_singleton_as_is_with_tags_respects_year_album_artist_and_external_isolation()
     {
         use soulbeet::tags::read_tags;
@@ -1376,7 +1767,7 @@ mod tests {
                 source_path: ext_album.to_string_lossy().into_owned(),
                 display_name: "DoubleAlbum".into(),
                 is_album_dir: true,
-                file_count: 2,
+                audio_files: vec![ext_t1.clone(), ext_t2.clone()],
             }],
         )
         .await
@@ -1415,7 +1806,7 @@ mod tests {
                 source_path: in_place_track.to_string_lossy().into_owned(),
                 display_name: "single.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![in_place_track.to_path_buf()],
             }],
         )
         .await
@@ -1537,7 +1928,7 @@ mod tests {
                 source_path: old_file.to_string_lossy().into_owned(),
                 display_name: "needs_decision_song.flac".into(),
                 is_album_dir: false,
-                file_count: 1,
+                audio_files: vec![old_file.to_path_buf()],
             }],
         )
         .await
@@ -1606,6 +1997,10 @@ mod tests {
             "/api/playlist",
             &[r#"[{"id":"pl-manual","name":"Manual Favs","ownerName":"alice","public":false,"rules":null}]"#],
         );
+        navi.answer(
+            "/api/playlist/pl-manual",
+            &[r#"{"id":"pl-manual","name":"Manual Favs","ownerName":"alice","songCount":1}"#],
+        );
         let pl_tracks = serde_json::json!([{
             "id": "1",
             "playlistId": "pl-manual",
@@ -1650,7 +2045,7 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
-            imported_source_paths: vec![],
+            imported_source_paths: vec![old_file.clone()],
             skipped_source_paths: vec![],
         });
         let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
@@ -1742,7 +2137,7 @@ mod tests {
                     source_path: track1.to_string_lossy().into_owned(),
                     display_name: "01.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![track1.to_path_buf()],
                 },
                 NewLibraryImportItem {
                     id: "i-dismiss".into(),
@@ -1750,7 +2145,7 @@ mod tests {
                     source_path: track2.to_string_lossy().into_owned(),
                     display_name: "02.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![track2.to_path_buf()],
                 },
             ],
         )
@@ -1822,5 +2217,23 @@ mod tests {
         assert_eq!(dismissed.batch.needs_decision_units, 0);
         assert!(track2.exists(), "Dismiss must never delete audio files");
         assert!(stub.forgets().is_empty());
+    }
+
+    #[test]
+    fn temp_staging_dir_canonicalizes_symlinked_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let real_tmp = root.path().join("real_tmp");
+        std::fs::create_dir_all(&real_tmp).unwrap();
+        let linked_tmp = root.path().join("linked_tmp");
+        std::os::unix::fs::symlink(&real_tmp, &linked_tmp).unwrap();
+
+        let staging = TempStagingDir::create_in(&linked_tmp).unwrap();
+        let canonical = std::fs::canonicalize(staging.path()).unwrap();
+        assert_eq!(staging.path(), canonical.as_path());
+        assert!(staging.path().starts_with(std::fs::canonicalize(&real_tmp).unwrap()));
+
+        let created = staging.path().to_path_buf();
+        drop(staging);
+        assert!(!created.exists());
     }
 }

@@ -10,7 +10,6 @@ use crate::db::DB;
 use crate::models::folder::Folder;
 use crate::models::legacy_folder::LegacyFolder;
 use crate::models::navidrome_library::NavidromeLibraryRow;
-use crate::models::user::User;
 use serde::{Deserialize, Serialize};
 use soulbeet::navidrome::models::{NavidromeLibrary, NavidromeUserInfo};
 use soulbeet::navidrome::NavidromeClient;
@@ -19,6 +18,8 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
 
 /// Actionable health warning when Navidrome's default library (ID 1) is an
@@ -40,7 +41,7 @@ pub struct UserLibrarySyncEntry {
     pub status: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavidromeLibrarySyncReport {
     pub has_admin: bool,
     pub entries: Vec<UserLibrarySyncEntry>,
@@ -50,10 +51,13 @@ pub struct NavidromeLibrarySyncReport {
 /// Finds a Navidrome admin client (verified by `GET /api/library` succeeding with 200),
 /// preferring the dedicated Navidrome admin service account when configured and falling back
 /// to linked Navidrome users for single-user installs.
-pub(crate) async fn find_admin_client_in(
+/// A successful lookup with no admin waits for the next link. A failed
+/// lookup should be retried even when no further account changes arrive.
+async fn find_admin_client_in(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
-) -> Option<(Arc<NavidromeClient>, Vec<NavidromeLibrary>)> {
+) -> Result<Option<(Arc<NavidromeClient>, Vec<NavidromeLibrary>)>, ()> {
+    let mut failed = false;
     match navidrome.navidrome_admin().await {
         Ok(Some((admin_name, client))) => match client.list_libraries().await {
             Ok(Some(libs)) => {
@@ -63,7 +67,7 @@ pub(crate) async fn find_admin_client_in(
                     true,
                     std::time::Instant::now(),
                 );
-                return Some((client, libs));
+                return Ok(Some((client, libs)));
             }
             Ok(None) => {
                 warn!(
@@ -71,6 +75,7 @@ pub(crate) async fn find_admin_client_in(
                 );
             }
             Err(e) => {
+                failed = true;
                 warn!(
                     "Could not query Navidrome libraries as service admin '{admin_name}': {e}"
                 );
@@ -78,25 +83,46 @@ pub(crate) async fn find_admin_client_in(
         },
         Ok(None) => {}
         Err(e) => {
+            failed = true;
             warn!("Could not load Navidrome admin service account: {e}");
         }
     }
 
-    let linked = User::linked_to_navidrome_in(db).await.ok()?;
-    for u in linked {
-        let uid = UserId::new(&u.id);
-        let Ok(client) = navidrome.navidrome_of(&uid).await else {
-            continue;
+    // A verified proxy login can be connected without a stored password.
+    // Navidrome still has to authorize the library list for every candidate.
+    let linked = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, username FROM users WHERE navidrome_token IS NOT NULL OR navidrome_status = ?",
+    )
+    .bind(shared::system::NavidromeStatus::Connected.as_str())
+    .fetch_all(db)
+    .await
+    .map_err(|e| {
+        warn!("Could not list linked accounts during Navidrome library sync: {e}");
+    })?;
+    for (id, username) in linked {
+        let uid = UserId::new(&id);
+        let client = match navidrome.navidrome_of(&uid).await {
+            Ok(client) => client,
+            Err(e) => {
+                failed = true;
+                warn!("Could not load Navidrome client for {username}: {e}");
+                continue;
+            }
         };
         match client.list_libraries().await {
-            Ok(Some(libs)) => return Some((client, libs)),
+            Ok(Some(libs)) => return Ok(Some((client, libs))),
             Ok(None) => continue,
             Err(e) => {
-                warn!("Could not query Navidrome libraries as {}: {e}", u.username);
+                failed = true;
+                warn!("Could not query Navidrome libraries as {username}: {e}");
             }
         }
     }
-    None
+    if failed {
+        Err(())
+    } else {
+        Ok(None)
+    }
 }
 
 /// Resolves the effective `(local_mount_root, navidrome_mount_root, default_library_local_root)`
@@ -305,13 +331,35 @@ pub(crate) async fn sync_all_user_libraries_in(
     navidrome: &dyn NavidromeOf,
     local_music_root: Option<&Path>,
 ) -> NavidromeLibrarySyncReport {
-    let Some((admin, mut libraries)) = find_admin_client_in(db, navidrome).await else {
-        return NavidromeLibrarySyncReport {
-            has_admin: false,
-            entries: Vec::new(),
-            warning: None,
+    let attempt = sync_once_in(db, navidrome, local_music_root).await;
+    if attempt.retry {
+        request_library_sync();
+    }
+    attempt.report
+}
+
+struct SyncAttempt {
+    report: NavidromeLibrarySyncReport,
+    retry: bool,
+}
+
+async fn sync_once_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    local_music_root: Option<&Path>,
+) -> SyncAttempt {
+    // Startup, manual sync and a new connection can overlap. Keep the entire
+    // list/create/assign sequence together, never the retry delay.
+    static SYNC: Mutex<()> = Mutex::const_new(());
+    let _guard = SYNC.lock().await;
+    let lookup = find_admin_client_in(db, navidrome).await;
+    let Ok(Some((admin, mut libraries))) = lookup else {
+        return SyncAttempt {
+            report: NavidromeLibrarySyncReport::default(),
+            retry: lookup.is_err(),
         };
     };
+    let mut retry = false;
 
     let (navidrome_users, list_users_err): (Option<Vec<NavidromeUserInfo>>, Option<String>) =
         match admin.list_users_full().await {
@@ -321,46 +369,42 @@ pub(crate) async fn sync_all_user_libraries_in(
                 Some("Navidrome account is not permitted to list users".to_string()),
             ),
             Err(e) => {
+                retry = true;
                 warn!("Could not list Navidrome users during library sync: {e}");
                 (None, Some(e.to_string()))
             }
         };
 
-    let unmigrated_legacy_users: HashSet<String> = match LegacyFolder::list_unmigrated_in(db).await
-    {
-        Ok(rows) => rows.into_iter().map(|r| r.legacy.user_id).collect(),
-        Err(e) => {
-            warn!("Could not inspect legacy_folders during library sync: {e}");
-            HashSet::new()
-        }
-    };
-    let pending_detachment_users: HashSet<String> =
-        match LegacyFolder::users_pending_default_library_detachment_in(db).await {
-            Ok(users) => users,
-            Err(e) => {
-                warn!("Could not inspect legacy detachment state during library sync: {e}");
-                HashSet::new()
-            }
-        };
-    let legacy_paths: Vec<PathBuf> = match LegacyFolder::all_paths_in(db).await {
-        Ok(paths) => paths.into_iter().map(PathBuf::from).collect(),
-        Err(e) => {
-            warn!("Could not load legacy folder paths during library sync: {e}");
-            Vec::new()
-        }
-    };
-
-    let owned_folders = match Folder::get_all_with_owners_in(db).await {
-        Ok(f) => f,
+    // Never infer that migration has finished from an unavailable table. Doing
+    // so could remove a listener's only library while their songs are still there.
+    let (legacy, owned_folders) = match tokio::try_join!(
+        LegacyFolder::for_library_sync_in(db),
+        Folder::get_all_with_owners_in(db),
+    ) {
+        Ok(rows) => rows,
         Err(e) => {
             warn!("Could not load folders for Navidrome library sync: {e}");
-            return NavidromeLibrarySyncReport {
-                has_admin: true,
-                entries: Vec::new(),
-                warning: None,
+            return SyncAttempt {
+                report: NavidromeLibrarySyncReport {
+                    has_admin: true,
+                    ..Default::default()
+                },
+                retry: true,
             };
         }
     };
+    let mut unmigrated_legacy_users = HashSet::new();
+    let mut pending_detachment_users = HashSet::new();
+    let mut legacy_paths = Vec::new();
+    for row in legacy {
+        if row.migrated_at.is_none() {
+            unmigrated_legacy_users.insert(row.user_id);
+        } else if row.default_library_detached_at.is_none() {
+            pending_detachment_users.insert(row.user_id);
+        }
+        legacy_paths.push(PathBuf::from(row.path));
+    }
+    legacy_paths.dedup();
 
     let default_lib = libraries.iter().find(|l| l.id == 1).cloned();
     let default_lib_path: Option<PathBuf> = default_lib.as_ref().map(|l| PathBuf::from(&l.path));
@@ -378,7 +422,7 @@ pub(crate) async fn sync_all_user_libraries_in(
         if let Ok(canon) = tokio::fs::canonicalize(&default_local).await {
             if canon.is_dir() {
                 if let Some(canon_str) = canon.to_str() {
-                    let _ = NavidromeLibraryRow::upsert_in(
+                    if let Err(e) = NavidromeLibraryRow::upsert_in(
                         db,
                         &NavidromeLibraryRow {
                             library_id: def.id,
@@ -386,7 +430,11 @@ pub(crate) async fn sync_all_user_libraries_in(
                             local_path: canon_str.to_string(),
                         },
                     )
-                    .await;
+                    .await
+                    {
+                        retry = true;
+                        warn!("Could not save the default Navidrome library mapping: {e}");
+                    }
                 }
             }
         }
@@ -406,7 +454,21 @@ pub(crate) async fn sync_all_user_libraries_in(
         mapped_paths.push(navi_path.clone());
 
         // Ensure directory exists before asking Navidrome to create a library there.
-        let _ = tokio::fs::create_dir_all(local_path).await;
+        if let Err(e) = tokio::fs::create_dir_all(local_path).await {
+            retry = true;
+            warn!(
+                "Could not prepare the library folder for {}: {e}",
+                owned.owner
+            );
+            entries.push(UserLibrarySyncEntry {
+                user_id: owned.folder.user_id.clone(),
+                username: owned.owner.clone(),
+                folder_path: owned.folder.path.clone(),
+                navidrome_library_id: None,
+                status: "Could not prepare the music folder".to_string(),
+            });
+            continue;
+        }
 
         let existing = libraries
             .iter()
@@ -426,6 +488,7 @@ pub(crate) async fn sync_all_user_libraries_in(
                 }
                 match admin.create_library(&lib_name, &navi_path, false).await {
                     Ok(created) => {
+                        crate::core::catalog::invalidate_user_catalog_cache(&owned.folder.user_id);
                         info!(
                             "Created Navidrome library {} ('{}') at {}",
                             created.id, created.name, created.path
@@ -441,6 +504,11 @@ pub(crate) async fn sync_all_user_libraries_in(
         let lib = match library {
             Ok(lib) => lib,
             Err(err) => {
+                retry = true;
+                warn!(
+                    "Could not create Navidrome library for {}: {err}",
+                    owned.owner
+                );
                 entries.push(UserLibrarySyncEntry {
                     user_id: owned.folder.user_id.clone(),
                     username: owned.owner.clone(),
@@ -456,7 +524,7 @@ pub(crate) async fn sync_all_user_libraries_in(
         // resolves this library immediately without waiting for heuristic learning.
         if let Ok(canon) = tokio::fs::canonicalize(local_path).await {
             if let Some(canon_str) = canon.to_str() {
-                let _ = NavidromeLibraryRow::upsert_in(
+                if let Err(e) = NavidromeLibraryRow::upsert_in(
                     db,
                     &NavidromeLibraryRow {
                         library_id: lib.id,
@@ -464,7 +532,14 @@ pub(crate) async fn sync_all_user_libraries_in(
                         local_path: canon_str.to_string(),
                     },
                 )
-                .await;
+                .await
+                {
+                    retry = true;
+                    warn!(
+                        "Could not save Navidrome library mapping for {}: {e}",
+                        owned.owner
+                    );
+                }
             }
         }
 
@@ -485,32 +560,21 @@ pub(crate) async fn sync_all_user_libraries_in(
                 let current_ids: Vec<i64> = nd_user.libraries.iter().map(|l| l.id).collect();
                 let has_unmigrated_legacy =
                     unmigrated_legacy_users.contains(&owned.folder.user_id);
-                let detach_default = pending_detachment_users.contains(&owned.folder.user_id);
+                let detach_default = !has_unmigrated_legacy
+                    && pending_detachment_users.contains(&owned.folder.user_id);
                 let desired_ids = desired_user_library_ids(
                     &current_ids,
                     lib.id,
                     has_unmigrated_legacy,
                     detach_default,
                 );
-                if desired_ids == current_ids {
-                    if detach_default && !desired_ids.contains(&1) {
-                        let _ = LegacyFolder::mark_default_library_detached_in(
-                            db,
-                            &owned.folder.user_id,
-                        )
-                        .await;
-                    }
-                    "Synced".to_string()
+                let assignment = if desired_ids == current_ids {
+                    Ok("Synced")
                 } else {
-                    match admin.set_user_libraries(&nd_user.id, &desired_ids).await {
-                        Ok(_) => {
-                            if detach_default && !desired_ids.contains(&1) {
-                                let _ = LegacyFolder::mark_default_library_detached_in(
-                                    db,
-                                    &owned.folder.user_id,
-                                )
-                                .await;
-                            }
+                    admin
+                        .set_user_libraries(&nd_user.id, &desired_ids)
+                        .await
+                        .map(|_| {
                             crate::core::catalog::invalidate_user_catalog_cache(
                                 &owned.folder.user_id,
                             );
@@ -518,9 +582,28 @@ pub(crate) async fn sync_all_user_libraries_in(
                                 "Assigned Navidrome user '{}' to libraries {:?}",
                                 nd_user.user_name, desired_ids
                             );
-                            "Assigned to user".to_string()
+                            "Assigned to user"
+                        })
+                };
+                match assignment {
+                    Ok(status) => {
+                        if detach_default && !desired_ids.contains(&1) {
+                            if let Err(e) = LegacyFolder::mark_default_library_detached_in(
+                                db,
+                                &owned.folder.user_id,
+                            )
+                            .await
+                            {
+                                retry = true;
+                                warn!("Could not record library detachment for {}: {e}", owned.owner);
+                            }
                         }
-                        Err(e) => format!("Library created, but user assignment failed: {e}"),
+                        status.to_string()
+                    }
+                    Err(e) => {
+                        retry = true;
+                        warn!("Could not assign the library to {}: {e}", owned.owner);
+                        format!("Library created, but user assignment failed: {e}")
                     }
                 }
             }
@@ -538,10 +621,13 @@ pub(crate) async fn sync_all_user_libraries_in(
     }
 
     let warning = check_default_library_overlap(&libraries, &mapped_paths);
-    NavidromeLibrarySyncReport {
-        has_admin: true,
-        entries,
-        warning,
+    SyncAttempt {
+        report: NavidromeLibrarySyncReport {
+            has_admin: true,
+            entries,
+            warning,
+        },
+        retry,
     }
 }
 
@@ -560,7 +646,7 @@ pub(crate) async fn inspect_library_warning_in(
     navidrome: &dyn NavidromeOf,
     local_music_root: Option<&Path>,
 ) -> Option<NavidromeLibraryWarning> {
-    let (_, libraries) = find_admin_client_in(db, navidrome).await?;
+    let (_, libraries) = find_admin_client_in(db, navidrome).await.ok()??;
     let owned_folders = Folder::get_all_with_owners_in(db).await.ok()?;
     let legacy_paths: Vec<PathBuf> = LegacyFolder::all_paths_in(db)
         .await
@@ -586,25 +672,57 @@ pub(crate) async fn inspect_library_warning_in(
     check_default_library_overlap(&libraries, &mapped_paths)
 }
 
-/// Best-effort sync for a single user (called after auto-provisioning or updating
-/// a user's folder). Never fails the caller if Navidrome is unconfigured/offline.
-pub async fn sync_single_user_library_best_effort(user_id: &str) {
-    let report = sync_all_user_libraries().await;
-    if let Some(entry) = report.entries.iter().find(|e| e.user_id == user_id) {
-        info!(
-            "Navidrome library sync for {}: {}",
-            entry.username, entry.status
-        );
+// A single pending permit coalesces bursts of changes without losing a link that
+// arrived while the worker was already listing accounts.
+static SYNC_REQUESTED: Notify = Notify::const_new();
+
+pub(crate) fn request_library_sync() {
+    SYNC_REQUESTED.notify_one();
+}
+
+async fn sync_with_retries_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    local_music_root: Option<&Path>,
+    requests: &Notify,
+    backoff: &[Duration],
+) -> NavidromeLibrarySyncReport {
+    let mut delays = backoff.iter();
+    loop {
+        let attempt = sync_once_in(db, navidrome, local_music_root).await;
+        if !attempt.retry {
+            return attempt.report;
+        }
+        let Some(delay) = delays.next() else {
+            warn!("Navidrome library sync is incomplete after retries");
+            return attempt.report;
+        };
+        // A newly usable account should never wait out an earlier failure.
+        tokio::select! {
+            _ = requests.notified() => delays = backoff.iter(),
+            _ = tokio::time::sleep(*delay) => {}
+        }
     }
 }
 
-/// Spawns per-user Navidrome library synchronization in the background so HTTP
-/// server startup never blocks on Navidrome network calls.
+/// Start the background worker once, after provisioning the local folders.
+/// Neither startup nor sign-in waits for Navidrome network requests.
 pub fn start_startup_sync() {
     tokio::spawn(async {
-        let report = sync_all_user_libraries().await;
-        if let Some(warning) = report.warning {
-            warn!("{}", warning.message);
+        let backoff = [2, 10, 30, 120].map(Duration::from_secs);
+        loop {
+            let report = sync_with_retries_in(
+                &DB,
+                &ServerNavidrome,
+                crate::config::CONFIG.navidrome_music_path(),
+                &SYNC_REQUESTED,
+                &backoff,
+            )
+            .await;
+            if let Some(warning) = report.warning {
+                warn!("{}", warning.message);
+            }
+            SYNC_REQUESTED.notified().await;
         }
     });
 }
@@ -756,6 +874,196 @@ mod tests {
         assert_eq!(
             desired_user_library_ids(&[2, 5], 2, false, false),
             vec![2, 5]
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_linked_after_startup_gets_a_sibling_library_even_after_a_failed_create() {
+        use crate::auth::UserCtx;
+        use crate::login_limiter::LoginLimiter;
+        use crate::models::user::User;
+        use crate::server_fns::auth::{connect_navidrome_in, NavidromeAuthResult};
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join("music");
+        std::fs::create_dir_all(mount.join("_default")).unwrap();
+        let admin = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = 'admin'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        Folder::create_in(
+            &db,
+            &admin.id,
+            "admin",
+            mount.join("admin").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        let navi = NavidromeFor(Ok(stub.client()));
+        let boot = sync_once_in(&db, &navi, Some(&mount)).await;
+        assert!(!boot.report.has_admin && !boot.retry);
+        assert!(stub.asked().is_empty());
+
+        connect_navidrome_in(
+            &db,
+            &LoginLimiter::new(),
+            &UserCtx {
+                user_id: admin.id,
+                username: admin.username,
+                role: admin.role,
+            },
+            "cipher",
+            std::time::Instant::now,
+            |_| async { NavidromeAuthResult::Success },
+        )
+        .await
+        .unwrap();
+
+        let default =
+            r#"[{"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true}]"#;
+        let personal = r#"{"id":2,"name":"admin","path":"/music/admin","defaultNewUsers":false}"#;
+        stub.answer_with_status(
+            "/api/library",
+            &[
+                (200, default),
+                (503, ""),
+                (200, default),
+                (200, r#"{"id":"2"}"#),
+            ],
+        );
+        stub.answer("/api/library/2", &[personal]);
+        stub.answer(
+            "/api/user",
+            &[r#"[{"id":"nd-admin","userName":"admin","isAdmin":true}]"#],
+        );
+        let report =
+            sync_with_retries_in(&db, &navi, Some(&mount), &Notify::new(), &[Duration::ZERO]).await;
+        assert!(report.has_admin);
+        assert!(report.warning.is_none());
+        assert_eq!(report.entries.len(), 1);
+        assert_eq!(report.entries[0].navidrome_library_id, Some(2));
+        let row = NavidromeLibraryRow::get_in(&db, 2).await.unwrap().unwrap();
+        assert_eq!(row.navidrome_path, "/music/admin");
+        assert_eq!(
+            Path::new(&row.local_path),
+            mount.join("admin").canonicalize().unwrap()
+        );
+        let creates: Vec<_> = stub
+            .posted("/api/library")
+            .into_iter()
+            .filter(|body| !body.is_empty())
+            .collect();
+        assert_eq!(creates.len(), 2);
+        for body in creates {
+            let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(sent["path"], "/music/admin");
+            assert_eq!(sent["defaultNewUsers"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_login_can_wake_a_failed_lookup_without_duplicating_libraries() {
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("admin");
+        sqlx::query("UPDATE users SET navidrome_status = ? WHERE username = 'admin'")
+            .bind(shared::system::NavidromeStatus::Connected.as_str())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, name, path, user_id)
+             SELECT 'admin-home', username, ?, id FROM users WHERE username = 'admin'",
+        )
+        .bind(folder.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+        let stub = NavidromeStub::start();
+        let existing = r#"[
+            {"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true},
+            {"id":2,"name":"admin","path":"/music/admin","defaultNewUsers":false}
+        ]"#;
+        stub.answer_with_status("/api/library", &[(503, ""), (200, existing)]);
+        stub.answer("/api/user", &["[]"]);
+        let navi = NavidromeFor(Ok(stub.client()));
+        let requests = Notify::new();
+        requests.notify_one();
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            sync_with_retries_in(
+                &db,
+                &navi,
+                Some(dir.path()),
+                &requests,
+                &[Duration::from_secs(60)],
+            ),
+        )
+        .await
+        .expect("queued account changes should interrupt backoff");
+        assert_eq!(report.entries[0].navidrome_library_id, Some(2));
+        assert_eq!(stub.posted("/api/library"), vec!["", ""]);
+    }
+
+    #[tokio::test]
+    async fn unavailable_migration_state_defers_assignment_without_detaching_library_one() {
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("alice");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, navidrome_token)
+             VALUES ('u', 'alice', 'x', 'cipher')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        Folder::create_in(&db, "u", "Music", folder.to_str().unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE legacy_folders RENAME TO unavailable")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let stub = NavidromeStub::start();
+        let navi = NavidromeFor(Ok(stub.client()));
+        stub.answer(
+            "/api/library",
+            &[r#"[
+            {"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true},
+            {"id":2,"name":"alice","path":"/music/alice","defaultNewUsers":false}
+        ]"#],
+        );
+        stub.answer(
+            "/api/user",
+            &[r#"[{"id":"nd-alice","userName":"alice","isAdmin":false,
+            "libraries":[{"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true}]
+        }]"#],
+        );
+        stub.answer("/api/user/nd-alice/library", &["[]"]);
+
+        let attempt = sync_once_in(&db, &navi, Some(dir.path())).await;
+        assert!(attempt.report.has_admin && attempt.retry);
+        assert!(stub.posted("/api/user/nd-alice/library").is_empty());
+        assert!(!folder.exists());
+
+        sqlx::query("ALTER TABLE unavailable RENAME TO legacy_folders")
+            .execute(&db)
+            .await
+            .unwrap();
+        let recovered = sync_once_in(&db, &navi, Some(dir.path())).await;
+        assert!(!recovered.retry);
+        assert_eq!(
+            stub.posted("/api/user/nd-alice/library"),
+            vec![r#"{"libraryIds":[2]}"#]
         );
     }
 

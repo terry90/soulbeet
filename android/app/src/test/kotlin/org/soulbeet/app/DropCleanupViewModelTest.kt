@@ -250,6 +250,7 @@ class DropCleanupViewModelTest {
                 positionMs = 10_000uL,
                 durationMs = 180_000uL,
                 queueSongIds = listOf("other-0", "alb-del-1", "alb-protected-1", "alb-del-2", "alb-del-1"),
+                queueEndless = emptyList(),
                 queueIndex = 2u,
                 queueWindowStart = 10u,
                 volume = 0.8f,

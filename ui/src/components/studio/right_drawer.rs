@@ -6,11 +6,11 @@ use shared::endless::EndlessFeel;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile};
 
 use crate::{
-    classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
-    use_player, CoverArtMode, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo,
-    IconListMusic, IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio,
-    IconRefreshCw, IconShare2, IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown,
-    IconTrash2, IconX, PlayerTrack, RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
+    classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
+    GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
+    IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2,
+    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
+    RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -170,7 +170,7 @@ pub fn StudioRightDrawer(
             class: "fixed right-[var(--beet-window-edge,0px)] top-[var(--beet-window-top,0px)] bottom-[var(--beet-window-edge,0px)] lg:bottom-[calc(84px+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
             // Segmented Header
-            div { class: "min-h-14 py-1.5 px-3 border-b border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
+            div { class: "min-h-14 py-1.5 px-1.5 sm:px-3 border-b border-beet-border-subtle flex items-center justify-between gap-1 sm:gap-2 shrink-0",
                 div {
                     role: "tablist",
                     aria_label: "Drawer views",
@@ -189,7 +189,7 @@ pub fn StudioRightDrawer(
                                     r#type: "button",
                                     role: "tab",
                                     aria_selected: if selected { "true" } else { "false" },
-                                    class: "flex-1 min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-1.5 sm:px-2 rounded-[8px] border inline-flex items-center justify-center gap-1 sm:gap-1.5 text-[12px] font-medium transition-colors cursor-pointer {cls}",
+                                    class: "flex-auto min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-0.5 sm:px-1.5 rounded-[8px] border inline-flex items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                     onclick: move |_| on_select_tab.call(t),
                                     span { class: "hidden sm:inline-flex shrink-0",
                                         match t {
@@ -903,11 +903,11 @@ fn InspectorTabBody(
                                 }
                             }
                             if on_play_next_inspected.is_some() || on_add_to_queue_inspected.is_some() {
-                                div { class: "flex items-center gap-2",
+                                div { class: "flex flex-wrap items-center gap-2",
                                     if let Some(play_next_cb) = on_play_next_inspected {
                                         button {
                                             r#type: "button",
-                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| play_next_cb.call(track_play_next.clone()),
                                             IconListMusic { size: 13 }
                                             span { class: "truncate", "Play Next" }
@@ -916,7 +916,7 @@ fn InspectorTabBody(
                                     if let Some(add_q_cb) = on_add_to_queue_inspected {
                                         button {
                                             r#type: "button",
-                                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                            class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| add_q_cb.call(track_add_queue.clone()),
                                             IconListPlus { size: 13 }
                                             span { class: "truncate", "Add to Queue" }
@@ -972,19 +972,19 @@ fn InspectorTabBody(
             // Discovery Provenance Card
             if track.is_discovery || track.reason_label.is_some() {
                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 p-3.5 space-y-2",
-                    div { class: "flex items-center justify-between gap-2",
-                        span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
-                            IconSparkles { size: 12 }
-                            "Why Recommended"
+                    div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+                        span { class: "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-beet-accent-text",
+                            IconSparkles { size: 14 }
+                            "Why this song?"
                         }
                         if track.is_discovery {
-                            span { class: "px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                "{format_discovery_badge(track.days_remaining)}"
+                            span { class: "shrink-0 whitespace-nowrap rounded-full bg-beet-accent-surface px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text tabular-nums",
+                                "{inspector_discovery_badge(track.days_remaining)}"
                             }
                         }
                     }
-                    p { class: "text-[13px] text-beet-text-primary leading-relaxed",
-                        {track.reason_label.as_deref().unwrap_or("Picked for you by Soulbeet Discovery to try out.")}
+                    p { class: "text-[13px] text-beet-text-primary leading-relaxed wrap-anywhere",
+                        {track.reason_label.as_deref().unwrap_or("A pick from Discovery. Keep it to add it to your library.")}
                     }
                 }
             }
@@ -1020,13 +1020,13 @@ fn InspectorTabBody(
                 dl { class: "space-y-1.5 text-[12px]",
                     div { class: "flex items-center justify-between gap-2 min-w-0",
                         dt { class: "text-beet-text-tertiary shrink-0", "Format" }
-                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
+                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
                             {track.codec_badge.as_deref().unwrap_or("Direct Stream")}
                         }
                     }
                     div { class: "flex items-center justify-between gap-2 min-w-0",
                         dt { class: "text-beet-text-tertiary shrink-0", "Storage" }
-                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
+                        dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
                             if track.is_discovery {
                                 "Discovery Preview"
                             } else if track.is_offline_cached {
@@ -1039,7 +1039,7 @@ fn InspectorTabBody(
                     if let Some(dur) = track.duration_secs {
                         div { class: "flex items-center justify-between gap-2 min-w-0",
                             dt { class: "text-beet-text-tertiary shrink-0", "Duration" }
-                            dd { class: "tabular-nums-mono font-medium text-beet-text-primary truncate text-right min-w-0",
+                            dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
                                 "{format_duration(dur)}"
                             }
                         }
@@ -1139,11 +1139,29 @@ fn InspectorTabBody(
     }
 }
 
+fn inspector_discovery_badge(days_remaining: Option<u32>) -> String {
+    match days_remaining {
+        Some(0) => "Expires today".into(),
+        Some(1) => "1 day left".into(),
+        Some(days) if days <= crate::URGENT_DISCOVERY_EXPIRY_DAYS => format!("{days} days left"),
+        _ => "Discovery".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{PlaybackStatus, PlayerCommand, PlayerProvider, PlayerState};
     use shared::endless::QueueItemOrigin;
+
+    #[test]
+    fn inspector_shows_only_urgent_discovery_deadlines() {
+        assert_eq!(inspector_discovery_badge(Some(0)), "Expires today");
+        assert_eq!(inspector_discovery_badge(Some(1)), "1 day left");
+        assert_eq!(inspector_discovery_badge(Some(3)), "3 days left");
+        assert_eq!(inspector_discovery_badge(Some(4)), "Discovery");
+        assert_eq!(inspector_discovery_badge(None), "Discovery");
+    }
 
     fn sample_track(id: &str, title: &str) -> PlayerTrack {
         PlayerTrack {

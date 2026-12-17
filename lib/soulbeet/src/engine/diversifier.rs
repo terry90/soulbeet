@@ -67,6 +67,7 @@ pub fn diversify(
 
     // Step 2: greedy selection
     let mut selected: Vec<Candidate> = Vec::with_capacity(target_count);
+    let artists = ArtistKeys::from_pool(&pool);
     let mut artist_counts: HashMap<String, u32> = HashMap::new();
     let mut album_counts: HashMap<String, u32> = HashMap::new();
     let mut genre_counts: HashMap<String, u32> = HashMap::new();
@@ -132,7 +133,7 @@ pub fn diversify(
             continue;
         }
 
-        let act = artist_key(candidate);
+        let act = artists.key(candidate);
 
         // Artist cap
         let count = artist_counts.get(&act).copied().unwrap_or(0);
@@ -142,7 +143,7 @@ pub fn diversify(
         }
 
         // Per-album cap (only when meaningful album metadata is present)
-        let alb = album_key(candidate);
+        let alb = album_key(candidate, &act);
         if config.max_per_album > 0 {
             if let Some(ref alb_key) = alb {
                 let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
@@ -196,12 +197,12 @@ pub fn diversify(
             {
                 continue;
             }
-            let act = artist_key(c);
+            let act = artists.key(c);
             let count = artist_counts.get(&act).copied().unwrap_or(0);
             if count >= config.max_per_artist {
                 continue;
             }
-            let alb = album_key(c);
+            let alb = album_key(c, &act);
             if config.max_per_album > 0 {
                 if let Some(ref alb_key) = alb {
                     let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
@@ -230,13 +231,13 @@ pub fn diversify(
             if selected.len() >= target_count {
                 break;
             }
-            let act = artist_key(candidate);
+            let act = artists.key(candidate);
             let count = artist_counts.get(&act).copied().unwrap_or(0);
             if count >= config.max_per_artist {
                 artist_cap_skipped += 1;
                 continue;
             }
-            let alb = album_key(candidate);
+            let alb = album_key(candidate, &act);
             if config.max_per_album > 0 {
                 if let Some(ref alb_key) = alb {
                     let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
@@ -299,6 +300,10 @@ pub fn diversify(
         popularity_penalized,
         artist_cap_skipped,
         album_cap_skipped,
+        selected_without_album: selected
+            .iter()
+            .filter(|c| c.album.as_deref().and_then(canonical_album_name).is_none())
+            .count(),
         genre_quota_skipped,
         exploration_backfilled: backfill_count,
         effective_exploration_budget,
@@ -310,22 +315,60 @@ pub fn diversify(
     (selected, summary)
 }
 
-/// The act a candidate counts under for the artist cap: its MBID, so one act
-/// under several credits ("X feat. Y") counts once, else its matched name.
-/// The prefixes keep an MBID from ever equalling a name.
-fn artist_key(c: &Candidate) -> String {
-    match &c.artist_mbid {
-        Some(mbid) => format!("mbid:{}", mbid.to_lowercase()),
-        None => format!("name:{}", discovery_name(&c.artist)),
+/// A name-only source may share an artist with a source that supplies MBIDs.
+/// Use the same key for both caps when that name has a single ID in the pool.
+/// A conflicting ID makes the name ambiguous, regardless of iteration order.
+struct ArtistKeys {
+    by_name: HashMap<String, Option<String>>,
+}
+
+impl ArtistKeys {
+    fn from_pool(pool: &[Candidate]) -> Self {
+        let mut by_name = HashMap::new();
+        for c in pool {
+            let Some(id) = Self::mbid(c) else { continue };
+            let name = discovery_name(&c.artist);
+            if name.is_empty() {
+                continue;
+            }
+            let known = by_name
+                .entry(name)
+                .or_insert_with(|| Some(id.to_ascii_lowercase()));
+            if known
+                .as_deref()
+                .is_some_and(|other| !other.eq_ignore_ascii_case(id))
+            {
+                *known = None;
+            }
+        }
+        Self { by_name }
+    }
+
+    fn mbid(c: &Candidate) -> Option<&str> {
+        c.artist_mbid
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+
+    fn key(&self, c: &Candidate) -> String {
+        if let Some(id) = Self::mbid(c) {
+            return format!("mbid:{}", id.to_ascii_lowercase());
+        }
+        let name = discovery_name(&c.artist);
+        match self.by_name.get(&name) {
+            Some(Some(id)) => format!("mbid:{id}"),
+            _ => format!("name:{name}"),
+        }
     }
 }
 
 /// Canonical album key scoped to the candidate's artist, returning `None` when album
 /// metadata is missing, blank, or a generic unknown placeholder so untagged tracks
 /// are never falsely grouped together.
-fn album_key(c: &Candidate) -> Option<String> {
+fn album_key(c: &Candidate, artist: &str) -> Option<String> {
     let album = canonical_album_name(c.album.as_deref()?)?;
-    Some(format!("{}:{album}", artist_key(c)))
+    Some(format!("{artist}:{album}"))
 }
 
 /// Penalises the most listened tenth of the candidates with a listener count,
@@ -472,6 +515,25 @@ mod tests {
         tracks.sort();
         assert_eq!(tracks, ["One More Time", "Thunderstruck"]);
         assert_eq!((summary.artist_cap_skipped, summary.unique_artists), (2, 2));
+    }
+
+    #[test]
+    fn ambiguous_artist_names_never_merge_distinct_ids_for_the_caps() {
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Adventurous);
+        let mut set = CandidateSet::new();
+        for (title, id) in [
+            ("First", Some("first-act")),
+            ("Second", Some("second-act")),
+            ("Third", None),
+        ] {
+            let mut c = candidate("catalog", "Atlas", title, 1.0);
+            c.artist_mbid = id.map(str::to_owned);
+            c.album = Some("Debut".into());
+            set.insert(c);
+        }
+        let (got, summary) = diversify(set, &UserMusicProfile::default(), &config, 10);
+        assert_eq!(got.len(), 3);
+        assert_eq!(summary.unique_artists, 3);
     }
 
     #[test]

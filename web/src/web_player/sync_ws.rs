@@ -1,23 +1,27 @@
 //! Acquire & Play event correlation and `/api/downloads/updates` WebSocket handler
 //! (download progress, library imports, discovery progress, and reactive domain invalidation).
 
-#[cfg(any(feature = "web", test))]
 use std::collections::HashMap;
 #[cfg(feature = "web")]
 use std::collections::HashSet;
+use std::rc::Rc;
 
 #[cfg(feature = "web")]
 use dioxus::prelude::*;
 #[cfg(any(feature = "web", test))]
 use shared::download::AcquireAndPlayEvent;
 #[cfg(feature = "web")]
-use shared::download::{AcquireAndPlayStage, DownloadEvent};
+use shared::download::DownloadEvent;
+use shared::download::{
+    AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
+};
 #[cfg(feature = "web")]
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
+use ui::AcquireStageBadge;
 #[cfg(feature = "web")]
-use ui::{web_cover_art_url, AcquireStageBadge, Auth, PlayerContext, PlayerTrack};
+use ui::{Auth, PlayerContext};
 
 #[cfg(feature = "web")]
 use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_tracks};
@@ -26,176 +30,163 @@ use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_t
 use super::mix_context::fetch_contextual_mixes_with_context;
 #[cfg(feature = "web")]
 use super::studio_context::WebStudioContext;
-#[cfg(any(feature = "web", test))]
-use super::types::{acquire_key, AcquireTrackState};
+use super::types::AcquireTrackState;
 #[cfg(feature = "web")]
 use super::{ConnectSignals, PlaybackSignals};
 
-/// Resolves the `acquire_states` map key and preserved metadata for an incoming WS
-/// `AcquireAndPlayEvent`:
-/// 1. Matches by `ev.request_id` (primary post-response correlation).
-/// 2. Falls back to direct `acquire_key(recording_mbid, None, artist, title)` match.
-/// 3. Falls back to the unique pending (`request_id.is_empty()` and in-flight) entry
-///    without an MBID whose normalized `(artist, title)` matches, covering WS events
-///    that race ahead of the HTTP `Started` response for `catalog_id`-keyed tracks.
-#[cfg(any(feature = "web", test))]
-pub(super) fn resolve_acquire_event_key(
-    states: &HashMap<String, AcquireTrackState>,
-    ev: &AcquireAndPlayEvent,
-) -> (String, Option<String>, Option<String>, Option<String>) {
-    if !ev.request_id.is_empty() {
-        if let Some((k, s)) = states.iter().find(|(_, s)| s.request_id == ev.request_id) {
-            return (
-                k.clone(),
-                s.job_id.clone(),
-                s.recording_mbid.clone(),
-                s.catalog_id.clone(),
-            );
-        }
-    }
-
-    let direct_key = acquire_key(ev.recording_mbid.as_deref(), None, &ev.artist, &ev.title);
-    if let Some(existing) = states.get(&direct_key) {
-        return (
-            direct_key,
-            existing.job_id.clone(),
-            existing.recording_mbid.clone(),
-            existing.catalog_id.clone(),
-        );
-    }
-
-    let ev_artist = ev.artist.trim().to_lowercase();
-    let ev_title = ev.title.trim().to_lowercase();
-    let mut in_flight_matches = states.iter().filter(|(_, s)| {
-        s.request_id.is_empty()
-            && s.badge.is_in_flight()
-            && s.recording_mbid
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .is_none()
-            && s.artist.trim().to_lowercase() == ev_artist
-            && s.title.trim().to_lowercase() == ev_title
-    });
-    if let (Some((k, s)), None) = (in_flight_matches.next(), in_flight_matches.next()) {
-        return (
-            k.clone(),
-            s.job_id.clone(),
-            s.recording_mbid.clone(),
-            s.catalog_id.clone(),
-        );
-    }
-
-    (direct_key, None, None, None)
+/// Side effects run only after releasing the acquisition and device signal borrows.
+#[derive(Debug)]
+pub(super) enum AcquireEffect {
+    Play {
+        request: Rc<AcquireAndPlayRequest>,
+        song_id: String,
+        codec: Option<String>,
+    },
+    Toast(String),
 }
 
-/// Applies an incoming `DownloadEvent::AcquireAndPlay` to `studio.acquire_states`
-/// and auto-starts playback once `Ready { navidrome_song_id: Some(id), already_owned: false }`
-/// arrives (already-owned tracks already started playback with full metadata via HTTP response).
-#[cfg(feature = "web")]
-pub fn handle_acquire_event(
-    mut studio: WebStudioContext,
-    player: PlayerContext,
-    ev: AcquireAndPlayEvent,
-) {
-    let (key, existing_job_id, existing_mbid, existing_catalog_id, existing_auto_play) = {
-        let states = studio.acquire_states.read();
-        let (k, job, mbid, cid) = resolve_acquire_event_key(&states, &ev);
-        let auto_play = states.get(&k).is_none_or(|s| s.auto_play);
-        (k, job, mbid, cid, auto_play)
+/// Only the HTTP response identifies which user-wide events belong to this tab.
+/// An older response must not complete or overwrite a newer submission for the same row.
+pub(super) fn apply_acquire_response(
+    states: &mut HashMap<String, AcquireTrackState>,
+    key: &str,
+    attempt: &Rc<AcquireAndPlayRequest>,
+    response: Result<AcquireAndPlayResponse, String>,
+    device: Option<&str>,
+) -> Option<AcquireEffect> {
+    let state = states.get_mut(key)?;
+    if !Rc::ptr_eq(&state.request, attempt)
+        || state.request_id.is_some()
+        || !state.badge.is_in_flight()
+    {
+        return None;
+    }
+    let mut early = std::mem::take(&mut state.early_stages);
+    let response = match response {
+        Ok(response) => response,
+        Err(message) => {
+            state.badge = AcquireStageBadge::Failed {
+                message: Some(message),
+            };
+            return None;
+        }
     };
-    let recording_mbid = ev
-        .recording_mbid
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(str::to_string)
-        .or(existing_mbid);
-    match ev.stage {
+    let stage = match response.status {
+        AcquireAndPlayInitialStatus::AlreadyOwned {
+            navidrome_song_id,
+            codec,
+            is_lossy,
+        } => AcquireAndPlayStage::Ready {
+            navidrome_song_id: Some(navidrome_song_id),
+            codec,
+            is_lossy,
+            already_owned: true,
+            backend_id: None,
+        },
+        AcquireAndPlayInitialStatus::Started { job_id, .. } => {
+            let stage = early.remove(&response.request_id);
+            state.request_id = Some(response.request_id);
+            state.job_id = Some(job_id);
+            let Some(stage) = stage else {
+                return (!state.auto_play)
+                    .then(|| AcquireEffect::Toast("Downloading to your library.".to_string()));
+            };
+            Rc::unwrap_or_clone(stage)
+        }
+    };
+    apply_acquire_stage(states, key, stage, device)
+}
+
+#[cfg(any(feature = "web", test))]
+pub(super) fn apply_acquire_event(
+    states: &mut HashMap<String, AcquireTrackState>,
+    ev: AcquireAndPlayEvent,
+    device: Option<&str>,
+) -> Option<AcquireEffect> {
+    if ev.request_id.is_empty() {
+        return None;
+    }
+    let matched = states.iter().find_map(|(key, state)| {
+        (state.request_id.as_deref() == Some(ev.request_id.as_str()) && state.badge.is_in_flight())
+            .then(|| key.clone())
+    });
+    if let Some(key) = matched {
+        return apply_acquire_stage(states, &key, ev.stage, device);
+    }
+
+    // Same-title editions and other tabs can race the HTTP call. Keep candidate stages
+    // only while their requests are pending. A title or MBID never authorizes playback.
+    let stage = Rc::new(ev.stage);
+    for state in states.values_mut().filter(|state| {
+        state.request_id.is_none()
+            && state.badge.is_in_flight()
+            && state.request.artist.trim() == ev.artist.trim()
+            && state.request.title.trim() == ev.title.trim()
+    }) {
+        let entry = state.early_stages.entry(ev.request_id.clone());
+        entry
+            .and_modify(|previous| {
+                if matches!(
+                    **previous,
+                    AcquireAndPlayStage::Acquiring { .. }
+                        | AcquireAndPlayStage::Importing
+                        | AcquireAndPlayStage::Indexing
+                ) {
+                    *previous = Rc::clone(&stage);
+                }
+            })
+            .or_insert_with(|| Rc::clone(&stage));
+    }
+    None
+}
+
+fn apply_acquire_stage(
+    states: &mut HashMap<String, AcquireTrackState>,
+    key: &str,
+    stage: AcquireAndPlayStage,
+    device: Option<&str>,
+) -> Option<AcquireEffect> {
+    match stage {
         AcquireAndPlayStage::Ready {
             navidrome_song_id,
             codec,
             already_owned,
             ..
         } => {
-            let removed = studio.acquire_states.write().remove(&key);
-            let should_auto_play = removed.map_or(existing_auto_play, |s| s.auto_play);
-            if already_owned {
-                return;
-            }
-            if should_auto_play {
-                if let Some(song_id) = navidrome_song_id {
-                    let cover = studio
-                        .navidrome_info()
-                        .map(|_| web_cover_art_url(&song_id, 256));
-                    let mut pt = PlayerTrack {
-                        id: song_id.clone(),
-                        title: ev.title.clone(),
-                        artist: ev.artist.clone(),
-                        cover_art_url: cover,
-                        cover_art_id: Some(song_id),
-                        codec_badge: codec,
-                        ..Default::default()
-                    };
-                    studio.apply_curation_overrides(&mut pt);
-                    player.play_track(pt);
-                    studio.show_toast(format!("Ready: playing \"{}\"", ev.title));
-                } else {
-                    studio.show_toast(format!("Acquired \"{}\"", ev.title));
+            // Consume the local intent before dispatching any command, including to Connect.
+            let state = states.remove(key)?;
+            let request = state.request;
+            if state.auto_play && state.playback_device_id.as_deref() == device {
+                if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
+                    return Some(AcquireEffect::Play {
+                        request,
+                        song_id,
+                        codec,
+                    });
                 }
-            } else {
-                studio.show_toast(format!("Added \"{}\" to your library", ev.title));
             }
+            Some(AcquireEffect::Toast(if already_owned {
+                format!("“{}” is already in your library.", request.title)
+            } else {
+                format!("Added “{}” to your library.", request.title)
+            }))
         }
         AcquireAndPlayStage::NeedsManualChoice {
-            search_id,
-            results,
-            best_score,
-            threshold,
+            search_id, results, ..
         } => {
-            let badge = AcquireStageBadge::NeedsManualChoice {
-                message: Some(format!(
-                    "Best match {:.0}% below {:.0}%: pick a source",
-                    best_score * 100.0,
-                    threshold * 100.0
-                )),
+            let state = states.get_mut(key)?;
+            state.badge = AcquireStageBadge::NeedsManualChoice {
+                message: Some("Choose the version you want to download.".to_string()),
             };
-            studio.acquire_states.write().insert(
-                key,
-                AcquireTrackState {
-                    request_id: ev.request_id,
-                    job_id: existing_job_id,
-                    recording_mbid,
-                    catalog_id: existing_catalog_id,
-                    artist: ev.artist,
-                    title: ev.title,
-                    badge,
-                    manual_choice: Some((search_id, results)),
-                    auto_play: existing_auto_play,
-                },
-            );
+            state.manual_choice = Some((search_id, results));
+            None
         }
         other => {
-            if let Some(badge) = AcquireStageBadge::from_stage(&other) {
-                studio.acquire_states.write().insert(
-                    key,
-                    AcquireTrackState {
-                        request_id: ev.request_id,
-                        job_id: existing_job_id,
-                        recording_mbid,
-                        catalog_id: existing_catalog_id,
-                        artist: ev.artist,
-                        title: ev.title,
-                        badge,
-                        manual_choice: None,
-                        auto_play: existing_auto_play,
-                    },
-                );
-            }
+            states.get_mut(key)?.badge = AcquireStageBadge::from_stage(&other)?;
+            None
         }
     }
 }
-
 
 /// Download, Acquire-and-Play & Reactive State Sync WebSocket (`/api/downloads/updates`).
 #[cfg(feature = "web")]
@@ -538,7 +529,13 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     auto_download_signal.set(Some(auto_event));
                 }
                 DownloadEvent::AcquireAndPlay(acquire_event) => {
-                    handle_acquire_event(studio, player_ctx, acquire_event);
+                    let mut studio = studio;
+                    let effect = apply_acquire_event(
+                        &mut studio.acquire_states.write(),
+                        acquire_event,
+                        studio.controlled_device_id.peek().as_deref(),
+                    );
+                    studio.apply_acquire_effect(player_ctx, effect);
                 }
                 DownloadEvent::LibraryImport(import_event) => {
                     let ev = (*import_event).clone();

@@ -740,29 +740,140 @@ fn join_norm(root: &str, rel: &str) -> String {
     }
 }
 
-/// Reconciles missing `song_id` values on pending `tracks` against a fetched Navidrome `library`,
-/// persisting each matched `song_id` to SQLite (`discovery_tracks.song_id`) and updating `tracks`
-/// in place.
-///
-/// Matching hierarchy:
-/// 1. **Path match (primary):** exact local path mapped via `NAVIDROME_MUSIC_PATH` / learned
-///    `navidrome_libraries` roots, relative `Discovery/` tail match, then exact and case-insensitive
-///    `Discovery/...` directory-scoped suffix match (never bare filename matching).
-/// 2. **Discovery-scoped `(artist, title)` match (secondary):** normalized `(artist, title)`
-///    restricted to Navidrome songs whose path is inside `Discovery/` so pending tracks never bind
-///    to owned/promoted library copies.
-/// 3. **Fallback `(artist, title)` match (only when `ReportRealPath` is disabled):** allowed ONLY
-///    when `library` contains no real filesystem paths (neither `Discovery/` paths nor real
-///    non-Discovery paths), matching a unique unused normalized `(artist, title)` entry.
-///
-/// Fast path: returns `0` immediately when all pending tracks already have a non-empty `song_id`.
+#[derive(Default)]
+pub(crate) struct DiscoveryMatches {
+    pub assigned: usize,
+    pub ambiguous: bool,
+}
+
+/// Revalidate even live IDs against their library's current local root. Never use a suffix,
+/// title or artist to move a native song between libraries. A path shared by multiple tracks
+/// or songs is ambiguous, including when two library mappings point at the same local root.
+pub(crate) async fn reconcile_native_discovery_song_ids_in(
+    db: &SqlitePool,
+    library: &[SubsonicSong],
+    music_path: Option<&Path>,
+    tracks: &mut [DiscoveryTrack],
+) -> Result<DiscoveryMatches, Failure> {
+    use crate::core::delete_guard::paths;
+
+    let mut candidates = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for track in tracks
+        .iter()
+        .filter(|t| t.status == DiscoveryStatus::Pending)
+    {
+        let path = Path::new(&track.path);
+        if candidates.insert(path.to_owned(), None).is_some() {
+            ambiguous.insert(path.to_owned());
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(DiscoveryMatches::default());
+    }
+    let filenames: HashSet<_> = candidates
+        .keys()
+        .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+        .collect();
+    let learned = NavidromeLibraryRow::all_in(db)
+        .await
+        .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    let roots: HashMap<_, _> = learned.iter().map(|row| (row.library_id, row)).collect();
+    for song in library {
+        let Some(native) = &song.native_library else {
+            continue;
+        };
+        let Some(relative) = song.path.as_deref().and_then(paths::inside) else {
+            continue;
+        };
+        if !relative
+            .file_name()
+            .is_some_and(|name| filenames.contains(name))
+        {
+            continue;
+        }
+        let root = paths::library_root(
+            native.id,
+            &native.path,
+            roots.get(&native.id).copied(),
+            music_path,
+        );
+        let local = root.join(relative);
+        let Some(slot) = candidates.get_mut(&local) else {
+            continue;
+        };
+        if slot.replace(song.id.as_str()).is_some() {
+            ambiguous.insert(local);
+        }
+    }
+
+    let mut reconciled = 0;
+    for track in tracks
+        .iter_mut()
+        .filter(|t| t.status == DiscoveryStatus::Pending)
+    {
+        let path = Path::new(&track.path);
+        let matched = candidates[path].filter(|_| !ambiguous.contains(path));
+        if track.song_id.as_deref() == matched {
+            continue;
+        }
+        let _rating = crate::core::ratings::lock_rating(&track.id).await;
+        // A marker belongs to the rated song, not whichever ID a scan
+        // assigns to the same path next. Restore it even after a gap or
+        // when two live IDs trade places in the same scan.
+        let (rating,) = sqlx::query_as::<_, (Option<i64>,)>(
+            "UPDATE discovery_tracks SET song_id = ?1, \
+                 rating = (SELECT o.rating FROM discovery_rating_origins o \
+                           WHERE o.folder_id = discovery_tracks.folder_id AND o.song_id = ?1), \
+                 rating_unconfirmed = COALESCE((SELECT o.unconfirmed FROM discovery_rating_origins o \
+                           WHERE o.folder_id = discovery_tracks.folder_id AND o.song_id = ?1), 0) \
+             WHERE id = ?2 AND folder_id = ?3 AND status = 'Pending' AND path = ?4 \
+             AND (song_id IS ?5 OR song_id IS ?1) RETURNING rating",
+        )
+        .bind(matched)
+        .bind(&track.id)
+        .bind(&track.folder_id)
+        .bind(&track.path)
+        .bind(track.song_id.as_deref())
+        .fetch_optional(db)
+        .await
+        .map_err(|e| database_failure(Stage::LibraryCheck, e))?
+        .ok_or_else(crate::core::discovery::track_not_pending)?;
+        track.song_id = matched.map(str::to_owned);
+        track.rating = rating.map(|r| r as u8);
+        if matched.is_some() {
+            reconciled += 1;
+        }
+    }
+    Ok(DiscoveryMatches {
+        assigned: reconciled,
+        ambiguous: !ambiguous.is_empty(),
+    })
+}
+
+/// Refresh all native IDs before looking up ratings, even when every pending track has an ID.
+/// Subsonic-only catalogs lack library identities and may contain generated metadata paths.
 pub(crate) async fn reconcile_discovery_song_ids_in(
     db: &SqlitePool,
     library: &[SubsonicSong],
     music_path: Option<&Path>,
     tracks: &mut [DiscoveryTrack],
 ) -> usize {
-    if !tracks.iter().any(needs_song_id_reconciliation) || library.is_empty() {
+    if library.is_empty() || library.iter().any(|song| song.native_library.is_some()) {
+        return match reconcile_native_discovery_song_ids_in(db, library, music_path, tracks).await {
+            Ok(matches) => matches.assigned,
+            Err(e) => {
+                warn!("Could not verify discovery tracks: {}", crate::core::logged(&e));
+                for track in tracks.iter_mut().filter(|t| t.status == DiscoveryStatus::Pending) {
+                    track.song_id = None;
+                }
+                0
+            }
+        };
+    }
+
+    clear_stale_discovery_song_ids_in(db, library, tracks).await;
+    if !tracks.iter().any(needs_song_id_reconciliation) {
         return 0;
     }
 
@@ -814,7 +925,7 @@ pub(crate) async fn reconcile_discovery_song_ids_in(
         }
     }
 
-    let mut exact_local: HashMap<String, &str> = HashMap::new();
+    let mut exact_local: HashMap<String, Option<&str>> = HashMap::new();
     let mut relative_discovery: Vec<(String, &str)> = Vec::new();
     let mut disc_suffix_exact: HashMap<String, Vec<(&str, String)>> = HashMap::new();
     let mut disc_suffix_lower: HashMap<String, Vec<(&str, String)>> = HashMap::new();
@@ -834,20 +945,18 @@ pub(crate) async fn reconcile_discovery_song_ids_in(
         if !is_likely_fake_navidrome_path(song, &song_norm, &known_prefixes) {
             library_has_real_paths = true;
         }
-        exact_local
-            .entry(song_norm.clone())
-            .or_insert(song.id.as_str());
-
-        if !song_norm.starts_with('/') {
-            if let Some(ref mp) = music_root_norm {
-                exact_local
-                    .entry(join_norm(mp, &song_norm))
-                    .or_insert(song.id.as_str());
+        let id = Some(song.id.as_str());
+        let mut index = |path: String| {
+            let hit = exact_local.entry(path).or_insert(id);
+            if *hit != id {
+                *hit = None;
             }
-            for (_, local_root) in &learned_roots {
-                exact_local
-                    .entry(join_norm(local_root, &song_norm))
-                    .or_insert(song.id.as_str());
+        };
+        index(song_norm.clone());
+        if !song_norm.starts_with('/') {
+            // A relative Subsonic path cannot be assigned to arbitrary learned libraries.
+            if let Some(ref mp) = music_root_norm {
+                index(join_norm(mp, &song_norm));
             }
         } else {
             for (nav_root, local_root) in &learned_roots {
@@ -857,9 +966,7 @@ pub(crate) async fn reconcile_discovery_song_ids_in(
                     format!("{nav_root}/")
                 };
                 if let Some(rel) = song_norm.strip_prefix(&prefix) {
-                    exact_local
-                        .entry(join_norm(local_root, rel))
-                        .or_insert(song.id.as_str());
+                    index(join_norm(local_root, rel));
                 }
             }
         }
@@ -929,10 +1036,11 @@ pub(crate) async fn reconcile_discovery_song_ids_in(
         let track_disc_suffix = discovery_suffix(&track_norm);
 
         // 1. Primary: path match (filtered against already-used song_ids)
-        let mut matched_id: Option<String> = exact_local
-            .get(&track_norm)
-            .filter(|id| !used_song_ids.contains(**id))
-            .map(|id| (*id).to_string());
+        let mut matched_id = match exact_local.get(&track_norm) {
+            Some(None) => continue,
+            Some(Some(id)) if !used_song_ids.contains(*id) => Some((*id).to_string()),
+            _ => None,
+        };
 
         if matched_id.is_none() {
             // Relative Navidrome path suffix (e.g. `alice/Discovery/Balanced/01.flac` inside `/music/alice/...`)
@@ -1035,7 +1143,6 @@ pub(crate) async fn maybe_reconcile_discovery_song_ids_in(
             return 0;
         }
     };
-    clear_stale_discovery_song_ids_in(db, &catalog.subsonic, tracks).await;
     reconcile_discovery_song_ids_in(db, &catalog.subsonic, music_path, tracks).await
 }
 
@@ -1077,10 +1184,7 @@ pub(crate) async fn reconcile_and_hydrate_discovery_tracks_in(
             return None;
         }
     };
-    clear_stale_discovery_song_ids_in(db, &catalog.subsonic, tracks).await;
-    if tracks.iter().any(needs_song_id_reconciliation) {
-        reconcile_discovery_song_ids_in(db, &catalog.subsonic, music_path, tracks).await;
-    }
+    reconcile_discovery_song_ids_in(db, &catalog.subsonic, music_path, tracks).await;
     hydrate_discovery_ratings(&catalog.subsonic, tracks);
     Some(catalog)
 }
@@ -3563,6 +3667,53 @@ const MIN_MIX_VALIDITY_MS: i64 = 60 * 1_000;
 const WEATHER_NEGATIVE_RETRY_MS: i64 = 5 * 60 * 1_000;
 const MAX_MIX_VALIDITY_MS: i64 = 6 * 3_600 * 1_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MixClock {
+    hour: u32,
+    minute: u32,
+    weekday: u32,
+}
+
+fn mix_clock(
+    now: chrono::DateTime<Utc>,
+    local_hour: Option<u8>,
+    local_weekday: Option<u8>,
+    utc_offset_minutes: Option<i16>,
+) -> Result<MixClock, Failure> {
+    let invalid = |message| {
+        Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            message,
+        )
+    };
+    if local_hour.is_some_and(|h| h > 23) {
+        return Err(invalid("local_hour must be in 0..=23"));
+    }
+    if local_weekday.is_some_and(|d| !(1..=7).contains(&d)) {
+        return Err(invalid("local_weekday must be in 1..=7"));
+    }
+    if let Some(minutes) = utc_offset_minutes {
+        if !(-720..=840).contains(&minutes) {
+            return Err(invalid("utc_offset_minutes must be in -720..=840"));
+        }
+        // Derive every field at the same instant, even if a weather lookup crossed midnight.
+        let local = now + chrono::Duration::minutes(i64::from(minutes));
+        return Ok(MixClock {
+            hour: local.hour(),
+            minute: local.minute(),
+            weekday: local.weekday().number_from_monday(),
+        });
+    }
+    // Older clients supplied only the hour and weekday.
+    Ok(MixClock {
+        hour: local_hour.map_or_else(|| now.hour(), u32::from),
+        minute: now.minute(),
+        weekday: local_weekday.map_or_else(|| now.weekday().number_from_monday(), u32::from),
+    })
+}
+
 fn time_schedule_matches(def: &ContextualMixDefinition, hour: u32, weekday: u32) -> bool {
     let hour_ok = def
         .hour_window
@@ -3580,15 +3731,13 @@ fn time_schedule_matches(def: &ContextualMixDefinition, hour: u32, weekday: u32)
 ///    weather-reactive mixes are enabled with a known expiry timestamp.
 ///
 /// Clamps the result to `[now + 60s, now + 6h]` so clients never tight-loop or wait forever.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_mixes_valid_until_unix_ms(
+fn compute_mixes_valid_until_unix_ms(
     defs: &[ContextualMixDefinition],
     state_by_slug: &HashMap<&str, &ContextualMixStateRow>,
     settings: &UserSettings,
     effective_country: Option<&str>,
     now: chrono::DateTime<Utc>,
-    local_hour: u32,
-    local_weekday: u32,
+    clock: MixClock,
     weather_expiry_ms: Option<i64>,
 ) -> i64 {
     let now_ms = now.timestamp_millis();
@@ -3605,7 +3754,7 @@ pub(crate) fn compute_mixes_valid_until_unix_ms(
     let mut earliest = next_utc_midnight_ms;
 
     // 2. Earliest client-local hour or weekday transition across enabled definitions.
-    let ms_into_hour = ((i64::from(now.minute()) * 60 + i64::from(now.second())) * 1_000)
+    let ms_into_hour = ((i64::from(clock.minute) * 60 + i64::from(now.second())) * 1_000)
         + i64::from(now.timestamp_subsec_millis().min(999));
     let ms_to_next_hour = (3_600_000_i64 - ms_into_hour).max(0);
 
@@ -3651,15 +3800,15 @@ pub(crate) fn compute_mixes_valid_until_unix_ms(
 
     if !scheduled_defs.is_empty() {
         for step in 1..=24_u32 {
-            let total_hours = local_hour + step;
+            let total_hours = clock.hour + step;
             let future_hour = total_hours % 24;
             let future_weekday = if total_hours >= 24 {
-                (local_weekday % 7) + 1
+                (clock.weekday % 7) + 1
             } else {
-                local_weekday
+                clock.weekday
             };
             let any_changed = scheduled_defs.iter().any(|def| {
-                time_schedule_matches(def, local_hour, local_weekday)
+                time_schedule_matches(def, clock.hour, clock.weekday)
                     != time_schedule_matches(def, future_hour, future_weekday)
             });
             if any_changed {
@@ -3714,6 +3863,7 @@ pub(crate) async fn list_active_contextual_mixes_in(
         now,
         local_hour,
         local_weekday,
+        None,
         weather,
         weather_expiry_ms,
     )
@@ -3729,33 +3879,11 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     now: chrono::DateTime<Utc>,
     local_hour: Option<u8>,
     local_weekday: Option<u8>,
+    utc_offset_minutes: Option<i16>,
     weather: Option<WeatherSnapshot>,
     weather_expiry_ms: Option<i64>,
 ) -> Result<Vec<ContextualMixSummary>, Failure> {
-    let hour = match local_hour {
-        Some(h) if h <= 23 => u32::from(h),
-        Some(_) => {
-            return Err(Failure::new(
-                FailureCode::InvalidInput,
-                Stage::Input,
-                RetryAdvice::NotRetryable,
-                "local_hour must be in 0..=23",
-            ));
-        }
-        None => now.hour(),
-    };
-    let weekday = match local_weekday {
-        Some(d) if (1..=7).contains(&d) => u32::from(d),
-        Some(_) => {
-            return Err(Failure::new(
-                FailureCode::InvalidInput,
-                Stage::Input,
-                RetryAdvice::NotRetryable,
-                "local_weekday must be in 1..=7",
-            ));
-        }
-        None => now.weekday().number_from_monday(),
-    };
+    let clock = mix_clock(now, local_hour, local_weekday, utc_offset_minutes)?;
     let settings = UserSettings::get_in(db, &ctx.user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
@@ -3790,8 +3918,8 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         if !def.is_active_at(
             now.month(),
             now.day(),
-            hour,
-            Some(weekday),
+            clock.hour,
+            Some(clock.weekday),
             weather_condition,
             effective_country,
             explicitly_enabled,
@@ -3835,10 +3963,7 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     };
 
     if let Some(ref cat) = catalog {
-        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
-        if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
-        }
+        reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
@@ -3997,8 +4122,7 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         &settings,
         effective_country,
         now,
-        hour,
-        weekday,
+        clock,
         weather_expiry_ms,
     );
     for mix in &mut mixes {
@@ -4070,7 +4194,6 @@ pub(crate) async fn list_active_seasonal_packs_in(
     let mut pending = DiscoveryTrackRow::pending_for_user_in(db, &ctx.user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    let needs_reconcile = pending.iter().any(needs_song_id_reconciliation);
 
     let catalog: Option<Arc<UserCatalog>> = match navidrome.navidrome_of(&ctx.id()).await {
         Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
@@ -4094,10 +4217,7 @@ pub(crate) async fn list_active_seasonal_packs_in(
     };
 
     if let Some(ref cat) = catalog {
-        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
-        if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
-        }
+        reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
@@ -4204,7 +4324,6 @@ pub(crate) async fn steer_seasonal_pack_in(
     let mut pending = DiscoveryTrackRow::pending_for_user_in(db, &ctx.user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    let needs_reconcile = pending.iter().any(needs_song_id_reconciliation);
     let catalog: Option<Arc<UserCatalog>> = match navidrome.navidrome_of(&ctx.id()).await {
         Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
             Ok(catalog) => Some(catalog),
@@ -4226,10 +4345,7 @@ pub(crate) async fn steer_seasonal_pack_in(
         }
     };
     if let Some(ref cat) = catalog {
-        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
-        if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
-        }
+        reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
     let pending = Arc::new(pending);
@@ -4810,17 +4926,8 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
                     None
                 };
                 if let Some(ref cat) = catalog {
-                    let cleared =
-                        clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
-                    if needs_reconcile || cleared > 0 {
-                        reconcile_discovery_song_ids_in(
-                            db,
-                            &cat.subsonic,
-                            music_path,
-                            &mut pending,
-                        )
+                    reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending)
                         .await;
-                    }
                 }
                 let recently_deleted =
                     Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
@@ -4935,10 +5042,7 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
     };
 
     if let Some(ref cat) = catalog {
-        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
-        if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
-        }
+        reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
@@ -5179,6 +5283,7 @@ pub(crate) async fn start_seed_radio_in(
     let empty_sonic = std::sync::RwLock::new(soulbeet::sonic::SonicIndex::default());
     let settings = UserSettings::defaults(&ctx.user_id);
     crate::core::endless::start_radio_in(
+        crate::core::endless::playback_deadline(),
         navidrome,
         knowledge,
         None,
@@ -5869,6 +5974,35 @@ mod tests {
         assert_eq!(state.navidrome_playlist_id.as_deref(), Some("sp-winter-1"));
         assert_eq!(state.expires_at.as_deref(), Some("2027-01-05"));
 
+        // A pre-existing seasonal playlist gets the same literal bounds on its original
+        // winter_holiday folder as a new one, without moving tracks or recreating the playlist.
+        let body: serde_json::Value =
+            serde_json::from_str(&stub.posted("/api/playlist")[0]).unwrap();
+        let rules = &body["rules"];
+        assert_eq!(
+            rules["all"][1]["gt"]["filepath"],
+            "alice/Discovery/Seasonal/winter_holiday/"
+        );
+        assert_eq!(
+            rules["all"][2]["lt"]["filepath"],
+            "alice/Discovery/Seasonal/winter_holiday0"
+        );
+        let legacy = crate::test_navidrome::native_playlist(
+            "sp-winter-1",
+            body["name"].as_str().unwrap(),
+            1,
+            false,
+            Some(r#"{"all":[{"is":{"library_id":1}},{"startsWith":{"filepath":"alice/Discovery/Seasonal/winter_holiday/"}}],"sort":"-dateAdded","order":"desc"}"#),
+        );
+        let endpoint = "/api/playlist/sp-winter-1";
+        stub.answer(endpoint, &[&legacy]);
+        reconcile_seasonal_playlists_in(&db, &stub.client(), "alice", &place, dec)
+            .await
+            .unwrap();
+        assert_eq!(stub.posted("/api/playlist").len(), 1);
+        let update: serde_json::Value = serde_json::from_str(&stub.posted(endpoint)[1]).unwrap();
+        assert_eq!(update, serde_json::json!({ "rules": rules }));
+
         // Remove the pending track -> after expiry (Jan 10, 2027) with no pending tracks,
         // even a 404 (already deleted) clears the stored ID
         sqlx::query("DELETE FROM discovery_tracks WHERE id = 'dt-sp-1'")
@@ -5964,20 +6098,24 @@ mod tests {
                 Ok(vec![
                     // Already owned in library (even though NOT selected into owned_tracks!)
                     TrackRef {
+                        is_live: false,
                         artist: ArtistRef {
                             name: "Neighbour Band".into(),
                             mbid: Some("mb-neighbour".into()),
                         },
                         title: "Second Owned Track".into(),
+                        album: None,
                         mbid: Some("rec-owned-2".into()),
                     },
                     // Truly unowned -> must be chosen for prefetch_candidates
                     TrackRef {
+                        is_live: false,
                         artist: ArtistRef {
                             name: "Neighbour Band".into(),
                             mbid: Some("mb-neighbour".into()),
                         },
                         title: "Brand New Track".into(),
+                        album: None,
                         mbid: Some("rec-new".into()),
                     },
                 ])
@@ -6316,6 +6454,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Solo Artist/LP/Unique Song.flac".into()),
+                native_library: None,
                 replay_gain: None,
             },
             SubsonicSong {
@@ -6340,6 +6479,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Dup Artist/LP/Ambiguous.flac".into()),
+                native_library: None,
                 replay_gain: None,
             },
             SubsonicSong {
@@ -6364,6 +6504,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Dup Artist/Single/Ambiguous.flac".into()),
+                native_library: None,
                 replay_gain: None,
             },
         ];
@@ -6494,6 +6635,7 @@ mod tests {
             year: None,
             track: None,
             path: Some(path.into()),
+            native_library: None,
             replay_gain: None,
         };
 
@@ -7631,6 +7773,7 @@ mod tests {
                 year: Some(2020),
                 track: None,
                 path: None,
+                native_library: None,
                 replay_gain: None,
             }
         };
@@ -8373,6 +8516,7 @@ mod tests {
                 year: Some(2001),
                 track: Some(1),
                 path: Some(owned_path.into()),
+                native_library: None,
                 replay_gain: None,
             },
             SubsonicSong {
@@ -8397,6 +8541,7 @@ mod tests {
                 year: Some(2025),
                 track: Some(1),
                 path: Some("Solar Flare/Echoes/Midnight Echo.flac".into()),
+                native_library: None,
                 replay_gain: None,
             },
         ];
@@ -8689,11 +8834,23 @@ mod tests {
     }
 
     #[test]
+    fn mix_clock_preserves_legacy_local_time_and_validates_offset() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 7, 5, 20, 0).unwrap();
+        let legacy = mix_clock(now, Some(23), Some(7), None).unwrap();
+        assert_eq!((legacy.hour, legacy.minute, legacy.weekday), (23, 20, 7));
+        let local = mix_clock(now, Some(23), Some(7), Some(330)).unwrap();
+        assert_eq!((local.hour, local.minute, local.weekday), (10, 50, 1));
+        assert!(mix_clock(now, None, None, Some(-721)).is_err());
+        assert!(mix_clock(now, None, None, Some(841)).is_err());
+    }
+
+    #[test]
     fn compute_mixes_valid_until_hits_exact_hour_midnight_weather_and_clamps() {
         use chrono::TimeZone;
 
         let settings = UserSettings::defaults("alice");
         let empty_states = HashMap::new();
+        let utc = |now| mix_clock(now, None, None, None).unwrap();
         let make_moment = |slug: &str, hour_window: Option<HourWindow>, days: Vec<u8>, weather: Vec<WeatherCondition>| {
             ContextualMixDefinition {
                 slug: slug.into(),
@@ -8732,7 +8889,7 @@ mod tests {
         )];
         let expected_18 = Utc.with_ymd_and_hms(2026, 12, 7, 18, 0, 0).unwrap().timestamp_millis();
         assert_eq!(
-            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now, 17, 1, None),
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now, utc(now), None),
             expected_18
         );
 
@@ -8740,7 +8897,7 @@ mod tests {
         let now_2115 = Utc.with_ymd_and_hms(2026, 12, 7, 21, 15, 0).unwrap();
         let expected_22 = Utc.with_ymd_and_hms(2026, 12, 7, 22, 0, 0).unwrap().timestamp_millis();
         assert_eq!(
-            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_2115, 21, 1, None),
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_2115, utc(now_2115), None),
             expected_22
         );
 
@@ -8748,7 +8905,7 @@ mod tests {
         let now_2330 = Utc.with_ymd_and_hms(2026, 12, 7, 23, 30, 0).unwrap();
         let expected_midnight = Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap().timestamp_millis();
         assert_eq!(
-            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_2330, 23, 1, None),
+            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_2330, utc(now_2330), None),
             expected_midnight
         );
 
@@ -8766,8 +8923,7 @@ mod tests {
                 &settings,
                 None,
                 now_1400,
-                14,
-                1,
+                utc(now_1400),
                 Some(weather_exp),
             ),
             weather_exp
@@ -8776,14 +8932,14 @@ mod tests {
         // 5. Lower clamp to 60s when boundary is 15s away.
         let now_175945 = Utc.with_ymd_and_hms(2026, 12, 7, 17, 59, 45).unwrap();
         assert_eq!(
-            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_175945, 17, 1, None),
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_175945, utc(now_175945), None),
             now_175945.timestamp_millis() + MIN_MIX_VALIDITY_MS
         );
 
         // 6. Upper clamp to 6h when next boundary (midnight) is > 6h away.
         let now_0800 = Utc.with_ymd_and_hms(2026, 12, 7, 8, 0, 0).unwrap();
         assert_eq!(
-            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_0800, 8, 1, None),
+            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_0800, utc(now_0800), None),
             now_0800.timestamp_millis() + MAX_MIX_VALIDITY_MS
         );
 
@@ -8803,8 +8959,7 @@ mod tests {
                 &settings,
                 None,
                 now,
-                17,
-                1,
+                utc(now),
                 None,
             ),
             now.timestamp_millis() + MAX_MIX_VALIDITY_MS
@@ -8818,11 +8973,46 @@ mod tests {
                 &settings,
                 None,
                 now_1400,
-                14,
-                1,
+                utc(now_1400),
                 None,
             ),
             now_1400.timestamp_millis() + WEATHER_NEGATIVE_RETRY_MS
+        );
+
+        // 9. Both Indian and Nepalese local time are 10:50 here. No weather TTL intervenes.
+        let lunch = make_moment("lunch", Some(HourWindow::new(11, 14)), vec![], vec![]);
+        for (offset, minute) in [(330, 20), (345, 5)] {
+            let now = Utc.with_ymd_and_hms(2026, 12, 7, 5, minute, 0).unwrap();
+            let clock = mix_clock(now, None, None, Some(offset)).unwrap();
+            assert_eq!(
+                compute_mixes_valid_until_unix_ms(
+                    std::slice::from_ref(&lunch),
+                    &empty_states,
+                    &settings,
+                    None,
+                    now,
+                    clock,
+                    None,
+                ),
+                now.timestamp_millis() + 10 * 60_000
+            );
+        }
+
+        // 10. UTC-03:30 is still Sunday at 03:20 UTC on Monday.
+        let now = Utc.with_ymd_and_hms(2026, 12, 7, 3, 20, 0).unwrap();
+        let clock = mix_clock(now, None, None, Some(-210)).unwrap();
+        assert_eq!((clock.hour, clock.minute, clock.weekday), (23, 50, 7));
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(
+                &[make_moment("monday", None, vec![1], vec![])],
+                &empty_states,
+                &settings,
+                None,
+                now,
+                clock,
+                None,
+            ),
+            now.timestamp_millis() + 10 * 60_000
         );
     }
 
@@ -9227,7 +9417,7 @@ mod tests {
             },
             {
                 "id": "pend-good",
-                "path": "Discovery/Balanced/Fresh Good/01.flac",
+                "path": format!("{uid}/Discovery/Balanced/Fresh Good/01.flac"),
                 "title": "Fresh Good",
                 "size": 1000,
                 "libraryId": 1,
@@ -9246,7 +9436,7 @@ mod tests {
             },
             {
                 "id": "pend-2star",
-                "path": "Discovery/Balanced/Fresh Disliked/01.flac",
+                "path": format!("{uid}/Discovery/Balanced/Fresh Disliked/01.flac"),
                 "title": "Fresh Two Star",
                 "size": 1000,
                 "libraryId": 1,
@@ -9265,7 +9455,7 @@ mod tests {
             },
             {
                 "id": "pend-1star-db",
-                "path": "Discovery/Balanced/Fresh One Star/01.flac",
+                "path": format!("{uid}/Discovery/Balanced/Fresh One Star/01.flac"),
                 "title": "Fresh One Star",
                 "size": 1000,
                 "libraryId": 1,
@@ -9300,7 +9490,7 @@ mod tests {
             .bind(&folder_id)
             .bind(artist)
             .bind(title)
-            .bind(format!("Discovery/Balanced/{artist}/01.flac"))
+            .bind(format!("/music/{uid}/Discovery/Balanced/{artist}/01.flac"))
             .bind(sid)
             .bind(rating)
             .execute(&db)
@@ -9341,6 +9531,12 @@ mod tests {
         )
         .await
         .unwrap();
+        // Verify all three entries resolved before checking the rating filter.
+        let pending = DiscoveryTrackRow::pending_for_user_in(&db, &uid)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 3);
+        assert!(pending.iter().all(|track| track.song_id.is_some()));
         let drive_summary = summaries.iter().find(|m| m.slug == "drive").unwrap();
         let balanced_summary = summaries.iter().find(|m| m.slug == "balanced").unwrap();
         assert_eq!(
@@ -10496,7 +10692,7 @@ mod tests {
 
         {
             let mut conn = db.acquire().await.unwrap();
-            DiscoveryCandidateRow::upsert_batch_in(&mut conn, &uid, "Balanced", &candidates)
+            DiscoveryCandidateRow::upsert_batch_in(&mut conn, &uid, "Balanced", &candidates, false)
                 .await
                 .unwrap();
         }

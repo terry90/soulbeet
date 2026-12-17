@@ -176,6 +176,7 @@ pub fn import_job(
         Downloaded::Album { folder, files } => (vec![folder], files, ImportMode::Album),
     };
     ImportJob {
+        stamps: None,
         sources,
         files,
         target: target.to_path_buf(),

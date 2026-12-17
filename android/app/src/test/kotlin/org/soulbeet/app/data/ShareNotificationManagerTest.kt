@@ -16,6 +16,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.soulbeet.app.MainActivity
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 import org.soulbeet.app.MediaControllerBridge
 import org.soulbeet.media.AutoCustomActions
 
@@ -473,5 +478,68 @@ class ShareNotificationManagerTest {
         assertEquals((0 until 50).toList(), lastOps[0].chunk)
         assertEquals((50 until 100).toList(), lastOps[1].chunk)
         assertEquals((100 until 120).toList(), lastOps[2].chunk)
+    }
+
+    @Test
+    fun mediaControllerBridgeDispatchEnqueueChunksSerializesFuturesAndStopsOnFailureOrInvalidation() = runTest {
+        val tracks = (0 until 120).toList()
+        val ops = MediaControllerBridge.planEnqueueChunks(
+            items = tracks,
+            enqueueNext = true,
+            isQueueEmpty = true,
+            chunkSize = 50,
+        )
+        val futures = mutableListOf<SettableFuture<SessionResult>>()
+        val delivered = mutableListOf<Int>()
+
+        val job = async {
+            MediaControllerBridge.dispatchEnqueueChunks(ops) { op ->
+                delivered.addAll(op.chunk)
+                SettableFuture.create<SessionResult>().also { futures.add(it) }
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals("Only chunk 0 may be in flight before its future completes", 1, futures.size)
+        assertEquals((0 until 50).toList(), delivered)
+
+        futures[0].set(SessionResult(SessionResult.RESULT_SUCCESS))
+        testScheduler.runCurrent()
+        assertEquals("Chunk 1 must start only after chunk 0 succeeds", 2, futures.size)
+        assertEquals((0 until 100).toList(), delivered)
+
+        futures[1].set(SessionResult(SessionResult.RESULT_SUCCESS))
+        testScheduler.runCurrent()
+        assertEquals(3, futures.size)
+        assertEquals(tracks, delivered)
+
+        futures[2].set(SessionResult(SessionResult.RESULT_SUCCESS))
+        assertTrue(job.await())
+
+        // Non-SUCCESS result stops remaining chunks.
+        val failDelivered = mutableListOf<Int>()
+        val failResult = MediaControllerBridge.dispatchEnqueueChunks(ops) { op ->
+            failDelivered.addAll(op.chunk)
+            SettableFuture.create<SessionResult>().apply {
+                set(SessionResult(SessionError.ERROR_INVALID_STATE))
+            }
+        }
+        assertFalse(failResult)
+        assertEquals((0 until 50).toList(), failDelivered)
+
+        // Invalidation between chunks stops remaining chunks.
+        var valid = true
+        val invalidatedDelivered = mutableListOf<Int>()
+        val invalidatedResult = MediaControllerBridge.dispatchEnqueueChunks(
+            ops = ops,
+            isStillValid = { valid },
+        ) { op ->
+            invalidatedDelivered.addAll(op.chunk)
+            valid = false
+            SettableFuture.create<SessionResult>().apply {
+                set(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+        assertFalse(invalidatedResult)
+        assertEquals((0 until 50).toList(), invalidatedDelivered)
     }
 }

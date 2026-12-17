@@ -39,6 +39,7 @@ pub async fn open_pool(db_path: &Path) -> CoreResult<SqlitePool> {
     } else {
         SqliteConnectOptions::new().filename(db_path)
     }
+    .collation("auto_name", crate::auto_browse::compare_catalog_names)
     .create_if_missing(true)
     .journal_mode(SqliteJournalMode::Wal)
     .synchronous(SqliteSynchronous::Normal)
@@ -1301,7 +1302,7 @@ pub async fn list_tracks_by_album(
 fn push_track_list_from_where<'a>(
     qb: &mut QueryBuilder<'a, Sqlite>,
     fts_query: Option<&'a str>,
-    offline_only: bool,
+    offline_exclusions: Option<&'a str>,
     starred_only: bool,
     join_albums: bool,
 ) {
@@ -1310,8 +1311,11 @@ fn push_track_list_from_where<'a>(
     } else {
         qb.push(" FROM tracks t");
     }
-    if offline_only {
+    if let Some(excluded) = offline_exclusions {
         qb.push(" INNER JOIN offline_downloads od ON od.track_id = t.id");
+        qb.push(" AND od.track_id NOT IN (SELECT value FROM json_each(")
+            .push_bind(excluded)
+            .push("))");
     }
     if join_albums {
         qb.push(" LEFT JOIN albums a ON a.id = t.album_id");
@@ -1382,6 +1386,14 @@ fn track_sort_order_by(sort: TrackSort, ascending: bool) -> &'static str {
 }
 
 pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<TrackPage> {
+    list_tracks_with_storage(pool, q, &crate::audio_storage::AudioStorage::default()).await
+}
+
+pub(crate) async fn list_tracks_with_storage(
+    pool: &SqlitePool,
+    q: &TrackListQuery,
+    storage: &crate::audio_storage::AudioStorage,
+) -> CoreResult<TrackPage> {
     let limit = i64::from(if q.limit == 0 { 100 } else { q.limit }.clamp(1, 500));
     let offset = i64::from(q.offset);
     let join_albums = q.sort == TrackSort::RecentlyAdded;
@@ -1399,6 +1411,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
         None => None,
     };
 
+    let offline_exclusions = storage.offline_exclusions(pool, q.offline_only).await?;
     // Execute COUNT and SELECT inside one read transaction for snapshot consistency.
     let mut tx = pool.begin().await?;
 
@@ -1406,7 +1419,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
     push_track_list_from_where(
         &mut count_qb,
         fts_query.as_deref(),
-        q.offline_only,
+        offline_exclusions.as_deref(),
         q.starred_only,
         false,
     );
@@ -1425,7 +1438,7 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
     push_track_list_from_where(
         &mut data_qb,
         fts_query.as_deref(),
-        q.offline_only,
+        offline_exclusions.as_deref(),
         q.starred_only,
         join_albums,
     );
@@ -1574,14 +1587,17 @@ pub async fn save_playback_session(
     let queue_json = serde_json::to_string(&session.queue_track_ids)?;
     sqlx::query(
         r#"
-        INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label, updated_at)
-        VALUES (1, ?, ?, ?, ?, ?, ?)
+        INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label,
+                                      updated_at, shuffle_order_json, endless_indices_json)
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             queue_json = excluded.queue_json,
             current_index = excluded.current_index,
             position_ms = excluded.position_ms,
             is_playing = excluded.is_playing,
             source_label = excluded.source_label,
+            shuffle_order_json = excluded.shuffle_order_json,
+            endless_indices_json = excluded.endless_indices_json,
             updated_at = excluded.updated_at
         "#,
     )
@@ -1591,6 +1607,8 @@ pub async fn save_playback_session(
     .bind(session.is_playing)
     .bind(&session.source_label)
     .bind(session.updated_at)
+    .bind(serde_json::to_string(&session.shuffle_order)?)
+    .bind(serde_json::to_string(&session.endless_indices)?)
     .execute(pool)
     .await?;
     Ok(())
@@ -1602,6 +1620,8 @@ pub async fn load_playback_session(
     #[derive(sqlx::FromRow)]
     struct Row {
         queue_json: String,
+        shuffle_order_json: String,
+        endless_indices_json: String,
         current_index: i64,
         position_ms: i64,
         is_playing: bool,
@@ -1610,7 +1630,8 @@ pub async fn load_playback_session(
     }
 
     let Some(row) = sqlx::query_as::<_, Row>(
-        "SELECT queue_json, current_index, position_ms, is_playing, source_label, updated_at FROM playback_session WHERE id = 1",
+        "SELECT queue_json, shuffle_order_json, endless_indices_json, current_index, position_ms,
+                is_playing, source_label, updated_at FROM playback_session WHERE id = 1",
     )
     .fetch_optional(pool)
     .await?
@@ -1630,6 +1651,8 @@ pub async fn load_playback_session(
     };
     Ok(Some(PersistedPlaybackSession {
         queue_track_ids,
+        shuffle_order: serde_json::from_str(&row.shuffle_order_json).unwrap_or_default(),
+        endless_indices: serde_json::from_str(&row.endless_indices_json).unwrap_or_default(),
         current_index: row.current_index.max(0) as usize,
         position_ms: row.position_ms.max(0) as u64,
         is_playing: row.is_playing,
@@ -1848,6 +1871,24 @@ pub async fn has_any_sonic_meta(pool: &SqlitePool) -> CoreResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_playback_session_keeps_repeated_tracks_and_position() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO playback_session (id, queue_json, current_index, position_ms, updated_at)
+               VALUES (1, '["a", "b", "a"]', 2, 42000, 123)"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let session = load_playback_session(&pool).await.unwrap().unwrap();
+        assert_eq!(session.queue_track_ids, ["a", "b", "a"]);
+        assert_eq!(session.current_index, 2);
+        assert_eq!(session.position_ms, 42_000);
+        assert!(session.shuffle_order.is_empty());
+        assert!(session.endless_indices.is_empty());
+    }
 
     #[tokio::test]
     async fn delete_album_local_removes_album_tracks_pins_and_offline_rows() {

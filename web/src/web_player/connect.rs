@@ -1,8 +1,8 @@
 //! Soulbeet Connect multi-device remote control, state mirroring, playback transfer,
 //! queue hydration, and `/api/ws/connect` WebSocket client.
 
-#[cfg(feature = "web")]
-use std::collections::HashMap;
+#[cfg(any(feature = "web", test))]
+use std::collections::{HashMap, HashSet};
 #[cfg(feature = "web")]
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use shared::client::{
 };
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
+use shared::endless::QueueItemOrigin;
 use shared::replaygain::sanitize_preamp_db;
 #[cfg(any(feature = "web", test))]
 use ui::ConnectHubStatus;
@@ -384,10 +385,18 @@ pub fn build_mirrored_player_state(
     let mut queue: Vec<PlayerTrack> = snap
         .queue_tracks
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(row, item)| {
             let is_disc = snap.is_pending_discovery
                 && active_song_id.is_some_and(|sid| sid == item.song_id);
-            connect_queue_item_to_player_track(item, is_disc)
+            let mut track = connect_queue_item_to_player_track(item, is_disc);
+            if let Some(slot) = window_offset
+                .saturating_add(row)
+                .checked_sub(snap.queue_window_start)
+            {
+                track.origin = ui::connect_queue_origin(&snap.queue_endless, slot);
+            }
+            track
         })
         .collect();
 
@@ -461,6 +470,7 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
+            origin: ui::connect_queue_origin(&snap.queue_endless, snap.queue_index),
             suffix: snap.suffix.clone(),
             content_type: snap.content_type.clone(),
             ..Default::default()
@@ -516,23 +526,15 @@ pub fn build_connect_snapshot_from_parts(
     } else {
         s.queue_index.unwrap_or(0).min(s.queue.len() - 1)
     };
-    let (queue_song_ids, queue_window_start, queue_index) =
-        if s.queue.len() > MAX_CONNECT_QUEUE_SONG_IDS {
-            let total = s.queue.len();
-            let half = MAX_CONNECT_QUEUE_SONG_IDS / 2;
-            let id_win_start = true_queue_index
-                .saturating_sub(half)
-                .min(total - MAX_CONNECT_QUEUE_SONG_IDS);
-            let id_win_end = id_win_start + MAX_CONNECT_QUEUE_SONG_IDS;
-            let ids = s.queue[id_win_start..id_win_end]
-                .iter()
-                .map(|t| t.id.clone())
-                .collect();
-            (ids, id_win_start, true_queue_index - id_win_start)
-        } else {
-            let ids = s.queue.iter().map(|t| t.id.clone()).collect();
-            (ids, 0, true_queue_index)
-        };
+    let queue_window_start = true_queue_index
+        .saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS / 2)
+        .min(s.queue.len().saturating_sub(MAX_CONNECT_QUEUE_SONG_IDS));
+    let queue_index = true_queue_index - queue_window_start;
+    let (queue_song_ids, queue_endless) = s.queue[queue_window_start..]
+        .iter()
+        .take(MAX_CONNECT_QUEUE_SONG_IDS)
+        .map(|t| (t.id.clone(), t.origin == QueueItemOrigin::Endless))
+        .unzip();
     let (queue_tracks, queue_tracks_offset) =
         build_connect_queue_window_with_offset(&s.queue, true_queue_index);
     PlaybackSnapshot {
@@ -548,6 +550,7 @@ pub fn build_connect_snapshot_from_parts(
         position_ms: pos_ms,
         duration_ms: dur_ms,
         queue_song_ids,
+        queue_endless,
         queue_index,
         queue_window_start,
         volume: sanitize_volume(s.volume),
@@ -576,6 +579,421 @@ pub fn build_connect_snapshot(player: PlayerContext) -> PlaybackSnapshot {
     build_connect_snapshot_from_parts(&s, pos, dur, now_epoch_ms())
 }
 
+#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
+pub(super) enum PendingConnectTransfer {
+    Hydrating {
+        generation: u64,
+        snapshot: Box<PlaybackSnapshot>,
+    },
+    #[cfg(any(feature = "web", test))]
+    Translating {
+        generation: u64,
+        slots: TransferSlots,
+    },
+}
+
+/// Navigation depends on the full queue. Pausing takes effect immediately and
+/// cancels any queued advances that would restart audio when metadata arrives.
+impl PendingConnectTransfer {
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn hydrating(generation: u64, snapshot: PlaybackSnapshot) -> Self {
+        Self::Hydrating {
+            generation,
+            snapshot: Box::new(snapshot),
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn translating(generation: u64, slots: TransferSlots) -> Self {
+        Self::Translating { generation, slots }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn generation(&self) -> u64 {
+        match self {
+            Self::Hydrating { generation, .. } => *generation,
+            Self::Translating { generation, .. } => *generation,
+        }
+    }
+
+    pub(super) fn is_hydrating(&self, target_gen: u64) -> bool {
+        matches!(self, Self::Hydrating { generation, .. } if *generation == target_gen)
+    }
+
+    pub(super) fn hydrating_snapshot(&self, target_gen: u64) -> Option<&PlaybackSnapshot> {
+        match self {
+            Self::Hydrating {
+                generation,
+                snapshot,
+            } if *generation == target_gen => Some(snapshot.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn into_snapshot(self) -> Option<PlaybackSnapshot> {
+        match self {
+            Self::Hydrating { snapshot, .. } => Some(*snapshot),
+            Self::Translating { .. } => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn into_slots(self) -> Option<TransferSlots> {
+        match self {
+            Self::Translating { slots, .. } => Some(slots),
+            Self::Hydrating { .. } => None,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn slots_mut(&mut self, target_gen: u64) -> Option<&mut TransferSlots> {
+        match self {
+            Self::Translating { generation, slots } if *generation == target_gen => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn defer_local(
+        edits: &mut ui::ConnectQueueEdits,
+        generation: u64,
+        command: &PlayerCommand,
+    ) -> bool {
+        match command {
+            PlayerCommand::Next
+            | PlayerCommand::Previous
+            | PlayerCommand::TrackEnded
+            | PlayerCommand::SetEndless(_)
+            | PlayerCommand::RefreshEndless
+            | PlayerCommand::EnqueueNext(_)
+            | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_) => edits.defer_command(generation, command.clone()),
+            PlayerCommand::TogglePlayPause | PlayerCommand::Seek(_) => {
+                edits.cancel_deferred_navigation(generation);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn defer_remote_index(
+        edits: &mut ui::ConnectQueueEdits,
+        generation: u64,
+        command: &ConnectCommand,
+    ) -> bool {
+        let cmd = match command {
+            ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
+            ConnectCommand::RemoveFromQueue { index } => PlayerCommand::RemoveFromQueue(*index),
+            _ => return false,
+        };
+        edits.defer_command(generation, cmd)
+    }
+}
+
+/// Commands that mutate the local queue or Endless state and require publishing a fresh
+/// Connect snapshot.
+pub(super) fn mutates_connect_queue(cmd: &PlayerCommand) -> bool {
+    matches!(
+        cmd,
+        PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::SelectQueueIndex(_)
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::ReplaceUpcoming { .. }
+            | PlayerCommand::ClearQueue
+            | PlayerCommand::RemoveFromQueue(_)
+            | PlayerCommand::MoveQueueItem { .. }
+            | PlayerCommand::RemoveTrackFromQueue(_)
+            | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
+            | PlayerCommand::EnqueueNext(_)
+            | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_)
+            | PlayerCommand::SetEndless(_)
+            | PlayerCommand::AppendEndless { .. }
+            | PlayerCommand::RefreshEndless
+            | PlayerCommand::PromoteToManual(_)
+    )
+}
+
+/// Commands that replace or clear the queue and therefore supersede any in-flight Connect
+/// hydration or pending `ConnectQueueEdits`. Non-superseding queue/Endless edits only bump
+/// `connect_queue_rev` so snapshot publishing wakes without dropping pending remote edits.
+pub(super) fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
+    matches!(
+        cmd,
+        PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::ReplaceUpcoming { .. }
+            | PlayerCommand::ClearQueue
+    )
+}
+
+/// Map each hydrated row back to its original position, including repeated songs.
+/// Rows inserted locally never acquire the identity of an existing remote row.
+#[cfg(any(feature = "web", test))]
+pub(super) struct TransferSlots(Vec<Option<usize>>);
+
+#[cfg(any(feature = "web", test))]
+impl TransferSlots {
+    pub(super) fn new(snapshot: &PlaybackSnapshot, tracks: &[PlayerTrack]) -> Self {
+        let mut next_source_idx = 0usize;
+        Self(
+            tracks
+                .iter()
+                .map(|track| {
+                    let rel = snapshot.queue_song_ids[next_source_idx..]
+                        .iter()
+                        .position(|id| id == &track.id)?;
+                    let source_idx = next_source_idx + rel;
+                    next_source_idx = source_idx + 1;
+                    snapshot.queue_window_start.checked_add(source_idx)
+                })
+                .collect(),
+        )
+    }
+
+    /// Consult the player immediately before each command. A previous edit may
+    /// have moved the cursor, inserted tracks or trimmed the generated tail.
+    pub(super) fn translate(
+        &mut self,
+        state: &PlayerState,
+        mut cmd: PlayerCommand,
+    ) -> Option<PlayerCommand> {
+        let slots = &mut self.0;
+        if slots.len() != state.queue.len() {
+            // The queue was replaced outside this replay. Don't guess an index.
+            return None;
+        }
+        match &mut cmd {
+            PlayerCommand::SelectQueueIndex(index) => {
+                *index = slots.iter().position(|slot| *slot == Some(*index))?;
+            }
+            PlayerCommand::RemoveFromQueue(index) => {
+                *index = slots.iter().position(|slot| *slot == Some(*index))?;
+                slots.remove(*index);
+            }
+            PlayerCommand::EnqueueNext(_) => slots.insert(state.enqueue_next_index(), None),
+            PlayerCommand::EnqueueLast(t) => {
+                slots.insert(
+                    state.enqueue_last_index(t.origin == QueueItemOrigin::Endless),
+                    None,
+                );
+            }
+            PlayerCommand::EnqueueNextBatch(tracks) | PlayerCommand::EnqueueLastBatch(tracks) => {
+                let count = tracks.len();
+                let all_endless = tracks.iter().all(|t| t.origin == QueueItemOrigin::Endless);
+                let at = if matches!(cmd, PlayerCommand::EnqueueNextBatch(_)) {
+                    state.enqueue_next_index()
+                } else {
+                    state.enqueue_last_index(all_endless)
+                };
+                slots.splice(at..at, std::iter::repeat_n(None, count));
+            }
+            PlayerCommand::SetEndless(false) | PlayerCommand::RefreshEndless => {
+                for i in state.unplayed_endless_indices().into_iter().rev() {
+                    slots.remove(i);
+                }
+            }
+            _ => {}
+        }
+        Some(cmd)
+    }
+
+    /// Keep slot positions aligned when a non-superseding local command mutates the queue
+    /// while deferred transfer edits are still waiting behind an unresolved remote enqueue.
+    pub(super) fn observe_local(&mut self, state: &PlayerState, cmd: &PlayerCommand) {
+        let slots = &mut self.0;
+        if slots.len() != state.queue.len() {
+            return;
+        }
+        match cmd {
+            PlayerCommand::EnqueueNext(_) => slots.insert(state.enqueue_next_index(), None),
+            PlayerCommand::EnqueueLast(t) => {
+                slots.insert(
+                    state.enqueue_last_index(t.origin == QueueItemOrigin::Endless),
+                    None,
+                );
+            }
+            PlayerCommand::EnqueueNextBatch(tracks) | PlayerCommand::EnqueueLastBatch(tracks) => {
+                let count = tracks.len();
+                if count == 0 {
+                    return;
+                }
+                let all_endless = tracks.iter().all(|t| t.origin == QueueItemOrigin::Endless);
+                let at = if matches!(cmd, PlayerCommand::EnqueueNextBatch(_)) {
+                    state.enqueue_next_index()
+                } else {
+                    state.enqueue_last_index(all_endless)
+                };
+                slots.splice(at..at, std::iter::repeat_n(None, count));
+            }
+            PlayerCommand::RemoveFromQueue(idx) => {
+                if *idx < slots.len() {
+                    slots.remove(*idx);
+                }
+            }
+            PlayerCommand::MoveQueueItem { from, to } => {
+                if !state.is_shuffle_order_active()
+                    && *from < slots.len()
+                    && *to < slots.len()
+                    && from != to
+                {
+                    let item = slots.remove(*from);
+                    slots.insert(*to, item);
+                }
+            }
+            PlayerCommand::PromoteToManual(idx) => {
+                if !state.is_shuffle_order_active()
+                    && *idx < slots.len()
+                    && state.queue_index.is_none_or(|cur| *idx > cur)
+                {
+                    let upcoming_start = state.queue_index.map_or(0, |cur| cur + 1);
+                    if let Some(first_endless) = state.queue[upcoming_start..*idx]
+                        .iter()
+                        .position(|t| t.origin == QueueItemOrigin::Endless)
+                        .map(|offset| upcoming_start + offset)
+                    {
+                        let item = slots.remove(*idx);
+                        slots.insert(first_endless, item);
+                    }
+                }
+            }
+            PlayerCommand::SetEndless(false) | PlayerCommand::RefreshEndless => {
+                for i in state.unplayed_endless_indices().into_iter().rev() {
+                    slots.remove(i);
+                }
+            }
+            PlayerCommand::AppendEndless {
+                tracks,
+                expected_generation,
+            } => {
+                if state.endless
+                    && state.queue_generation == *expected_generation
+                    && !tracks.is_empty()
+                {
+                    slots.extend(std::iter::repeat_n(None, tracks.len()));
+                }
+            }
+            PlayerCommand::RemoveTrackFromQueue(id) => {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    for i in (0..state.queue.len()).rev() {
+                        let t = &state.queue[i];
+                        if (!t.id.is_empty() && t.id == trimmed)
+                            || t.discovery_track_id
+                                .as_deref()
+                                .is_some_and(|did| !did.is_empty() && did == trimmed)
+                        {
+                            slots.remove(i);
+                        }
+                    }
+                }
+            }
+            PlayerCommand::RemoveUpcomingTrackFromQueue(id) => {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    let cur = state.queue_index;
+                    for i in (0..state.queue.len()).rev() {
+                        if Some(i) == cur {
+                            continue;
+                        }
+                        let t = &state.queue[i];
+                        if (!t.id.is_empty() && t.id == trimmed)
+                            || t.discovery_track_id
+                                .as_deref()
+                                .is_some_and(|did| !did.is_empty() && did == trimmed)
+                        {
+                            slots.remove(i);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An unapplied LoadQueue must never resume playback over a newer transport
+/// action. A transfer whose active song has already started must finish in place.
+pub(super) fn route_hydrating_command(mut studio: WebStudioContext, cmd: &PlayerCommand) -> bool {
+    let generation = *studio.transfer_gen.peek();
+    if *studio.connect_hydration_gen.peek() != Some(generation) {
+        return false;
+    }
+    if studio
+        .pending_connect_transfer
+        .peek()
+        .as_ref()
+        .is_some_and(|transfer| transfer.is_hydrating(generation))
+    {
+        return PendingConnectTransfer::defer_local(
+            &mut studio.connect_queue_edits.write(),
+            generation,
+            cmd,
+        );
+    }
+    if studio
+        .connect_queue_edits
+        .write()
+        .defer_local(generation, cmd)
+    {
+        return true;
+    }
+    if matches!(
+        cmd,
+        PlayerCommand::TogglePlayPause
+            | PlayerCommand::Next
+            | PlayerCommand::Previous
+            | PlayerCommand::Seek(_)
+            | PlayerCommand::SelectQueueIndex(_)
+    ) {
+        studio.transfer_gen.set(generation.wrapping_add(1));
+    }
+    false
+}
+
+/// Volume, position and pause updates can race queue hydration, as can a second handoff.
+/// Publish the accepted window with the live transport state until the queue is installed.
+pub(super) fn preserve_pending_transfer_queue(
+    live: &mut PlaybackSnapshot,
+    generation: u64,
+    pending: Option<&PendingConnectTransfer>,
+) {
+    let Some(accepted) = pending.and_then(|transfer| transfer.hydrating_snapshot(generation))
+    else {
+        return;
+    };
+    if live.song_id != accepted.song_id {
+        return;
+    }
+    live.queue_song_ids.clone_from(&accepted.queue_song_ids);
+    live.queue_endless.clone_from(&accepted.queue_endless);
+    live.queue_index = accepted.queue_index;
+    live.queue_window_start = accepted.queue_window_start;
+    live.queue_tracks.clone_from(&accepted.queue_tracks);
+    live.queue_tracks_offset = accepted.queue_tracks_offset;
+}
+
+fn local_snapshot(studio: &WebStudioContext, mut live: PlaybackSnapshot) -> PlaybackSnapshot {
+    preserve_pending_transfer_queue(
+        &mut live,
+        *studio.transfer_gen.peek(),
+        studio.pending_connect_transfer.peek().as_ref(),
+    );
+    live
+}
+
+fn local_update(studio: &WebStudioContext, live: PlaybackSnapshot) -> ConnectClientMessage {
+    ConnectClientMessage::UpdateState {
+        snapshot: local_snapshot(studio, live),
+    }
+}
 
 /// Forwards a `PlayerCommand` to the controlled remote Connect device when in Remote Control Mode.
 pub(super) fn dispatch_remote_player_command(
@@ -1183,6 +1601,11 @@ pub(super) fn use_connect_ui_action(
                         now_ms,
                     )
                 };
+                let snapshot = if controlled_source_id.is_none() {
+                    local_snapshot(&studio, snapshot)
+                } else {
+                    snapshot
+                };
                 let has_track =
                     snapshot.song_id.is_some() || player_state.peek().current_track.is_some();
                 let target_dev = studio
@@ -1283,6 +1706,7 @@ pub(super) fn use_connect_state_push_effects(
     let controlled_device_id = connect.controlled_device_id;
     #[cfg_attr(not(feature = "web"), allow(unused_mut, unused_variables))]
     let mut local_vol_publish_gen = connect.local_vol_publish_gen;
+    let connect_queue_rev = studio.connect_queue_rev;
     let transfer_gen = studio.transfer_gen;
 
     // Push state snapshots to Soulbeet Connect on track, status, seek, mute, shuffle, repeat,
@@ -1293,8 +1717,18 @@ pub(super) fn use_connect_state_push_effects(
     use_effect(move || {
         let st = player_ctx.snapshot();
         let seek_rev = seek_revision();
-        let queue_rev = transfer_gen();
-        if controlled_device_id.peek().is_some() || st.remote_device_id.is_some() {
+        let queue_rev = connect_queue_rev();
+        let cmd_gen = transfer_gen();
+        if controlled_device_id.peek().is_some()
+            || st.remote_device_id.is_some()
+            || ((studio.connect_hydration_gen)() == Some(cmd_gen)
+                && (st.status.is_busy()
+                    || studio
+                        .pending_connect_transfer
+                        .peek()
+                        .as_ref()
+                        .is_none_or(|transfer| !transfer.is_hydrating(cmd_gen))))
+        {
             return;
         }
         let next_key = (
@@ -1312,7 +1746,7 @@ pub(super) fn use_connect_state_push_effects(
         }
         last_pushed_connect_key.set(Some(next_key));
         let snap = build_connect_snapshot(player_ctx);
-        studio.send_connect(ConnectClientMessage::UpdateState { snapshot: snap });
+        studio.send_connect(local_update(&studio, snap));
     });
 
     // Gently debounce local volume slider changes before pushing `UpdateState` to Connect.
@@ -1339,7 +1773,7 @@ pub(super) fn use_connect_state_push_effects(
                     && player_state.peek().remote_device_id.is_none()
                 {
                     let snap = build_connect_snapshot(player_ctx);
-                    studio.send_connect(ConnectClientMessage::UpdateState { snapshot: snap });
+                    studio.send_connect(local_update(&studio, snap));
                 }
             });
         }
@@ -1452,9 +1886,7 @@ pub(super) fn use_connect_ws(
                             build_connect_snapshot(player_ctx)
                         };
                         if socket
-                            .send(ConnectClientMessage::UpdateState {
-                                snapshot: initial_snap,
-                            })
+                            .send(local_update(&studio, initial_snap))
                             .await
                             .is_ok()
                         {
@@ -1483,7 +1915,7 @@ pub(super) fn use_connect_ws(
                                         {
                                             let snap = build_connect_snapshot(player_ctx);
                                             if socket
-                                                .send(ConnectClientMessage::UpdateState { snapshot: snap })
+                                                .send(local_update(&studio, snap))
                                                 .await
                                                 .is_err()
                                             {
@@ -1855,11 +2287,13 @@ fn enter_remote_control_state(
         if was_active {
             let paused_snap =
                 build_connect_snapshot_from_parts(&local_st, local_pos, local_dur, now_epoch_ms());
-            studio.send_connect(ConnectClientMessage::UpdateState {
-                snapshot: paused_snap,
-            });
+            studio.send_connect(local_update(studio, paused_snap));
         }
 
+        // Outstanding local enqueues cannot be replayed against the device
+        // we are about to control, or block the next local command.
+        let mut edits = studio.connect_queue_edits;
+        edits.write().cancel();
         local_backup.set(Some(LocalPlaybackBackup {
             state: local_st,
             position_secs: local_pos,
@@ -1967,6 +2401,7 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.position_ms == y.position_ms
                 && x.duration_ms == y.duration_ms
                 && x.queue_song_ids == y.queue_song_ids
+                && x.queue_endless == y.queue_endless
                 && x.queue_index == y.queue_index
                 && x.queue_window_start == y.queue_window_start
                 && x.volume.to_bits() == y.volume.to_bits()
@@ -2027,43 +2462,35 @@ fn build_connect_metadata_cache(
     cache
 }
 
+/// Fetch each uncached song once, with bounded concurrency. The metadata preview
+/// is limited to 100 rows, but the queue itself can contain up to 500 entries.
 #[cfg(any(feature = "web", test))]
-pub(super) const MAX_CONNECT_HYDRATE_WINDOW: usize = 100;
-
-/// Selects a bounded window of `song_ids` centered around `center_index` (or `target_song_id`
-/// if present at a different position) so Connect hydration never drops a target track at
-/// `center_index >= max_window` while keeping browser network work bounded.
-/// Returns `(window_start, windowed_song_ids)`.
-#[cfg(any(feature = "web", test))]
-pub(super) fn select_connect_hydration_window(
-    song_ids: &[String],
-    center_index: usize,
-    target_song_id: Option<&str>,
-    max_window: usize,
-) -> (usize, Vec<String>) {
-    if song_ids.is_empty() || max_window == 0 {
-        return (0, Vec::new());
+pub(super) async fn hydrate_connect_queue<Fut>(
+    song_ids: Vec<String>,
+    mut cache: HashMap<String, PlayerTrack>,
+    queue_endless: Vec<bool>,
+    requested_index: usize,
+    fetch: impl Fn(String) -> Fut,
+) -> (Vec<PlayerTrack>, usize)
+where
+    Fut: std::future::Future<Output = Option<PlayerTrack>>,
+{
+    use futures::stream::{self, StreamExt};
+    let mut seen = HashSet::new();
+    let missing: Vec<_> = song_ids
+        .iter()
+        .filter(|id| !cache.contains_key(*id) && seen.insert(id.as_str()))
+        .cloned()
+        .collect();
+    let mut fetched = stream::iter(missing.into_iter().map(fetch)).buffer_unordered(6);
+    while let Some(result) = fetched.next().await {
+        if let Some(track) = result {
+            cache.insert(track.id.clone(), track);
+        }
     }
-    let clamped_center = center_index.min(song_ids.len() - 1);
-    let effective_center = target_song_id
-        .and_then(|sid| {
-            song_ids
-                .get(clamped_center)
-                .filter(|id| id.as_str() == sid)
-                .map(|_| clamped_center)
-                .or_else(|| song_ids.iter().position(|id| id == sid))
-        })
-        .unwrap_or(clamped_center);
-
-    if song_ids.len() <= max_window {
-        return (0, song_ids.to_vec());
-    }
-
-    let leading = max_window / 4;
-    let start = effective_center
-        .saturating_sub(leading)
-        .min(song_ids.len() - max_window);
-    (start, song_ids[start..start + max_window].to_vec())
+    ui::assemble_connect_queue(&song_ids, &queue_endless, requested_index, |id| {
+        cache.get(id).cloned()
+    })
 }
 
 /// Resolves the playback index inside a hydrated queue slice, matching `target_song_id` first
@@ -2071,14 +2498,12 @@ pub(super) fn select_connect_hydration_window(
 #[cfg(any(feature = "web", test))]
 pub(super) fn resolve_hydrated_queue_index(
     tracks: &[PlayerTrack],
-    window_start: usize,
-    requested_index: usize,
+    relative_idx: usize,
     target_song_id: Option<&str>,
 ) -> Option<usize> {
     if tracks.is_empty() {
         return None;
     }
-    let relative_idx = requested_index.saturating_sub(window_start);
     if let Some(sid) = target_song_id {
         if let Some(idx) = tracks
             .get(relative_idx)
@@ -2115,11 +2540,9 @@ fn preserve_hydrated_track_fields(target: &mut PlayerTrack, live_active: &Player
 #[cfg(any(feature = "web", test))]
 pub(super) fn reconcile_transfer_hydrated_queue(
     mut tracks: Vec<PlayerTrack>,
-    window_start: usize,
-    requested_index: usize,
+    relative_idx: usize,
     active_track: &PlayerTrack,
 ) -> (Vec<PlayerTrack>, usize) {
-    let relative_idx = requested_index.saturating_sub(window_start);
     if let Some(target) = tracks
         .get_mut(relative_idx)
         .filter(|t| t.id == active_track.id)
@@ -2142,47 +2565,131 @@ async fn resolve_song_ids_with_cache(
     nav: Option<NavidromeSessionInfo>,
     song_ids: Vec<String>,
     cache: HashMap<String, PlayerTrack>,
-    center_index: usize,
-    target_song_id: Option<&str>,
+    requested_index: usize,
+    queue_endless: Vec<bool>,
+    ticket: Option<u64>,
 ) -> (Vec<PlayerTrack>, usize) {
-    use futures::stream::{self, StreamExt};
-    let (window_start, windowed_ids) = select_connect_hydration_window(
-        &song_ids,
-        center_index,
-        target_song_id,
-        MAX_CONNECT_HYDRATE_WINDOW,
-    );
-    let mut indexed: Vec<(usize, PlayerTrack)> = stream::iter(
-        windowed_ids.into_iter().enumerate().map(|(pos, sid)| {
-            let cached = cache.get(&sid).cloned();
+    let generation = *studio.transfer_gen.peek();
+    let (mut tracks, index) =
+        hydrate_connect_queue(song_ids, cache, queue_endless, requested_index, |sid| {
             let nav = nav.clone();
             async move {
-                if let Some(mut pt) = cached {
-                    studio.normalize_pending_discovery_track(&mut pt);
-                    studio.apply_curation_overrides(&mut pt);
-                    return Some((pos, pt));
+                let current = *studio.transfer_gen.peek();
+                let valid = match ticket {
+                    Some(ticket) => studio
+                        .connect_queue_edits
+                        .peek()
+                        .is_pending(current, ticket),
+                    None => current == generation,
+                };
+                if !valid {
+                    return None;
                 }
                 let nav = nav?;
-                match crate::navidrome_web::fetch_song(&nav, &sid).await {
-                    Ok(Some(mut t)) => {
-                        studio.normalize_pending_discovery_track(&mut t);
-                        studio.apply_curation_overrides(&mut t);
-                        Some((pos, t))
-                    }
-                    _ => None,
-                }
+                crate::navidrome_web::fetch_song(&nav, &sid)
+                    .await
+                    .ok()
+                    .flatten()
             }
-        }),
-    )
-    .buffer_unordered(6)
-    .collect::<Vec<_>>()
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
-    indexed.sort_by_key(|(pos, _)| *pos);
-    let tracks = indexed.into_iter().map(|(_, t)| t).collect();
-    (tracks, window_start)
+        })
+        .await;
+    for track in &mut tracks {
+        studio.normalize_pending_discovery_track(track);
+        studio.apply_curation_overrides(track);
+    }
+    (tracks, index)
+}
+
+/// Only the current request may unblock snapshot publication and Endless refill.
+#[cfg(feature = "web")]
+fn finish_connect_hydration(studio: &mut WebStudioContext, generation: u64) -> bool {
+    if *studio.connect_hydration_gen.peek() != Some(generation) {
+        return false;
+    }
+    studio.connect_hydration_gen.set(None);
+    *studio.transfer_gen.peek() == generation
+}
+
+#[cfg(feature = "web")]
+fn dispatch_connect_edits(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    generation: u64,
+    edits: Vec<PlayerCommand>,
+    initial_slots: Option<TransferSlots>,
+) {
+    let mut slots = initial_slots.or_else(|| {
+        studio
+            .pending_connect_transfer
+            .write()
+            .take_if(|t| t.generation() == generation)
+            .and_then(|t| t.into_slots())
+    });
+    for cmd in edits {
+        if *studio.transfer_gen.peek() != generation {
+            return;
+        }
+        let translated = if let Some(ref mut active_slots) = slots {
+            active_slots.translate(&player.state_signal().peek(), cmd)
+        } else {
+            Some(cmd)
+        };
+        if let Some(cmd) = translated {
+            player.dispatch(cmd);
+        }
+    }
+    if let Some(active_slots) = slots {
+        if *studio.transfer_gen.peek() == generation
+            && studio.connect_queue_edits.peek().has_pending(generation)
+        {
+            studio.pending_connect_transfer.set(Some(
+                PendingConnectTransfer::translating(generation, active_slots),
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "web")]
+fn complete_connect_edit(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    ticket: u64,
+    next: bool,
+    tracks: Vec<PlayerTrack>,
+) {
+    let generation = *studio.transfer_gen.peek();
+    let edits = studio
+        .connect_queue_edits
+        .write()
+        .complete(generation, ticket, next, tracks);
+    dispatch_connect_edits(studio, player, generation, edits, None);
+}
+
+/// A failed load leaves the prior queue in place. In both cases subsequent
+/// edits belong to the surviving queue, unless a newer command won.
+#[cfg(feature = "web")]
+fn finish_connect_load(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    generation: u64,
+    controlled_id: Signal<Option<String>>,
+    install: impl FnOnce(),
+) {
+    if !finish_connect_hydration(&mut studio, generation)
+        || controlled_id.peek().is_some()
+        || player.state_signal().peek().remote_device_id.is_some()
+    {
+        return;
+    }
+    install();
+    let current = *studio.transfer_gen.peek();
+    let edits = studio
+        .connect_queue_edits
+        .write()
+        .finish_load(generation, current);
+    if !edits.is_empty() {
+        dispatch_connect_edits(studio, player, current, edits, None);
+    }
 }
 
 #[cfg(feature = "web")]
@@ -2216,6 +2723,9 @@ fn apply_remote_connect_command(
         }
         if player.status().is_active() {
             player.toggle_play_pause();
+        } else {
+            // An idle device may still be resolving an incoming autoplay request.
+            route_hydrating_command(studio, &PlayerCommand::TogglePlayPause);
         }
         return;
     }
@@ -2235,6 +2745,24 @@ fn apply_remote_connect_command(
         );
     }
 
+    // The local queue may still consist of just the playing track. Clamping a remote
+    // index against it would jump to (or remove) that track instead of the selected row.
+    let current_gen = *studio.transfer_gen.peek();
+    if studio
+        .pending_connect_transfer
+        .peek()
+        .as_ref()
+        .is_some_and(|transfer| transfer.is_hydrating(current_gen))
+        && PendingConnectTransfer::defer_remote_index(
+            &mut studio.connect_queue_edits.write(),
+            current_gen,
+            &command,
+        )
+    {
+        return;
+    }
+
+    let enqueue_next = matches!(&command, ConnectCommand::EnqueueNext { .. });
     match command {
         ConnectCommand::Play => {
             if !player.is_playing() {
@@ -2288,10 +2816,8 @@ fn apply_remote_connect_command(
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
             if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
                 if !tracks.is_empty() {
                     player.replace_upcoming(tracks);
                 }
@@ -2300,101 +2826,68 @@ fn apply_remote_connect_command(
                 let my_gen = studio.transfer_gen.peek().wrapping_add(1);
                 studio.transfer_gen.set(my_gen);
                 let controlled_id = *controlled_device_id;
+                studio.connect_hydration_gen.set(Some(my_gen));
+                studio.connect_queue_edits.write().begin_load(my_gen);
                 spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
-                    if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    player.replace_upcoming(tracks);
+                    let (tracks, _) = resolve_song_ids_with_cache(
+                        studio,
+                        nav,
+                        song_ids,
+                        cache,
+                        0,
+                        Vec::new(),
+                        None,
+                    )
+                    .await;
+                    finish_connect_load(studio, player, my_gen, controlled_id, || {
+                        if !tracks.is_empty() {
+                            player.replace_upcoming(tracks);
+                        }
+                    });
                 });
             }
         }
-        ConnectCommand::EnqueueNext { song_ids } => {
+        ConnectCommand::EnqueueNext { song_ids } | ConnectCommand::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
             }
+            let generation = *studio.transfer_gen.peek();
+            let ticket = studio.connect_queue_edits.write().reserve(generation);
             let cache = build_connect_metadata_cache(&studio, player, &[]);
-            let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
-            if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
-                if !tracks.is_empty() {
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_next_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                }
+            if song_ids.iter().all(|id| cache.contains_key(id)) {
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
+                complete_connect_edit(studio, player, ticket, enqueue_next, tracks);
             } else {
                 let nav = studio.navidrome_info();
-                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
-                // remote enqueues never cancel one another while destructive queue changes still do.
-                let my_gen = studio.destructive_transfer_gen();
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
-                    if tracks.is_empty()
-                        || studio.destructive_transfer_gen() != my_gen
-                        || controlled_id.peek().is_some()
+                    let (tracks, _) = resolve_song_ids_with_cache(
+                        studio,
+                        nav,
+                        song_ids,
+                        cache,
+                        0,
+                        Vec::new(),
+                        Some(ticket),
+                    )
+                    .await;
+                    if controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
                         return;
                     }
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_next_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                });
-            }
-        }
-        ConnectCommand::EnqueueLast { song_ids } => {
-            if song_ids.is_empty() {
-                return;
-            }
-            let cache = build_connect_metadata_cache(&studio, player, &[]);
-            let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
-            if all_cached {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|sid| cache.get(sid).cloned())
-                    .collect();
-                if !tracks.is_empty() {
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_last_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                }
-            } else {
-                let nav = studio.navidrome_info();
-                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
-                // remote enqueues never cancel one another while destructive queue changes still do.
-                let my_gen = studio.destructive_transfer_gen();
-                let controlled_id = *controlled_device_id;
-                spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
-                    if tracks.is_empty()
-                        || studio.destructive_transfer_gen() != my_gen
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_last_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
+                    complete_connect_edit(studio, player, ticket, enqueue_next, tracks);
                 });
             }
         }
         ConnectCommand::TransferPlayback { snapshot, .. } => {
+            // Settings on this handoff belong to the incoming queue, even if a
+            // previous handoff is still waiting for its metadata.
+            if studio.connect_hydration_gen.peek().is_some() {
+                let next = studio.transfer_gen.peek().wrapping_add(1);
+                studio.transfer_gen.set(next);
+            }
             // Sync playback settings from the transferred snapshot.
             let target_vol = sanitize_volume(snapshot.volume);
             if (player.volume() - target_vol).abs() > 0.005 {
@@ -2437,12 +2930,14 @@ fn apply_remote_connect_command(
                 && active_in_queue
                 && queue_ids.iter().all(|id| cache.contains_key(id))
             {
-                let tracks: Vec<PlayerTrack> = queue_ids
-                    .iter()
-                    .filter_map(|id| cache.get(id).cloned())
-                    .collect();
+                let (tracks, _) = ui::assemble_connect_queue(
+                    &queue_ids,
+                    &snapshot.queue_endless,
+                    requested_index,
+                    |id| cache.get(id).cloned(),
+                );
                 if let Some(idx) =
-                    resolve_hydrated_queue_index(&tracks, 0, requested_index, fast_target_id)
+                    resolve_hydrated_queue_index(&tracks, requested_index, fast_target_id)
                 {
                     if let Some(eng) = engine.as_ref() {
                         eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
@@ -2456,7 +2951,7 @@ fn apply_remote_connect_command(
                 }
             }
 
-            if let Some(song_id) = snapshot.song_id {
+            if let Some(song_id) = snapshot.song_id.clone() {
                 let nav_opt = studio.navidrome_info();
                 let mut pt = cache.get(&song_id).cloned().unwrap_or_else(|| {
                     let cover_id = snapshot
@@ -2493,6 +2988,7 @@ fn apply_remote_connect_command(
                 }
                 studio.normalize_pending_discovery_track(&mut pt);
                 studio.apply_curation_overrides(&mut pt);
+                pt.origin = ui::connect_queue_origin(&snapshot.queue_endless, requested_index);
                 cache.insert(song_id.clone(), pt.clone());
 
                 if let Some(eng) = engine.as_ref() {
@@ -2504,47 +3000,95 @@ fn apply_remote_connect_command(
                     player.seek(target_secs);
                 }
 
-                // Hydrate any remaining uncached queue entries around `requested_index` with bounded concurrency.
+                // Hydrate the rest of the accepted queue without interrupting the active track.
                 let my_gen = *studio.transfer_gen.peek();
                 if queue_ids.len() > 1 {
-                    let active_song_id = song_id.clone();
+                    let active_song_id = song_id;
                     let controlled_id = *controlled_device_id;
+                    let mut backup = *local_backup;
+                    studio.connect_hydration_gen.set(Some(my_gen));
+                    studio.connect_queue_edits.write().begin_load(my_gen);
+                    let origins = snapshot.queue_endless.clone();
+                    studio
+                        .pending_connect_transfer
+                        .set(Some(PendingConnectTransfer::hydrating(my_gen, snapshot)));
                     spawn(async move {
-                        let (tracks, window_start) = resolve_song_ids_with_cache(
+                        let (tracks, cursor) = resolve_song_ids_with_cache(
                             studio,
                             nav_opt,
                             queue_ids,
                             cache,
                             requested_index,
-                            Some(active_song_id.as_str()),
+                            origins,
+                            None,
                         )
                         .await;
-                        if *studio.transfer_gen.peek() != my_gen
-                            || controlled_id.peek().is_some()
-                            || player.state_signal().peek().remote_device_id.is_some()
-                        {
+                        let pending = studio
+                            .pending_connect_transfer
+                            .write()
+                            .take_if(|transfer| transfer.generation() == my_gen);
+                        if !finish_connect_hydration(&mut studio, my_gen) {
                             return;
                         }
-                        if !tracks.is_empty() {
-                            let mut state_sig = player.state_signal();
-                            let mut state = state_sig.write();
-                            if state.remote_device_id.is_none() {
-                                if let Some(current_track) = state
-                                    .current_track
-                                    .as_ref()
-                                    .filter(|t| t.id == active_song_id)
-                                    .cloned()
-                                {
-                                    let (reconciled_queue, resolved_idx) =
-                                        reconcile_transfer_hydrated_queue(
-                                            tracks,
-                                            window_start,
-                                            requested_index,
-                                            &current_track,
-                                        );
-                                    state.reconcile_queue_in_place(reconciled_queue, resolved_idx);
-                                }
+                        if tracks.is_empty() {
+                            if controlled_id.peek().is_none()
+                                && player.state_signal().peek().remote_device_id.is_none()
+                            {
+                                let slots = pending
+                                    .and_then(|transfer| transfer.into_snapshot())
+                                    .map(|snapshot| {
+                                        TransferSlots::new(&snapshot, &player.state_signal().peek().queue)
+                                    });
+                                let edits = studio
+                                    .connect_queue_edits
+                                    .write()
+                                    .finish_load(my_gen, my_gen);
+                                dispatch_connect_edits(studio, player, my_gen, edits, slots);
+                            } else {
+                                studio.connect_queue_edits.write().cancel();
                             }
+                            return;
+                        }
+                        let install = |state: &mut PlayerState| {
+                            let Some(current) = state.current_track.as_ref()
+                                .filter(|t| t.id == active_song_id)
+                            else {
+                                return false;
+                            };
+                            let (queue, index) =
+                                reconcile_transfer_hydrated_queue(tracks, cursor, current);
+                            state.reconcile_queue_in_place(queue, index);
+                            true
+                        };
+                        if controlled_id.peek().is_some() {
+                            // A second handoff may have parked the local queue. Never apply
+                            // its pending skips to the device we are now controlling.
+                            if let Some(saved) = backup.write().as_mut() {
+                                install(&mut saved.state);
+                            }
+                            studio.connect_queue_edits.write().cancel();
+                            return;
+                        }
+                        if player.state_signal().peek().remote_device_id.is_some() {
+                            studio.connect_queue_edits.write().cancel();
+                            return;
+                        }
+                        let installed = install(&mut player.state_signal().write());
+                        if installed {
+                            let next_rev = studio.connect_queue_rev.peek().wrapping_add(1);
+                            studio.connect_queue_rev.set(next_rev);
+                            let slots = pending
+                                .and_then(|transfer| transfer.into_snapshot())
+                                .map(|snapshot| {
+                                    TransferSlots::new(&snapshot, &player.state_signal().peek().queue)
+                                });
+                            let edits = studio
+                                .connect_queue_edits
+                                .write()
+                                .finish_load(my_gen, my_gen);
+                            dispatch_connect_edits(studio, player, my_gen, edits, slots);
+                        } else {
+                            studio.connect_queue_edits.write().cancel();
                         }
                     });
                 }
@@ -2555,39 +3099,38 @@ fn apply_remote_connect_command(
                 let engine_for_spawn = Rc::clone(&engine);
                 let controlled_id = *controlled_device_id;
                 let target_song_id = queue_ids.get(requested_index).cloned();
+                studio.connect_hydration_gen.set(Some(my_gen));
+                studio.connect_queue_edits.write().begin_load(my_gen);
                 spawn(async move {
-                    let (tracks, window_start) = resolve_song_ids_with_cache(
+                    let (tracks, cursor) = resolve_song_ids_with_cache(
                         studio,
                         nav_opt,
                         queue_ids,
                         cache,
                         requested_index,
-                        target_song_id.as_deref(),
+                        snapshot.queue_endless,
+                        None,
                     )
                     .await;
-                    if tracks.is_empty()
-                        || *studio.transfer_gen.peek() != my_gen
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    let Some(idx) = resolve_hydrated_queue_index(
-                        &tracks,
-                        window_start,
-                        requested_index,
-                        target_song_id.as_deref(),
-                    ) else {
-                        return;
-                    };
-                    if let Some(eng) = engine_for_spawn.as_ref() {
-                        eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
-                    }
-                    player.play_queue_with_autoplay(tracks, idx, should_play);
-                    player.set_playback_source(None, None);
-                    if target_secs > 0.0 {
-                        player.seek(target_secs);
-                    }
+                    finish_connect_load(studio, player, my_gen, controlled_id, || {
+                        let Some(idx) = resolve_hydrated_queue_index(
+                            &tracks,
+                            cursor,
+                            target_song_id.as_deref(),
+                        ) else {
+                            return;
+                        };
+                        if let Some(eng) = engine_for_spawn.as_ref() {
+                            eng.set_pending_transfer_seek(
+                                (target_secs > 0.0).then_some(target_secs),
+                            );
+                        }
+                        player.play_queue_with_autoplay(tracks, idx, should_play);
+                        player.set_playback_source(None, None);
+                        if target_secs > 0.0 {
+                            player.seek(target_secs);
+                        }
+                    });
                 });
             }
         }
@@ -2604,13 +3147,10 @@ fn apply_remote_connect_command(
             let target_song_id = song_ids.get(start_index).cloned();
             let cache = build_connect_metadata_cache(&studio, player, &[]);
             if song_ids.iter().all(|id| cache.contains_key(id)) {
-                let tracks: Vec<PlayerTrack> = song_ids
-                    .iter()
-                    .filter_map(|id| cache.get(id).cloned())
-                    .collect();
+                let (tracks, _) =
+                    ui::assemble_connect_queue(&song_ids, &[], start_index, |id| cache.get(id).cloned());
                 if let Some(idx) = resolve_hydrated_queue_index(
                     &tracks,
-                    0,
                     start_index,
                     target_song_id.as_deref(),
                 ) {
@@ -2630,39 +3170,34 @@ fn apply_remote_connect_command(
             studio.transfer_gen.set(my_gen);
             let engine_for_spawn = Rc::clone(&engine);
             let controlled_id = *controlled_device_id;
+            studio.connect_hydration_gen.set(Some(my_gen));
+            studio.connect_queue_edits.write().begin_load(my_gen);
             spawn(async move {
-                let (tracks, window_start) = resolve_song_ids_with_cache(
+                let (tracks, cursor) = resolve_song_ids_with_cache(
                     studio,
                     nav_opt,
                     song_ids,
                     cache,
                     start_index,
-                    target_song_id.as_deref(),
+                    Vec::new(),
+                    None,
                 )
                 .await;
-                if tracks.is_empty()
-                    || *studio.transfer_gen.peek() != my_gen
-                    || controlled_id.peek().is_some()
-                    || player.state_signal().peek().remote_device_id.is_some()
-                {
-                    return;
-                }
-                let Some(idx) = resolve_hydrated_queue_index(
-                    &tracks,
-                    window_start,
-                    start_index,
-                    target_song_id.as_deref(),
-                ) else {
-                    return;
-                };
-                if let Some(eng) = engine_for_spawn.as_ref() {
-                    eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
-                }
-                player.play_queue_with_autoplay(tracks, idx, autoplay);
-                player.set_playback_source(None, None);
-                if target_secs > 0.0 {
-                    player.seek(target_secs);
-                }
+                finish_connect_load(studio, player, my_gen, controlled_id, || {
+                    let Some(idx) =
+                        resolve_hydrated_queue_index(&tracks, cursor, target_song_id.as_deref())
+                    else {
+                        return;
+                    };
+                    if let Some(eng) = engine_for_spawn.as_ref() {
+                        eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
+                    }
+                    player.play_queue_with_autoplay(tracks, idx, autoplay);
+                    player.set_playback_source(None, None);
+                    if target_secs > 0.0 {
+                        player.seek(target_secs);
+                    }
+                });
             });
         }
     }

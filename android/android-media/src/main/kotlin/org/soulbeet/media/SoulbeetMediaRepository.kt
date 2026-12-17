@@ -76,7 +76,7 @@ data class MediaPlaybackUiState(
     val isOfflineCached: Boolean = false,
     val sourceLabel: String? = null,
     val offlineOnly: Boolean = false,
-    val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
+    val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_AUTO,
     val isUnmeteredNetwork: Boolean = true,
     val audioQualityProfile: FfiAudioQualityProfile = FfiAudioQualityProfile.LosslessFlac,

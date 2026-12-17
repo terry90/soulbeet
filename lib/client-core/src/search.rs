@@ -17,6 +17,7 @@ use tokio::sync::RwLock;
 
 const MAX_SEARCH_TOKENS: usize = 16;
 
+use crate::audio_storage::AudioStorage;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     LocalAlbum, LocalArtist, LocalTrack, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
@@ -29,6 +30,7 @@ use crate::models::{
 #[derive(Clone)]
 pub struct SearchEngine {
     pool: SqlitePool,
+    audio_storage: AudioStorage,
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -43,10 +45,16 @@ impl SearchEngine {
     ) -> Self {
         Self {
             pool,
+            audio_storage: AudioStorage::default(),
             http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
         }
+    }
+
+    pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
+        self.audio_storage = audio_storage;
+        self
     }
 
     /// Runs an instant local-only search (SQLite FTS5 tracks + local albums + local artists)
@@ -77,12 +85,18 @@ impl SearchEngine {
             });
         }
 
-        let local_tracks = self
-            .search_local_tracks(trimmed, cap as i64, offline_only)
+        let excluded = self
+            .audio_storage
+            .offline_exclusions(&self.pool, offline_only)
             .await?;
-        let local_albums = self.search_local_albums(trimmed, cap, offline_only).await?;
+        let local_tracks = self
+            .search_tracks_filtered(trimmed, cap as i64, excluded.as_deref())
+            .await?;
+        let local_albums = self
+            .search_local_albums(trimmed, cap, excluded.as_deref())
+            .await?;
         let local_artists = self
-            .search_local_artists(trimmed, cap, offline_only)
+            .search_local_artists(trimmed, cap, excluded.as_deref())
             .await?;
 
         Ok(SearchResults {
@@ -419,11 +433,25 @@ impl SearchEngine {
         limit: i64,
         offline_only: bool,
     ) -> CoreResult<Vec<LocalTrack>> {
+        let excluded = self
+            .audio_storage
+            .offline_exclusions(&self.pool, offline_only)
+            .await?;
+        self.search_tracks_filtered(raw_query, limit, excluded.as_deref())
+            .await
+    }
+
+    async fn search_tracks_filtered(
+        &self,
+        raw_query: &str,
+        limit: i64,
+        offline_exclusions: Option<&str>,
+    ) -> CoreResult<Vec<LocalTrack>> {
         let Some(fts_query) = build_fts5_query(raw_query) else {
             return Ok(Vec::new());
         };
 
-        let mut rows = if offline_only {
+        let mut rows = if let Some(excluded) = offline_exclusions {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -431,11 +459,13 @@ impl SearchEngine {
                 INNER JOIN tracks t ON t.rowid = tracks_fts.rowid
                 INNER JOIN offline_downloads od ON od.track_id = t.id
                 WHERE tracks_fts MATCH ?
+                  AND od.track_id NOT IN (SELECT value FROM json_each(?))
                 ORDER BY bm25(tracks_fts, 10.0, 6.0, 3.0, 1.0) ASC, t.play_count DESC
                 LIMIT ?
                 "#,
             )
             .bind(&fts_query)
+            .bind(excluded)
             .bind(limit)
             .fetch_all(&self.pool)
             .await?
@@ -463,7 +493,7 @@ impl SearchEngine {
         &self,
         trimmed: &str,
         cap: usize,
-        offline_only: bool,
+        offline_exclusions: Option<&str>,
     ) -> CoreResult<Vec<LocalAlbum>> {
         let folded_query = fold_search_text(trimmed);
         let tokens: Vec<&str> = folded_query
@@ -476,16 +506,18 @@ impl SearchEngine {
 
         // Scan only lightweight (id, name, artist_name) columns for diacritic-folded matching,
         // then hydrate at most `cap` full `LocalAlbum` rows.
-        let candidates: Vec<(String, String, String)> = if offline_only {
+        let candidates: Vec<(String, String, String)> = if let Some(excluded) = offline_exclusions {
             sqlx::query_as(
                 r#"
                 SELECT DISTINCT a.id, a.name, a.artist_name
                 FROM albums a
                 INNER JOIN tracks t ON t.album_id = a.id
                 INNER JOIN offline_downloads od ON od.track_id = t.id
+                WHERE od.track_id NOT IN (SELECT value FROM json_each(?))
                 ORDER BY a.name COLLATE NOCASE ASC
                 "#,
             )
+            .bind(excluded)
             .fetch_all(&self.pool)
             .await?
         } else {
@@ -531,7 +563,7 @@ impl SearchEngine {
         &self,
         trimmed: &str,
         cap: usize,
-        offline_only: bool,
+        offline_exclusions: Option<&str>,
     ) -> CoreResult<Vec<LocalArtist>> {
         let folded_query = fold_search_text(trimmed);
         let tokens: Vec<&str> = folded_query
@@ -544,16 +576,18 @@ impl SearchEngine {
 
         // Scan only lightweight (id, name) columns for diacritic-folded matching,
         // then hydrate at most `cap` full `LocalArtist` rows.
-        let candidates: Vec<(String, String)> = if offline_only {
+        let candidates: Vec<(String, String)> = if let Some(excluded) = offline_exclusions {
             sqlx::query_as(
                 r#"
                 SELECT DISTINCT ar.id, ar.name
                 FROM artists ar
                 INNER JOIN tracks t ON t.artist_id = ar.id
                 INNER JOIN offline_downloads od ON od.track_id = t.id
+                WHERE od.track_id NOT IN (SELECT value FROM json_each(?))
                 ORDER BY ar.name COLLATE NOCASE ASC
                 "#,
             )
+            .bind(excluded)
             .fetch_all(&self.pool)
             .await?
         } else {

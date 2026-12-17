@@ -29,6 +29,7 @@ use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
 use crate::core::delete_guard::{paths, Guard, Listeners};
 use crate::core::index::NavidromeOf;
+use crate::core::playlists;
 use crate::folder_policy::canonical_folder_path;
 use crate::import_queue::ImportQueue;
 use crate::models::legacy_folder::{LegacyFolder, LegacyFolderWithOwner};
@@ -498,16 +499,17 @@ pub(crate) async fn try_snapshot_song_annotations(
 /// preserving exact track order and duplicate occurrences via a single batched
 /// `replace_playlist_tracks` call followed by readback verification.
 ///
-/// Refuses to rewrite playlists whose visible positions are non-contiguous (which indicates rows
-/// from libraries hidden from this account that `replace_playlist_tracks` would drop), returning
-/// an actionable error instead. Any `replace_playlist_tracks` failure (such as Navidrome's
-/// per-request track cap) is returned as an actionable error as well.
+/// A rewrite requires the entire playlist, including its tail. A missing file
+/// is safe only when this replacement removes its old ID.
 pub(crate) async fn replace_playlist_tracks_in_place(
     navi: &NavidromeClient,
     pl_id: &str,
     substitutions: &HashMap<String, String>,
     append_if_absent: bool,
 ) -> Result<(), Vec<String>> {
+    // Archive restoration and migration must observe any edits already made
+    // by the listener. Hold the same lock through the write and read-back.
+    let _playlist = playlists::lock(&playlists::playlist_key(pl_id)).await;
     let existing_tracks = navi
         .playlist_tracks(pl_id)
         .await
@@ -586,6 +588,35 @@ pub(crate) async fn replace_playlist_tracks_in_place(
         )]);
     }
 
+    // Missing source files are expected after replacing the original audio.
+    // Navidrome can discard any missing song still in the replacement list.
+    let missing: BTreeSet<_> = existing_tracks
+        .iter()
+        .filter(|t| t.song.missing)
+        .map(|t| t.song.id.as_str())
+        .collect();
+    if expected_ids.iter().any(|id| missing.contains(id.as_str())) {
+        return Err(vec![format!(
+            "Playlist '{pl_id}' contains other unavailable songs. Restore those songs before updating this playlist."
+        )]);
+    }
+
+    let native = navi
+        .get_native_playlist(pl_id)
+        .await
+        .map_err(|e| vec![format!("Could not check playlist '{pl_id}': {e}")])?
+        .ok_or_else(|| vec![format!("Playlist '{pl_id}' was not found in Navidrome")])?;
+    if native.is_smart() || native.sync {
+        return Err(vec![format!(
+            "Playlist '{pl_id}' is now managed automatically and was left unchanged."
+        )]);
+    }
+    if native.song_count as usize != existing_tracks.len() {
+        return Err(vec![format!(
+            "Playlist '{pl_id}' changed or contains hidden songs. Check it in Navidrome before trying again."
+        )]);
+    }
+
     match navi.replace_playlist_tracks(pl_id, &expected_ids).await {
         Ok(true) => {}
         Ok(false) => {
@@ -635,9 +666,8 @@ async fn scan_client_for_actor(
         .map(|(_, client)| client)
 }
 
-/// Restores `snapshot` (rating, star, and static playlist memberships) onto `new_song_id`,
-/// preserving exact static playlist order and propagating every API failure.
-pub(crate) async fn restore_song_annotations(
+/// Restore the listener's rating and star once, independently of any playlist retries.
+pub(crate) async fn restore_song_rating_and_star(
     navi: &NavidromeClient,
     snapshot: &NavidromeAnnotationSnapshot,
     new_song_id: &str,
@@ -656,15 +686,6 @@ pub(crate) async fn restore_song_annotations(
             errors.push(format!(
                 "Could not restore star on song '{new_song_id}': {e}"
             ));
-        }
-    }
-    if !snapshot.static_playlist_ids.is_empty() {
-        let mut subs = HashMap::new();
-        subs.insert(snapshot.source_song_id.clone(), new_song_id.to_string());
-        for pl_id in &snapshot.static_playlist_ids {
-            if let Err(errs) = replace_playlist_tracks_in_place(navi, pl_id, &subs, true).await {
-                errors.extend(errs);
-            }
         }
     }
     if errors.is_empty() {
@@ -3304,6 +3325,10 @@ mod tests {
             {"id":"4","mediaFileId":"new-1","path":"b.flac","title":"First Song","size":18,"libraryId":2,"libraryPath":"/m","missing":false,"updatedAt":"2026-11-14T21:00:00Z","artist":"The Band","album":"Great Album","albumArtist":"The Band"}
         ])
         .to_string();
+        navi.answer(
+            "/api/playlist/pl-1",
+            &[r#"{"id":"pl-1","name":"Favorites","ownerName":"bob","songCount":4}"#],
+        );
         navi.answer("/api/playlist/pl-1/tracks", &[&pl_before, &pl_after]);
 
         lib.fake.file(
@@ -3408,6 +3433,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replace_playlist_tracks_rejects_hidden_tail_and_unrelated_missing_files() {
+        use crate::test_navidrome::{native_playlist, playlist_rows, NavidromeStub};
+
+        let subs = HashMap::from([("old".to_string(), "new".to_string())]);
+        for (missing, count, reason) in [(false, 3, "hidden"), (true, 2, "unavailable")] {
+            let navi = NavidromeStub::start();
+            let rows = playlist_rows(&[(1, "old", "Old", true), (2, "keep", "Keep", missing)]);
+            navi.answer("/api/playlist/pl-partial/tracks", &[&rows]);
+            navi.answer(
+                "/api/playlist/pl-partial",
+                &[&native_playlist("pl-partial", "Favorites", count, false, None)],
+            );
+            for append_if_absent in [true, false] {
+                let errors = replace_playlist_tracks_in_place(
+                    &navi.client(),
+                    "pl-partial",
+                    &subs,
+                    append_if_absent,
+                )
+                .await
+                .unwrap_err();
+                assert!(errors.iter().any(|e| e.contains(reason)), "{errors:?}");
+            }
+            assert!(navi.posted("/rest/createPlaylist").is_empty());
+            assert!(navi.posted("/rest/updatePlaylist").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn replace_playlist_tracks_waits_for_edits_and_replaces_missing_sources_in_order() {
+        use crate::test_navidrome::{native_playlist, playlist_rows, NavidromeStub};
+        use std::time::Duration;
+
+        let id = "pl-upgrade-lock";
+        let editing = playlists::lock(&playlists::playlist_key(id)).await;
+        let navi = NavidromeStub::start();
+        let client = navi.client();
+        let subs = HashMap::from([("old".to_string(), "new".to_string())]);
+        let replace = replace_playlist_tracks_in_place(&client, id, &subs, true);
+        tokio::pin!(replace);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut replace)
+            .await
+            .is_err());
+        assert!(navi.asked().is_empty(), "must not read the pre-edit order");
+
+        let before = playlist_rows(&[
+            (1, "old", "Old", true),
+            (2, "added", "Added", false),
+            (3, "old", "Old", true),
+        ]);
+        let after = playlist_rows(&[
+            (1, "new", "New", false),
+            (2, "added", "Added", false),
+            (3, "new", "New", false),
+        ]);
+        navi.answer(&format!("/api/playlist/{id}/tracks"), &[&before, &after]);
+        navi.answer(
+            &format!("/api/playlist/{id}"),
+            &[&native_playlist(id, "Favorites", 3, false, None)],
+        );
+        drop(editing);
+        tokio::time::timeout(Duration::from_secs(5), replace)
+            .await
+            .expect("playlist lock was not released")
+            .unwrap();
+        assert_eq!(
+            navi.posted("/rest/createPlaylist"),
+            vec![format!("playlistId={id}&songId=new&songId=added&songId=new")]
+        );
+    }
+
+    #[tokio::test]
     async fn replace_playlist_tracks_refuses_non_contiguous_and_propagates_batch_errors() {
         use crate::test_navidrome::{subsonic_failed, NavidromeStub};
 
@@ -3442,6 +3539,10 @@ mod tests {
             {"id":"2","mediaFileId":"old-1","path":"b.flac","title":"Old","size":2,"libraryId":1,"libraryPath":"/m","missing":false,"updatedAt":"2026-11-14T21:00:00Z","artist":"A","album":"Al","albumArtist":"A"}
         ])
         .to_string();
+        navi_big.answer(
+            "/api/playlist/pl-big",
+            &[&crate::test_navidrome::native_playlist("pl-big", "Favorites", 2, false, None)],
+        );
         navi_big.answer("/api/playlist/pl-big/tracks", &[&pl_big]);
         navi_big.answer(
             "/rest/createPlaylist",

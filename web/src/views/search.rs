@@ -12,6 +12,7 @@ use dioxus::dioxus_core::Task;
 use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
+use shared::client::NavidromeSessionInfo;
 use shared::download::{
     AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadProgress, DownloadQuery,
     DownloadState, DownloadableItem,
@@ -335,6 +336,65 @@ enum ActiveDetail {
     },
 }
 
+#[derive(Clone, PartialEq)]
+struct LibraryLookup {
+    query: String,
+    session: NavidromeSessionInfo,
+}
+
+impl LibraryLookup {
+    fn current(
+        query: &str,
+        has_searched: bool,
+        direct: bool,
+        offline: bool,
+        session: Option<NavidromeSessionInfo>,
+    ) -> Option<Self> {
+        let query = query.trim();
+        if !has_searched || direct || offline || query.is_empty() {
+            return None;
+        }
+        Some(Self {
+            query: query.to_owned(),
+            session: session?,
+        })
+    }
+
+    // Resources retain their previous value while refreshing. A different
+    // query or library must never contribute to the current ownership index.
+    fn matching_hits(
+        &self,
+        result: Option<&(Self, NavidromeSearchHits)>,
+    ) -> Option<NavidromeSearchHits> {
+        result
+            .filter(|(lookup, _)| lookup == self)
+            .map(|(_, hits)| hits.clone())
+    }
+}
+
+/// A dismissed panel must reject both successful and failed late responses.
+#[derive(Clone, Copy)]
+struct DetailRequests(Signal<u64>);
+
+impl DetailRequests {
+    fn begin(mut self) -> u64 {
+        let next = self.0.peek().wrapping_add(1);
+        self.0.set(next);
+        next
+    }
+
+    fn accept<T>(self, id: u64, response: T) -> Option<T> {
+        (*self.0.peek() == id).then_some(response)
+    }
+
+    fn dismiss<T: 'static>(self, mut panel: Signal<Option<T>>) {
+        self.begin();
+        if panel.peek().is_some() {
+            panel.set(None);
+        }
+    }
+}
+
 /// Normalized index of locally owned tracks (Navidrome hits + visible triage tracks)
 /// used to hide duplicate studio recordings from the remote catalog section while
 /// keeping explicit non-studio variants (Live, Remix, Acoustic, Demo, etc.).
@@ -551,25 +611,20 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut filter_tab = use_signal(move || initial_tab);
     let mut has_searched = use_signal(|| false);
 
-    // Independent request generations and debounce handles for local vs remote live search
-    let mut local_req_id = use_signal(|| 0u64);
     let mut remote_req_id = use_signal(|| 0u64);
-    let mut detail_req_id = use_signal(|| 0u64);
-    let mut local_debounce = use_signal(|| None::<Task>);
+    let detail_requests = DetailRequests(use_signal(|| 0u64));
     let mut remote_debounce = use_signal(|| None::<Task>);
 
-    let mut local_loading = use_signal(|| false);
     let mut remote_loading = use_signal(|| false);
     let mut search_error = use_signal(String::new);
 
-    let mut local_hits = use_signal(NavidromeSearchHits::default);
     let mut remote_results = use_signal(|| None::<UnifiedCatalogSearch>);
     let mut active_detail = use_signal(|| None::<ActiveDetail>);
 
     let mut expanded_albums = use_signal::<HashSet<String>>(HashSet::new);
     let mut album_cache = use_signal::<HashMap<String, CatalogAlbumDetail>>(HashMap::new);
     let mut editions_modal = use_signal(|| None::<EditionsModalState>);
-    let mut editions_req_id = use_signal(|| 0u64);
+    let editions_requests = DetailRequests(use_signal(|| 0u64));
     let mut editions_cache = use_signal::<HashMap<String, Vec<AlbumEdition>>>(HashMap::new);
 
     // Enabled download backends, personal library folder, auto-download tracking & multi-backend source picker
@@ -631,11 +686,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
     });
 
-    let mut cancel_debounces = move || {
-        if let Some(task) = local_debounce.write().take() {
-            task.cancel();
-            local_loading.set(false);
-        }
+    let close_editions = move || editions_requests.dismiss(editions_modal);
+    let close_detail = move || {
+        close_editions();
+        detail_requests.dismiss(active_detail);
+    };
+
+    let mut cancel_remote_debounce = move || {
         if let Some(task) = remote_debounce.write().take() {
             task.cancel();
             remote_loading.set(false);
@@ -643,13 +700,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
 
     let mut clear_all_state = move || {
-        cancel_debounces();
-        let next_local = local_req_id.peek().wrapping_add(1);
-        local_req_id.set(next_local);
+        cancel_remote_debounce();
         let next_remote = remote_req_id.peek().wrapping_add(1);
         remote_req_id.set(next_remote);
-        let next_detail = detail_req_id.peek().wrapping_add(1);
-        detail_req_id.set(next_detail);
         let next_src = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_src);
         let next_direct = direct_search_gen.peek().wrapping_add(1);
@@ -658,11 +711,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         search.set(String::new());
         filter_tab.set(SearchFilter::All);
         has_searched.set(false);
-        local_loading.set(false);
         remote_loading.set(false);
-        local_hits.set(NavidromeSearchHits::default());
         remote_results.set(None);
-        active_detail.set(None);
+        close_detail();
         search_error.set(String::new());
         download_error.set(String::new());
         auto_download_error.set(None);
@@ -675,9 +726,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         direct_deselect_keys.set(Vec::new());
         expanded_albums.write().clear();
         album_cache.write().clear();
-        let next_ed = editions_req_id.peek().wrapping_add(1);
-        editions_req_id.set(next_ed);
-        editions_modal.set(None);
     };
 
     // Honor SearchReset context
@@ -881,41 +929,31 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         pending_events.set(still_pending);
     });
 
-    let mut run_local_search = move |query: String| {
-        let trimmed = query.trim().to_string();
-        let next_req = local_req_id.peek().wrapping_add(1);
-        local_req_id.set(next_req);
-
-        if trimmed.is_empty() || player.offline_only() {
-            local_hits.set(NavidromeSearchHits::default());
-            local_loading.set(false);
-            return;
+    // Bootstrap can complete after the router has already applied a deep link.
+    // Keep library work separate from catalog requests. The memo also isolates
+    // playback ticks, and use_resource drops the old debounce or fetch on change.
+    let mut local_delay_ms = use_signal(|| 0u32);
+    let offline = use_memo(move || player.offline_only());
+    let library_lookup = use_memo(move || {
+        LibraryLookup::current(
+            &search.read(),
+            has_searched(),
+            direct_mode(),
+            offline(),
+            studio.navidrome_info(),
+        )
+    });
+    let local_hits = use_resource(move || async move {
+        let lookup = library_lookup()?;
+        let delay = local_delay_ms();
+        if delay > 0 {
+            sleep_ms(delay).await;
         }
-
-        let Some(info) = studio.navidrome_info() else {
-            local_hits.set(NavidromeSearchHits::default());
-            local_loading.set(false);
-            return;
-        };
-
-        local_loading.set(true);
-        spawn(async move {
-            match search_navidrome(&info, &trimmed).await {
-                Ok(hits) => {
-                    if *local_req_id.peek() == next_req {
-                        local_hits.set(hits);
-                        local_loading.set(false);
-                    }
-                }
-                Err(_) => {
-                    if *local_req_id.peek() == next_req {
-                        local_hits.set(NavidromeSearchHits::default());
-                        local_loading.set(false);
-                    }
-                }
-            }
-        });
-    };
+        let hits = search_navidrome(&lookup.session, &lookup.query)
+            .await
+            .unwrap_or_default();
+        Some((lookup, hits))
+    });
 
     let mut run_remote_search = move |query: String, provider: Option<CatalogProvider>| {
         let trimmed = query.trim().to_string();
@@ -979,47 +1017,31 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         prev_offline_only.set(now_offline);
 
         if now_offline {
-            if let Some(task) = remote_debounce.write().take() {
-                task.cancel();
-            }
-            if let Some(task) = local_debounce.write().take() {
-                task.cancel();
-            }
+            cancel_remote_debounce();
             let next_remote = remote_req_id.peek().wrapping_add(1);
             remote_req_id.set(next_remote);
-            let next_local = local_req_id.peek().wrapping_add(1);
-            local_req_id.set(next_local);
             let next_direct = direct_search_gen.peek().wrapping_add(1);
             direct_search_gen.set(next_direct);
             remote_loading.set(false);
-            local_loading.set(false);
             remote_results.set(None);
-            local_hits.set(NavidromeSearchHits::default());
             search_error.set(String::new());
             direct_mode.set(false);
             direct_options.set(None);
             direct_searching.set(false);
             direct_error.set(String::new());
-            if matches!(
-                active_detail.peek().as_ref(),
-                Some(ActiveDetail::CatalogArtist { .. } | ActiveDetail::CatalogAlbum { .. })
-            ) {
-                let next_detail = detail_req_id.peek().wrapping_add(1);
-                detail_req_id.set(next_detail);
-                active_detail.set(None);
-            }
+            close_detail();
         } else if !*direct_mode.peek() {
             let trimmed = search.peek().trim().to_string();
             if !trimmed.is_empty() {
                 has_searched.set(true);
-                run_local_search(trimmed.clone());
+                local_delay_ms.set(0);
                 run_remote_search(trimmed, None);
             }
         }
     });
 
     let mut trigger_immediate_search = move |raw_query: String| {
-        cancel_debounces();
+        cancel_remote_debounce();
         let trimmed = raw_query.trim().to_string();
         let next_src = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_src);
@@ -1032,17 +1054,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         source_searching.set(false);
         download_error.set(String::new());
         auto_download_error.set(None);
-        active_detail.set(None);
+        close_detail();
 
         if trimmed.is_empty() {
-            let next_local = local_req_id.peek().wrapping_add(1);
-            local_req_id.set(next_local);
             let next_remote = remote_req_id.peek().wrapping_add(1);
             remote_req_id.set(next_remote);
             has_searched.set(false);
-            local_hits.set(NavidromeSearchHits::default());
             remote_results.set(None);
-            local_loading.set(false);
             remote_loading.set(false);
             search_error.set(String::new());
             return;
@@ -1058,27 +1076,23 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 scope: None,
             },
         });
-        run_local_search(trimmed.clone());
+        local_delay_ms.set(0);
         run_remote_search(trimmed, None);
     };
 
     let mut schedule_live_search = move |raw_query: String| {
-        cancel_debounces();
+        cancel_remote_debounce();
         search.set(raw_query.clone());
-        active_detail.set(None);
+        close_detail();
         download_error.set(String::new());
         auto_download_error.set(None);
 
         let trimmed = raw_query.trim().to_string();
         if trimmed.is_empty() {
-            let next_local = local_req_id.peek().wrapping_add(1);
-            local_req_id.set(next_local);
             let next_remote = remote_req_id.peek().wrapping_add(1);
             remote_req_id.set(next_remote);
             has_searched.set(false);
-            local_hits.set(NavidromeSearchHits::default());
             remote_results.set(None);
-            local_loading.set(false);
             remote_loading.set(false);
             search_error.set(String::new());
             return;
@@ -1093,55 +1107,21 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             remote_results.set(None);
         }
 
-        // Local Navidrome search debounced quickly (120ms)
-        let local_q = trimmed.clone();
-        let next_local = local_req_id.peek().wrapping_add(1);
-        local_req_id.set(next_local);
-        if !player.offline_only() && studio.navidrome_info().is_some() {
-            let task = spawn(async move {
-                sleep_ms(LOCAL_DEBOUNCE_MS).await;
-                if *local_req_id.peek() != next_local {
-                    return;
-                }
-                let Some(info) = studio.navidrome_info() else {
-                    local_hits.set(NavidromeSearchHits::default());
-                    local_loading.set(false);
-                    return;
-                };
-                local_loading.set(true);
-                match search_navidrome(&info, &local_q).await {
-                    Ok(hits) => {
-                        if *local_req_id.peek() == next_local {
-                            local_hits.set(hits);
-                            local_loading.set(false);
-                        }
-                    }
-                    Err(_) => {
-                        if *local_req_id.peek() == next_local {
-                            local_hits.set(NavidromeSearchHits::default());
-                            local_loading.set(false);
-                        }
-                    }
-                }
-            });
-            local_debounce.set(Some(task));
-        } else {
-            local_hits.set(NavidromeSearchHits::default());
-            local_loading.set(false);
-        }
+        local_delay_ms.set(LOCAL_DEBOUNCE_MS);
 
         // Remote catalog search debounced at 250ms with generation cancellation
         let remote_q = trimmed;
         let next_remote = remote_req_id.peek().wrapping_add(1);
         remote_req_id.set(next_remote);
         if !player.offline_only() {
+            // Avoid flashing an empty result between keystrokes.
+            search_error.set(String::new());
+            remote_loading.set(true);
             let task = spawn(async move {
                 sleep_ms(REMOTE_DEBOUNCE_MS).await;
                 if *remote_req_id.peek() != next_remote {
                     return;
                 }
-                search_error.set(String::new());
-                remote_loading.set(true);
                 use futures::future::{select, Either};
                 use futures::pin_mut;
 
@@ -1191,6 +1171,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             return;
         }
         last_applied_route_query.set(Some(incoming_q.clone()));
+        close_detail();
 
         let next_tab = incoming_q
             .tab
@@ -1202,7 +1183,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
 
         let next_direct = incoming_q.mode.as_deref() == Some("direct");
-        if *direct_mode.peek() != next_direct {
+        let was_direct = *direct_mode.peek();
+        if was_direct != next_direct {
             direct_mode.set(next_direct);
         }
         let next_scope = if incoming_q.scope.as_deref() == Some("files") {
@@ -1215,24 +1197,21 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
 
         if let Some(q_val) = incoming_q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let needs_run = search.peek().trim() != q_val || !*has_searched.peek();
+            let needs_run = was_direct || search.peek().trim() != q_val || !*has_searched.peek();
             search.set(q_val.to_string());
             if needs_run && !next_direct {
+                cancel_remote_debounce();
                 has_searched.set(true);
-                run_local_search(q_val.to_string());
+                local_delay_ms.set(0);
                 run_remote_search(q_val.to_string(), None);
             }
         } else if !next_direct {
-            let next_local = local_req_id.peek().wrapping_add(1);
-            local_req_id.set(next_local);
+            cancel_remote_debounce();
             let next_remote = remote_req_id.peek().wrapping_add(1);
             remote_req_id.set(next_remote);
             search.set(String::new());
             has_searched.set(false);
-            local_hits.set(NavidromeSearchHits::default());
             remote_results.set(None);
-            active_detail.set(None);
-            local_loading.set(false);
             remote_loading.set(false);
         }
     }));
@@ -1265,8 +1244,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             studio.show_toast("Offline Only mode is active: catalog lookup is unavailable.");
             return;
         }
-        let next_detail = detail_req_id.peek().wrapping_add(1);
-        detail_req_id.set(next_detail);
+        let next_detail = detail_requests.begin();
         let display_name = if artist_name.trim().is_empty() {
             "Artist".to_string()
         } else {
@@ -1286,9 +1264,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     name: name_opt,
                 }))
                 .await;
-            if *detail_req_id.peek() != next_detail {
+            let Some(res) = detail_requests.accept(next_detail, res) else {
                 return;
-            }
+            };
             match res {
                 Ok(Some(catalog)) => {
                     active_detail.set(Some(ActiveDetail::CatalogArtist {
@@ -1326,8 +1304,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             studio.show_toast("Offline Only mode is active: album lookup is unavailable.");
             return;
         }
-        let next_detail = detail_req_id.peek().wrapping_add(1);
-        detail_req_id.set(next_detail);
+        let next_detail = detail_requests.begin();
         let display_title = if title.trim().is_empty() {
             "Album".to_string()
         } else {
@@ -1363,9 +1340,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     id: album_id.clone(),
                 }))
                 .await;
-            if *detail_req_id.peek() != next_detail {
+            let Some(res) = detail_requests.accept(next_detail, res) else {
                 return;
-            }
+            };
             match res {
                 Ok(detail) => {
                     album_cache.write().insert(album_id.clone(), detail.clone());
@@ -1410,8 +1387,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 shared::search_norm::canonical_album_key(&title)
             )
         });
-        let next_req = editions_req_id.peek().wrapping_add(1);
-        editions_req_id.set(next_req);
+        let next_req = editions_requests.begin();
 
         if let Some(cached) = editions_cache.peek().get(&cache_key).cloned() {
             editions_modal.set(Some(EditionsModalState {
@@ -1443,9 +1419,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 title: (!title.trim().is_empty()).then_some(title.clone()),
             };
             let res = auth.call(api::find_album_editions(query)).await;
-            if *editions_req_id.peek() != next_req {
+            let Some(res) = editions_requests.accept(next_req, res) else {
                 return;
-            }
+            };
             match res {
                 Ok(editions) => {
                     editions_cache
@@ -1559,11 +1535,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
 
     let mut run_direct_search = move |raw_query: String| {
-        cancel_debounces();
+        cancel_remote_debounce();
         let trimmed = raw_query.trim().to_string();
         direct_error.set(String::new());
         direct_deselect_keys.set(Vec::new());
-        active_detail.set(None);
+        close_detail();
         auto_download_error.set(None);
 
         if trimmed.is_empty() {
@@ -1682,7 +1658,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
 
     // Prepare local Navidrome hits with curation overrides applied and triage IDs deduplicated
-    let mut local_snapshot = local_hits.read().clone();
+    let matching_hits = library_lookup.read().as_ref().and_then(|lookup| {
+        lookup.matching_hits(local_hits.read().as_ref().and_then(Option::as_ref))
+    });
+    let local_loading = has_searched()
+        && !offline_only
+        && (!(studio.bootstrap_loaded)()
+            || (library_lookup.read().is_some() && matching_hits.is_none()));
+    let mut local_snapshot = matching_hits.unwrap_or_default();
     let triage_song_ids: HashSet<String> = matching_triage
         .iter()
         .filter(|t| !t.id.is_empty())
@@ -1752,7 +1735,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let any_loading = if in_direct_mode {
         direct_searching()
     } else {
-        local_loading() || remote_loading()
+        local_loading || remote_loading()
     };
 
     let mixes: Vec<_> = studio
@@ -1985,9 +1968,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         scope: None,
                                                     },
                                                 });
-                                                if active_detail.peek().is_some() {
-                                                    active_detail.set(None);
-                                                }
+                                                close_detail();
                                                 if was_direct {
                                                     let q = cur_q;
                                                     let needs_catalog = !q.is_empty()
@@ -2024,8 +2005,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 },
                                 onclick: move |_| {
                                     let next = !*direct_mode.peek();
-                                    cancel_debounces();
-                                    active_detail.set(None);
+                                    cancel_remote_debounce();
+                                    close_detail();
                                     direct_error.set(String::new());
                                     if !next {
                                         let next_gen = direct_search_gen.peek().wrapping_add(1);
@@ -2287,7 +2268,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                                            onclick: move |_| active_detail.set(None),
+                                            onclick: move |_| close_detail(),
                                             IconChevronLeft { size: 14 }
                                             span { "Back to results" }
                                         }
@@ -2591,7 +2572,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 if let Some((ref aid, ref aname)) = return_target {
                                                     open_catalog_artist(aid.clone(), aname.clone());
                                                 } else {
-                                                    active_detail.set(None);
+                                                    close_detail();
                                                 }
                                             },
                                             IconChevronLeft { size: 14 }
@@ -3531,7 +3512,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         onclick: {
                                                             let q = trimmed_query.clone();
                                                             move |_| {
-                                                                cancel_debounces();
+                                                                cancel_remote_debounce();
                                                                 run_remote_search(q.clone(), Some(CatalogProvider::Musicbrainz));
                                                             }
                                                         },
@@ -3570,7 +3551,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     onclick: {
                                         let q = trimmed_query.clone();
                                         move |_| {
-                                            cancel_debounces();
+                                            cancel_remote_debounce();
                                             run_remote_search(q.clone(), Some(CatalogProvider::Musicbrainz));
                                         }
                                     },
@@ -3609,7 +3590,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             loading: modal.loading,
                             error: modal.error,
                             on_select: move |edition: AlbumEdition| {
-                                editions_modal.set(None);
+                                close_editions();
                                 open_catalog_album(
                                     edition.id,
                                     edition.title,
@@ -3617,7 +3598,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     modal_ret.clone(),
                                 );
                             },
-                            on_close: move |_| editions_modal.set(None),
+                            on_close: move |_| close_editions(),
                         }
                     }
                 }
@@ -4794,6 +4775,118 @@ mod tests {
             variant_label: variant_label.map(str::to_string),
             provider: CatalogProvider::Deezer,
         }
+    }
+
+    fn library_session() -> NavidromeSessionInfo {
+        NavidromeSessionInfo {
+            base_url: "/api/navidrome-proxy".into(),
+            username: "listener".into(),
+            subsonic_salt: String::new(),
+            subsonic_token: String::new(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+            server_version: None,
+        }
+    }
+
+    #[test]
+    fn delayed_library_connection_reconciles_owned_matches_for_an_applied_route() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let route = SearchRouteQuery::from("q=Empty+Walls");
+            let mut query = Signal::new(route.q.unwrap());
+            let mut session = Signal::new(None);
+            let lookup = Memo::new(move || {
+                LibraryLookup::current(&query.read(), true, false, false, session())
+            });
+            let remote = sample_catalog_track("Serj Tankian", "Empty Walls", None, None);
+            assert!(lookup().is_none());
+            assert!(!LocalTrackIndex::default().matches_remote(&remote));
+
+            // Only the connection changes. No second route or input event.
+            session.set(Some(library_session()));
+            let key = lookup().unwrap();
+            assert_eq!(key.query, "Empty Walls");
+            let result = (
+                key.clone(),
+                NavidromeSearchHits {
+                    songs: vec![PlayerTrack {
+                        artist: remote.artist.clone(),
+                        title: remote.title.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            let hits = key.matching_hits(Some(&result)).unwrap();
+            let mut index = LocalTrackIndex::default();
+            for song in &hits.songs {
+                index.insert(&song.artist, &song.title, song.album.as_deref());
+            }
+            assert_eq!(hits.songs.len(), 1);
+            assert!(index.matches_remote(&remote));
+
+            session.set(Some(NavidromeSessionInfo {
+                username: "another listener".into(),
+                ..library_session()
+            }));
+            assert!(lookup().unwrap().matching_hits(Some(&result)).is_none());
+
+            session.set(None);
+            query.set("  New search  ".into());
+            assert!(lookup().is_none());
+            session.set(Some(library_session()));
+            let next = lookup().unwrap();
+            assert_eq!(next.query, "New search");
+            assert!(next.matching_hits(Some(&result)).is_none());
+        });
+    }
+
+    #[test]
+    fn connecting_cannot_start_a_cleared_direct_or_offline_lookup() {
+        for (query, searched, direct, offline) in [
+            ("   ", true, false, false),
+            ("Song", false, false, false),
+            ("Song", true, true, false),
+            ("Song", true, false, true),
+        ] {
+            let request = LibraryLookup::current(
+                query,
+                searched,
+                direct,
+                offline,
+                Some(library_session()),
+            );
+            assert!(request.is_none());
+        }
+    }
+
+    #[test]
+    fn dismissed_and_superseded_details_reject_late_successes_and_errors() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let requests = DetailRequests(Signal::new(0));
+            let mut panel = Signal::new(None);
+            for outcome in [Ok("discography"), Err("unavailable")] {
+                let artist = requests.begin();
+                panel.set(Some("artist"));
+                requests.dismiss(panel);
+                assert!(requests.accept(artist, outcome).is_none());
+                assert!(panel.peek().is_none());
+
+                let album = requests.begin();
+                panel.set(Some("album"));
+                requests.dismiss(panel);
+                let newer = requests.begin();
+                panel.set(Some("new artist"));
+                assert!(requests.accept(album, outcome).is_none());
+                assert_eq!(*panel.peek(), Some("new artist"));
+                assert_eq!(requests.accept(newer, outcome), Some(outcome));
+                let newest = requests.begin();
+                assert!(requests.accept(newer, outcome).is_none());
+                assert_eq!(requests.accept(newest, outcome), Some(outcome));
+            }
+        });
     }
 
     #[test]

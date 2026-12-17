@@ -16,7 +16,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.util.concurrent.TimeUnit
 
@@ -53,10 +56,10 @@ class OfflineSyncWorker(
 
         return try {
             if (drainOutbox) {
-                core.drainOutbox()
+                SoulbeetWorkScheduler.drainOutbox(applicationContext, core)
             }
             if (runSync) {
-                core.syncNow(forceFull = forceFullSync)
+                SoulbeetWorkScheduler.syncLibrary(applicationContext, core, forceFullSync)
                 SoulbeetMediaRepository.shared.notifyMixesSynced()
                 if (!core.isOfflineOnly()) {
                     try {
@@ -67,6 +70,16 @@ class OfflineSyncWorker(
                         // Best-effort cover art warming; never fail background sync.
                     }
                 }
+            }
+            if (inputData.getBoolean(KEY_MANUAL_PINS, false)) {
+                val retry = ManualPinDownloads.reconcile(core, runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    parseQualityProfile(
+                        SoulbeetMediaRepository.shared.playbackState.value.qualityProfileKey,
+                        isUnmeteredConnection(applicationContext),
+                    )
+                }
+                SoulbeetMediaRepository.shared.notifyMixesSynced()
+                if (retry) return Result.retry()
             }
             if (runAutoCache) {
                 core.runAutoCacheRules(profile = profile, isWifi = isUnmeteredWifi)
@@ -93,6 +106,7 @@ class OfflineSyncWorker(
         const val KEY_DRAIN_OUTBOX: String = "drain_outbox"
         const val KEY_RUN_SYNC: String = "run_sync"
         const val KEY_FORCE_FULL_SYNC: String = "force_full_sync"
+        const val KEY_MANUAL_PINS: String = "manual_pins"
         const val KEY_RUN_AUTO_CACHE: String = "run_auto_cache"
         const val KEY_QUALITY_PROFILE: String = "quality_profile"
 
@@ -141,6 +155,8 @@ class OfflineSyncWorker(
  */
 object SoulbeetWorkScheduler {
 
+    const val WORK_MANUAL_PINS: String = "soulbeet_manual_pins"
+    const val TAG_OUTBOX_RETRY: String = "soulbeet_outbox_retry"
     const val WORK_PERIODIC_SYNC: String = "soulbeet_periodic_sync"
     const val WORK_PERIODIC_AUTO_CACHE: String = "soulbeet_periodic_auto_cache"
     const val WORK_IMMEDIATE_OUTBOX_DRAIN: String = "soulbeet_immediate_outbox_drain"
@@ -217,11 +233,55 @@ object SoulbeetWorkScheduler {
     }
 
     /**
+     * User-requested transfers use any connected network, with the selected quality
+     * re-evaluated for each batch. Automatic rules remain separately constrained.
+     */
+    fun enqueueManualPins(context: Context, onlyIfIdle: Boolean = false) {
+        val request = OneTimeWorkRequestBuilder<OfflineSyncWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(
+                Data.Builder()
+                    .putBoolean(OfflineSyncWorker.KEY_DRAIN_OUTBOX, false)
+                    .putBoolean(OfflineSyncWorker.KEY_RUN_SYNC, false)
+                    .putBoolean(OfflineSyncWorker.KEY_MANUAL_PINS, true)
+                    .build(),
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            WORK_MANUAL_PINS,
+            if (onlyIfIdle) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request,
+        )
+    }
+
+    suspend fun syncLibrary(context: Context, core: CoreClient, forceFull: Boolean = false): FfiSyncReport =
+        syncAndSchedulePins(core, forceFull) { enqueueManualPins(context) }
+
+    // Both foreground and background sync can change playlist membership or audio.
+    // Append a check even if a worker is already processing the pre-sync list.
+    internal suspend fun syncAndSchedulePins(
+        core: CoreClient,
+        forceFull: Boolean,
+        schedule: () -> Unit,
+    ): FfiSyncReport = core.syncNow(forceFull).also {
+        if (!core.isOfflineOnly() && core.listPinnedTargets().isNotEmpty()) schedule()
+    }
+
+    suspend fun drainOutbox(context: Context, core: CoreClient): FfiDrainReport =
+        drainAndSchedule(core) { deadline -> enqueueOutboxDrain(context, deadline) }
+
+    internal suspend fun drainAndSchedule(core: CoreClient, schedule: (Long) -> Unit): FfiDrainReport =
+        core.drainOutbox().also { it.nextRetryAt?.let(schedule) }
+
+    /**
      * Enqueues a one-time [NetworkType.CONNECTED] job to drain pending outbox mutations as soon as
      * connectivity is available. Uses [ExistingWorkPolicy.APPEND_OR_REPLACE] so rapid mutations
      * never cancel an in-flight drain.
      */
-    fun enqueueImmediateOutboxDrain(context: Context) {
+    fun enqueueImmediateOutboxDrain(context: Context) = enqueueOutboxDrain(context, null)
+
+    private fun enqueueOutboxDrain(context: Context, deadline: Long?) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -236,12 +296,17 @@ object SoulbeetWorkScheduler {
             .setConstraints(constraints)
             .setInputData(input)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
-            .build()
 
+        // Keep future deadlines off the immediate chain: a new edit for a different
+        // song must never wait behind another song's retry. Coalesce identical wakeups.
+        if (deadline != null) {
+            val delay = (deadline - System.currentTimeMillis() / 1000L).coerceAtLeast(0L)
+            request.setInitialDelay(delay, TimeUnit.SECONDS).addTag(TAG_OUTBOX_RETRY)
+        }
         WorkManager.getInstance(context).enqueueUniqueWork(
-            WORK_IMMEDIATE_OUTBOX_DRAIN,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request,
+            if (deadline == null) WORK_IMMEDIATE_OUTBOX_DRAIN else "${TAG_OUTBOX_RETRY}_$deadline",
+            if (deadline == null) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            request.build(),
         )
     }
 }

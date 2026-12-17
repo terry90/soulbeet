@@ -16,7 +16,7 @@ use super::{job_not_found, job_view, JobView};
 use crate::auth::UserCtx;
 use crate::core::database_failure;
 use crate::core::discovery::Replace;
-use crate::import_queue::{files_gone, nothing_to_retry, FileLeft, ImportJob};
+use crate::import_queue::{nothing_to_retry, FileLeft, ImportJob};
 use crate::ledger::JobState;
 
 /// Why a read or a decision of a kept import was refused.
@@ -151,13 +151,10 @@ pub(crate) async fn import_choices(
         Ok(kept) => kept,
         Err(refusal) => return Err(refused(acquire, ctx, job, refusal, Some(TOOL)).await),
     };
-    if !kept.holds_audio().await {
+    if let Err(mut refusal) = kept.check_kept_input().await {
         // Still kept: resolve_import or dismiss_job ends it.
-        let gone = ImportRefusal {
-            failure: files_gone().failure,
-            kept: KeptImport::Kept,
-        };
-        return Err(refused(acquire, ctx, job, gone, Some(TOOL)).await);
+        refusal.kept = KeptImport::Kept;
+        return Err(refused(acquire, ctx, job, refusal, Some(TOOL)).await);
     }
     let folder = kept_folder(&kept);
     let last = kept.last_run.as_deref();
@@ -300,8 +297,11 @@ async fn refused(
     refused_tool: Option<&'static str>,
 ) -> Refused {
     let ImportRefusal { failure, kept } = refusal;
-    // A take that found the files gone failed the import's slots.
-    let changed = failure.code == FailureCode::ImportFilesGone && kept == KeptImport::Gone;
+    // A take that found missing or replaced files failed the import's slots.
+    let changed = matches!(
+        failure.code,
+        FailureCode::ImportFilesGone | FailureCode::SourceFileChanged
+    ) && kept == KeptImport::Gone;
     let job = match read_after(acquire, ctx, job).await {
         Ok(view) => Some(view),
         Err(f) => {

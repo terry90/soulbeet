@@ -1,7 +1,9 @@
 package org.soulbeet.media
 
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.google.common.collect.ImmutableList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,7 +24,7 @@ class NotificationCustomLayoutTest {
     }
 
     @Test
-    fun discoveryTrackBuildsKeepAndDropNotificationButtons() {
+    fun sharedFrameworkLayoutUsesReversibleDiscoveryActions() {
         val layout = NotificationCustomLayout.buildNotificationCustomLayout(
             TrackActionContext(
                 trackId = "disc-1",
@@ -35,9 +37,13 @@ class NotificationCustomLayoutTest {
         assertEquals("Keep", layout[0].displayName)
         assertEquals(R.drawable.ic_soulbeet_keep, layout[0].iconResId)
 
-        assertEquals(AutoCustomActions.ACTION_DROP_DISCOVERY, layout[1].sessionCommand?.customAction)
-        assertEquals("Drop", layout[1].displayName)
-        assertEquals(R.drawable.ic_soulbeet_drop, layout[1].iconResId)
+        assertEquals(AutoCustomActions.ACTION_SKIP_DISCOVERY, layout[1].sessionCommand?.customAction)
+        assertEquals("Skip", layout[1].displayName)
+        assertTrue(layout[1].iconResId != 0)
+
+        val commands = Player.Commands.Builder().add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build()
+        val phone = NotificationCustomLayout.notificationButtons(ImmutableList.copyOf(layout), commands)
+        assertEquals(listOf("Keep"), phone.map { it.displayName })
     }
 
     @Test

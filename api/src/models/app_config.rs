@@ -3,9 +3,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "server")]
 use crate::db::DB;
 #[cfg(feature = "server")]
-use sqlx::SqlitePool;
+use sqlx::{Executor, Sqlite};
 
 pub mod keys {
+    /// Admin pause survives restarts independently of the SONIC startup switch.
+    pub const SONIC_PAUSED: &str = "sonic_paused";
     pub const SLSKD_API_KEY: &str = "slskd_api_key";
     pub const SLSKD_URL: &str = "slskd_url";
     /// This install's id, made on first use: what tells two installs sharing a downloads
@@ -42,10 +44,13 @@ pub struct AppConfig {
 #[cfg(feature = "server")]
 impl AppConfig {
     pub async fn get(key: &str) -> Result<Option<String>, String> {
-        Self::get_in(&DB, key).await
+        Self::get_in(&*DB, key).await
     }
 
-    pub async fn get_in(db: &SqlitePool, key: &str) -> Result<Option<String>, String> {
+    pub async fn get_in<'e>(
+        db: impl Executor<'e, Database = Sqlite>,
+        key: &str,
+    ) -> Result<Option<String>, String> {
         let row = sqlx::query_as::<_, Self>("SELECT * FROM app_config WHERE key = ?")
             .bind(key)
             .fetch_optional(db)
@@ -56,10 +61,14 @@ impl AppConfig {
     }
 
     pub async fn set(key: &str, value: &str) -> Result<(), String> {
-        Self::set_in(&DB, key, value).await
+        Self::set_in(&*DB, key, value).await
     }
 
-    pub async fn set_in(db: &SqlitePool, key: &str, value: &str) -> Result<(), String> {
+    pub async fn set_in<'e>(
+        db: impl Executor<'e, Database = Sqlite>,
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
         sqlx::query(
             "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
         )
@@ -73,10 +82,13 @@ impl AppConfig {
     }
 
     pub async fn delete(key: &str) -> Result<(), String> {
-        Self::delete_in(&DB, key).await
+        Self::delete_in(&*DB, key).await
     }
 
-    pub async fn delete_in(db: &SqlitePool, key: &str) -> Result<(), String> {
+    pub async fn delete_in<'e>(
+        db: impl Executor<'e, Database = Sqlite>,
+        key: &str,
+    ) -> Result<(), String> {
         sqlx::query("DELETE FROM app_config WHERE key = ?")
             .bind(key)
             .execute(db)

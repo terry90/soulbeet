@@ -16,7 +16,7 @@ pub use manual::download;
 use crate::auth::UserCtx;
 use crate::core::{database_failure, target_unwritable};
 use crate::globals::{get_or_create_user_channel, send_user_event};
-use crate::ledger::{DuplicateRule, JobEvent, JobState, Ledger};
+use crate::ledger::{DuplicateRule, JobEvent, JobState, Ledger, TransferPolicy};
 use crate::models::folder::Folder;
 use crate::models::user_settings::LossyFallback;
 use crate::server_fns::download::enqueue::{
@@ -24,7 +24,7 @@ use crate::server_fns::download::enqueue::{
     request_refusal, stopped_rows, transfer_key, RequestEnqueue, Watcher,
 };
 use crate::server_fns::download::failover::{item_index, Sent, SourcePool};
-use crate::server_fns::download::monitor::{DownloadMonitor, WatchedTransfer};
+use crate::server_fns::download::monitor::{DownloadMonitor, FileStamp, WatchedTransfer};
 use crate::services::Registry;
 use crate::transfer_registry::{
     AddedSlot, BatchRef, InboxReservation, TransferOwner, TransferRegistry,
@@ -364,6 +364,11 @@ pub(super) async fn queue_and_watch_with_policy(
                 monitor_batch_id: claimed.batch().owner.batch_id.clone(),
                 batch_label: claimed.batch().label.clone(),
                 request: request.clone(),
+                transfer_policy: Some(Box::new(TransferPolicy {
+                    verify_policy: claimed.batch().verify_policy,
+                    duplicates: claimed.batch().duplicates.clone(),
+                    expected_durations: expected_durations.clone(),
+                })),
             })
             .await
             .err()
@@ -626,6 +631,16 @@ pub(crate) async fn discard_files(
     files: &[PathBuf],
     base: &Path,
 ) -> Vec<(PathBuf, std::io::Error)> {
+    discard_files_with_stamps(files, base, None).await
+}
+
+/// Copy-only imports retain their sources until the ledger commits. Check
+/// the original file at removal, after any wait for the import or commit.
+pub(crate) async fn discard_files_with_stamps(
+    files: &[PathBuf],
+    base: &Path,
+    stamps: Option<&HashMap<PathBuf, FileStamp>>,
+) -> Vec<(PathBuf, std::io::Error)> {
     let mut failed = Vec::new();
     let real_base = match tokio::fs::canonicalize(base).await {
         Ok(real) => real,
@@ -640,7 +655,22 @@ pub(crate) async fn discard_files(
     for file in files {
         let folder = match download_in(file, &real_base).await {
             Ok(Download::At { folder, name }) => {
-                if let Err(e) = tokio::fs::remove_file(folder.join(&name)).await {
+                let path = folder.join(&name);
+                let removed = if let Some(stamps) = stamps {
+                    let original = stamps.get(file).copied();
+                    tokio::task::spawn_blocking(move || {
+                        let metadata = std::fs::symlink_metadata(&path)?;
+                        if original.is_none() || FileStamp::from_metadata(&metadata) != original {
+                            return Err(std::io::Error::other("Download changed before cleanup"));
+                        }
+                        std::fs::remove_file(path)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+                } else {
+                    tokio::fs::remove_file(path).await
+                };
+                if let Err(e) = removed {
                     let gone = e.kind() == std::io::ErrorKind::NotFound;
                     failed.push((file.clone(), e));
                     if !gone {
@@ -1489,6 +1519,11 @@ mod tests {
             monitor_batch_id: running.owner.batch_id.clone(),
             batch_label: "Come Over".into(),
             request: stub.requests()[0].clone(),
+            transfer_policy: Some(Box::new(TransferPolicy {
+                verify_policy: running.verify_policy,
+                duplicates: running.duplicates.clone(),
+                expected_durations: HashMap::new(),
+            })),
         }));
         assert_eq!(
             running
@@ -1545,7 +1580,15 @@ mod tests {
         let ctx = ctx_of(&running);
         let request = tokio::spawn(async move {
             let items = vec![item("p", "One", "1.flac"), item("p", "Two", "2.flac")];
-            enqueue_and_watch(&ledger, &ctx, backend, fresh, acquisition(items, vec![])).await
+            enqueue_and_watch_with_durations(
+                &ledger,
+                &ctx,
+                backend,
+                fresh,
+                acquisition(items, vec![]),
+                HashMap::from([(0, 240), (1, 45)]),
+            )
+            .await
         });
 
         reached.notified().await;
@@ -1554,6 +1597,11 @@ mod tests {
             monitor_batch_id: running.owner.batch_id.clone(),
             batch_label: running.label.clone(),
             request: stub.requests()[0].clone(),
+            transfer_policy: Some(Box::new(TransferPolicy {
+                verify_policy: running.verify_policy,
+                duplicates: running.duplicates.clone(),
+                expected_durations: HashMap::from([(0, 240), (1, 45)]),
+            })),
         };
         assert_eq!(recorded.events(), vec![enqueued]);
         release.notify_one();

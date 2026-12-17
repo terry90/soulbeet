@@ -7,6 +7,7 @@ use shared::download::{RejectedCandidateSummary, SearchStats, MAX_TOP_REJECTED};
 use std::collections::BTreeMap;
 
 pub const REASON_VERSION_VETO: &str = "version_veto";
+pub const REASON_LIVE_RECORDING: &str = "live_recording";
 pub const REASON_DURATION_DELTA: &str = "duration_delta";
 pub const REASON_ARTIST_GATE: &str = "artist_gate";
 pub const REASON_TITLE_MISMATCH: &str = "title_mismatch";

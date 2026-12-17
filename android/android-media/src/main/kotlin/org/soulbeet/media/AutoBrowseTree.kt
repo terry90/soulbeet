@@ -25,6 +25,7 @@ import java.io.File
 data class ContextualTrackRef(
     val parentId: String,
     val trackId: String,
+    val position: Int? = null,
 )
 
 /**
@@ -72,12 +73,15 @@ object AutoBrowseTree {
 
     const val GROUP_CONTINUE_LISTENING: String = "Continue Listening"
 
+    const val PREFIX_RESUME: String = "for_you:resume:"
+    private const val PREFIX_OFFLINE: String = "offline:"
     const val CONTEXT_PREFIX: String = "ctx:"
     const val CONTEXT_SEPARATOR: String = "|track:"
 
     const val EXTRA_IS_DISCOVERY: String = "org.soulbeet.media.extra.IS_DISCOVERY"
     const val EXTRA_IS_STARRED: String = "org.soulbeet.media.extra.IS_STARRED"
     const val EXTRA_IS_OFFLINE_CACHED: String = "org.soulbeet.media.extra.IS_OFFLINE_CACHED"
+    const val EXTRA_OFFLINE_ONLY: String = "org.soulbeet.media.extra.OFFLINE_ONLY"
     const val EXTRA_RATING: String = "org.soulbeet.media.extra.RATING"
     const val EXTRA_TRACK_ID: String = "org.soulbeet.media.extra.TRACK_ID"
     const val EXTRA_COVER_ART_ID: String = "org.soulbeet.media.extra.COVER_ART_ID"
@@ -107,7 +111,7 @@ object AutoBrowseTree {
     const val EXTRAS_VALUE_DOWNLOAD_STATUS_DOWNLOADED: Long =
         MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED
 
-    private const val MAX_ROOT_TABS: Int = 4
+    internal const val MAX_ROOT_TABS: Int = 4
 
     /**
      * Builds the root [MediaItem] returned by `onGetLibraryRoot`.
@@ -194,6 +198,7 @@ object AutoBrowseTree {
                     ?: artworkUriOrNull(artAuthority, node.coverArtId)
                 val metadata = MediaMetadata.Builder()
                     .setTitle(node.title)
+                    .setDisplayTitle(node.title)
                     .setSubtitle(node.subtitle)
                     .setIsBrowsable(true)
                     .setIsPlayable(false)
@@ -218,6 +223,7 @@ object AutoBrowseTree {
         parentBrowseId: String? = null,
         packageName: String? = null,
         isArtCached: Boolean = false,
+        trackPosition: Int? = null,
     ): MediaItem {
         if (node.kind == FfiAutoNodeKind.TAB) {
             return mapRootTabs(listOf(node), artAuthority, packageName).first()
@@ -228,8 +234,10 @@ object AutoBrowseTree {
         } else {
             null
         }
-        val effectiveMediaId = if (rawTrackId != null && !parentBrowseId.isNullOrBlank()) {
-            contextualTrackId(parentBrowseId, rawTrackId)
+        val effectiveMediaId = if (rawTrackId != null && !parentBrowseId.isNullOrBlank() &&
+            !node.id.startsWith(PREFIX_RESUME)
+        ) {
+            contextualTrackId(parentBrowseId, rawTrackId, trackPosition)
         } else {
             node.id
         }
@@ -304,6 +312,7 @@ object AutoBrowseTree {
 
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(trackDetails?.title ?: node.title)
+            .setDisplayTitle(trackDetails?.title ?: node.title)
             .setSubtitle(node.subtitle)
             .setIsBrowsable(node.browsable)
             .setIsPlayable(node.playable)
@@ -457,11 +466,13 @@ object AutoBrowseTree {
         isAlbumContext: Boolean = false,
         isEndless: Boolean = false,
         reasonLabel: String? = null,
+        offlineOnly: Boolean = false,
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_DISCOVERY, track.isDiscovery)
             putBoolean(EXTRA_IS_STARRED, track.starred)
             putBoolean(EXTRA_IS_OFFLINE_CACHED, isOfflineCached)
+            if (offlineOnly) putBoolean(EXTRA_OFFLINE_ONLY, true)
             putInt(EXTRA_RATING, track.userRating.toInt())
             putString(EXTRA_TRACK_ID, track.id)
             putString(EXTRA_NODE_KIND, FfiAutoNodeKind.TRACK.name)
@@ -525,7 +536,12 @@ object AutoBrowseTree {
             .setMediaMetadata(metadata)
 
         if (mediaUri != null) {
-            builder.setUri(mediaUri)
+            val uri = if (offlineOnly && mediaUri.scheme == SoulbeetDataSourceFactory.SCHEME_SOULBEET) {
+                mediaUri.buildUpon().appendQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, "1").build()
+            } else {
+                mediaUri
+            }
+            builder.setUri(uri)
         }
 
         return builder.build()
@@ -549,30 +565,46 @@ object AutoBrowseTree {
         offlineOnly: Boolean = core.isOfflineOnly(),
         packageName: String? = null,
     ): PagedChildrenResult {
-        if (parentId == ROOT_ID) {
+        val id = unscopedId(parentId)
+        val range = AutoTrackRange.parse(id)
+        val parent = range?.parent ?: id
+        val offline = offlineOnly || isOfflineId(parentId) || core.isOfflineOnly()
+        if (parent == ROOT_ID) {
             val rootTabs = mapRootTabs(core.autoRootTabs(), artAuthority, packageName)
-            return PagedChildrenResult(paginate(rootTabs, page, pageSize), rootTabs.size)
+            val pageItems = paginate(rootTabs, page, pageSize).map { scopedItem(it, offline) }
+            return PagedChildrenResult(pageItems, rootTabs.size)
         }
 
-        if (parentId == RECENT_ROOT_ID) {
-            val restored = PlaybackSessionStore.restoreSession(core, artAuthority)
+        if (parent == RECENT_ROOT_ID) {
+            val restored = PlaybackSessionStore.restoreSession(core, artAuthority, offlineOnly = offline)
                 ?: return PagedChildrenResult(emptyList(), 0)
             val lastPlayed = restored.items.getOrNull(restored.startIndex)
                 ?: return PagedChildrenResult(emptyList(), 0)
-            return PagedChildrenResult(paginate(listOf(lastPlayed), page, pageSize), 1)
+            val resume = lastPlayed.buildUpon().setMediaId("$PREFIX_RESUME${lastPlayed.mediaId}").build()
+            return PagedChildrenResult(paginate(listOf(scopedItem(resume, offline)), page, pageSize), 1)
         }
 
-        val rawNodes = core.autoChildrenWithOffline(parentId, offlineOnly)
-        val filteredNodes = if (offlineOnly) {
-            rawNodes.filter { node ->
-                node.isOfflineReady ||
-                    node.kind == FfiAutoNodeKind.TAB ||
-                    (node.kind == FfiAutoNodeKind.FOLDER && !node.playable)
-            }
-        } else {
-            rawNodes
+        // Rust filters by availability before paging. A partially downloaded collection
+        // remains playable offline even though it does not earn the full download badge.
+        if (parent == TAB_FOR_YOU) PlaybackSessionStore.awaitPendingSave()
+        val allNodes = core.autoChildrenWithOffline(parent, offline)
+        val start = range?.start?.coerceAtMost(allNodes.size) ?: 0
+        val nodes = if (range == null) allNodes else {
+            allNodes.subList(start, minOf(range.endExclusive, allNodes.size))
         }
-        val pagedNodes = paginate(filteredNodes, page, pageSize)
+        if (pageSize == Int.MAX_VALUE && AutoTrackRange.supports(parent) &&
+            nodes.size > AutoTrackRange.PAGE_SIZE
+        ) {
+            val folders = AutoTrackRange.folders(parent, start, nodes.size)
+            val items = paginate(folders, page, pageSize).map { scopedItem(it, offline) }
+            return PagedChildrenResult(items, folders.size)
+        }
+        if (nodes.isEmpty()) {
+            val hint = AutoLibraryState.emptyHint(core, parent, offline)
+                ?: return PagedChildrenResult(emptyList(), 0)
+            return PagedChildrenResult(paginate(listOf(hint), page, pageSize), 1)
+        }
+        val pagedNodes = paginate(nodes, page, pageSize)
 
         val trackIds = pagedNodes
             .filter { it.kind == FfiAutoNodeKind.TRACK }
@@ -583,7 +615,7 @@ object AutoBrowseTree {
             emptyMap()
         }
 
-        val mapped = pagedNodes.map { node ->
+        val mapped = pagedNodes.mapIndexed { pageIndex, node ->
             val details = if (node.kind == FfiAutoNodeKind.TRACK) {
                 trackDetailsById[extractTrackId(node.id)]
             } else {
@@ -601,12 +633,15 @@ object AutoBrowseTree {
                 node = node,
                 artAuthority = artAuthority,
                 trackDetails = details,
-                parentBrowseId = parentId,
+                parentBrowseId = parent,
                 packageName = packageName,
                 isArtCached = artCached,
-            )
+                // Radio is generated anew on each request. Only ordered playlists
+                // can contain more than one occurrence of the same recording.
+                trackPosition = if (parent.startsWith(PREFIX_PLAYLIST)) start + page * pageSize + pageIndex else null,
+            ).let { scopedItem(it, offline) }
         }
-        return PagedChildrenResult(mapped, filteredNodes.size)
+        return PagedChildrenResult(mapped, nodes.size)
     }
 
     /**
@@ -647,21 +682,43 @@ object AutoBrowseTree {
         return items.subList(start, endLong.toInt())
     }
 
-    fun contextualTrackId(parentId: String, rawTrackId: String): String =
-        "$CONTEXT_PREFIX$parentId$CONTEXT_SEPARATOR$rawTrackId"
+    // A legacy controller can send only the media ID back to us, without LibraryParams
+    // or extras. Keep the requested scope on both folders and playable items.
+    fun isOfflineId(mediaId: String): Boolean = mediaId.startsWith(PREFIX_OFFLINE)
+
+    fun unscopedId(mediaId: String): String = mediaId.removePrefix(PREFIX_OFFLINE)
+
+    fun offlineId(mediaId: String): String = "$PREFIX_OFFLINE$mediaId"
+
+    fun scopedItem(item: MediaItem, offlineOnly: Boolean): MediaItem =
+        if (offlineOnly && !isOfflineId(item.mediaId)) {
+            item.buildUpon().setMediaId(offlineId(item.mediaId)).build()
+        } else {
+            item
+        }
+
+    fun contextualTrackId(parentId: String, rawTrackId: String, position: Int? = null): String {
+        val slot = position?.let { "$it:" }.orEmpty()
+        return "$CONTEXT_PREFIX$slot$parentId$CONTEXT_SEPARATOR$rawTrackId"
+    }
 
     fun parseContextualTrackId(mediaId: String): ContextualTrackRef? {
-        if (!mediaId.startsWith(CONTEXT_PREFIX)) return null
-        val sepIndex = mediaId.indexOf(CONTEXT_SEPARATOR)
+        val id = unscopedId(mediaId)
+        if (!id.startsWith(CONTEXT_PREFIX)) return null
+        val sepIndex = id.indexOf(CONTEXT_SEPARATOR)
         if (sepIndex <= CONTEXT_PREFIX.length) return null
-        val parentId = mediaId.substring(CONTEXT_PREFIX.length, sepIndex)
-        val trackId = mediaId.substring(sepIndex + CONTEXT_SEPARATOR.length)
+        val parent = id.substring(CONTEXT_PREFIX.length, sepIndex)
+        // Older head units may have saved an ID with no occurrence.
+        val position = parent.substringBefore(':').toIntOrNull()
+        val parentId = if (position == null) parent else parent.substringAfter(':')
+        val trackId = id.substring(sepIndex + CONTEXT_SEPARATOR.length)
         if (parentId.isBlank() || trackId.isBlank()) return null
-        return ContextualTrackRef(parentId = parentId, trackId = trackId)
+        return ContextualTrackRef(parentId = parentId, trackId = trackId, position = position)
     }
 
     fun extractTrackId(mediaId: String): String =
-        parseContextualTrackId(mediaId)?.trackId ?: mediaId.removePrefix(PREFIX_TRACK)
+        parseContextualTrackId(mediaId)?.trackId
+            ?: unscopedId(mediaId).removePrefix(PREFIX_RESUME).removePrefix(PREFIX_TRACK)
 
     /** Resolves the canonical Navidrome track ID from a Media3 [MediaItem]. */
     fun resolveTrackId(item: MediaItem): String =
@@ -785,7 +842,7 @@ object AutoBrowseTree {
         FfiAutoNodeKind.FOLDER, FfiAutoNodeKind.TAB -> "playlist"
     }
 
-    private fun buildNowPlayingContextLine(
+    internal fun buildNowPlayingContextLine(
         albumName: String,
         sourceLabel: String?,
         isDiscovery: Boolean,

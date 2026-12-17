@@ -11,7 +11,7 @@ use shared::recommendation::fold_name;
 use shared::search_norm::{classify_track_variant, fold_search_text};
 
 use super::models::{
-    AlbumDetailResponse, AlbumTrackItem, ArtistDetailResponse, ArtistHit, DeezerAlbumDetail,
+    AlbumDetailResponse, AlbumPage, AlbumTrackItem, ArtistDetailResponse, ArtistHit, DeezerAlbumDetail,
     DeezerAlbumTrack, DeezerArtistAlbum, DeezerArtistDetail, DeezerPlaylist, DeezerPlaylistTrack,
     DeezerRelatedArtist, DeezerSearchAlbum, DeezerSearchArtist, DeezerSearchTrack, DeezerTrack,
     Envelope, PlaylistResponse, PlaylistTrackItem, RadioTrack,
@@ -46,29 +46,14 @@ const MAX_ALBUM_TRACK_PAGES: usize = 20;
 /// Maximum total tracks collected for a single Deezer album detail.
 const MAX_ALBUM_TRACKS: usize = 1000;
 
-/// Safely turns a Deezer pagination `next` URL (full URL or relative path) into a
-/// relative `/album/{album_id}/tracks?...` path so pagination always stays pinned to
-/// `self.base_url`.
-fn album_tracks_next_path(next: &str, album_id: u64) -> Option<String> {
-    let trimmed = next.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let expected_path = format!("/album/{album_id}/tracks");
-    if let Some(rest) = trimmed.strip_prefix(&expected_path) {
-        if rest.is_empty() || rest.starts_with('?') {
-            return Some(trimmed.to_string());
-        }
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed).ok()?;
-    if parsed.path() != expected_path {
-        return None;
-    }
-    match parsed.query() {
-        Some(q) if !q.is_empty() => Some(format!("{expected_path}?{q}")),
-        _ => None,
-    }
+pub(crate) struct ResolvedAlbum<M, T> {
+    pub metadata: M,
+    pub tracks: Vec<T>,
+    pub total: Option<u32>,
+}
+
+fn incomplete_album(received: usize, total: Option<u32>) -> KnowledgeError {
+    KnowledgeError::IncompleteDeezerAlbum { received, total }
 }
 
 /// Upper bound on unhashed folded cache key fragments before hashing with SHA-256.
@@ -192,7 +177,7 @@ impl DeezerClient {
     }
 
     pub async fn artist_radio(&self, id: u64) -> Result<Vec<DeezerTrack>, KnowledgeError> {
-        let key = format!("kc1:deezer:radio:{id}");
+        let key = format!("kc2:deezer:radio:{id}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_RADIO, async {
             let tracks: Vec<RadioTrack> =
                 self.list(&format!("/artist/{id}/radio?limit=100")).await?;
@@ -201,6 +186,7 @@ impl DeezerClient {
                 .map(|t| DeezerTrack {
                     artist: t.artist.name,
                     title: t.title,
+                    album: t.album.map(|a| a.title),
                 })
                 .collect())
         })
@@ -297,36 +283,106 @@ impl DeezerClient {
         .await
     }
 
+    /// Share links can omit catalog IDs. Both readers must still receive every track,
+    /// using the same page limits, response bounds and host policy as playlist imports.
+    pub(crate) async fn album_bounded<M: DeserializeOwned, T: DeserializeOwned>(
+        &self,
+        id: u64,
+        max_tracks: usize,
+        enforce_deezer_host: bool,
+    ) -> Result<Option<ResolvedAlbum<M, T>>, KnowledgeError> {
+        let (http, gate) = self.bounded_http(enforce_deezer_host)?;
+        let Some(album) = self
+            .get_bounded::<AlbumPage<M, T>>(&http, &gate, &format!("/album/{id}"))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(e) = album.error {
+            if e.code == NO_DATA {
+                return Ok(None);
+            }
+            return Err(KnowledgeError::Deezer {
+                code: e.code,
+                message: e.message,
+            });
+        }
+
+        let mut total = album.nb_tracks;
+        let mut tracks = Vec::new();
+        let mut page = album.tracks;
+        let mut pages_fetched = 0;
+        loop {
+            let mut has_next = false;
+            if let Some(current) = page {
+                if let Some(e) = current.error {
+                    if e.code == NO_DATA {
+                        return Err(incomplete_album(tracks.len(), total));
+                    }
+                    return Err(KnowledgeError::Deezer {
+                        code: e.code,
+                        message: e.message,
+                    });
+                }
+                total = total.max(current.total);
+                let items = current.data.unwrap_or_default();
+                if pages_fetched > 0 && items.is_empty() {
+                    return Err(incomplete_album(tracks.len(), total));
+                }
+                has_next = current.next.is_some();
+                tracks.extend(items);
+            } else if pages_fetched > 0 {
+                return Err(incomplete_album(tracks.len(), total));
+            }
+
+            let count = (total.unwrap_or_default() as usize)
+                .max(tracks.len() + usize::from(has_next));
+            if count > max_tracks {
+                return Err(KnowledgeError::DeezerAlbumTooLarge {
+                    count,
+                    limit: max_tracks,
+                });
+            }
+            if count == tracks.len() {
+                break;
+            }
+            if pages_fetched >= MAX_ALBUM_TRACK_PAGES {
+                return Err(incomplete_album(tracks.len(), total));
+            }
+
+            // Advance from the actual count. A stale or foreign next link must
+            // never skip tracks, repeat a page or change the request host.
+            let index = tracks.len();
+            let path = format!("/album/{id}/tracks?index={index}&limit={ALBUM_TRACKS_PAGE_SIZE}");
+            page = match self.get_bounded::<Envelope<T>>(&http, &gate, &path).await {
+                Err(KnowledgeError::Remote(RemoteError::Status {
+                    status: 404 | 403, ..
+                })) => return Err(incomplete_album(tracks.len(), total)),
+                result => result?,
+            };
+            pages_fetched += 1;
+        }
+        if tracks.is_empty() {
+            return Err(incomplete_album(0, total));
+        }
+        Ok(Some(ResolvedAlbum {
+            metadata: album.metadata,
+            total: total.map(|n| n.max(tracks.len() as u32)),
+            tracks,
+        }))
+    }
+
     pub async fn album_detail(&self, id: u64) -> Result<Option<DeezerAlbumDetail>, KnowledgeError> {
-        let key = format!("kc1:deezer:album:{id}");
+        // Old cache entries could contain only the embedded page.
+        let key = format!("kc2:deezer:album:{id}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_DETAIL, async {
-            let Some(raw) = self
-                .http
-                .get::<serde_json::Value>(&format!("/album/{id}"))
+            let Some(album) = self
+                .album_bounded::<AlbumDetailResponse, AlbumTrackItem>(id, MAX_ALBUM_TRACKS, true)
                 .await?
             else {
                 return Ok(None);
             };
-            let embedded_next = raw
-                .get("tracks")
-                .and_then(|t| t.get("next"))
-                .and_then(|n| n.as_str())
-                .map(str::to_string);
-            let resp: AlbumDetailResponse = serde_json::from_value(raw).map_err(|e| {
-                RemoteError::Unreadable {
-                    service: "Deezer",
-                    detail: e.to_string(),
-                }
-            })?;
-            if let Some(e) = resp.error {
-                if e.code == NO_DATA {
-                    return Ok(None);
-                }
-                return Err(KnowledgeError::Deezer {
-                    code: e.code,
-                    message: e.message,
-                });
-            }
+            let resp = album.metadata;
             let Some(album_id) = resp.id else {
                 return Err(RemoteError::Unreadable {
                     service: "Deezer",
@@ -348,82 +404,16 @@ impl DeezerClient {
                 }
                 .into());
             };
-            let mut tracks: Vec<DeezerAlbumTrack> = resp
+            let tracks = album
                 .tracks
-                .map(|t| {
-                    t.data
-                        .into_iter()
-                        .take(MAX_ALBUM_TRACKS)
-                        .map(|item| DeezerAlbumTrack {
-                            id: item.id,
-                            title: item.title,
-                            duration: item.duration,
-                            artist: item.artist.unwrap_or_else(|| artist.clone()),
-                        })
-                        .collect()
+                .into_iter()
+                .map(|item| DeezerAlbumTrack {
+                    id: item.id,
+                    title: item.title,
+                    duration: item.duration,
+                    artist: item.artist.unwrap_or_else(|| artist.clone()),
                 })
-                .unwrap_or_default();
-
-            let expected_total = resp.nb_tracks.map(|n| n as usize);
-            let mut next_url = embedded_next;
-            let mut pages_fetched = 0usize;
-            let mut seen_paths = std::collections::HashSet::new();
-
-            while pages_fetched < MAX_ALBUM_TRACK_PAGES
-                && tracks.len() < MAX_ALBUM_TRACKS
-                && (next_url.is_some()
-                    || expected_total.is_some_and(|total| tracks.len() < total))
-            {
-                let path = next_url
-                    .as_deref()
-                    .and_then(|u| album_tracks_next_path(u, id))
-                    .unwrap_or_else(|| {
-                        format!(
-                            "/album/{id}/tracks?index={}&limit={ALBUM_TRACKS_PAGE_SIZE}",
-                            tracks.len()
-                        )
-                    });
-                if !seen_paths.insert(path.clone()) {
-                    break;
-                }
-                let Some(envelope) = self
-                    .http
-                    .get::<Envelope<AlbumTrackItem>>(&path)
-                    .await?
-                else {
-                    break;
-                };
-                if let Some(e) = envelope.error {
-                    if e.code == NO_DATA {
-                        break;
-                    }
-                    return Err(KnowledgeError::Deezer {
-                        code: e.code,
-                        message: e.message,
-                    });
-                }
-                let page_items = envelope.data.unwrap_or_default();
-                if page_items.is_empty() {
-                    break;
-                }
-                for item in page_items {
-                    if tracks.len() >= MAX_ALBUM_TRACKS {
-                        break;
-                    }
-                    tracks.push(DeezerAlbumTrack {
-                        id: item.id,
-                        title: item.title,
-                        duration: item.duration,
-                        artist: item.artist.unwrap_or_else(|| artist.clone()),
-                    });
-                }
-                pages_fetched += 1;
-                next_url = envelope.next;
-            }
-
-            let nb_tracks = resp
-                .nb_tracks
-                .map(|n| n.max(tracks.len() as u32));
+                .collect();
 
             Ok(Some(DeezerAlbumDetail {
                 id: album_id,
@@ -432,7 +422,7 @@ impl DeezerClient {
                 cover_big: resp.cover_big,
                 release_date: clean_release_date(resp.release_date),
                 record_type: resp.record_type,
-                nb_tracks,
+                nb_tracks: album.total,
                 artist,
                 tracks,
             }))
@@ -734,26 +724,7 @@ impl DeezerClient {
         const PAGE_SIZE: usize = 100;
         const MAX_EXTRA_PAGES: usize = 10;
 
-        let redirect = if enforce_deezer_host {
-            pinned_https_redirect("api.deezer.com")
-        } else {
-            Policy::none()
-        };
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(self.pace.timeout)
-            .connect_timeout(Duration::from_secs(5))
-            .redirect(redirect)
-            .build()
-            .map_err(|e| RemoteError::Unavailable {
-                service: "Deezer",
-                detail: e.without_url().to_string(),
-            })?;
-        let gate = HostGate::of(&self.base_url).map_err(|detail| RemoteError::Unavailable {
-            service: "Deezer",
-            detail,
-        })?;
-
+        let (http, gate) = self.bounded_http(enforce_deezer_host)?;
         let Some(resp) = self
             .get_bounded::<PlaylistResponse>(&http, &gate, &format!("/playlist/{id}"))
             .await?
@@ -853,6 +824,32 @@ impl DeezerClient {
             nb_tracks,
             tracks,
         }))
+    }
+
+    fn bounded_http(
+        &self,
+        enforce_deezer_host: bool,
+    ) -> Result<(reqwest::Client, Arc<HostGate>), KnowledgeError> {
+        let redirect = if enforce_deezer_host {
+            pinned_https_redirect("api.deezer.com")
+        } else {
+            Policy::none()
+        };
+        let http = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(self.pace.timeout)
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(redirect)
+            .build()
+            .map_err(|e| RemoteError::Unavailable {
+                service: "Deezer",
+                detail: e.without_url().to_string(),
+            })?;
+        let gate = HostGate::of(&self.base_url).map_err(|detail| RemoteError::Unavailable {
+            service: "Deezer",
+            detail,
+        })?;
+        Ok((http, gate))
     }
 
     async fn get_bounded<T: DeserializeOwned>(
@@ -1019,7 +1016,8 @@ mod tests {
             tracks[0],
             DeezerTrack {
                 artist: "Carlos Maria Trindade".into(),
-                title: "Segresos M".into()
+                title: "Segresos M".into(),
+                album: None,
             }
         );
         assert_eq!(
@@ -1087,7 +1085,7 @@ mod tests {
             cache.ttls(),
             vec![
                 ("kc1:deezer:artist:fishmans".to_string(), 30 * DAY),
-                ("kc1:deezer:radio:4193009".to_string(), 7 * DAY),
+                ("kc2:deezer:radio:4193009".to_string(), 7 * DAY),
             ]
         );
     }
@@ -1230,8 +1228,8 @@ mod tests {
         assert_eq!(
             cache.ttls(),
             vec![
-                ("kc1:deezer:album:99".to_string(), TTL_DEEZER_DETAIL),
-                ("kc1:deezer:album:40404".to_string(), TTL_DEEZER_DETAIL),
+                ("kc2:deezer:album:99".to_string(), TTL_DEEZER_DETAIL),
+                ("kc2:deezer:album:40404".to_string(), TTL_DEEZER_DETAIL),
             ]
         );
     }
@@ -1456,6 +1454,7 @@ mod tests {
 
     #[tokio::test]
     async fn album_detail_paginates_tracks_across_multiple_pages() {
+        use crate::playlist_import::deezer::fetch_album_from;
         use crate::test_http::serve_fn;
 
         let make_track = |n: u64| {
@@ -1527,20 +1526,76 @@ mod tests {
                 "/album/777/tracks?index=50&limit=50",
             ]
         );
+
+        let shared = fetch_album_from(&base, "777", "https://www.deezer.com/album/777", false)
+            .await
+            .unwrap();
+        assert_eq!(shared.title, detail.title);
+        assert_eq!(shared.truncated_note, None);
+        assert!(shared
+            .tracks
+            .iter()
+            .map(|t| &t.title)
+            .eq(detail.tracks.iter().map(|t| &t.title)));
+    }
+
+    #[tokio::test]
+    async fn empty_second_album_page_blocks_share_and_acquisition_without_caching_a_partial_list() {
+        use crate::playlist_import::deezer::fetch_album_from;
+        use crate::test_http::serve_fn;
+
+        let (base, seen) = serve_fn(|req| match req.target.as_str() {
+            "/album/777" => ok(r#"{
+                "id": 777, "title": "Box Set", "nb_tracks": 60,
+                "artist": {"id": 55, "name": "The Beatles"},
+                "tracks": {"data": [{"id": 1, "title": "Opening Song"}]}
+            }"#),
+            "/album/777/tracks?index=1&limit=50" => ok(r#"{"data": [], "total": 1}"#),
+            other => panic!("unexpected Deezer pagination target: {other}"),
+        });
+        let dz = client(&base);
+        let err = dz.get_catalog_album_detail(777).await.unwrap_err();
+        assert!(matches!(
+            err,
+            KnowledgeError::IncompleteDeezerAlbum { received: 1, total: Some(60) }
+        ));
+        let err = dz.get_album_with_tracks(777).await.unwrap_err();
+        assert!(err.to_string().contains("1 of 60"), "{err}");
+        let err = fetch_album_from(&base, "777", "https://www.deezer.com/album/777", false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("1 of 60"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn shared_album_over_import_limit_is_never_silently_truncated() {
+        use crate::playlist_import::deezer::fetch_album_from;
+
+        let (base, seen) = serve(vec![ok(r#"{"tracks": {"total": 501, "data": []}}"#)]);
+        let err = fetch_album_from(&base, "777", "https://www.deezer.com/album/777", false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("501"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_followup_page_is_incomplete_even_without_a_total() {
+        let album = r#"{
+            "id": 777, "title": "Box Set", "artist": {"id": 55, "name": "Artist"},
+            "tracks": {"data": [{"id": 1, "title": "Opener"}], "next": "/album/777/tracks?index=1"}
+        }"#;
+        let (base, _) = serve(vec![ok(album), Reply { status: 404, body: String::new() }]);
+        let err = client(&base).album_detail(777).await.unwrap_err();
+        assert!(matches!(
+            err,
+            KnowledgeError::IncompleteDeezerAlbum { received: 1, total: None }
+        ));
     }
 
     #[tokio::test]
     async fn album_detail_pagination_respects_page_cap_and_rejects_foreign_next_path() {
-        assert_eq!(
-            album_tracks_next_path("https://api.deezer.com/album/777/tracks?index=50", 777)
-                .as_deref(),
-            Some("/album/777/tracks?index=50")
-        );
-        assert_eq!(
-            album_tracks_next_path("https://evil.example/album/999/tracks?index=50", 777),
-            None
-        );
-
         use crate::test_http::serve_fn;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1551,16 +1606,17 @@ mod tests {
                 ok(r#"{
                     "id": 888,
                     "title": "Endless Box Set",
-                    "nb_tracks": 2000,
+                    "nb_tracks": 200,
                     "artist": {"id": 1, "name": "Artist"},
                     "tracks": {"data": [{"id": 1, "title": "T1", "duration": 180}]}
                 }"#)
             } else {
                 let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                assert_eq!(req.target, format!("/album/888/tracks?index={n}&limit=50"));
                 let next_idx = n * 2 + 1;
                 let body = serde_json::json!({
                     "data": [{"id": next_idx, "title": format!("T{next_idx}"), "duration": 180}],
-                    "next": format!("https://api.deezer.com/album/888/tracks?index={next_idx}")
+                    "next": format!("https://example.org/album/999/tracks?index={next_idx}")
                 })
                 .to_string();
                 ok(&body)
@@ -1568,9 +1624,9 @@ mod tests {
         });
 
         let dz = client(&base);
-        let detail = dz.album_detail(888).await.unwrap().unwrap();
+        let err = dz.album_detail(888).await.unwrap_err();
         assert_eq!(calls.load(Ordering::SeqCst), MAX_ALBUM_TRACK_PAGES);
-        assert_eq!(detail.tracks.len(), 1 + MAX_ALBUM_TRACK_PAGES);
+        assert!(err.to_string().contains("21 of 200"), "{err}");
     }
 
     #[tokio::test]

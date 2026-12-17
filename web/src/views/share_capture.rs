@@ -21,7 +21,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::views::SearchRouteQuery;
-use crate::web_player::{acquire_key, use_studio, ManualChoiceModalState};
+use crate::web_player::{acquire_key, use_studio};
 use crate::Route;
 
 /// URL query parameters for `#[route("/share-capture?:..query")]`.
@@ -527,19 +527,19 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     div {
                                         role: "status",
                                         aria_live: "polite",
-                                        class: "px-3.5 py-2.5 rounded-[10px] bg-beet-sunken border border-beet-border-default flex items-center justify-between gap-3",
+                                        class: "px-3.5 py-2.5 rounded-[10px] bg-beet-sunken border border-beet-border-default flex flex-wrap items-center justify-between gap-3",
                                         div { class: "flex items-center gap-2 min-w-0",
                                             if st.badge.is_in_flight() {
                                                 IconLoader { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
                                             }
-                                            span { class: "text-[12.5px] font-medium text-beet-text-primary truncate",
+                                            span { class: "text-[12.5px] font-medium text-beet-text-primary leading-[1.4] break-words",
                                                 match &st.badge {
                                                     AcquireStageBadge::Acquiring { label: Some(lbl) } => lbl.clone(),
                                                     AcquireStageBadge::Acquiring { label: None } => "Finding track match...".to_string(),
                                                     AcquireStageBadge::Importing => "Adding to your library...".to_string(),
                                                     AcquireStageBadge::Indexing => "Finishing up in your library...".to_string(),
                                                     AcquireStageBadge::NeedsManualChoice { message } => {
-                                                        message.clone().unwrap_or_else(|| "Pick a source to continue".to_string())
+                                                        message.clone().unwrap_or_else(|| "Choose a version to continue".to_string())
                                                     }
                                                     AcquireStageBadge::Failed { message } => {
                                                         message.clone().unwrap_or_else(|| "Could not download this track".to_string())
@@ -547,29 +547,12 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 }
                                             }
                                         }
-                                        if let Some((search_id, groups)) = st.manual_choice.clone() {
-                                            {
-                                                let m_mbid = st.recording_mbid.clone();
-                                                let m_cid = st.catalog_id.clone();
-                                                let m_artist = st.artist.clone();
-                                                let m_title = st.title.clone();
-                                                rsx! {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "h-8 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
-                                                        onclick: move |_| {
-                                                            studio.manual_choice_modal.set(Some(ManualChoiceModalState {
-                                                                recording_mbid: m_mbid.clone(),
-                                                                catalog_id: m_cid.clone(),
-                                                                artist: m_artist.clone(),
-                                                                title: m_title.clone(),
-                                                                search_id: search_id.clone(),
-                                                                groups: groups.clone(),
-                                                            }));
-                                                        },
-                                                        "Pick Source"
-                                                    }
-                                                }
+                                        if st.manual_choice.is_some() {
+                                            button {
+                                                r#type: "button",
+                                                class: "min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
+                                                onclick: move |_| studio.open_acquire_picker(&key),
+                                                "Choose a version"
                                             }
                                         }
                                     }

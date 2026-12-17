@@ -141,9 +141,7 @@ pub async fn update_navidrome_admin_settings(
         .await
         .map_err(failure_error)?;
     if !settings.username.is_empty() && settings.has_password {
-        tokio::spawn(async {
-            let _ = crate::core::navidrome_libraries::sync_all_user_libraries().await;
-        });
+        crate::core::navidrome_libraries::request_library_sync();
     }
     Ok(settings)
 }
@@ -245,40 +243,33 @@ pub(crate) mod stored_admin {
     ) -> Result<(), Failure> {
         let stored = |e| database_failure(Stage::Input, e);
         let username = update.username.trim();
+        let mut tx = db.begin().await.map_err(|e| stored(e.to_string()))?;
         if username.is_empty() {
-            AppConfig::delete_in(db, keys::NAVIDROME_ADMIN_USERNAME)
+            AppConfig::delete_in(&mut *tx, keys::NAVIDROME_ADMIN_USERNAME)
                 .await
                 .map_err(stored)?;
-            AppConfig::delete_in(db, keys::NAVIDROME_ADMIN_PASSWORD)
+            AppConfig::delete_in(&mut *tx, keys::NAVIDROME_ADMIN_PASSWORD)
                 .await
                 .map_err(stored)?;
-            AppConfig::set_in(
-                db,
-                crate::services::NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY,
-                "true",
-            )
-            .await
-            .map_err(stored)?;
-            return Ok(());
-        }
-
-        AppConfig::set_in(db, keys::NAVIDROME_ADMIN_USERNAME, username)
-            .await
-            .map_err(stored)?;
-        if let Some(password) = update.password.as_deref().filter(|p| !p.is_empty()) {
-            let encrypted = crate::crypto::encrypt(key, password).map_err(stored)?;
-            AppConfig::set_in(db, keys::NAVIDROME_ADMIN_PASSWORD, &encrypted)
+        } else {
+            AppConfig::set_in(&mut *tx, keys::NAVIDROME_ADMIN_USERNAME, username)
                 .await
                 .map_err(stored)?;
+            if let Some(password) = update.password.as_deref().filter(|p| !p.is_empty()) {
+                let encrypted = crate::crypto::encrypt(key, password).map_err(stored)?;
+                AppConfig::set_in(&mut *tx, keys::NAVIDROME_ADMIN_PASSWORD, &encrypted)
+                    .await
+                    .map_err(stored)?;
+            }
         }
         AppConfig::set_in(
-            db,
+            &mut *tx,
             crate::services::NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY,
             "true",
         )
         .await
         .map_err(stored)?;
-        Ok(())
+        tx.commit().await.map_err(|e| stored(e.to_string()))
     }
 }
 

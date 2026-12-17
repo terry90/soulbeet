@@ -1049,6 +1049,9 @@ pub(super) fn dispatch_local_player_command(
     #[cfg(feature = "web")] audio_for_cmd: &Rc<Option<WebAudioEngine>>,
     mut cmd: PlayerCommand,
 ) {
+    if super::connect::route_hydrating_command(studio, &cmd) {
+        return;
+    }
     let mut player_state = playback.player_state;
     let mut position_secs = playback.position_secs;
     let mut duration_secs = playback.duration_secs;
@@ -1058,7 +1061,10 @@ pub(super) fn dispatch_local_player_command(
     let mut endless_empty_key = playback.endless_empty_key;
     #[cfg(feature = "web")]
     let bootstrap = studio.bootstrap;
+    let mut connect_queue_rev = studio.connect_queue_rev;
     let mut transfer_gen = studio.transfer_gen;
+    #[cfg(any(feature = "web", test))]
+    let mut pending_connect_transfer = studio.pending_connect_transfer;
 
     // Normalize incoming tracks against pending discovery IDs (handles ReportRealPath=false).
     match &mut cmd {
@@ -1096,6 +1102,18 @@ pub(super) fn dispatch_local_player_command(
     let mut pos = *position_secs.peek();
     let mut dur = *duration_secs.peek();
     let (prev_pos, prev_dur) = (pos, dur);
+
+    #[cfg(any(feature = "web", test))]
+    if !super::connect::supersedes_connect_hydration(&cmd) {
+        let current_gen = *transfer_gen.peek();
+        if let Some(slots) = pending_connect_transfer
+            .write()
+            .as_mut()
+            .and_then(|transfer| transfer.slots_mut(current_gen))
+        {
+            slots.observe_local(&player_state.peek(), &cmd);
+        }
+    }
 
     player_state
         .write()
@@ -1171,28 +1189,11 @@ pub(super) fn dispatch_local_player_command(
         let next = seek_revision.peek().wrapping_add(1);
         seek_revision.set(next);
     }
-    if matches!(
-        cmd,
-        PlayerCommand::PlayTrack(_)
-            | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::LoadQueue { .. }
-            | PlayerCommand::SelectQueueIndex(_)
-            | PlayerCommand::PlayQueueShuffled { .. }
-            | PlayerCommand::ReplaceUpcoming { .. }
-            | PlayerCommand::ClearQueue
-            | PlayerCommand::RemoveFromQueue(_)
-            | PlayerCommand::MoveQueueItem { .. }
-            | PlayerCommand::RemoveTrackFromQueue(_)
-            | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
-            | PlayerCommand::EnqueueNext(_)
-            | PlayerCommand::EnqueueLast(_)
-            | PlayerCommand::EnqueueNextBatch(_)
-            | PlayerCommand::EnqueueLastBatch(_)
-            | PlayerCommand::SetEndless(_)
-            | PlayerCommand::AppendEndless { .. }
-            | PlayerCommand::RefreshEndless
-            | PlayerCommand::PromoteToManual(_)
-    ) {
+    if super::connect::mutates_connect_queue(&cmd) {
+        let next_rev = connect_queue_rev.peek().wrapping_add(1);
+        connect_queue_rev.set(next_rev);
+    }
+    if super::connect::supersedes_connect_hydration(&cmd) {
         let next = transfer_gen.peek().wrapping_add(1);
         transfer_gen.set(next);
     }
@@ -1685,7 +1686,11 @@ pub(super) fn use_endless_effects(
             .map(|s| s.endless_include_discovery)
             .unwrap_or(false);
 
+        // The transferred track may already be playing while the rest of the queue
+        // is loading. Refilling now would invalidate the pending replacement.
+        let hydrating = (studio.connect_hydration_gen)() == Some((studio.transfer_gen)());
         if !endless
+            || hydrating
             || repeat != RepeatMode::Off
             || is_remote
             || offline_only
@@ -1768,6 +1773,11 @@ pub(super) fn use_endless_effects(
             let res = auth.call(api::endless_next(req)).await;
             endless_in_flight.set(false);
             dispatcher.call(PlayerCommand::SetEndlessLoading(false));
+            if player_state.peek().queue_generation != expected_gen
+                || *studio.connect_hydration_gen.peek() == Some(*studio.transfer_gen.peek())
+            {
+                return;
+            }
 
             match res {
                 Ok(resp) => {

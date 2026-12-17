@@ -85,6 +85,7 @@ struct SearchContext {
     /// The slskd search running now: the search's own id until a retry text is sent.
     slskd_id: String,
     keep_below_floor: bool,
+    skip_live_recordings: bool,
     /// When the first text was sent: the deadline counts from it for every retry.
     start_time: DateTime<Utc>,
     timeout: Duration,
@@ -779,6 +780,7 @@ impl SoulseekClient {
             tracks,
             text,
             keep_below_floor,
+            skip_live_recordings,
             priority,
             direct_scope,
         } = spec;
@@ -874,6 +876,7 @@ impl SoulseekClient {
                 retried_texts_sent: Vec::new(),
                 slskd_id: search_id.clone(),
                 keep_below_floor,
+                skip_live_recordings,
                 start_time: Utc::now(),
                 timeout,
                 stop_requested: false,
@@ -1121,6 +1124,7 @@ impl SoulseekClient {
                 context.album.as_deref(),
                 &context.tracks,
                 context.keep_below_floor,
+                context.skip_live_recordings,
             ),
         };
         albums.sort_by(|a, b| {
@@ -3169,6 +3173,7 @@ mod tests {
                 duration_s: Some(263),
             }],
             false,
+            false,
         )
         .albums;
         let score = |user: &str| albums.iter().find(|a| a.username == user).unwrap().score;
@@ -3191,6 +3196,7 @@ mod tests {
                 title: "O Holy Night".into(),
                 duration_s: None,
             }],
+            false,
             false,
         )
         .albums;
@@ -3220,8 +3226,14 @@ mod tests {
             title: "O Holy Night".into(),
             duration_s: Some(263),
         }];
-        let strict =
-            processing::process_search_responses(&responses, "Marrow Choir", None, &wanted, false);
+        let strict = processing::process_search_responses(
+            &responses,
+            "Marrow Choir",
+            None,
+            &wanted,
+            false,
+            false,
+        );
         assert_eq!((strict.not_audio, strict.below_floor), (1, 1));
         assert_eq!(
             strict
@@ -3231,8 +3243,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["carol_shares"]
         );
-        let kept =
-            processing::process_search_responses(&responses, "Marrow Choir", None, &wanted, true);
+        let kept = processing::process_search_responses(
+            &responses,
+            "Marrow Choir",
+            None,
+            &wanted,
+            true,
+            false,
+        );
         let erin = kept
             .albums
             .iter()
@@ -3257,9 +3275,15 @@ mod tests {
             title: "O Holy Night".into(),
             duration_s: Some(263),
         }];
-        let mut albums =
-            processing::process_search_responses(&responses, "Marrow Choir", None, &wanted, true)
-                .albums;
+        let mut albums = processing::process_search_responses(
+            &responses,
+            "Marrow Choir",
+            None,
+            &wanted,
+            true,
+            false,
+        )
+        .albums;
         albums.sort_by(|a, b| a.username.cmp(&b.username));
         let carol: shared::download::DownloadableItem = albums[0].tracks[0].clone().into();
         assert_eq!(
@@ -4889,6 +4913,7 @@ mod tests {
                         retried_texts_sent: vec![],
                         slskd_id: id,
                         keep_below_floor: false,
+                        skip_live_recordings: false,
                         start_time: expired_time,
                         timeout: Duration::seconds(30),
                         stop_requested: false,

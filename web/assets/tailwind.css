@@ -266,6 +266,9 @@
     white-space: nowrap;
     border-width: 0;
   }
+  .\!relative {
+    position: relative !important;
+  }
   .absolute {
     position: absolute;
   }
@@ -1398,11 +1401,17 @@
   .min-w-\[220px\] {
     min-width: 220px;
   }
+  .min-w-fit {
+    min-width: fit-content;
+  }
   .min-w-full {
     min-width: 100%;
   }
   .flex-1 {
     flex: 1;
+  }
+  .flex-auto {
+    flex: auto;
   }
   .flex-none {
     flex: none;
@@ -3184,6 +3193,9 @@
   .break-words {
     overflow-wrap: break-word;
   }
+  .wrap-anywhere {
+    overflow-wrap: anywhere;
+  }
   .break-all {
     word-break: break-all;
   }
@@ -4679,9 +4691,6 @@
     .sm\:justify-end {
       justify-content: flex-end;
     }
-    .sm\:gap-1\.5 {
-      gap: calc(var(--spacing) * 1.5);
-    }
     .sm\:gap-2 {
       gap: calc(var(--spacing) * 2);
     }
@@ -4809,9 +4818,6 @@
     }
     .sm\:px-1\.5 {
       padding-inline: calc(var(--spacing) * 1.5);
-    }
-    .sm\:px-2 {
-      padding-inline: calc(var(--spacing) * 2);
     }
     .sm\:px-2\.5 {
       padding-inline: calc(var(--spacing) * 2.5);

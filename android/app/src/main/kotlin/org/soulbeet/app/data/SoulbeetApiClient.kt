@@ -2700,12 +2700,14 @@ class SoulbeetApiClient(
             localWeekday: Int = currentIsoWeekday(),
             lat: Double? = null,
             lon: Double? = null,
+            utcOffsetMinutes: Int = java.time.OffsetDateTime.now().offset.totalSeconds / 60,
         ): HttpUrl {
             val base = normalizeBaseUrl(serverUrl)
             val builder = "$base/api/discovery/contextual-mixes".toHttpUrlOrNull()
                 ?.newBuilder()
                 ?.addQueryParameter("local_hour", localHour.coerceIn(0, 23).toString())
                 ?.addQueryParameter("local_weekday", localWeekday.coerceIn(1, 7).toString())
+                ?.addQueryParameter("utc_offset_minutes", utcOffsetMinutes.toString())
                 ?: throw IOException("Invalid Soulbeet server URL")
             if (lat != null && lon != null) {
                 val sanitized = CoarseLocationProvider.sanitizeCoarseCoordinates(lat, lon)

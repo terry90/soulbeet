@@ -210,28 +210,37 @@ pub async fn fetch_contextual_mixes_with_context(
     auth: &Auth,
     live_location: bool,
 ) -> (Result<Vec<ContextualMixSummary>, ServerFnError>, bool) {
-    let local_hour = local_browser_hour();
-    let local_weekday = local_browser_weekday();
-    let (lat, lon, perm_denied) = if live_location {
+    let (coords, perm_denied) = if live_location {
         match fetch_browser_coarse_coords(false).await {
-            BrowserGeoResult::Coords(la, lo) => (Some(la), Some(lo), false),
-            BrowserGeoResult::PermissionDenied => (None, None, true),
-            BrowserGeoResult::Unavailable => (None, None, false),
+            BrowserGeoResult::Coords(la, lo) => (Some((la, lo)), false),
+            BrowserGeoResult::PermissionDenied => (None, true),
+            BrowserGeoResult::Unavailable => (None, false),
         }
     } else {
-        (None, None, false)
+        (None, false)
     };
-    let res = auth
-        .call(api::list_active_contextual_mixes(
-            local_hour,
-            local_weekday,
-            lat,
-            lon,
-        ))
-        .await;
-    (res, perm_denied)
+    (fetch_contextual_mixes_at(auth, coords).await, perm_denied)
 }
 
+/// Read the clock after any geolocation prompt. JS reports UTC minus local time.
+pub async fn fetch_contextual_mixes_at(
+    auth: &Auth,
+    coords: Option<(f64, f64)>,
+) -> Result<Vec<ContextualMixSummary>, ServerFnError> {
+    #[cfg(target_arch = "wasm32")]
+    let offset_minutes = Some((-js_sys::Date::new_0().get_timezone_offset()) as i16);
+    #[cfg(not(target_arch = "wasm32"))]
+    let offset_minutes = None;
+    let (lat, lon) = coords.unzip();
+    auth.call(api::list_active_contextual_mixes(
+        local_browser_hour(),
+        local_browser_weekday(),
+        offset_minutes,
+        lat,
+        lon,
+    ))
+    .await
+}
 
 /// Clock, weather validity boundary timer, and visibility/focus/online refresh scheduler
 /// for contextual mixes.

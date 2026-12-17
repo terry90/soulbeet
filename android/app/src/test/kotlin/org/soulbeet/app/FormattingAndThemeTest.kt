@@ -537,9 +537,11 @@ class FormattingAndThemeTest {
                 localWeekday = 5,
                 lat = 45.764,
                 lon = -0.04,
+                utcOffsetMinutes = 345,
             )
             assertEquals("14", withCoords.queryParameter("local_hour"))
             assertEquals("5", withCoords.queryParameter("local_weekday"))
+            assertEquals("345", withCoords.queryParameter("utc_offset_minutes"))
             assertEquals("45.8", withCoords.queryParameter("lat"))
             assertEquals("0.0", withCoords.queryParameter("lon"))
 
@@ -549,7 +551,9 @@ class FormattingAndThemeTest {
                 localWeekday = 1,
                 lat = -33.8688,
                 lon = -70.6693,
+                utcOffsetMinutes = -210,
             )
+            assertEquals("-210", negativeCoords.queryParameter("utc_offset_minutes"))
             assertEquals("-33.9", negativeCoords.queryParameter("lat"))
             assertEquals("-70.7", negativeCoords.queryParameter("lon"))
 

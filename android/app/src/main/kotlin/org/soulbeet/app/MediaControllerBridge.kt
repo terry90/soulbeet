@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.AutoBrowseTree
@@ -42,6 +44,7 @@ import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetDataSourceFactory
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -69,6 +72,8 @@ class MediaControllerBridge(
     private var positionTickerJob: Job? = null
     private var pendingSeekTimeoutJob: Job? = null
     private val pendingActions = mutableListOf<(MediaController) -> Unit>()
+    private val enqueueDispatchMutex = Mutex()
+    private val queueResetGeneration = AtomicLong(0L)
 
     private var pendingSeekTargetMs: Long? = null
     private var pendingSeekTrackId: String? = null
@@ -568,11 +573,13 @@ class MediaControllerBridge(
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
         isAlbumContext: Boolean = false,
+        queueEndless: List<Boolean> = emptyList(),
     ) {
         if (tracks.isEmpty()) return
+        queueResetGeneration.incrementAndGet()
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val safePos = startPositionMs.coerceAtLeast(0L)
-        val mediaItems = tracks.map { track ->
+        val mediaItems = tracks.mapIndexed { slot, track ->
             AutoBrowseTree.mapTrack(
                 track = track,
                 artAuthority = artAuthority,
@@ -580,6 +587,7 @@ class MediaControllerBridge(
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = sourceLabel,
                 isAlbumContext = isAlbumContext,
+                isEndless = queueEndless.getOrNull(slot) == true,
             )
         }
         withControllerOrQueue { active ->
@@ -627,23 +635,7 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
-        withControllerOrQueue { active ->
-            val ops = planEnqueueChunks(
-                items = mediaItems,
-                enqueueNext = true,
-                isQueueEmpty = active.mediaItemCount == 0,
-            )
-            for (op in ops) {
-                val args = Bundle().apply {
-                    putParcelableArrayList(
-                        AutoCustomActions.EXTRA_MEDIA_ITEMS,
-                        mediaItemsToBundles(op.chunk),
-                    )
-                }
-                active.sendCustomCommand(op.command, args)
-            }
-            _snapshotTriggerFlow.tryEmit(Unit)
-        }
+        dispatchEnqueue(mediaItems, enqueueNext = true)
     }
 
     fun enqueueLast(
@@ -661,22 +653,43 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
-        withControllerOrQueue { active ->
-            val ops = planEnqueueChunks(
-                items = mediaItems,
-                enqueueNext = false,
-                isQueueEmpty = active.mediaItemCount == 0,
-            )
-            for (op in ops) {
-                val args = Bundle().apply {
-                    putParcelableArrayList(
-                        AutoCustomActions.EXTRA_MEDIA_ITEMS,
-                        mediaItemsToBundles(op.chunk),
+        dispatchEnqueue(mediaItems, enqueueNext = false)
+    }
+
+    private fun dispatchEnqueue(
+        mediaItems: List<MediaItem>,
+        enqueueNext: Boolean,
+    ) {
+        val dispatchGen = queueResetGeneration.get()
+        withControllerOrQueue {
+            scope.launch {
+                enqueueDispatchMutex.withLock {
+                    if (released || queueResetGeneration.get() != dispatchGen) return@withLock
+                    val active = controller ?: return@withLock
+                    val ops = planEnqueueChunks(
+                        items = mediaItems,
+                        enqueueNext = enqueueNext,
+                        isQueueEmpty = active.mediaItemCount == 0,
                     )
+                    val completed = dispatchEnqueueChunks(
+                        ops = ops,
+                        isStillValid = {
+                            !released && queueResetGeneration.get() == dispatchGen && controller === active
+                        },
+                    ) { op ->
+                        val args = Bundle().apply {
+                            putParcelableArrayList(
+                                AutoCustomActions.EXTRA_MEDIA_ITEMS,
+                                mediaItemsToBundles(op.chunk),
+                            )
+                        }
+                        active.sendCustomCommand(op.command, args)
+                    }
+                    if (completed) {
+                        _snapshotTriggerFlow.tryEmit(Unit)
+                    }
                 }
-                active.sendCustomCommand(op.command, args)
             }
-            _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
 
@@ -686,6 +699,7 @@ class MediaControllerBridge(
         sourceLabel: String? = null,
     ) {
         if (tracks.isEmpty()) return
+        queueResetGeneration.incrementAndGet()
         val mediaItems = tracks.map { track ->
             AutoBrowseTree.mapTrack(
                 track = track,
@@ -705,6 +719,7 @@ class MediaControllerBridge(
     }
 
     fun playContainer(mediaId: String, title: String? = null) {
+        queueResetGeneration.incrementAndGet()
         val item = MediaItem.Builder()
             .setMediaId(mediaId)
             .setMediaMetadata(
@@ -1054,6 +1069,7 @@ class MediaControllerBridge(
     }
 
     fun stopAndClear() {
+        queueResetGeneration.incrementAndGet()
         if (Looper.myLooper() != Looper.getMainLooper()) {
             scope.launch { stopAndClear() }
             return
@@ -1072,9 +1088,11 @@ class MediaControllerBridge(
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 
-    fun sendCustomAction(action: String): ListenableFuture<SessionResult>? {
+    private fun sendCustomAction(action: String, trackId: String): ListenableFuture<SessionResult>? {
         val active = controller ?: return null
-        return active.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY)
+        if (currentTrackIdOf(active) != trackId) return null
+        val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, trackId) }
+        return active.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -1116,8 +1134,8 @@ class MediaControllerBridge(
      * Returns `true` if the session handled the command with `RESULT_SUCCESS`, or `false` if no
      * controller is connected or the command returned an error.
      */
-    suspend fun sendCustomActionAndAwait(action: String): Boolean {
-        val future = sendCustomAction(action) ?: return false
+    suspend fun sendCustomActionAndAwait(action: String, trackId: String): Boolean {
+        val future = sendCustomAction(action, trackId) ?: return false
         return runCatching {
             future.await().resultCode == SessionResult.RESULT_SUCCESS
         }.getOrDefault(false)
@@ -1125,6 +1143,7 @@ class MediaControllerBridge(
 
     fun release() {
         released = true
+        queueResetGeneration.incrementAndGet()
         pendingActions.clear()
         clearPendingSeek(updateRepo = false)
         stopPositionTicker()
@@ -1181,6 +1200,19 @@ class MediaControllerBridge(
          * - `enqueueLast` dispatches chunks in forward order with
          *   [AutoCustomActions.COMMAND_ENQUEUE_LAST].
          */
+        internal suspend fun <T> dispatchEnqueueChunks(
+            ops: List<EnqueueDispatchOp<T>>,
+            isStillValid: () -> Boolean = { true },
+            sendChunk: (EnqueueDispatchOp<T>) -> ListenableFuture<SessionResult>,
+        ): Boolean {
+            for (op in ops) {
+                if (!isStillValid()) return false
+                val result = runCatching { sendChunk(op).await() }.getOrNull() ?: return false
+                if (result.resultCode != SessionResult.RESULT_SUCCESS) return false
+            }
+            return true
+        }
+
         internal fun <T> planEnqueueChunks(
             items: List<T>,
             enqueueNext: Boolean,

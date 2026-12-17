@@ -31,6 +31,9 @@ use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
 };
 
+#[path = "ffi/shared_audio.rs"]
+mod shared_audio;
+
 fn test_config(tmp: &TempDir, base_url: Option<String>, offline_only: bool) -> FfiClientConfig {
     let navidrome = base_url.as_ref().map(|u| FfiNavidromeCredentials {
         base_url: u.clone(),
@@ -229,6 +232,8 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
 
         let session = FfiPersistedPlaybackSession {
             queue_track_ids: vec!["trk-1".into(), "trk-2".into()],
+            shuffle_order: vec![1, 0],
+            endless_indices: vec![0],
             current_index: 1,
             position_ms: 42_500,
             is_playing: true,
@@ -825,6 +830,7 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             position_ms: 12_000,
             duration_ms: 320_000,
             queue_song_ids: vec!["trk-1".into()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 0.9,
@@ -1000,6 +1006,7 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 position_ms: 0,
                 duration_ms: 0,
                 queue_song_ids: Vec::new(),
+                queue_endless: Vec::new(),
                 queue_index: 0,
                 queue_window_start: 0,
                 volume: bad_vol,
@@ -1383,9 +1390,12 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
         upsert_track(pool, t, false).await.unwrap();
     }
 
+    let cached_t2 = tmp.path().join("t2.mp3");
+    tokio::fs::write(&cached_t2, vec![0u8; 1000]).await.unwrap();
     sqlx::query(
-        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('t2', '/tmp/t2.mp3', 'mp3', 320, 1000, 1, 'test', 100, 100)",
+        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('t2', ?, 'mp3', 320, 1000, 1, 'test', 100, 100)",
     )
+    .bind(cached_t2.to_string_lossy().as_ref())
     .execute(pool)
     .await
     .unwrap();
@@ -1699,7 +1709,8 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         is_playing: true,
         position_ms: 42_000,
         duration_ms: 210_000,
-        queue_song_ids: vec!["song-e1".into()],
+        queue_song_ids: vec!["song-e1".into(), "song-e1".into()],
+        queue_endless: vec![false, true],
         queue_index: 0,
         queue_window_start: 0,
         volume: 0.8,
@@ -1716,6 +1727,7 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
 
     let dto_snap: PlaybackSnapshotDto = ffi_snap.clone().try_into().unwrap();
     assert!(dto_snap.endless);
+    assert_eq!(dto_snap.queue_endless, [false, true]);
     let back_snap: FfiPlaybackSnapshot = dto_snap.into();
     assert_eq!(back_snap, ffi_snap);
 

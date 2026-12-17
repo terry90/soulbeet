@@ -9,6 +9,9 @@ pub use health_context::*;
 mod settings_context;
 pub use settings_context::*;
 
+mod connect_edits;
+pub use connect_edits::*;
+
 mod player_context;
 pub use player_context::*;
 

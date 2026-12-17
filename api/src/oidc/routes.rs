@@ -288,15 +288,21 @@ pub(super) async fn callback(cookies: Cookies, Query(params): Query<CallbackPara
     // `return_to`: the app request a failed sign-in still goes back to.
     let (user, to, return_to) = match flow.purpose {
         Purpose::SignIn { return_to } => {
-            let user = match identity {
+            let signed_in = match identity {
                 Ok(identity) => sign_in_account(&identity, config).await,
                 Err(error) => Err(error),
             };
-            match user {
-                Ok(user) => {
-                    tracing::info!("User {} signed in through OIDC", loggable(&user.username));
+            match signed_in {
+                Ok(signed_in) => {
+                    if signed_in.sync_libraries {
+                        crate::core::navidrome_libraries::request_library_sync();
+                    }
+                    tracing::info!(
+                        "User {} signed in through OIDC",
+                        loggable(&signed_in.user.username)
+                    );
                     let to = return_to.clone().unwrap_or_else(|| "/".to_string());
-                    (user, to, return_to)
+                    (signed_in.user, to, return_to)
                 }
                 Err(error) => return to_login(error, return_to.as_deref()),
             }
@@ -357,14 +363,18 @@ async fn complete_native_sign_in_in(
     now: i64,
     password_change_required: impl Fn(&str) -> bool,
 ) -> String {
-    let user = match identity {
+    let signed_in = match identity {
         Ok(identity) => super::account::sign_in_account_in(db, &identity, config).await,
         Err(error) => Err(error),
     };
-    let user = match user {
-        Ok(user) => user,
+    let signed_in = match signed_in {
+        Ok(signed_in) => signed_in,
         Err(error) => return native_redirect.error_location(error, client_state),
     };
+    if signed_in.sync_libraries {
+        crate::core::navidrome_libraries::request_library_sync();
+    }
+    let user = signed_in.user;
     if password_change_required(&user.id) {
         tracing::warn!(
             "Refused native OIDC sign-in for {}: password change required",

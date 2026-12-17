@@ -384,10 +384,7 @@ pub(crate) fn lifetime_of(lifetime_days: &HashMap<String, u32>, profile: &str) -
     lifetime_days.get(profile).copied().unwrap_or(7)
 }
 
-/// Removes, as expired (remove_staged_in), each pending track of `folder` in `expirable` whose
-/// expires_at is at or before `now`. `expirable` is what the cycle's rating sync found not rated
-/// to keep (SyncReport::expirable): any other track waits for a sync that tells. A track that
-/// cannot be removed is logged and stays. The number expired.
+#[cfg(test)]
 pub(crate) async fn expire_in(
     db: &SqlitePool,
     queue: &ImportQueue,
@@ -395,6 +392,22 @@ pub(crate) async fn expire_in(
     lifetime_days: &HashMap<String, u32>,
     now: DateTime<Utc>,
     expirable: &HashSet<String>,
+) -> Result<u32, String> {
+    expire_checked_in(db, queue, folder, lifetime_days, now, expirable, None).await
+}
+
+/// Removes, as expired (remove_staged_in), each pending track of `folder` in `expirable` whose
+/// expires_at is at or before `now`. `expirable` is what the cycle's rating sync found not rated
+/// to keep (SyncReport::expirable): any other track waits for a sync that tells. A track that
+/// cannot be removed is logged and stays. The number expired.
+pub(crate) async fn expire_checked_in(
+    db: &SqlitePool,
+    queue: &ImportQueue,
+    folder: &Folder,
+    lifetime_days: &HashMap<String, u32>,
+    now: DateTime<Utc>,
+    expirable: &HashSet<String>,
+    rating_check: Option<(&crate::core::delete_guard::Guard<'_>, u8)>,
 ) -> Result<u32, String> {
     let pending = DiscoveryTrackRow::get_pending_by_folder_in(db, &folder.id).await?;
     let seasonal = SeasonalExpiryLookup::load_for_tracks_in(db, &folder.user_id, &pending).await;
@@ -409,6 +422,30 @@ pub(crate) async fn expire_in(
         };
         if now < expires {
             continue;
+        }
+        let _rating = crate::core::ratings::lock_rating(&track.id).await;
+        // Reconciliation and other users' syncs may have taken minutes since
+        // this track was listed. An unindexed file or unreadable rating must
+        // wait. A staged file already gone has no audio left to protect.
+        if let Some((guard, threshold)) = rating_check {
+            if !matches!(tokio::fs::try_exists(&track.path).await, Ok(false)) {
+                let Some(song_id) = track.song_id.as_deref().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let actor = UserId::new(&folder.user_id);
+                match crate::core::ratings::confirmed_rating(guard, &actor, track, song_id).await {
+                    Ok(Some(rating)) if rating < threshold || Some(rating) == track.rating => {}
+                    Ok(_) => continue,
+                    Err(f) => {
+                        warn!(
+                            "Could not confirm rating before expiring {}: {}",
+                            track.id,
+                            crate::core::logged(&f)
+                        );
+                        continue;
+                    }
+                }
+            }
         }
         match remove_staged_in(db, queue, track, folder, StagedOutcome::Expired).await {
             Ok(()) => {
@@ -856,6 +893,14 @@ async fn promote_claimed(
         .map_err(|e| database_failure(Stage::Import, e))?;
 
     if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Err(e) =
+            DiscoveryTrackRow::prune_discovery_rating_origin_in(db, &track.folder_id, song_id).await
+        {
+            warn!(
+                "Could not prune discovery rating origin for promoted track '{}': {e}",
+                track.title
+            );
+        }
         crate::navidrome_proxy::invalidate_transcode_song(song_id);
     }
 

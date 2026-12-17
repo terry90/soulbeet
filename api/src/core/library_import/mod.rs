@@ -8,6 +8,7 @@
 pub mod resolve;
 pub mod runner;
 pub mod scan;
+pub(crate) mod tag_edits;
 
 pub use resolve::resolve_item;
 pub use runner::{

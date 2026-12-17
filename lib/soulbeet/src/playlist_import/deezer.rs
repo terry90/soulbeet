@@ -170,7 +170,39 @@ pub(crate) async fn fetch_album_from(
     source_url: &str,
     enforce_deezer_host: bool,
 ) -> Result<ExternalPlaylist, PlaylistImportError> {
-    let val = deezer_get_json(base_url, &format!("/album/{id}"), enforce_deezer_host).await?;
+    let id = id.parse::<u64>().map_err(|_| {
+        PlaylistImportError::InvalidUrl("Please check the Deezer album link.".into())
+    })?;
+    let client = DeezerClient::without_redirects(base_url, Pace::DEEZER, Arc::new(NoopCache))
+        .map_err(|e| PlaylistImportError::Upstream(e.to_string()))?;
+    let album = match client
+        .album_bounded::<serde_json::Value, serde_json::Value>(
+            id,
+            MAX_PLAYLIST_TRACKS,
+            enforce_deezer_host,
+        )
+        .await
+    {
+        Ok(Some(album)) => album,
+        Ok(None)
+        | Err(KnowledgeError::Remote(RemoteError::Status {
+            status: 404 | 403, ..
+        })) => {
+            return Err(PlaylistImportError::NotFound(
+                "This Deezer album was not found or is private.".into(),
+            ));
+        }
+        Err(e @ KnowledgeError::IncompleteDeezerAlbum { .. })
+        | Err(e @ KnowledgeError::DeezerAlbumTooLarge { .. }) => {
+            return Err(PlaylistImportError::Upstream(e.to_string()));
+        }
+        Err(_) => {
+            return Err(PlaylistImportError::Upstream(
+                "Couldn’t load the album from Deezer. Please try again later.".into(),
+            ));
+        }
+    };
+    let val = album.metadata;
     let album_title = val
         .get("title")
         .and_then(serde_json::Value::as_str)
@@ -184,15 +216,10 @@ pub(crate) async fn fetch_album_from(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let raw_tracks = val
-        .pointer("/tracks/data")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let tracks: Vec<ExternalTrack> = raw_tracks
+    let total = album.tracks.len();
+    let tracks: Vec<ExternalTrack> = album
+        .tracks
         .into_iter()
-        .take(MAX_PLAYLIST_TRACKS)
         .filter_map(|item| {
             let title = item
                 .get("title")
@@ -222,10 +249,12 @@ pub(crate) async fn fetch_album_from(
         })
         .collect();
 
-    if tracks.is_empty() {
-        return Err(PlaylistImportError::EmptyPlaylist);
+    if tracks.len() != total {
+        return Err(PlaylistImportError::Upstream(format!(
+            "Deezer only identified {} of {total} tracks. Please try the album again later.",
+            tracks.len()
+        )));
     }
-
     Ok(ExternalPlaylist {
         platform: PlaylistPlatform::Deezer,
         source_url: source_url.to_string(),

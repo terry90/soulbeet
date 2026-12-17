@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use shared::library_care::{
-    BackfillJobStatus, BackfillPreviewReport, BackfillRequest, BatchDeletePreview,
-    BatchDeleteResult, DuplicatesReport, LibraryAuditReport, LowBitrateQuery, LowBitrateReport,
-    TrackInspectView, TrackRetagRequest, TrackRetagResponse,
+    BackfillJobStatus, BackfillPreviewReport, BackfillRequest, BatchDeleteConfirmation,
+    BatchDeletePreview, BatchDeleteResult, DuplicateSelection, DuplicatesReport, LibraryAuditReport,
+    LowBitrateQuery, LowBitrateReport, TrackInspectView, TrackRetagRequest, TrackRetagResponse,
 };
 
 #[cfg(feature = "server")]
@@ -120,10 +120,10 @@ pub async fn library_care_duplicates(
 /// copies without mutating disk or library state.
 #[post("/api/library-care/duplicates/preview-delete", auth: AuthSession)]
 pub async fn library_care_duplicates_preview_delete(
-    song_ids: Vec<String>,
+    selections: Vec<DuplicateSelection>,
 ) -> Result<BatchDeletePreview, ServerFnError> {
     let guard = Guard::live();
-    library_care::preview_duplicate_delete_in(&guard, &auth.0, &song_ids)
+    library_care::preview_duplicate_delete_in(&guard, &auth.0, &selections)
         .await
         .map_err(failure_error)
 }
@@ -132,11 +132,11 @@ pub async fn library_care_duplicates_preview_delete(
 /// Re-evaluates all 6 safety rules immediately before unlinking and skips any protected track.
 #[post("/api/library-care/duplicates/execute-delete", auth: AuthSession)]
 pub async fn library_care_duplicates_execute_delete(
-    song_ids: Vec<String>,
+    confirmation: BatchDeleteConfirmation,
 ) -> Result<BatchDeleteResult, ServerFnError> {
     let guard = Guard::live();
     let (result, should_scan) =
-        library_care::execute_duplicate_delete_in(&guard, &IMPORT_QUEUE, &auth.0, &song_ids)
+        library_care::execute_duplicate_delete_in(&guard, &IMPORT_QUEUE, &auth.0, &confirmation)
             .await
             .map_err(failure_error)?;
     if should_scan {

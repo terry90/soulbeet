@@ -3,13 +3,13 @@
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
-use shared::download::{AcquireAndPlayRequest, DownloadableItem};
+use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
 use ui::{
     format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
     AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
-    CreateEditPlaylistModal, Downloads, DrawerTab, IconLoader, IconPlay, IconX, Modal,
+    CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, IconX, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
     StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
@@ -37,7 +37,7 @@ pub(crate) fn build_acquire_transfer_rows(
         .map(|(key, item)| {
             let (stage_label, needs_attention, is_failed, status_detail) = match &item.badge {
                 AcquireStageBadge::Acquiring { label } => (
-                    "Acquiring".to_string(),
+                    "Downloading".to_string(),
                     false,
                     false,
                     label
@@ -58,10 +58,10 @@ pub(crate) fn build_acquire_transfer_rows(
                     Some("Waiting for your music library to pick up the new track.".to_string()),
                 ),
                 AcquireStageBadge::NeedsManualChoice { .. } => (
-                    "Choose Source".to_string(),
+                    "Choose a version".to_string(),
                     true,
                     false,
-                    Some("We were not sure which version matched best. Pick one to play.".to_string()),
+                    Some("Choose the version you want to download.".to_string()),
                 ),
                 AcquireStageBadge::Failed { message } => (
                     "Failed".to_string(),
@@ -75,8 +75,8 @@ pub(crate) fn build_acquire_transfer_rows(
             };
             AcquireTransferRow {
                 key: key.clone(),
-                title: item.title.clone(),
-                artist: item.artist.clone(),
+                title: item.request.title.clone(),
+                artist: item.request.artist.clone(),
                 stage_label,
                 needs_attention,
                 is_failed,
@@ -1037,38 +1037,13 @@ fn StudioShellContent() -> Element {
                 return_focus_to: studio.downloads_toggle_ref,
                 acquire_items: acquire_transfer_rows,
                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                    let found = studio.acquire_states.peek().get(&key).cloned();
-                    if let Some(item) = found {
-                        if let Some((search_id, groups)) = item.manual_choice {
-                            studio.downloads_drawer_open.set(false);
-                            studio.manual_choice_modal.set(Some(ManualChoiceModalState {
-                                recording_mbid: item.recording_mbid,
-                                catalog_id: item.catalog_id,
-                                artist: item.artist,
-                                title: item.title,
-                                search_id,
-                                groups,
-                            }));
-                        }
-                    }
+                    studio.open_acquire_picker(&key);
                 })),
                 on_retry_acquire: Some(EventHandler::new(move |key: String| {
-                    let found = studio.acquire_states.peek().get(&key).cloned();
-                    if let Some(item) = found {
-                        let req = AcquireAndPlayRequest {
-                            artist: item.artist,
-                            title: item.title,
-                            album: None,
-                            recording_mbid: item.recording_mbid,
-                            release_mbid: None,
-                            duration_s: None,
-                            prefer_fast: true,
-                        };
-                        studio.trigger_acquire_and_play(auth, player, req, item.catalog_id);
-                    }
+                    studio.retry_acquire(auth, player, &key);
                 })),
                 on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
-                    studio.acquire_states.write().remove(&key);
+                    studio.dismiss_acquire_state(&key);
                 })),
                 on_open_activity: Some(EventHandler::new(move |_| {
                     nav.push(Route::ActivityPage {
@@ -1648,10 +1623,10 @@ fn ManualSourceChoiceModal(
             header: rsx! {
                 div {
                     h2 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "Pick a source for “{state.title}”"
+                        "Choose a version of “{state.title}”"
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{state.artist} · we were not sure which version matched best"
+                        "{state.artist} · Pick the copy you want to add to your library."
                     }
                 }
             },
@@ -1663,7 +1638,7 @@ fn ManualSourceChoiceModal(
                 }
                 if state.groups.is_empty() {
                     p { class: "text-[13px] text-beet-text-secondary py-4 text-center",
-                        "No candidate sources were returned. Try searching sources manually in Search."
+                        "No copies are available right now. Try searching for this track again."
                     }
                 } else {
                     for group in state.groups.iter() {
@@ -1716,9 +1691,9 @@ fn ManualSourceChoiceModal(
                                                     if queueing() {
                                                         IconLoader { size: 12 }
                                                     } else {
-                                                        IconPlay { size: 11, filled: true }
+                                                        IconDownload { size: 13 }
                                                     }
-                                                    span { "Acquire" }
+                                                    span { "Download" }
                                                 }
                                             }
                                         }
@@ -1902,55 +1877,31 @@ mod tests {
         .map(|d| (d.item.clone(), d))
         .collect();
 
-        let acquires: HashMap<String, crate::web_player::AcquireTrackState> = [
-            (
-                "k1".into(),
-                crate::web_player::AcquireTrackState {
-                    request_id: "r1".into(),
-                    job_id: None,
-                    recording_mbid: None,
-                    catalog_id: None,
-                    artist: "Artist".into(),
-                    title: "Track".into(),
-                    badge: ui::AcquireStageBadge::NeedsManualChoice {
-                        message: Some("Pick a source".into()),
-                    },
-                    manual_choice: None,
-                    auto_play: true,
-                },
-            ),
-            (
-                "k2".into(),
-                crate::web_player::AcquireTrackState {
-                    request_id: "r2".into(),
-                    job_id: None,
-                    recording_mbid: None,
-                    catalog_id: None,
-                    artist: "Artist".into(),
-                    title: "Track 2".into(),
-                    badge: ui::AcquireStageBadge::Failed {
-                        message: Some("No match found".into()),
-                    },
-                    manual_choice: None,
-                    auto_play: true,
-                },
-            ),
-            (
-                "k3".into(),
-                crate::web_player::AcquireTrackState {
-                    request_id: "r3".into(),
-                    job_id: None,
-                    recording_mbid: None,
-                    catalog_id: None,
-                    artist: "Artist".into(),
-                    title: "Track 3".into(),
-                    badge: ui::AcquireStageBadge::Importing,
-                    manual_choice: None,
-                    auto_play: true,
-                },
-            ),
+        let acquires: HashMap<String, AcquireTrackState> = [
+            AcquireStageBadge::NeedsManualChoice {
+                message: Some("Pick a source".into()),
+            },
+            AcquireStageBadge::Failed {
+                message: Some("No match found".into()),
+            },
+            AcquireStageBadge::Importing,
         ]
         .into_iter()
+        .enumerate()
+        .map(|(i, badge)| {
+            let request = shared::download::AcquireAndPlayRequest {
+                artist: "Artist".into(),
+                title: format!("Track {i}"),
+                album: None,
+                recording_mbid: None,
+                release_mbid: None,
+                duration_s: None,
+                prefer_fast: true,
+            };
+            let mut state = AcquireTrackState::pending(request, None, true, None);
+            state.badge = badge;
+            (format!("k{i}"), state)
+        })
         .collect();
 
         let dl_count = ui::downloads_needs_attention_count(&downloads);

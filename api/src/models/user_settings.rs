@@ -1,6 +1,8 @@
 #[cfg(feature = "server")]
 use crate::db::DB;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "server")]
+use shared::recommendation::{DiscoveryProfile, ProfileConfig};
 use std::ops::RangeInclusive;
 
 // The bounds the server holds the discovery numbers to, shared with the Settings inputs so both
@@ -107,6 +109,8 @@ pub struct UserSettings {
     pub listenbrainz_publish_feedback: bool,
     pub discovery_enabled: bool,
     pub discovery_seasonal_enabled: bool,
+    #[serde(default)]
+    pub discovery_skip_live_recordings: bool,
     pub discovery_track_count: String,
     pub discovery_lifetime_days: String,
     pub discovery_profiles: String,
@@ -160,6 +164,7 @@ impl Default for UserSettings {
             listenbrainz_publish_feedback: false,
             discovery_enabled: false,
             discovery_seasonal_enabled: false,
+            discovery_skip_live_recordings: false,
             discovery_track_count: String::new(),
             discovery_lifetime_days: String::new(),
             discovery_profiles: String::new(),
@@ -201,6 +206,8 @@ pub struct UpdateUserSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_seasonal_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_skip_live_recordings: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_track_count: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_lifetime_days: Option<String>,
@@ -232,6 +239,13 @@ pub struct UpdateUserSettings {
 
 #[cfg(feature = "server")]
 impl UserSettings {
+    pub(crate) fn profile_config(&self, profile: DiscoveryProfile) -> ProfileConfig {
+        ProfileConfig {
+            skip_live_recordings: self.discovery_skip_live_recordings,
+            ..ProfileConfig::from_profile(profile)
+        }
+    }
+
     pub async fn get(user_id: &str) -> Result<UserSettings, String> {
         Self::get_in(&DB, user_id).await
     }
@@ -262,6 +276,7 @@ impl UserSettings {
             listenbrainz_publish_feedback: false,
             discovery_enabled: false,
             discovery_seasonal_enabled: true,
+            discovery_skip_live_recordings: false,
             discovery_track_count: r#"{"Conservative":10,"Balanced":10,"Adventurous":10}"#.to_string(),
             discovery_lifetime_days: r#"{"Conservative":7,"Balanced":7,"Adventurous":7}"#.to_string(),
             discovery_profiles: "Conservative,Balanced,Adventurous".to_string(),
@@ -326,6 +341,7 @@ impl UserSettings {
             listenbrainz_publish_feedback,
             discovery_enabled,
             discovery_seasonal_enabled,
+            discovery_skip_live_recordings,
             discovery_track_count,
             discovery_lifetime_days,
             discovery_profiles,

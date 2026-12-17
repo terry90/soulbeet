@@ -20,6 +20,14 @@ compose.yaml
 *.swp
 
 # Local Data & Runtime Scratch
+music/
+downloads/
+soulbeet-data/
+navidrome-data/
+slskd-data/
+airdcpp-data/
+beets/
+my-plugins/
 **/soulbeet.db*
 **/secret.key
 .runtime/

@@ -14,11 +14,18 @@ use crate::secret_key::SecretKey;
 use crate::server_fns::auth::name_taken_by_account;
 use crate::server_fns::guard::load_session_claims;
 
+/// Outcome of resolving or auto-registering an OIDC account.
+#[derive(Debug)]
+pub(super) struct OidcSignIn {
+    pub(super) user: User,
+    pub(super) sync_libraries: bool,
+}
+
 /// The account `identity` signs in to.
 pub(super) async fn sign_in_account(
     identity: &Identity,
     config: &OidcConfig,
-) -> Result<User, SsoError> {
+) -> Result<OidcSignIn, SsoError> {
     sign_in_account_in(&DB, identity, config).await
 }
 
@@ -27,11 +34,18 @@ pub(super) async fn sign_in_account_in(
     db: &SqlitePool,
     identity: &Identity,
     config: &OidcConfig,
-) -> Result<User, SsoError> {
-    let user = find_or_create_account(db, identity, config).await?;
+) -> Result<OidcSignIn, SsoError> {
+    let OidcSignIn {
+        user,
+        sync_libraries,
+    } = find_or_create_account(db, identity, config).await?;
     let navidrome_needs_password =
         CONFIG.navidrome_url().is_some() && CONFIG.navidrome_proxy_user_header().is_none();
-    Ok(sync_navidrome_status(db, user, navidrome_needs_password).await)
+    let user = sync_navidrome_status(db, user, navidrome_needs_password).await;
+    Ok(OidcSignIn {
+        user,
+        sync_libraries,
+    })
 }
 
 /// Links `identity` to the account `user_id`, which started the link, when
@@ -206,7 +220,7 @@ async fn find_or_create_account(
     db: &SqlitePool,
     identity: &Identity,
     config: &OidcConfig,
-) -> Result<User, SsoError> {
+) -> Result<OidcSignIn, SsoError> {
     let by_identity = User::find_by_oidc_identity_in(db, &identity.issuer, &identity.subject)
         .await
         .map_err(db_error)?;
@@ -227,9 +241,12 @@ async fn enter_account(
     identity: &Identity,
     config: &OidcConfig,
     account: Account,
-) -> Result<User, SsoError> {
+) -> Result<OidcSignIn, SsoError> {
     match account {
-        Account::Linked(user) => with_current_name(db, identity, user).await,
+        Account::Linked(user) => Ok(OidcSignIn {
+            user: with_current_name(db, identity, user).await?,
+            sync_libraries: false,
+        }),
         Account::Unlinked(user) => {
             let linked = match User::link_oidc_identity_in(
                 db,
@@ -244,7 +261,10 @@ async fn enter_account(
                 OidcLink::Linked(linked) => *linked,
                 // Linked by a concurrent sign-in meanwhile.
                 OidcLink::AccountLinked | OidcLink::IdentityTaken => {
-                    return linked_meanwhile(db, identity, || conflict(identity)).await
+                    return Ok(OidcSignIn {
+                        user: linked_meanwhile(db, identity, || conflict(identity)).await?,
+                        sync_libraries: false,
+                    })
                 }
             };
             tracing::info!(
@@ -253,7 +273,10 @@ async fn enter_account(
                 loggable(&linked.username),
                 identity.for_log()
             );
-            Ok(linked)
+            Ok(OidcSignIn {
+                user: linked,
+                sync_libraries: false,
+            })
         }
         Account::New => {
             match User::create_oidc_in(db, &identity.username, &identity.issuer, &identity.subject)
@@ -266,11 +289,17 @@ async fn enter_account(
                     );
                     name_taken_by_account(&user.username);
                     crate::core::folders::ensure_user_folder_in(db, &user).await;
-                    Ok(user)
+                    Ok(OidcSignIn {
+                        user,
+                        sync_libraries: true,
+                    })
                 }
                 // Created by a concurrent sign-in or registration meanwhile.
                 Err(UserChangeError::UsernameTaken) => name_taken(db, identity, config).await,
-                Err(e) => linked_meanwhile(db, identity, || db_error(e.to_string())).await,
+                Err(e) => Ok(OidcSignIn {
+                    user: linked_meanwhile(db, identity, || db_error(e.to_string())).await?,
+                    sync_libraries: false,
+                }),
             }
         }
         Account::Exists => {
@@ -340,12 +369,15 @@ async fn name_taken(
     db: &SqlitePool,
     identity: &Identity,
     config: &OidcConfig,
-) -> Result<User, SsoError> {
+) -> Result<OidcSignIn, SsoError> {
     if let Some(user) = User::find_by_oidc_identity_in(db, &identity.issuer, &identity.subject)
         .await
         .map_err(db_error)?
     {
-        return with_current_name(db, identity, user).await;
+        return Ok(OidcSignIn {
+            user: with_current_name(db, identity, user).await?,
+            sync_libraries: false,
+        });
     }
     let same_name = User::find_by_name_in(db, &identity.username)
         .await
@@ -380,7 +412,9 @@ mod tests {
     /// A first or later sign-in with the default settings, which link an
     /// account by its name, and auto-register.
     async fn sign_in(db: &SqlitePool, subject: &str, username: &str) -> Result<User, SsoError> {
-        find_or_create_account(db, &identity(subject, username), &test_config()).await
+        find_or_create_account(db, &identity(subject, username), &test_config())
+            .await
+            .map(|signed| signed.user)
     }
 
     /// The settings of an admin who set OIDC_LINK_BY_USERNAME=false.
@@ -397,7 +431,37 @@ mod tests {
         subject: &str,
         username: &str,
     ) -> Result<User, SsoError> {
-        find_or_create_account(db, &identity(subject, username), &not_by_name()).await
+        find_or_create_account(db, &identity(subject, username), &not_by_name())
+            .await
+            .map(|signed| signed.user)
+    }
+
+    #[tokio::test]
+    async fn auto_register_flags_library_sync_while_existing_accounts_do_not() {
+        let db = test_db::migrated().await;
+        let config = test_config();
+
+        // Auto-registered new user must request library sync.
+        let created = sign_in_account_in(&db, &identity("sub-new", "newbie"), &config)
+            .await
+            .unwrap();
+        assert!(created.sync_libraries);
+        assert_eq!(created.user.username, "newbie");
+
+        // Repeat sign-in to the already-linked account does not request library sync.
+        let repeat = sign_in_account_in(&db, &identity("sub-new", "newbie"), &config)
+            .await
+            .unwrap();
+        assert!(!repeat.sync_libraries);
+        assert_eq!(repeat.user.id, created.user.id);
+
+        // Linking an existing local account by username does not flag new-account sync.
+        let existing = User::create_in(&db, "existing", "pw").await.unwrap();
+        let linked = sign_in_account_in(&db, &identity("sub-existing", "existing"), &config)
+            .await
+            .unwrap();
+        assert!(!linked.sync_libraries);
+        assert_eq!(linked.user.id, existing.id);
     }
 
     #[tokio::test]
@@ -430,7 +494,8 @@ mod tests {
         let stranger =
             find_or_create_account(&db, &identity_at(other, "1", "mallory"), &test_config())
                 .await
-                .unwrap();
+                .unwrap()
+                .user;
         assert_ne!(stranger.id, alice.id);
         // Under alice's name, it is not let in either.
         assert_eq!(
@@ -657,9 +722,11 @@ mod tests {
     ) -> Result<User, SsoError> {
         // The faster one finishes first.
         let first = find_or_create_account(db, ann, config).await.unwrap();
-        let second = enter_account(db, ann, config, planned).await;
+        let second = enter_account(db, ann, config, planned)
+            .await
+            .map(|signed| signed.user);
         if let Ok(user) = &second {
-            assert_eq!(user.id, first.id);
+            assert_eq!(user.id, first.user.id);
         }
         second
     }
@@ -741,7 +808,8 @@ mod tests {
         // By default it gets the link, as on any first sign-in.
         let linked = enter_account(&db, &ann, &test_config(), Account::New)
             .await
-            .unwrap();
+            .unwrap()
+            .user;
         assert_eq!(linked.id, planted.id);
         assert_eq!(linked.oidc_subject.as_deref(), Some("sub-ann"));
         assert_eq!(user_count(&db).await, 2);

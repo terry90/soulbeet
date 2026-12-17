@@ -12,6 +12,7 @@ pub mod gdstudio;
 pub mod handoff;
 pub mod library_care;
 pub mod library_import;
+pub mod live;
 pub mod metadata;
 pub mod navidrome;
 pub mod notifications;

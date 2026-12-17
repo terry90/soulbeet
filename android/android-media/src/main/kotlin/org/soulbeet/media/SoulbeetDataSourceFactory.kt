@@ -1,9 +1,11 @@
 package org.soulbeet.media
 
+import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -37,7 +39,8 @@ class OfflineTrackUnavailableException(
  *
  * Track URIs use the internal scheme `soulbeet://track/<trackId>`. When ExoPlayer opens a track on
  * its background loader thread:
- * - [FfiPlaybackSource.LocalFile] streams directly from disk via [FileDataSource] (zero network).
+ * - [FfiPlaybackSource.LocalFile] reads private files via [FileDataSource] and documents in
+ *   the listener's chosen folder via [ContentDataSource].
  * - [FfiPlaybackSource.StreamUrl] streams via [DefaultHttpDataSource], injecting every custom HTTP
  *   header returned in [FfiPlaybackSource.StreamUrl.headers] and disabling cross-protocol redirects
  *   so Subsonic query credentials and auth headers are never leaked across HTTPS -> HTTP redirects.
@@ -47,6 +50,7 @@ class OfflineTrackUnavailableException(
  */
 @OptIn(UnstableApi::class)
 class SoulbeetDataSourceFactory(
+    context: Context,
     private val coreProvider: () -> CoreClient?,
     private val qualityProfileProvider: () -> FfiAudioQualityProfile = {
         FfiAudioQualityProfile.CellularOpus160
@@ -63,6 +67,8 @@ class SoulbeetDataSourceFactory(
         .setAllowCrossProtocolRedirects(false),
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
 ) : DataSource.Factory {
+
+    private val appContext = context.applicationContext
 
     private val pinnedSources = object : LinkedHashMap<String, FfiPlaybackSource>(
         MAX_PINNED_SOURCES,
@@ -121,12 +127,14 @@ class SoulbeetDataSourceFactory(
 
     override fun createDataSource(): DataSource =
         SoulbeetDataSource(
+            context = appContext,
             coreProvider = coreProvider,
             qualityProfileProvider = qualityProfileProvider,
             httpDataSourceFactory = httpDataSourceFactory,
             authenticatedHttpDataSourceFactory = authenticatedHttpDataSourceFactory,
             getPinnedSource = ::getPinnedSource,
             putPinnedSource = ::putPinnedSource,
+            clearPinnedSource = ::clearPinnedSource,
             consumeTimeOffsetOverride = ::consumeTimeOffsetOverride,
             clearTimeOffsetOverride = ::clearTimeOffsetOverride,
             onResolvedOfflineState = onResolvedOfflineState,
@@ -135,6 +143,7 @@ class SoulbeetDataSourceFactory(
     companion object {
         const val SCHEME_SOULBEET: String = "soulbeet"
         const val HOST_TRACK: String = "track"
+        internal const val PARAM_OFFLINE: String = "offline"
         private const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 15_000
         private const val DEFAULT_READ_TIMEOUT_MS: Int = 60_000
         private const val MAX_PINNED_SOURCES: Int = 16
@@ -169,12 +178,14 @@ class SoulbeetDataSourceFactory(
 
 @OptIn(UnstableApi::class)
 internal class SoulbeetDataSource(
+    private val context: Context,
     private val coreProvider: () -> CoreClient?,
     private val qualityProfileProvider: () -> FfiAudioQualityProfile,
     private val httpDataSourceFactory: HttpDataSource.Factory,
     private val authenticatedHttpDataSourceFactory: HttpDataSource.Factory,
     private val getPinnedSource: (String) -> FfiPlaybackSource? = { null },
     private val putPinnedSource: (String, FfiPlaybackSource) -> Unit = { _, _ -> },
+    private val clearPinnedSource: (String) -> Unit = {},
     private val consumeTimeOffsetOverride: (String) -> Int = { 0 },
     private val clearTimeOffsetOverride: (String) -> Unit = {},
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
@@ -203,13 +214,26 @@ internal class SoulbeetDataSource(
             delegate.addTransferListener(listener)
         }
         activeDelegate = delegate
-        return try {
+        val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(uri)
+        val length = try {
             delegate.open(resolvedSpec)
         } catch (e: Exception) {
             runCatching { delegate.close() }
             activeDelegate = null
+            // Permission may have been revoked or the card removed since the core's check.
+            if (delegate is ContentDataSource &&
+                (e is IOException || e is SecurityException || e is IllegalArgumentException)
+            ) {
+                if (trackId != null) invalidateLocalSource(trackId)
+                throw OfflineTrackUnavailableException("Unable to read downloaded audio", e)
+            }
             throw e
         }
+        if (trackId != null) {
+            val local = delegate is FileDataSource || delegate is ContentDataSource
+            runCatching { onResolvedOfflineState?.invoke(trackId, local) }
+        }
+        return length
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -228,36 +252,65 @@ internal class SoulbeetDataSource(
         delegate?.close()
     }
 
+    private fun invalidateLocalSource(trackId: String) {
+        clearPinnedSource(trackId)
+        runCatching { onResolvedOfflineState?.invoke(trackId, false) }
+    }
+
+    // A nonzero seek bypasses the core lookup. Check the original document is still
+    // readable before reusing its byte offsets, just as we do for private files.
+    private fun canReopen(path: String): Boolean {
+        val uri = path.offlineDocumentUri() ?: return File(path).run { isFile && canRead() }
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize != 0L } == true
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     internal fun resolveSoulbeetSource(dataSpec: DataSpec): Pair<DataSource, DataSpec> {
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
 
+        val core = coreProvider() ?: try {
+            runBlocking {
+                withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
+                    SoulbeetCoreProvider.awaitOrNull(CORE_AWAIT_TIMEOUT_MS)
+                }
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while awaiting SoulbeetCoreProvider for '$trackId'").apply {
+                initCause(e)
+            }
+        } ?: throw IOException("SoulbeetCoreProvider is not initialized")
+
+        // A seek can reopen an online queue item after Offline Only was enabled.
+        // Check the current preference before reusing a pinned HTTP source.
+        val offlineOnly = core.isOfflineOnly() ||
+            dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
         val pinned = if (dataSpec.position > 0L) {
-            getPinnedSource(trackId)?.takeUnless { candidate ->
-                candidate is FfiPlaybackSource.LocalFile && !File(candidate.path).isFile
+            getPinnedSource(trackId)?.takeIf { candidate ->
+                when (candidate) {
+                    is FfiPlaybackSource.LocalFile -> canReopen(candidate.path).also { readable ->
+                        if (!readable) invalidateLocalSource(trackId)
+                    }
+                    is FfiPlaybackSource.StreamUrl -> !offlineOnly
+                }
             }
         } else {
             null
         }
 
         val source = pinned ?: run {
-            val core = coreProvider() ?: try {
-                runBlocking {
-                    withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
-                        SoulbeetCoreProvider.awaitOrNull(CORE_AWAIT_TIMEOUT_MS)
-                    }
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw InterruptedIOException("Interrupted while awaiting SoulbeetCoreProvider for '$trackId'").apply {
-                    initCause(e)
-                }
-            } ?: throw IOException("SoulbeetCoreProvider is not initialized")
-
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
-                        core.resolvePlaybackSource(trackId, qualityProfileProvider())
+                        core.resolvePlaybackSourceWithOffline(trackId, qualityProfileProvider(), offlineOnly)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -274,22 +327,23 @@ internal class SoulbeetDataSource(
                 throw IOException("Failed to resolve playback source for track '$trackId': ${e.message}", e)
             } ?: throw IOException("Timed out resolving playback source for track '$trackId'")
 
+            // The download may have been evicted after the head unit built its queue.
+            if (resolved is FfiPlaybackSource.StreamUrl && (offlineOnly || core.isOfflineOnly())) {
+                throw OfflineTrackUnavailableException("Download no longer available for '$trackId'")
+            }
             putPinnedSource(trackId, resolved)
             resolved
-        }
-
-        runCatching {
-            onResolvedOfflineState?.invoke(trackId, source is FfiPlaybackSource.LocalFile)
         }
 
         return when (source) {
             is FfiPlaybackSource.LocalFile -> {
                 clearTimeOffsetOverride(trackId)
-                val file = File(source.path)
+                val document = source.path.offlineDocumentUri()
                 val spec = dataSpec.buildUpon()
-                    .setUri(Uri.fromFile(file))
+                    .setUri(document ?: Uri.fromFile(File(source.path)))
                     .build()
-                FileDataSource() to spec
+                val local = if (document == null) FileDataSource() else ContentDataSource(context)
+                local to spec
             }
 
             is FfiPlaybackSource.StreamUrl -> {

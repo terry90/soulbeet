@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -133,7 +134,8 @@ class WidgetContextAction : ActionCallback {
             }
             val handled = withWidgetMediaController(context) { controller ->
                 runCatching {
-                    controller.sendCustomCommand(command, Bundle.EMPTY).await()
+                    val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, liveTrackId) }
+                    controller.sendCustomCommand(command, args).await()
                 }
             }
             if (handled) return

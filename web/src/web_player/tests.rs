@@ -7,7 +7,10 @@ use super::types::*;
 use std::collections::HashMap;
 
 use shared::client::{ConnectDevice, ConnectRepeatMode, PlaybackSnapshot};
-use shared::download::{AcquireAndPlayEvent, AcquireAndPlayStage, DownloadProgress};
+use shared::download::{
+    AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse,
+    AcquireAndPlayStage, DownloadProgress,
+};
 use shared::endless::QueueItemOrigin;
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
@@ -34,6 +37,7 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             position_ms: 10_000,
             duration_ms: 180_000,
             queue_song_ids: vec!["s1".into()],
+            queue_endless: Vec::new(),
             queue_index: 0,
             queue_window_start: 0,
             volume: 1.0,
@@ -100,6 +104,62 @@ fn round_coord_tenth_rounds_to_nearest_tenth_degree() {
 }
 
 #[test]
+fn acquisition_consumes_buffered_ready_after_leaving_search() {
+    use super::studio_context::spawn_acquire_request;
+    use dioxus::prelude::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[component]
+    fn SearchRoute() -> Element {
+        let route = use_context::<Rc<Cell<Option<ScopeId>>>>();
+        route.set(Some(dioxus::core::current_scope_id()));
+        rsx! {}
+    }
+
+    let route = Rc::new(Cell::new(None::<ScopeId>));
+    let mut dom = VirtualDom::new(|| {
+        let searching = use_context::<Signal<bool>>();
+        rsx! {
+            if searching() {
+                SearchRoute {}
+            }
+        }
+    });
+    let mut searching = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
+    dom.provide_root_context(searching);
+    dom.provide_root_context(route.clone());
+    dom.rebuild_in_place();
+    let page = route.get().unwrap();
+    let pending = pending_acquire("catalog", true, None);
+    let request = pending.request.clone();
+    let mut states = dom.in_scope(ScopeId::APP, || {
+        Signal::new(HashMap::from([("track".to_string(), pending)]))
+    });
+    let (reply, response) = futures::channel::oneshot::channel();
+    dom.in_scope(page, || {
+        spawn_acquire_request(states, async move {
+            let result = response.await.unwrap();
+            assert_eq!(dioxus::core::current_scope_id(), states.origin_scope());
+            let effect =
+                apply_acquire_response(&mut states.write(), "track", &request, result, None);
+            assert!(
+                matches!(effect, Some(AcquireEffect::Play { song_id, .. }) if song_id == "song-a")
+            );
+        });
+    });
+    dom.process_events();
+    dom.in_scope(ScopeId::ROOT, || searching.set(false));
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    assert!(dom.get_scope(page).is_none());
+    dom.in_scope(ScopeId::APP, || {
+        assert!(apply_acquire_event(&mut states.write(), ready_event("a"), None).is_none());
+    });
+    reply.send(Ok(started_acquire("a"))).unwrap();
+    dom.process_events();
+    dom.in_scope(ScopeId::APP, || assert!(states.peek().is_empty()));
+}
+
+#[test]
 fn acquire_key_distinguishes_same_title_recordings_by_mbid() {
     let studio_rec = acquire_key(
         Some("11111111-1111-1111-1111-111111111111"),
@@ -128,99 +188,254 @@ fn acquire_key_distinguishes_same_title_recordings_by_mbid() {
     );
 }
 
+fn pending_acquire(catalog: &str, play: bool, device: Option<&str>) -> AcquireTrackState {
+    AcquireTrackState::pending(
+        AcquireAndPlayRequest {
+            artist: "Blue Öyster Cult".into(),
+            title: "(Don't Fear) The Reaper".into(),
+            album: Some("Agents of Fortune".into()),
+            recording_mbid: None,
+            release_mbid: Some("release-1".into()),
+            duration_s: Some(308),
+            prefer_fast: false,
+        },
+        Some(catalog.into()),
+        play,
+        device.map(str::to_string),
+    )
+}
+
+fn acquire_event(id: &str, stage: AcquireAndPlayStage) -> AcquireAndPlayEvent {
+    AcquireAndPlayEvent {
+        request_id: id.into(),
+        artist: "Blue Öyster Cult".into(),
+        title: "(Don't Fear) The Reaper".into(),
+        recording_mbid: None,
+        stage,
+    }
+}
+
+fn ready_event(id: &str) -> AcquireAndPlayEvent {
+    acquire_event(
+        id,
+        AcquireAndPlayStage::Ready {
+            navidrome_song_id: Some(format!("song-{id}")),
+            codec: Some("flac".into()),
+            is_lossy: false,
+            already_owned: false,
+            backend_id: None,
+        },
+    )
+}
+
+fn started_acquire(id: &str) -> AcquireAndPlayResponse {
+    AcquireAndPlayResponse {
+        request_id: id.into(),
+        status: AcquireAndPlayInitialStatus::Started {
+            batch_id: format!("batch-{id}"),
+            job_id: format!("job-{id}"),
+            backend_ids: vec![],
+        },
+    }
+}
+
 #[test]
 fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events() {
-    let edition_a = acquire_key(
-        None,
-        Some("deezer:track:111"),
-        "Blue Öyster Cult",
-        "(Don't Fear) The Reaper",
-    );
-    let edition_b = acquire_key(
-        None,
-        Some("deezer:track:222"),
-        "Blue Öyster Cult",
-        "(Don't Fear) The Reaper",
-    );
-    assert_ne!(edition_a, edition_b);
-    assert_eq!(edition_a, "id:deezer:track:111");
-    assert_eq!(edition_b, "id:deezer:track:222");
+    let a = pending_acquire("deezer:track:111", true, None);
+    let b = pending_acquire("deezer:track:222", true, None);
+    let key = |state: &AcquireTrackState| {
+        acquire_key(
+            None,
+            state.catalog_id.as_deref(),
+            &state.request.artist,
+            &state.request.title,
+        )
+    };
+    let (ka, kb) = (key(&a), key(&b));
+    assert_eq!(ka, "id:deezer:track:111");
+    assert_eq!(kb, "id:deezer:track:222");
+    let (ra, rb) = (a.request.clone(), b.request.clone());
+    let mut states = HashMap::from([(ka.clone(), a), (kb.clone(), b)]);
 
-    // Pre-response WS event (before HTTP returns request_id) correlates to the unique in-flight entry
-    let mut states = HashMap::new();
-    states.insert(
-        edition_a.clone(),
-        AcquireTrackState {
-            request_id: String::new(),
-            job_id: None,
-            recording_mbid: None,
-            catalog_id: Some("deezer:track:111".to_string()),
-            artist: "Blue Öyster Cult".to_string(),
-            title: "(Don't Fear) The Reaper".to_string(),
-            badge: AcquireStageBadge::Acquiring { label: None },
-            manual_choice: None,
-            auto_play: true,
-        },
+    // All three requests have identical track metadata, including the other tab's request.
+    for event in [
+        ready_event("foreign"),
+        ready_event("222"),
+        acquire_event("111", AcquireAndPlayStage::Indexing),
+        ready_event("222"),
+    ] {
+        assert!(apply_acquire_event(&mut states, event, None).is_none());
+    }
+    assert!(matches!(
+        apply_acquire_response(&mut states, &kb, &rb, Ok(started_acquire("222")), None),
+        Some(AcquireEffect::Play { song_id, .. }) if song_id == "song-222"
+    ));
+    assert!(!states.contains_key(&kb));
+    assert!(
+        apply_acquire_response(&mut states, &ka, &ra, Ok(started_acquire("111")), None).is_none()
     );
+    assert_eq!(states[&ka].job_id.as_deref(), Some("job-111"));
+    assert_eq!(states[&ka].badge, AcquireStageBadge::Indexing);
+    assert!(states[&ka].early_stages.is_empty());
+    assert!(apply_acquire_event(&mut states, ready_event("foreign"), None).is_none());
+    assert!(matches!(
+        apply_acquire_event(&mut states, ready_event("111"), None),
+        Some(AcquireEffect::Play { song_id, .. }) if song_id == "song-111"
+    ));
+    assert!(apply_acquire_event(&mut states, ready_event("111"), None).is_none());
+}
 
-    let early_ws = AcquireAndPlayEvent {
-        request_id: "req-111".to_string(),
-        artist: "Blue Öyster Cult".to_string(),
-        title: "(Don't Fear) The Reaper".to_string(),
-        recording_mbid: None,
-        stage: AcquireAndPlayStage::Acquiring {
-            backend_id: "slskd".to_string(),
-            backend_name: "Soulseek".to_string(),
-            source: None,
-            quality: None,
+#[test]
+fn add_to_library_cannot_replace_the_local_or_another_tabs_remote_queue() {
+    let add = pending_acquire("id", false, None);
+    let request = add.request.clone();
+    let mut a = HashMap::from([("track".into(), add)]);
+    let mut b = HashMap::new();
+    let started =
+        apply_acquire_response(&mut a, "track", &request, Ok(started_acquire("bg")), None);
+    assert!(matches!(started, Some(AcquireEffect::Toast(_))));
+    for event in [
+        acquire_event("bg", AcquireAndPlayStage::Importing),
+        ready_event("bg"),
+    ] {
+        assert!(apply_acquire_event(&mut b, event.clone(), Some("car")).is_none());
+        assert!(!matches!(
+            apply_acquire_event(&mut a, event, None),
+            Some(AcquireEffect::Play { .. })
+        ));
+    }
+    assert!(a.is_empty() && b.is_empty());
+}
+
+#[test]
+fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() {
+    let old = pending_acquire("id", true, Some("car"));
+    let owned = AcquireAndPlayResponse {
+        request_id: "owned".into(),
+        status: AcquireAndPlayInitialStatus::AlreadyOwned {
+            navidrome_song_id: "owned-song".into(),
+            codec: None,
+            is_lossy: false,
         },
     };
-    let (matched_key, _, _, matched_cid) = resolve_acquire_event_key(&states, &early_ws);
-    assert_eq!(matched_key, edition_a);
-    assert_eq!(matched_cid.as_deref(), Some("deezer:track:111"));
+    for device in [Some("car"), Some("speaker"), None] {
+        let new = pending_acquire("id", true, Some("car"));
+        let request = new.request.clone();
+        let mut states = HashMap::from([("track".into(), new)]);
+        for response in [Ok(owned.clone()), Err("Stale response".into())] {
+            assert!(
+                apply_acquire_response(&mut states, "track", &old.request, response, device)
+                    .is_none()
+            );
+        }
+        let mut ready = ready_event("owned");
+        if let AcquireAndPlayStage::Ready { already_owned, .. } = &mut ready.stage {
+            *already_owned = true;
+        }
+        assert!(apply_acquire_event(&mut states, ready.clone(), device).is_none());
+        let effect =
+            apply_acquire_response(&mut states, "track", &request, Ok(owned.clone()), device);
+        assert_eq!(
+            matches!(effect, Some(AcquireEffect::Play { song_id, .. }) if song_id == "owned-song"),
+            device == Some("car")
+        );
+        assert!(states.is_empty());
+        assert!(apply_acquire_event(&mut states, ready, device).is_none());
+    }
+}
 
-    // Once request_id is recorded on edition_a and edition_b starts in parallel,
-    // both correlate independently without colliding.
-    states.get_mut(&edition_a).unwrap().request_id = "req-111".to_string();
-    states.get_mut(&edition_a).unwrap().job_id = Some("job-111".to_string());
-    states.insert(
-        edition_b.clone(),
-        AcquireTrackState {
-            request_id: String::new(),
-            job_id: None,
-            recording_mbid: None,
-            catalog_id: Some("deezer:track:222".to_string()),
-            artist: "Blue Öyster Cult".to_string(),
-            title: "(Don't Fear) The Reaper".to_string(),
-            badge: AcquireStageBadge::Acquiring { label: None },
-            manual_choice: None,
-            auto_play: true,
+#[test]
+fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+
+    let mut add = pending_acquire("id", false, Some("car"));
+    std::rc::Rc::make_mut(&mut add.request).recording_mbid = Some("recording-1".into());
+    let request = add.request.clone();
+    let mut states = HashMap::from([("track".into(), add)]);
+    let target = Some("car");
+    let failure = acquire_event(
+        "first",
+        AcquireAndPlayStage::Failed {
+            failure: Failure::new(
+                FailureCode::RateLimited,
+                Stage::SourceSearch,
+                RetryAdvice::SameSourceLater,
+                "Try again later",
+            ),
         },
     );
+    assert!(apply_acquire_event(&mut states, failure, target).is_none());
+    assert!(apply_acquire_response(
+        &mut states,
+        "track",
+        &request,
+        Ok(started_acquire("first")),
+        target
+    )
+    .is_none());
+    assert!(apply_acquire_event(&mut states, ready_event("first"), target).is_none());
+    let retry = states["track"].retry().unwrap();
+    assert_eq!(retry.request, request);
+    assert_eq!(retry.catalog_id.as_deref(), Some("id"));
+    assert!(!retry.auto_play && !retry.request.prefer_fast);
+    assert!(retry.request_id.is_none() && retry.job_id.is_none());
+    let second = retry.request.clone();
+    states.insert("track".into(), retry);
+    // With only a lossy source and the user's preference set to Ask, the server asks for a choice.
+    let choice = acquire_event(
+        "second",
+        AcquireAndPlayStage::NeedsManualChoice {
+            search_id: "ask".into(),
+            results: vec![],
+            best_score: 1.0,
+            threshold: 0.8,
+        },
+    );
+    assert!(apply_acquire_event(&mut states, ready_event("first"), target).is_none());
+    assert!(apply_acquire_event(&mut states, choice, target).is_none());
+    assert!(apply_acquire_response(
+        &mut states,
+        "track",
+        &second,
+        Ok(started_acquire("second")),
+        target
+    )
+    .is_none());
+    assert!(apply_acquire_event(&mut states, ready_event("second"), target).is_none());
+    assert_eq!(states["track"].manual_choice.as_ref().unwrap().0, "ask");
+    assert!(!states["track"].auto_play);
 
-    let post_ws_a = AcquireAndPlayEvent {
-        request_id: "req-111".to_string(),
-        artist: "Blue Öyster Cult".to_string(),
-        title: "(Don't Fear) The Reaper".to_string(),
-        recording_mbid: None,
-        stage: AcquireAndPlayStage::Importing,
-    };
-    let (key_a, job_a, _, cid_a) = resolve_acquire_event_key(&states, &post_ws_a);
-    assert_eq!(key_a, edition_a);
-    assert_eq!(job_a.as_deref(), Some("job-111"));
-    assert_eq!(cid_a.as_deref(), Some("deezer:track:111"));
+    // Both transfer views also offer Retry directly from the source picker row.
+    let retry = states["track"].retry().unwrap();
+    assert_eq!(retry.request, request);
+    assert!(retry.manual_choice.is_none());
+    let third = retry.request.clone();
+    states.insert("track".into(), retry);
+    assert!(apply_acquire_event(&mut states, ready_event("third"), target).is_none());
+    let effect =
+        apply_acquire_response(&mut states, "track", &third, Ok(started_acquire("third")), target);
+    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
+    assert!(states.is_empty());
+}
 
-    let early_ws_b = AcquireAndPlayEvent {
-        request_id: "req-222".to_string(),
-        artist: "Blue Öyster Cult".to_string(),
-        title: "(Don't Fear) The Reaper".to_string(),
-        recording_mbid: None,
-        stage: AcquireAndPlayStage::Indexing,
-    };
-    let (key_b, job_b, _, cid_b) = resolve_acquire_event_key(&states, &early_ws_b);
-    assert_eq!(key_b, edition_b);
-    assert_eq!(job_b, None);
-    assert_eq!(cid_b.as_deref(), Some("deezer:track:222"));
+#[test]
+fn failed_or_dismissed_submissions_cannot_replay_an_early_ready() {
+    let state = pending_acquire("id", true, None);
+    let request = state.request.clone();
+    let mut states = HashMap::from([("track".into(), state)]);
+    assert!(apply_acquire_event(&mut states, ready_event("old"), None).is_none());
+    let error = Err("Could not start the download.".into());
+    assert!(apply_acquire_response(&mut states, "track", &request, error, None).is_none());
+    assert!(states["track"].early_stages.is_empty());
+    let retry = states["track"].retry().unwrap();
+    assert!(retry.auto_play);
+    let attempt = retry.request.clone();
+    states.insert("track".into(), retry);
+    assert!(apply_acquire_event(&mut states, ready_event("new"), None).is_none());
+    states.clear();
+    let response = Ok(started_acquire("new"));
+    assert!(apply_acquire_response(&mut states, "track", &attempt, response, None).is_none());
+    assert!(states.is_empty());
 }
 
 #[test]
@@ -641,50 +856,23 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
     assert_eq!(ui::downloads_needs_attention_count(&downloads), 2);
 
     let mut acquires = HashMap::new();
-    acquires.insert(
-        "acq-manual".into(),
-        AcquireTrackState {
-            request_id: "r1".into(),
-            job_id: None,
-            recording_mbid: None,
-            catalog_id: None,
-            artist: "Artist".into(),
-            title: "Track 1".into(),
-            badge: AcquireStageBadge::NeedsManualChoice { message: None },
-            manual_choice: None,
-            auto_play: true,
-        },
-    );
-    acquires.insert(
-        "acq-failed".into(),
-        AcquireTrackState {
-            request_id: "r2".into(),
-            job_id: None,
-            recording_mbid: None,
-            catalog_id: None,
-            artist: "Artist".into(),
-            title: "Track 2".into(),
-            badge: AcquireStageBadge::Failed {
+    for (key, badge) in [
+        (
+            "acq-manual",
+            AcquireStageBadge::NeedsManualChoice { message: None },
+        ),
+        (
+            "acq-failed",
+            AcquireStageBadge::Failed {
                 message: Some("No sources".into()),
             },
-            manual_choice: None,
-            auto_play: true,
-        },
-    );
-    acquires.insert(
-        "acq-importing".into(),
-        AcquireTrackState {
-            request_id: "r3".into(),
-            job_id: None,
-            recording_mbid: None,
-            catalog_id: None,
-            artist: "Artist".into(),
-            title: "Track 3".into(),
-            badge: AcquireStageBadge::Importing,
-            manual_choice: None,
-            auto_play: true,
-        },
-    );
+        ),
+        ("acq-importing", AcquireStageBadge::Importing),
+    ] {
+        let mut state = pending_acquire(key, true, None);
+        state.badge = badge;
+        acquires.insert(key.to_string(), state);
+    }
     assert_eq!(count_acquire_needs_attention(acquires.values()), 2);
     assert_eq!(count_total_needs_attention(&downloads, &acquires), 4);
 }
@@ -930,6 +1118,7 @@ fn connect_snapshot_600_track_window_sets_offsets_and_maps_remote_indices() {
         });
     }
     let mut st = PlayerState::default();
+    queue[551].origin = QueueItemOrigin::Endless;
     st.hydrate_restored_session(queue, 550, PlaybackStatus::Playing);
 
     let snap = build_connect_snapshot_from_parts(&st, 30.0, 180.0, 1_700_000_000_000);
@@ -940,6 +1129,8 @@ fn connect_snapshot_600_track_window_sets_offsets_and_maps_remote_indices() {
     assert_eq!(snap.true_queue_index(), 550);
     assert_eq!(snap.queue_song_ids[0], "song-100");
     assert_eq!(snap.queue_song_ids[snap.queue_index], "song-550");
+    assert_eq!(snap.queue_endless.len(), 500);
+    assert!(snap.queue_endless[451]);
 
     // queue_tracks is windowed to 100 items: [500..600]
     assert_eq!(snap.queue_tracks.len(), 100);
@@ -966,6 +1157,8 @@ fn connect_snapshot_600_track_window_sets_offsets_and_maps_remote_indices() {
     assert_eq!(win_offset, 500);
     assert_eq!(mirrored.queue.len(), 100);
     assert_eq!(mirrored.queue_index, Some(50));
+    assert_eq!(mirrored.queue[50].origin, QueueItemOrigin::Manual);
+    assert_eq!(mirrored.queue[51].origin, QueueItemOrigin::Endless);
     assert_eq!(mirrored.current_track.as_ref().unwrap().id, "song-550");
     assert!((pos - 34.0).abs() < 0.01);
 
@@ -982,6 +1175,7 @@ fn connect_snapshot_600_track_window_sets_offsets_and_maps_remote_indices() {
     assert_eq!(transferred.queue_song_ids.len(), 500);
     assert_eq!(transferred.queue_window_start, 100);
     assert_eq!(transferred.queue_index, 450);
+    assert_eq!(transferred.queue_endless, snap.queue_endless);
     assert_eq!(transferred.queue_tracks_offset, 500);
     assert_eq!(transferred.position_ms, 40_000);
     assert_eq!(transferred.updated_at_ms, 1_700_000_010_000);
@@ -1008,6 +1202,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         position_ms: 15_000,
         duration_ms: 180_000,
         queue_song_ids: vec!["song-1".into()],
+        queue_endless: Vec::new(),
         queue_index: 0,
         queue_window_start: 0,
         volume: 1.0,
@@ -1097,57 +1292,243 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
 }
 
 #[test]
-fn connect_hydration_window_includes_high_center_index_and_resolves_after_dropped_fetches() {
-    let song_ids: Vec<String> = (0..300).map(|i| format!("song-{i}")).collect();
-    let (window_start, window_ids) = select_connect_hydration_window(
-        &song_ids,
-        250,
-        Some("song-250"),
-        MAX_CONNECT_HYDRATE_WINDOW,
-    );
-    assert_eq!(window_ids.len(), MAX_CONNECT_HYDRATE_WINDOW);
-    assert_eq!(window_start, 200);
-    assert_eq!(window_ids[50], "song-250");
-
-    // Simulate 4 tracks failing to fetch before index 250 inside the window (205..209 dropped).
-    let hydrated: Vec<PlayerTrack> = window_ids
-        .iter()
-        .enumerate()
-        .filter(|(pos, _)| !(5..9).contains(pos))
-        .map(|(_, id)| PlayerTrack {
-            id: id.clone(),
-            title: id.clone(),
-            artist: "Artist".into(),
+fn connect_updates_during_hydration_keep_the_window_and_live_transport() {
+    let mut tracks: Vec<_> = (0..600)
+        .map(|i| PlayerTrack {
+            id: format!("song-{i}"),
             ..Default::default()
         })
         .collect();
-    let resolved_idx =
-        resolve_hydrated_queue_index(&hydrated, window_start, 250, Some("song-250"))
-            .expect("resolved index");
-    assert_eq!(resolved_idx, 46);
-    assert_eq!(hydrated[resolved_idx].id, "song-250");
+    tracks[550].id = tracks[510].id.clone();
+    tracks[550].origin = QueueItemOrigin::Endless;
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks, 550, PlaybackStatus::Playing);
+    let accepted = build_connect_snapshot_from_parts(&state, 30.0, 180.0, 1_000);
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(42);
+    let pending = PendingConnectTransfer::hydrating(42, accepted.clone());
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::Next
+    ));
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::EnqueueLast(state.queue[0].clone())
+    ));
+    assert!(!PendingConnectTransfer::defer_local(
+        &mut edits,
+        42,
+        &ui::PlayerCommand::TogglePlayPause
+    ));
+    assert_eq!(
+        edits.finish_load(42, 42),
+        [ui::PlayerCommand::EnqueueLast(state.queue[0].clone())]
+    );
 
-    // Reconciling a TransferPlayback queue guarantees queue[queue_index].id == active_track.id
-    // both when earlier tracks fail and when the active track is missing from the hydrated slice.
-    let active_track = PlayerTrack {
-        id: "song-250".into(),
-        title: "Track 250".into(),
-        artist: "Artist".into(),
+    // The local audio engine only knows the active track when a volume change, position
+    // timer, reconnect or another transfer asks for a snapshot.
+    let active = state.queue[550].clone();
+    state.hydrate_restored_session(vec![active], 0, PlaybackStatus::Paused);
+    state.volume = 0.25;
+    let partial = build_connect_snapshot_from_parts(&state, 35.0, 180.0, 6_000);
+    let mut update = partial.clone();
+    preserve_pending_transfer_queue(&mut update, 42, Some(&pending));
+    assert_eq!(update.queue_song_ids, accepted.queue_song_ids);
+    assert_eq!(update.queue_endless, accepted.queue_endless);
+    assert_eq!(update.queue_tracks, accepted.queue_tracks);
+    assert_eq!(update.queue_tracks_offset, 500);
+    assert_eq!(update.true_queue_index(), 550);
+    assert!(update.queue_endless[update.queue_index]);
+    assert_eq!(update.position_ms, 35_000);
+    assert_eq!(update.updated_at_ms, 6_000);
+    assert_eq!(update.volume, 0.25);
+    assert!(!update.is_playing);
+
+    // A newer command can select the very same song in a different queue.
+    let mut replacement = partial.clone();
+    preserve_pending_transfer_queue(&mut replacement, 43, Some(&pending));
+    assert_eq!(replacement, partial);
+}
+
+#[test]
+fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let tracks = ["missing", "a", "b", "a", "c"].map(|id| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    });
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks.to_vec(), 2, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 100;
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(1);
+    let transfer = PendingConnectTransfer::hydrating(1, snapshot);
+    for cmd in [
+        ConnectCommand::JumpToQueueIndex { index: 103 },
+        ConnectCommand::RemoveFromQueue { index: 101 },
+        ConnectCommand::JumpToQueueIndex { index: 103 },
+        ConnectCommand::RemoveFromQueue { index: 100 }, // unavailable
+        ConnectCommand::RemoveFromQueue { index: 101 }, // already removed
+        ConnectCommand::JumpToQueueIndex { index: 99 }, // outside the transferred window
+    ] {
+        assert!(PendingConnectTransfer::defer_remote_index(
+            &mut edits, 1, &cmd
+        ));
+    }
+    state.hydrate_restored_session(tracks[1..].to_vec(), 1, PlaybackStatus::Playing);
+    let mut slots = TransferSlots::new(transfer.hydrating_snapshot(1).unwrap(), &state.queue);
+    let mut applied = Vec::new();
+    for cmd in edits.finish_load(1, 1) {
+        if let Some(cmd) = slots.translate(&state, cmd) {
+            state.apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+            applied.push(cmd);
+        }
+    }
+    assert_eq!(
+        applied,
+        [
+            PlayerCommand::SelectQueueIndex(2),
+            PlayerCommand::RemoveFromQueue(0),
+            PlayerCommand::SelectQueueIndex(1),
+        ]
+    );
+}
+
+#[test]
+fn transferred_rows_survive_insertions_and_generated_song_removal() {
+    use ui::PlayerCommand::*;
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
         ..Default::default()
     };
-    let (reconciled, idx) =
-        reconcile_transfer_hydrated_queue(hydrated.clone(), window_start, 250, &active_track);
-    assert_eq!(idx, 46);
-    assert_eq!(reconciled[idx].id, "song-250");
+    let mut tracks = ["a", "b", "c", "a"].map(track);
+    tracks[2].origin = QueueItemOrigin::Endless;
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+    for cmd in [
+        EnqueueNextBatch(vec![track("b"), track("x")]),
+        EnqueueLast(track("y")),
+        RemoveFromQueue(1), // the original b, even though a second b now occupies row 1
+        SetEndless(false),
+        SelectQueueIndex(3),
+    ] {
+        let cmd = slots.translate(&state, cmd).unwrap();
+        state.apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+    }
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "x", "y", "a"]
+    );
+    assert_eq!(state.queue_index, Some(4));
+    assert_eq!(slots.translate(&state, RemoveFromQueue(2)), None);
+}
 
-    let without_active: Vec<PlayerTrack> = hydrated
-        .into_iter()
-        .filter(|t| t.id != "song-250")
-        .collect();
-    let (injected, injected_idx) =
-        reconcile_transfer_hydrated_queue(without_active, window_start, 250, &active_track);
-    assert_eq!(injected[injected_idx].id, "song-250");
-    assert_eq!(injected_idx, 50);
+#[test]
+fn connect_hydrates_full_order_from_warm_partial_and_cold_caches() {
+    for size in [150, 500] {
+        let ids: Vec<_> = (0..size).map(|i| format!("song-{i}")).collect();
+        let track = |id: String| PlayerTrack { id, ..Default::default() };
+        for start in [0, size - 2] {
+            for cached in [0, size - 1, size] {
+                let cache = ids
+                    .iter()
+                    .take(cached)
+                    .map(|id| (id.clone(), track(id.clone())))
+                    .collect();
+                let calls = std::cell::Cell::new(0);
+                let (tracks, cursor) = futures::executor::block_on(hydrate_connect_queue(
+                    ids.clone(),
+                    cache,
+                    Vec::new(),
+                    start,
+                    |id| {
+                        calls.set(calls.get() + 1);
+                        std::future::ready(Some(track(id)))
+                    },
+                ));
+                assert_eq!(calls.get(), size - cached);
+                assert_eq!(cursor, start);
+                assert!(tracks.iter().map(|t| &t.id).eq(ids.iter()));
+                assert!(tracks.iter().all(|t| t.origin == QueueItemOrigin::Manual));
+            }
+        }
+    }
+}
+
+#[test]
+fn connect_hydration_preserves_duplicate_cursor_after_unavailable_entries() {
+    let ids = ["a", "missing", "b", "a"].map(String::from).to_vec();
+    let calls = std::cell::Cell::new(0);
+    let (hydrated, cursor) = futures::executor::block_on(hydrate_connect_queue(
+        ids,
+        HashMap::new(),
+        vec![false, false, false, true],
+        3,
+        |id| {
+            calls.set(calls.get() + 1);
+            std::future::ready((id != "missing").then_some(PlayerTrack { id, ..Default::default() }))
+        },
+    ));
+    assert_eq!(calls.get(), 3);
+    assert_eq!(cursor, 2);
+    assert_eq!(resolve_hydrated_queue_index(&hydrated, cursor, Some("a")), Some(2));
+    assert_eq!(hydrated[0].origin, QueueItemOrigin::Manual);
+    assert_eq!(hydrated[2].origin, QueueItemOrigin::Endless);
+    let active = hydrated[2].clone();
+    let (reconciled, idx) = reconcile_transfer_hydrated_queue(hydrated, cursor, &active);
+    assert_eq!(idx, 2);
+    assert_eq!(reconciled[idx].id, "a");
+
+    let absent = PlayerTrack { id: "absent".into(), ..Default::default() };
+    let (injected, idx) = reconcile_transfer_hydrated_queue(reconciled, cursor, &absent);
+    assert_eq!(idx, cursor);
+    assert_eq!(injected[idx].id, "absent");
+}
+
+#[test]
+fn connect_handoff_disabling_endless_removes_only_the_generated_occurrence() {
+    let a = PlayerTrack { id: "a".into(), ..Default::default() };
+    let b = PlayerTrack { id: "b".into(), ..Default::default() };
+    let mut generated_a = a.clone();
+    generated_a.origin = QueueItemOrigin::Endless;
+    let mut sender = PlayerState::default();
+    sender.endless = true;
+    sender.hydrate_restored_session(
+        vec![a.clone(), b.clone(), generated_a.clone()],
+        0,
+        PlaybackStatus::Playing,
+    );
+    let snapshot = build_connect_snapshot_from_parts(&sender, 0.0, 0.0, 0);
+    assert_eq!(snapshot.queue_endless, [false, false, true]);
+    // The metadata cache can hold the generated copy, even when the first slot was manual.
+    let cache = HashMap::from([(a.id.clone(), generated_a), (b.id.clone(), b.clone())]);
+    let (queue, cursor) = ui::assemble_connect_queue(
+        &snapshot.queue_song_ids,
+        &snapshot.queue_endless,
+        snapshot.queue_index,
+        |id| cache.get(id).cloned(),
+    );
+    let mut receiver = PlayerState::default();
+    receiver.endless = snapshot.endless;
+    receiver.hydrate_restored_session(queue, cursor, PlaybackStatus::Playing);
+    receiver.apply_local_command(&ui::PlayerCommand::SetEndless(false), &mut 0.0, &mut 0.0);
+    assert_eq!(receiver.queue, [a, b]);
+
+    let (legacy, _) = ui::assemble_connect_queue(&snapshot.queue_song_ids, &[], 0, |id| {
+        cache.get(id).cloned()
+    });
+    assert!(legacy.iter().all(|track| track.origin == QueueItemOrigin::Manual));
 }
 
 #[test]
@@ -1162,6 +1543,7 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         position_ms: 10_000,
         duration_ms: 180_000,
         queue_song_ids: vec!["song-1".into()],
+        queue_endless: Vec::new(),
         queue_index: 0,
         queue_window_start: 100,
         volume: 1.0,
@@ -1186,6 +1568,10 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
     let mut diff_tracks_off = base.clone();
     diff_tracks_off.queue_tracks_offset = 120;
     assert!(!snapshots_visibly_equal(Some(&base), Some(&diff_tracks_off)));
+
+    let mut diff_origin = base.clone();
+    diff_origin.queue_endless = vec![true];
+    assert!(!snapshots_visibly_equal(Some(&base), Some(&diff_origin)));
 
     let mut diff_endless = base.clone();
     diff_endless.endless = false;
@@ -1331,7 +1717,7 @@ fn reconcile_transfer_hydrated_queue_preserves_hydrated_active_track_fields() {
         },
     ];
     let (reconciled, idx) =
-        reconcile_transfer_hydrated_queue(hydrated_unpopulated, 0, 1, &live_active);
+        reconcile_transfer_hydrated_queue(hydrated_unpopulated, 1, &live_active);
     assert_eq!(idx, 1);
     assert_eq!(reconciled[idx].replay_gain, Some(live_rg));
     assert_eq!(reconciled[idx].suffix.as_deref(), Some("flac"));
@@ -1348,7 +1734,7 @@ fn reconcile_transfer_hydrated_queue_preserves_hydrated_active_track_fields() {
         ..Default::default()
     }];
     let (reconciled_shifted, shifted_idx) =
-        reconcile_transfer_hydrated_queue(hydrated_shifted, 0, 1, &live_active);
+        reconcile_transfer_hydrated_queue(hydrated_shifted, 1, &live_active);
     assert_eq!(shifted_idx, 0);
     assert_eq!(reconciled_shifted[0].suffix.as_deref(), Some("opus"));
     assert_eq!(reconciled_shifted[0].replay_gain, Some(live_rg));
@@ -1360,4 +1746,328 @@ fn reconcile_transfer_hydrated_queue_preserves_hydrated_active_track_fields() {
         reconciled_shifted[0].codec_badge.as_deref(),
         Some("FLAC 24/96")
     );
+}
+
+#[test]
+fn transfer_slots_survive_injected_active_track_and_translate_following_edits() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+    let source_tracks = ["a", "b", "c", "d"].map(track);
+    let mut sender = PlayerState::default();
+    sender.hydrate_restored_session(source_tracks.to_vec(), 1, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&sender, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 10;
+
+    // Active track is absent from snapshot.queue_song_ids, so reconcile injects it at index 1.
+    let injected = track("injected-active");
+    let (hydrated, cursor) =
+        reconcile_transfer_hydrated_queue(source_tracks.to_vec(), 1, &injected);
+    assert_eq!(cursor, 1);
+    assert_eq!(
+        hydrated.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["a", "injected-active", "b", "c", "d"]
+    );
+
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(hydrated, cursor, PlaybackStatus::Playing);
+
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(1);
+    for cmd in [
+        ConnectCommand::RemoveFromQueue { index: 12 }, // "c" after injection point
+        ConnectCommand::JumpToQueueIndex { index: 13 }, // "d" after injection point
+        ConnectCommand::JumpToQueueIndex { index: 10 }, // "a" before injection point
+    ] {
+        assert!(PendingConnectTransfer::defer_remote_index(
+            &mut edits, 1, &cmd
+        ));
+    }
+
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+    let mut applied = Vec::new();
+    for cmd in edits.finish_load(1, 1) {
+        if let Some(translated) = slots.translate(&state, cmd) {
+            state.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+            applied.push(translated);
+        }
+    }
+
+    assert_eq!(
+        applied,
+        [
+            PlayerCommand::RemoveFromQueue(3),
+            PlayerCommand::SelectQueueIndex(3),
+            PlayerCommand::SelectQueueIndex(0),
+        ]
+    );
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "injected-active", "b", "d"]
+    );
+    assert_eq!(state.queue_index, Some(0));
+}
+
+#[test]
+fn non_superseding_queue_mutations_wake_snapshots_without_invalidating_connect_hydration() {
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+
+    let non_superseding = [
+        PlayerCommand::AppendEndless {
+            tracks: vec![track("e1")],
+            expected_generation: 1,
+        },
+        PlayerCommand::SetEndless(true),
+        PlayerCommand::SetEndless(false),
+        PlayerCommand::RefreshEndless,
+        PlayerCommand::RemoveUpcomingTrackFromQueue("s1".into()),
+        PlayerCommand::PromoteToManual(1),
+        PlayerCommand::MoveQueueItem { from: 0, to: 1 },
+        PlayerCommand::RemoveFromQueue(1),
+        PlayerCommand::RemoveTrackFromQueue("s1".into()),
+        PlayerCommand::EnqueueNext(track("n1")),
+        PlayerCommand::EnqueueLast(track("l1")),
+        PlayerCommand::EnqueueNextBatch(vec![track("n2")]),
+        PlayerCommand::EnqueueLastBatch(vec![track("l2")]),
+        PlayerCommand::SelectQueueIndex(1),
+    ];
+    for cmd in &non_superseding {
+        assert!(
+            mutates_connect_queue(cmd),
+            "expected snapshot wakeup for {cmd:?}"
+        );
+        assert!(
+            !supersedes_connect_hydration(cmd),
+            "non-superseding mutation must not invalidate Connect hydration: {cmd:?}"
+        );
+    }
+
+    let superseding = [
+        PlayerCommand::PlayTrack(track("p1")),
+        PlayerCommand::PlayQueue {
+            tracks: vec![track("p1")],
+            start_index: 0,
+        },
+        PlayerCommand::LoadQueue {
+            tracks: vec![track("p1")],
+            start_index: 0,
+            autoplay: false,
+        },
+        PlayerCommand::PlayQueueShuffled {
+            tracks: vec![track("p1")],
+        },
+        PlayerCommand::ReplaceUpcoming {
+            tracks: vec![track("p1")],
+        },
+        PlayerCommand::ClearQueue,
+    ];
+    for cmd in &superseding {
+        assert!(mutates_connect_queue(cmd));
+        assert!(
+            supersedes_connect_hydration(cmd),
+            "queue replacement must supersede Connect hydration: {cmd:?}"
+        );
+    }
+
+    // End-to-end generation check: cold LoadQueue/ReplaceUpcoming hydration + pending
+    // remote EnqueueNext survive AppendEndless, SetEndless, and RemoveUpcomingTrackFromQueue.
+    let mut connect_queue_rev = 0u64;
+    let mut transfer_gen = 5u64;
+    let hydration_gen = Some(transfer_gen);
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(transfer_gen);
+    let remote_ticket = edits.reserve(transfer_gen);
+
+    for cmd in [
+        PlayerCommand::AppendEndless {
+            tracks: vec![track("e1")],
+            expected_generation: 1,
+        },
+        PlayerCommand::SetEndless(false),
+        PlayerCommand::RemoveUpcomingTrackFromQueue("dropped".into()),
+    ] {
+        if mutates_connect_queue(&cmd) {
+            connect_queue_rev = connect_queue_rev.wrapping_add(1);
+        }
+        if supersedes_connect_hydration(&cmd) {
+            transfer_gen = transfer_gen.wrapping_add(1);
+        }
+    }
+
+    assert_eq!(connect_queue_rev, 3);
+    assert_eq!(hydration_gen, Some(transfer_gen));
+    assert!(edits.is_pending(transfer_gen, remote_ticket));
+
+    // Cold LoadQueue installs (superseding transfer_gen from 5 -> 6) and rebases edits.
+    let installed_gen = transfer_gen.wrapping_add(1);
+    assert!(edits.finish_load(transfer_gen, installed_gen).is_empty());
+    assert!(edits.is_pending(installed_gen, remote_ticket));
+    assert_eq!(
+        edits.complete(installed_gen, remote_ticket, true, vec![track("remote-1")]),
+        [PlayerCommand::EnqueueNextBatch(vec![track("remote-1")])]
+    );
+}
+
+#[test]
+fn transfer_hydration_preserves_receipt_order_across_uncached_enqueue_and_deferred_edits() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+
+    // Case A: Uncached remote EnqueueNext arrives BEFORE JumpToQueueIndex and local
+    // EnqueueLast, and resolves AFTER TransferPlayback installs the hydrated queue.
+    let base_tracks = ["a", "b", "c"].map(track);
+    let mut sender = PlayerState::default();
+    sender.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&sender, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 50;
+
+    let mut edits = ui::ConnectQueueEdits::default();
+    edits.begin_load(7);
+    let pending = PendingConnectTransfer::hydrating(7, snapshot.clone());
+    assert_eq!(pending.generation(), 7);
+    let ticket_u1 = edits.reserve(7); // Receipt 1: uncached remote EnqueueNext(["u1"])
+    assert!(PendingConnectTransfer::defer_remote_index(
+        &mut edits,
+        7,
+        &ConnectCommand::JumpToQueueIndex { index: 52 }, // Receipt 2: jump to "c"
+    ));
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits,
+        7,
+        &PlayerCommand::EnqueueLast(track("local-y")), // Receipt 3: local EnqueueLast
+    ));
+
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let hydrated_snapshot = pending.into_snapshot().expect("hydrating snapshot");
+    let slots = TransferSlots::new(&hydrated_snapshot, &state.queue);
+
+    // Hydration finishes while ticket_u1 is still unresolved: nothing may overtake ticket_u1.
+    assert!(edits.finish_load(7, 7).is_empty());
+    assert!(edits.has_pending(7));
+
+    // Park slots in Translating state; a post-install local EnqueueLast must keep slots aligned.
+    let mut parked = PendingConnectTransfer::translating(7, slots);
+    assert_eq!(parked.generation(), 7);
+    let post_install_local = PlayerCommand::EnqueueLast(track("post-local"));
+    parked
+        .slots_mut(7)
+        .expect("translating slots")
+        .observe_local(&state, &post_install_local);
+    state.apply_local_command(&post_install_local, &mut 0.0, &mut 0.0);
+
+    // ticket_u1 resolves: EnqueueNext(["u1"]) runs BEFORE JumpToQueueIndex(52) and EnqueueLast.
+    let mut slots = parked.into_slots().expect("parked slots");
+    let ready = edits.complete(7, ticket_u1, true, vec![track("u1")]);
+    assert_eq!(ready.len(), 3);
+    for cmd in ready {
+        let translated = slots.translate(&state, cmd).expect("edit should translate");
+        state.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+    }
+    assert!(!edits.has_pending(7));
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "u1", "b", "c", "post-local", "local-y"]
+    );
+    // "u1" was inserted after "a" (index 1) BEFORE jumping to "c" (now index 3).
+    assert_eq!(state.queue_index, Some(3));
+    assert_eq!(
+        state.current_track.as_ref().map(|t| t.id.as_str()),
+        Some("c")
+    );
+
+    // Case B: Uncached remote EnqueueLast resolves WHILE TransferPlayback is still hydrating,
+    // after a local EnqueueLast already arrived; receipt order must still be ["u2", "local-z"].
+    let mut edits_b = ui::ConnectQueueEdits::default();
+    edits_b.begin_load(8);
+    let ticket_u2 = edits_b.reserve(8); // Receipt 1: uncached remote EnqueueLast(["u2"])
+    assert!(PendingConnectTransfer::defer_local(
+        &mut edits_b,
+        8,
+        &PlayerCommand::EnqueueLast(track("local-z")), // Receipt 2: local EnqueueLast
+    ));
+    // Remote enqueue resolves before TransferPlayback finishes hydrating.
+    assert!(edits_b
+        .complete(8, ticket_u2, false, vec![track("u2")])
+        .is_empty());
+
+    let mut state_b = PlayerState::default();
+    state_b.hydrate_restored_session(base_tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let mut slots_b = TransferSlots::new(&snapshot, &state_b.queue);
+    for cmd in edits_b.finish_load(8, 8) {
+        let translated = slots_b.translate(&state_b, cmd).unwrap();
+        state_b.apply_local_command(&translated, &mut 0.0, &mut 0.0);
+    }
+    assert_eq!(
+        state_b
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "c", "u2", "local-z"]
+    );
+}
+
+#[test]
+fn transfer_slots_observe_local_tracks_promote_to_manual_reordering() {
+    use ui::PlayerCommand;
+
+    let manual = |id: &str| PlayerTrack {
+        id: id.into(),
+        origin: QueueItemOrigin::Manual,
+        ..Default::default()
+    };
+    let endless = |id: &str| PlayerTrack {
+        id: id.into(),
+        origin: QueueItemOrigin::Endless,
+        ..Default::default()
+    };
+
+    // Queue: [a (manual), e1 (endless), e2 (endless), e3 (endless)]
+    let queue = vec![manual("a"), endless("e1"), endless("e2"), endless("e3")];
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(queue, 0, PlaybackStatus::Playing);
+    let snapshot = build_connect_snapshot_from_parts(&state, 0.0, 180.0, 1_000);
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+
+    // Local PromoteToManual(3) moves "e3" ahead of the first upcoming endless track ("e1" at index 1).
+    let promote = PlayerCommand::PromoteToManual(3);
+    slots.observe_local(&state, &promote);
+    state.apply_local_command(&promote, &mut 0.0, &mut 0.0);
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "e3", "e1", "e2"]
+    );
+
+    // A deferred remote JumpToQueueIndex(3) (targeting original "e3") must now translate to index 1.
+    let translated = slots
+        .translate(&state, PlayerCommand::SelectQueueIndex(3))
+        .expect("promoted slot must still translate");
+    assert!(matches!(translated, PlayerCommand::SelectQueueIndex(1)));
 }

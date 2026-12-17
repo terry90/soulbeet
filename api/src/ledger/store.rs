@@ -3,7 +3,7 @@
 use super::writer::import_mode_named;
 use super::{
     BatchOrigin, IndexWait, JobKind, JobOptions, JobState, OrderEntry, SlotResult, StoredImport,
-    StoredSpec, TERMINAL_SQL,
+    StoredSpec, FILLABLE_SQL, TERMINAL_SQL,
 };
 use crate::auth::{Role, UserCtx, UserId};
 use crate::models::folder::Folder;
@@ -180,8 +180,15 @@ pub async fn job_record_by_id(
     row.map(job_of).transpose()
 }
 
+// Use the same membership for batch summaries, job filters and waits. A playlist may
+// link to another batch's jobs. IN counts a job once even if multiple entries use it,
+// and the ownership check applies to both the batch and every linked job.
+const BATCH_JOBS: &str = "j.user_id = selected.user_id AND j.id IN (\
+    SELECT own.id FROM jobs own WHERE own.batch_id = selected.id \
+    UNION ALL SELECT json_extract(e.value, '$.job_id') FROM json_each(selected.playlist_order) e)";
+
 /// `user`'s jobs in creation order: those of `ids` when given (an id that is not one of the
-/// user's is left out), else those of batch `batch_id` when given, else all of them; with
+/// user's is left out), else those owned or linked by `batch_id` when given, else all; with
 /// `states` not empty, only those in one of `states`.
 pub async fn jobs_of(
     db: &SqlitePool,
@@ -191,29 +198,56 @@ pub async fn jobs_of(
     states: &[JobState],
 ) -> Result<Vec<JobRecord>, sqlx::Error> {
     let marks = |n: usize| vec!["?"; n].join(", ");
-    let mut sql = format!("{JOB_SELECT} WHERE j.user_id = ?");
+    let mut sql = JOB_SELECT.to_string();
+    if batch_id.is_some() {
+        sql += &format!(" JOIN batches selected ON selected.id = ? AND {BATCH_JOBS}");
+    }
+    sql += " WHERE j.user_id = ?";
     if let Some(ids) = ids {
         sql += &format!(" AND j.id IN ({})", marks(ids.len()));
-    }
-    if batch_id.is_some() {
-        sql += " AND j.batch_id = ?";
     }
     if !states.is_empty() {
         sql += &format!(" AND j.state IN ({})", marks(states.len()));
     }
     // created_at has one-second resolution: insertion order breaks its ties.
     sql += " ORDER BY j.created_at, j.rowid";
-    let mut query = sqlx::query_as::<_, JobRow>(&sql).bind(user.to_string());
-    for id in ids.unwrap_or_default() {
-        query = query.bind(id);
-    }
+    let mut query = sqlx::query_as::<_, JobRow>(&sql);
     if let Some(batch_id) = batch_id {
         query = query.bind(batch_id);
+    }
+    query = query.bind(user.to_string());
+    for id in ids.unwrap_or_default() {
+        query = query.bind(id);
     }
     for state in states {
         query = query.bind(state.as_str());
     }
     query.fetch_all(db).await?.into_iter().map(job_of).collect()
+}
+
+/// Import activity: source choices first, then other active jobs, then recent results
+/// the user has not cleared. Retrying a job advances user_seq and shows its new result.
+pub(crate) async fn visible_import_jobs(
+    db: &SqlitePool,
+    user: &UserId,
+    cutoff: i64,
+    limit: usize,
+) -> Result<Vec<JobRecord>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(&format!(
+        "{JOB_SELECT} WHERE j.user_id = ? AND b.origin = 'import' \
+         AND (j.state NOT IN {TERMINAL_SQL} \
+              OR (j.updated_at >= ? AND j.import_cleared_seq IS NOT j.user_seq)) \
+         ORDER BY j.state = 'needs_source_choice' DESC, j.state IN {TERMINAL_SQL}, \
+                  j.updated_at DESC, j.created_at, j.rowid LIMIT ?"
+    ))
+    .bind(user.to_string())
+    .bind(cutoff)
+    .bind(limit as i64)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(job_of)
+    .collect()
 }
 
 fn job_of(row: JobRow) -> Result<JobRecord, sqlx::Error> {
@@ -417,6 +451,9 @@ pub struct UnfinishedJob {
     pub batch_label: Option<String>,
     /// The backend request of the job's latest enqueue.
     pub request: Option<String>,
+    pub transfer_policy: Option<super::TransferPolicy>,
+    /// An upgrade started before the ledger could retain the exact copy to replace.
+    pub legacy_upgrade: bool,
     pub slots: Vec<SlotRecord>,
     pub origin: BatchOrigin,
     /// None for a web UI job.
@@ -444,6 +481,8 @@ struct UnfinishedRow {
     monitor_batch_id: Option<String>,
     batch_label: Option<String>,
     request: Option<String>,
+    transfer_policy: Option<String>,
+    legacy_upgrade: bool,
     origin: String,
     options: Option<String>,
     excluded_sources: String,
@@ -501,7 +540,9 @@ pub async fn unfinished(db: &SqlitePool) -> Result<Unfinished, sqlx::Error> {
         "SELECT j.id, j.user_id, u.username, u.role, j.folder_id, f.user_id AS folder_owner, \
                 f.name AS folder_name, f.path AS folder_path, \
                 j.wanted, j.import_mode, j.state, j.search_id, j.monitor_batch_id, j.batch_label, \
-                j.request, b.origin, j.options, j.excluded_sources, j.cancel_requested \
+                j.request, j.transfer_policy, b.origin, j.options, j.excluded_sources, j.cancel_requested, \
+                j.transfer_policy IS NULL AND EXISTS (SELECT 1 FROM archival_upgrade_jobs a \
+                    WHERE a.job_id = j.id AND a.user_id = j.user_id) AS legacy_upgrade \
          FROM jobs j JOIN users u ON u.id = j.user_id JOIN folders f ON f.id = j.folder_id \
          JOIN batches b ON b.id = j.batch_id \
          WHERE j.state NOT IN {TERMINAL_SQL} ORDER BY j.created_at, j.rowid"
@@ -600,6 +641,8 @@ pub async fn unfinished(db: &SqlitePool) -> Result<Unfinished, sqlx::Error> {
                 monitor_batch_id: row.monitor_batch_id,
                 batch_label: row.batch_label,
                 request: row.request,
+                transfer_policy: row.transfer_policy.as_deref().map(json).transpose()?,
+                legacy_upgrade: row.legacy_upgrade,
                 origin: origin_named(&row.origin)?,
                 options: row.options.as_deref().map(json).transpose()?,
                 excluded_sources: json(&row.excluded_sources)?,
@@ -822,17 +865,19 @@ async fn batches_where(
     id: Option<&str>,
     since: Option<i64>,
 ) -> Result<Vec<BatchRecord>, sqlx::Error> {
-    let mut sql = "SELECT b.id, b.created_at, b.label, b.origin, j.state, COUNT(j.id) \
-                   FROM batches b LEFT JOIN jobs j ON j.batch_id = b.id WHERE b.user_id = ?"
-        .to_string();
+    let mut sql = format!(
+        "SELECT selected.id, selected.created_at, selected.label, selected.origin, \
+                j.state, COUNT(j.id) FROM batches selected \
+         LEFT JOIN jobs j ON {BATCH_JOBS} WHERE selected.user_id = ?"
+    );
     if id.is_some() {
-        sql += " AND b.id = ?";
+        sql += " AND selected.id = ?";
     }
     if since.is_some() {
-        sql += " AND b.created_at >= ?";
+        sql += " AND selected.created_at >= ?";
     }
     // created_at has one-second resolution: insertion order breaks its ties.
-    sql += " GROUP BY b.id, j.state ORDER BY b.created_at DESC, b.rowid DESC";
+    sql += " GROUP BY selected.id, j.state ORDER BY selected.created_at DESC, selected.rowid DESC";
     type Row = (String, i64, Option<String>, String, Option<String>, u32);
     let mut query = sqlx::query_as::<_, Row>(&sql).bind(user.to_string());
     if let Some(id) = id {
@@ -901,9 +946,10 @@ pub async fn running_batches(
 ) -> Result<Vec<RunningBatch>, sqlx::Error> {
     // created_at has one-second resolution: insertion order breaks its ties.
     let rows: Vec<(String, Option<String>, u32)> = sqlx::query_as(&format!(
-        "SELECT b.id, b.label, COUNT(*) FROM batches b JOIN jobs j ON j.batch_id = b.id \
-         WHERE b.user_id = ? AND j.state NOT IN {TERMINAL_SQL} \
-         GROUP BY b.id ORDER BY b.created_at DESC, b.rowid DESC"
+        "SELECT selected.id, selected.label, COUNT(*) FROM batches selected \
+         JOIN jobs j ON {BATCH_JOBS} \
+         WHERE selected.user_id = ? AND j.state NOT IN {TERMINAL_SQL} \
+         GROUP BY selected.id ORDER BY selected.created_at DESC, selected.rowid DESC"
     ))
     .bind(user.to_string())
     .fetch_all(db)
@@ -971,16 +1017,14 @@ pub struct BatchToFill {
 /// that needs the user (Navidrome no longer linked) is tried each round, so the fill goes on
 /// once the user acted.
 pub async fn batches_to_fill(db: &SqlitePool) -> Result<Vec<BatchToFill>, sqlx::Error> {
-    let rows: Vec<(String, String, String, Role, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, Role, Option<String>)> = sqlx::query_as(&format!(
         "SELECT b.id, b.user_id, u.username, u.role, b.playlist_failure \
          FROM batches b JOIN users u ON u.id = b.user_id \
-         WHERE b.playlist_id IS NOT NULL \
+         WHERE {FILLABLE_SQL} \
          AND EXISTS (SELECT 1 FROM json_each(b.playlist_order) e \
                      WHERE json_extract(e.value, '$.settled') = 0) \
-         AND (b.playlist_failure IS NULL \
-              OR json_extract(b.playlist_failure, '$.retry') IN ('same_source_later', 'needs_user')) \
          ORDER BY b.created_at, b.rowid",
-    )
+    ))
     .fetch_all(db)
     .await?;
     (rows.into_iter())
@@ -1055,6 +1099,7 @@ mod tests {
             monitor_batch_id: "b1".into(),
             batch_label: "Come Over".into(),
             request: "r1".into(),
+            transfer_policy: None,
         });
         ledger.record(JobEvent::Attempt {
             slot: slot(0),
@@ -1068,6 +1113,7 @@ mod tests {
             request: Some("r2".into()),
         });
         let import = StoredImport {
+            stamps: None,
             sources: vec!["/downloads/b/02.flac".into()],
             files: vec!["/downloads/b/02.flac".into()],
             target: "/music".into(),
@@ -1128,6 +1174,8 @@ mod tests {
 
     #[tokio::test]
     async fn running_batches_are_the_batches_with_unfinished_jobs() {
+        use crate::core::jobs::test_support::playlist_batch_of_running;
+
         let (acq, _) = Acquire::for_alice().await;
         let db = acq.db.clone();
         crate::core::folder_of(&db, "bob").await;
@@ -1137,21 +1185,40 @@ mod tests {
             state,
             failure: None,
         };
-        acq.ledger.record(end(&jobs[0], JobState::Done));
+        acq.ledger.record(end(&jobs[1], JobState::Done));
         let ended = named_batch(&acq, "Advent").await;
         let advent = jobs_of(&db, &UserId::new("alice"), None, Some(&ended), &[])
             .await
             .unwrap();
         acq.ledger.record(end(&advent[0].id, JobState::Failed));
-        track_job_of(&acq, "bob").await;
+        let foreign = track_job_of(&acq, "bob").await;
         acq.ledger.settled().await;
+        let linked = "linked";
+        playlist_batch_of_running(&acq, linked).await;
+        // The playlist requests the same unfinished job twice.
+        let order = [&jobs[0], &jobs[0], &jobs[1], &foreign]
+            .into_iter()
+            .map(|job| OrderEntry {
+                job_id: Some(job.clone()),
+                song_ids: vec![],
+                settled: false,
+            })
+            .collect();
+        acq.ledger.set_playlist(linked, "pl", order).await.unwrap();
         assert_eq!(
             running_batches(&db, &UserId::new("alice")).await.unwrap(),
-            vec![RunningBatch {
-                batch_id: running,
-                label: Some("Winter Songs".into()),
-                unfinished_jobs: 1,
-            }]
+            vec![
+                RunningBatch {
+                    batch_id: linked.into(),
+                    label: None,
+                    unfinished_jobs: 1,
+                },
+                RunningBatch {
+                    batch_id: running,
+                    label: Some("Winter Songs".into()),
+                    unfinished_jobs: 1,
+                },
+            ]
         );
     }
 

@@ -6,6 +6,7 @@ use serde_json::Value;
 use shared::playlist_import::{ExternalPlaylist, ExternalTrack, PlaylistPlatform};
 
 use crate::listenbrainz::client::ListenBrainzClient;
+use crate::musicbrainz::{is_audio_recording, is_non_audio_medium_format};
 use crate::polite::{Pace, RemoteError, USER_AGENT};
 
 use super::{
@@ -172,14 +173,17 @@ pub(crate) async fn fetch_release_from(
     let mut tracks = Vec::new();
     if let Some(media) = val.get("media").and_then(Value::as_array) {
         for disc in media {
+            if is_non_audio_medium_format(disc.get("format").and_then(Value::as_str)) {
+                continue;
+            }
             let Some(disc_tracks) = disc.get("tracks").and_then(Value::as_array) else {
                 continue;
             };
             for item in disc_tracks {
-                if tracks.len() >= MAX_PLAYLIST_TRACKS {
-                    break;
-                }
                 let recording = item.get("recording");
+                if !is_audio_recording(item.pointer("/recording/video").and_then(Value::as_bool)) {
+                    continue;
+                }
                 let title = item
                     .get("title")
                     .and_then(Value::as_str)
@@ -195,6 +199,11 @@ pub(crate) async fn fetch_release_from(
                 let Some(artist) = artist else {
                     continue;
                 };
+                if tracks.len() >= MAX_PLAYLIST_TRACKS {
+                    return Err(PlaylistImportError::Upstream(format!(
+                        "This album has more than {MAX_PLAYLIST_TRACKS} songs. Try a smaller release."
+                    )));
+                }
                 let duration_s = item
                     .get("length")
                     .and_then(Value::as_u64)

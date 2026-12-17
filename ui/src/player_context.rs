@@ -82,6 +82,37 @@ pub struct PlayerTrack {
     pub origin: QueueItemOrigin,
 }
 
+/// A song can occur more than once, with a different origin in each queue slot.
+pub fn connect_queue_origin(flags: &[bool], slot: usize) -> QueueItemOrigin {
+    if flags.get(slot) == Some(&true) {
+        QueueItemOrigin::Endless
+    } else {
+        QueueItemOrigin::Manual
+    }
+}
+
+/// Apply origins by source position, independently of metadata cached by song ID.
+/// Return the matching cursor after any unavailable entries before it were skipped.
+pub fn assemble_connect_queue(
+    song_ids: &[String],
+    queue_endless: &[bool],
+    requested_index: usize,
+    mut lookup: impl FnMut(&str) -> Option<PlayerTrack>,
+) -> (Vec<PlayerTrack>, usize) {
+    let mut tracks = Vec::with_capacity(song_ids.len());
+    let mut index = 0;
+    for (slot, id) in song_ids.iter().enumerate() {
+        if let Some(mut track) = lookup(id) {
+            track.origin = connect_queue_origin(queue_endless, slot);
+            if slot < requested_index {
+                index += 1;
+            }
+            tracks.push(track);
+        }
+    }
+    (tracks, index)
+}
+
 /// A single queue item paired with both its 0-based visual playback position (`display_index`)
 /// and its underlying 0-based linear queue slot (`queue_index`).
 #[derive(Debug, Clone, PartialEq)]
@@ -446,14 +477,29 @@ impl PlayerState {
         Self::record_recent_id(&mut self.session_history_ids, id, MAX_SESSION_HISTORY_IDS);
     }
 
-    /// Removes all unplayed `QueueItemOrigin::Endless` tracks after the active track while
-    /// keeping `Manual` tracks and existing `shuffle_order` intact (without reshuffling).
-    fn strip_unplayed_endless_after_current(&mut self) {
-        if self.queue.is_empty() {
-            return;
+    /// Queue positions also used when replaying edits to a transferred queue.
+    pub fn enqueue_next_index(&self) -> usize {
+        if self.current_track.is_none() {
+            return 0;
         }
-        let had_shuffle_order = self.is_shuffle_order_active();
-        let mut to_remove: Vec<usize> = if had_shuffle_order {
+        self.queue_index.map_or(0, |idx| (idx + 1).min(self.queue.len()))
+    }
+
+    pub fn enqueue_last_index(&self, all_endless: bool) -> usize {
+        if all_endless || self.current_track.is_none() {
+            return self.queue.len();
+        }
+        self.queue
+            .iter()
+            .enumerate()
+            .skip(self.enqueue_next_index())
+            .find_map(|(i, t)| (t.origin == QueueItemOrigin::Endless).then_some(i))
+            .unwrap_or(self.queue.len())
+    }
+
+    /// Unique indices in queue order, including when playback is shuffled.
+    pub fn unplayed_endless_indices(&self) -> Vec<usize> {
+        let mut to_remove: Vec<usize> = if self.is_shuffle_order_active() {
             let start_pos = self.shuffle_cursor.map_or(0, |c| c + 1);
             self.shuffle_order
                 .iter()
@@ -481,12 +527,18 @@ impl PlayerState {
                 .collect()
         };
 
+        to_remove.sort_unstable();
+        to_remove.dedup();
+        to_remove
+    }
+
+    /// Keep manual tracks and the existing shuffle order intact.
+    fn strip_unplayed_endless_after_current(&mut self) {
+        let to_remove = self.unplayed_endless_indices();
         if to_remove.is_empty() {
             return;
         }
-        to_remove.sort_unstable();
-        to_remove.dedup();
-
+        let had_shuffle_order = self.is_shuffle_order_active();
         for idx in to_remove.into_iter().rev() {
             self.queue.remove(idx);
             if let Some(cur) = self.queue_index {
@@ -1070,9 +1122,7 @@ impl PlayerState {
                 } else {
                     let was_shuffle_active = self.is_shuffle_order_active();
                     self.clear_album_source_if_mismatched(track);
-                    let insert_at = self
-                        .queue_index
-                        .map_or(0, |idx| (idx + 1).min(self.queue.len()));
+                    let insert_at = self.enqueue_next_index();
                     self.queue.insert(insert_at, track.clone());
                     self.record_session_id(&track.id);
                     if was_shuffle_active {
@@ -1099,20 +1149,7 @@ impl PlayerState {
                 } else {
                     self.clear_album_source_if_mismatched(track);
                 }
-                let insert_pos = if !was_empty
-                    && self.current_track.is_some()
-                    && track.origin == QueueItemOrigin::Manual
-                {
-                    let upcoming_start = self.queue_index.map_or(0, |idx| idx + 1);
-                    self.queue
-                        .iter()
-                        .enumerate()
-                        .skip(upcoming_start)
-                        .find_map(|(i, t)| (t.origin == QueueItemOrigin::Endless).then_some(i))
-                        .unwrap_or(self.queue.len())
-                } else {
-                    self.queue.len()
-                };
+                let insert_pos = self.enqueue_last_index(track.origin == QueueItemOrigin::Endless);
                 self.queue.insert(insert_pos, track.clone());
                 self.record_session_id(&track.id);
                 if was_empty || self.current_track.is_none() {
@@ -1199,9 +1236,7 @@ impl PlayerState {
                         self.clear_album_source_if_mismatched(t);
                     }
                     let count = tracks.len();
-                    let insert_at = self
-                        .queue_index
-                        .map_or(0, |idx| (idx + 1).min(self.queue.len()));
+                    let insert_at = self.enqueue_next_index();
                     self.queue.splice(insert_at..insert_at, tracks.iter().cloned());
                     for t in tracks {
                         self.record_session_id(&t.id);
@@ -1237,17 +1272,7 @@ impl PlayerState {
                     }
                 }
                 let all_endless = tracks.iter().all(|t| t.origin == QueueItemOrigin::Endless);
-                let insert_pos = if !was_empty && self.current_track.is_some() && !all_endless {
-                    let upcoming_start = self.queue_index.map_or(0, |idx| idx + 1);
-                    self.queue
-                        .iter()
-                        .enumerate()
-                        .skip(upcoming_start)
-                        .find_map(|(i, t)| (t.origin == QueueItemOrigin::Endless).then_some(i))
-                        .unwrap_or(self.queue.len())
-                } else {
-                    self.queue.len()
-                };
+                let insert_pos = self.enqueue_last_index(all_endless);
                 let count = tracks.len();
                 self.queue.splice(insert_pos..insert_pos, tracks.iter().cloned());
                 for t in tracks {
@@ -2547,6 +2572,34 @@ mod tests {
             duration_secs: Some(duration_secs),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn shortcut_can_update_the_current_track_inside_an_if_let() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let song = track("s1", 180);
+            let player = PlayerContext::new(
+                Signal::new(PlayerState {
+                    current_track: Some(song.clone()),
+                    queue: vec![song],
+                    ..Default::default()
+                }),
+                Signal::new(0.0),
+                Signal::new(180.0),
+                Callback::new(|_| ()),
+            );
+            if let Some(track) = player.current_track() {
+                player.state_signal().write().apply_curation_update(
+                    &track.id,
+                    Some(true),
+                    Some(5),
+                    false,
+                );
+            }
+            assert!(player.current_track().unwrap().starred);
+            assert!(player.state_signal().peek().queue[0].starred);
+        });
     }
 
     #[test]

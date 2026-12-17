@@ -7,12 +7,9 @@
 //! artist/album cooldowns.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-#[cfg(test)]
-use std::sync::Arc;
-use std::sync::RwLock;
+use std::future::Future;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rand::Rng;
@@ -27,21 +24,24 @@ use soulbeet::deezer::DeezerClient;
 use soulbeet::engine::content_class::{
     count_domains, fuse_sonic_domains, DomainCounts, DomainScores,
 };
+use soulbeet::listenbrainz::client::ListenBrainzClient;
 #[cfg(test)]
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::sonic::{bpm_compatibility, CamelotKey, SonicIndex, SonicSemanticMeta};
 use soulbeet::traits::MusicKnowledge;
 use sqlx::SqlitePool;
+use tokio::time::{timeout_at, Instant};
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::auth::UserCtx;
 use crate::core::catalog::{
-    fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong,
+    fetch_user_catalog_cached, invalidate_user_catalog_cache, load_recently_deleted_song_ids,
+    CatalogSong,
 };
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library::{navidrome_failure, navidrome_for};
-use crate::core::recommend::{listenbrainz_for, plan_for, DiscoveryServices};
+use crate::core::recommend::{plan_for, DiscoveryServices};
 use crate::core::sonic::SONIC;
 use crate::db::DB;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
@@ -58,6 +58,23 @@ const MAX_TAG_SEEDS: usize = 3;
 const ARTIST_COOLDOWN_WINDOW: usize = 4;
 const ALBUM_COOLDOWN_WINDOW: usize = 6;
 const MAX_PREFETCH_CANDIDATES: usize = 5;
+
+/// Reserve the last 500 ms of the native client's 1.5 s timeout for local scoring,
+/// serialization and transport. Time spent loading settings and the catalog counts too.
+pub(crate) fn playback_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(1)
+}
+
+async fn optional_lookup<T, E>(
+    deadline: Instant,
+    lookup: impl Future<Output = Result<T, E>>,
+) -> Option<T> {
+    // timeout_at can poll its future once even if the deadline has already passed.
+    if Instant::now() >= deadline {
+        return None;
+    }
+    timeout_at(deadline, lookup).await.ok()?.ok()
+}
 
 /// Returns the set of Navidrome song IDs eligible for `ctx`'s Endless and offline sonic
 /// neighbor graph, using the 45-second per-user catalog cache and live SQLite discovery state.
@@ -98,19 +115,7 @@ pub(crate) async fn allowed_songs_and_bpms_for_user_in(
     let mut allowed_ids = HashSet::new();
     let mut id3_bpms = HashMap::new();
     for song in catalog.songs.iter() {
-        if song.rating == 1 {
-            continue;
-        }
-        if filters
-            .excluded
-            .matches_song(&song.id, &song.track_key, &song.path)
-        {
-            continue;
-        }
-        let is_pending_discovery = filters.pending_ids.contains(&song.id)
-            || filters.pending_keys.contains(&song.track_key)
-            || is_discovery_path(&song.path);
-        if is_pending_discovery && !include_discovery {
+        if !filters.allows_catalog_song(song, include_discovery) {
             continue;
         }
         allowed_ids.insert(song.id.clone());
@@ -124,11 +129,13 @@ pub(crate) async fn allowed_songs_and_bpms_for_user_in(
 
 /// Live server entry point for `POST /api/endless/next`.
 pub async fn next_tracks(ctx: &UserCtx, req: EndlessRequest) -> Result<EndlessResponse, Failure> {
+    let deadline = playback_deadline();
     let settings = UserSettings::get_in(&DB, &ctx.user_id)
         .await
         .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
-    let (knowledge, deezer) = build_live_knowledge(&settings).await?;
+    let (knowledge, deezer) = build_live_knowledge(&settings, DiscoveryServices::live())?;
     next_tracks_in(
+        deadline,
         &ServerNavidrome,
         &knowledge,
         deezer.as_ref(),
@@ -146,11 +153,13 @@ pub async fn start_radio(
     ctx: &UserCtx,
     req: &SeedRadioRequest,
 ) -> Result<SeedRadioResponse, Failure> {
+    let deadline = playback_deadline();
     let settings = UserSettings::get_in(&DB, &ctx.user_id)
         .await
         .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
-    let (knowledge, deezer) = build_live_knowledge(&settings).await?;
+    let (knowledge, deezer) = build_live_knowledge(&settings, DiscoveryServices::live())?;
     start_radio_in(
+        deadline,
         &ServerNavidrome,
         &knowledge,
         deezer.as_ref(),
@@ -163,8 +172,9 @@ pub async fn start_radio(
     .await
 }
 
-async fn build_live_knowledge(
+fn build_live_knowledge(
     settings: &UserSettings,
+    services: DiscoveryServices,
 ) -> Result<
     (
         soulbeet::knowledge::metabrainz::MetaBrainzKnowledge,
@@ -172,18 +182,22 @@ async fn build_live_knowledge(
     ),
     Failure,
 > {
-    let services = DiscoveryServices::live();
     let plan = plan_for(settings);
-    let (lb, _errors) = listenbrainz_for(&services, plan.listenbrainz_token)
-        .await
-        .map_err(|e| {
-            Failure::new(
-                FailureCode::SettingsUnreadable,
-                Stage::Input,
-                RetryAdvice::SameSourceLater,
-                e.to_string(),
-            )
-        })?;
+    // Background discovery validates saved tokens. Playback only needs one for optional
+    // top tracks, so never block a refill on a separate validation request.
+    let lb = ListenBrainzClient::new(
+        &services.hosts.listenbrainz,
+        plan.listenbrainz_token,
+        services.metabrainz_pace,
+    )
+    .map_err(|e| {
+        Failure::new(
+            FailureCode::SettingsUnreadable,
+            Stage::Input,
+            RetryAdvice::SameSourceLater,
+            e.to_string(),
+        )
+    })?;
     let labs = soulbeet::listenbrainz::labs::LabsClient::new(
         &services.hosts.labs,
         services.metabrainz_pace,
@@ -197,7 +211,7 @@ async fn build_live_knowledge(
         )
     })?;
     let knowledge = soulbeet::knowledge::metabrainz::MetaBrainzKnowledge::new(
-        lb,
+        Arc::new(lb),
         labs,
         services.musicbrainz,
         services.cache.clone(),
@@ -231,7 +245,7 @@ async fn gather_graph_signals(
     deezer: Option<&DeezerClient>,
     seed_songs: &[&CatalogSong],
     skip_similar_artist_key: Option<&str>,
-    timeout: Duration,
+    deadline: Instant,
 ) -> GraphSignals {
     let mut signals = GraphSignals::default();
 
@@ -241,10 +255,8 @@ async fn gather_graph_signals(
         .take(MAX_GRAPH_SEEDS)
         .filter_map(|s| s.mbz_recording_id.as_deref())
         .map(|mbid| async move {
-            tokio::time::timeout(timeout, knowledge.similar_recordings(mbid, 30))
+            optional_lookup(deadline, knowledge.similar_recordings(mbid, 30))
                 .await
-                .ok()
-                .and_then(|res| res.ok())
                 .unwrap_or_default()
         });
 
@@ -265,19 +277,15 @@ async fn gather_graph_signals(
     let artist_futs = artist_queries.iter().map(|(name, known_mbid)| async move {
         let mbid = match known_mbid.clone() {
             Some(m) => Some(m),
-            None => tokio::time::timeout(timeout, knowledge.resolve_artist(name))
+            None => optional_lookup(deadline, knowledge.resolve_artist(name))
                 .await
-                .ok()
-                .and_then(|r| r.ok())
                 .flatten(),
         };
         let Some(mbid) = mbid else {
             return Vec::new();
         };
-        tokio::time::timeout(timeout, knowledge.similar_artists(name, &mbid, 12))
+        optional_lookup(deadline, knowledge.similar_artists(name, &mbid, 12))
             .await
-            .ok()
-            .and_then(|r| r.ok())
             .unwrap_or_default()
     });
 
@@ -300,18 +308,14 @@ async fn gather_graph_signals(
             let Some(dz) = deezer else {
                 return Vec::new();
             };
-            let artist_id = tokio::time::timeout(timeout, dz.artist_id(name))
+            let artist_id = optional_lookup(deadline, dz.artist_id(name))
                 .await
-                .ok()
-                .and_then(|r| r.ok())
                 .flatten();
             let Some(id) = artist_id else {
                 return Vec::new();
             };
-            tokio::time::timeout(timeout, dz.artist_related(id))
+            optional_lookup(deadline, dz.artist_related(id))
                 .await
-                .ok()
-                .and_then(|r| r.ok())
                 .unwrap_or_default()
         });
 
@@ -328,10 +332,8 @@ async fn gather_graph_signals(
         }
     }
     let tag_futs = seed_tags.iter().map(|tag| async move {
-        tokio::time::timeout(timeout, knowledge.related_tags(tag))
+        optional_lookup(deadline, knowledge.related_tags(tag))
             .await
-            .ok()
-            .and_then(|r| r.ok())
             .unwrap_or_default()
     });
 
@@ -451,6 +453,28 @@ struct DiscoveryFilterSets {
     pending_ids: HashSet<String>,
     pending_keys: HashSet<String>,
     excluded: ExcludedDiscoverySets,
+}
+
+impl DiscoveryFilterSets {
+    fn pending(&self, id: &str, key: &str, path: &str) -> bool {
+        self.pending_ids.contains(id) || self.pending_keys.contains(key) || is_discovery_path(path)
+    }
+
+    fn allows(&self, id: &str, key: &str, path: &str, rating: u8, include_discovery: bool) -> bool {
+        rating != 1
+            && !self.excluded.matches_song(id, key, path)
+            && (include_discovery || !self.pending(id, key, path))
+    }
+
+    fn allows_catalog_song(&self, song: &CatalogSong, include_discovery: bool) -> bool {
+        self.allows(
+            &song.id,
+            &song.track_key,
+            &song.path,
+            song.rating,
+            include_discovery,
+        )
+    }
 }
 
 fn classify_discovery_rows(rows: Vec<DiscoveryTrackRow>) -> DiscoveryFilterSets {
@@ -687,9 +711,7 @@ fn build_seed_profile(
 fn score_and_select<'a, R: Rng>(
     catalog: &'a [CatalogSong],
     catalog_domains: &[DomainScores],
-    pending_discovery_ids: &HashSet<String>,
-    pending_discovery_keys: &HashSet<String>,
-    excluded_discovery: &ExcludedDiscoverySets,
+    filters: &DiscoveryFilterSets,
     recent_played_ids: &[String],
     recent_skipped_ids: &[String],
     exclude_song_ids: &HashSet<&str>,
@@ -796,10 +818,7 @@ fn score_and_select<'a, R: Rng>(
 
     for (song_idx, song) in catalog.iter().enumerate() {
         // Hard bans (never relaxed).
-        if song.rating == 1 {
-            continue;
-        }
-        if excluded_discovery.matches_song(&song.id, &song.track_key, &song.path) {
+        if !filters.allows_catalog_song(song, include_discovery) {
             continue;
         }
         if exclude_song_ids.contains(song.id.as_str()) {
@@ -809,12 +828,8 @@ fn score_and_select<'a, R: Rng>(
             continue;
         }
 
-        let is_discovery = pending_discovery_ids.contains(&song.id)
-            || pending_discovery_keys.contains(&song.track_key)
-            || is_discovery_path(&song.path);
-        if is_discovery && !include_discovery {
-            continue;
-        }
+        let is_discovery =
+            include_discovery && filters.pending(&song.id, &song.track_key, &song.path);
 
         let is_recent_played = recent_played_set.contains(song.id.as_str());
         let is_skipped_artist =
@@ -1424,6 +1439,7 @@ fn pick_reason_label(
 /// Generates the next batch of Endless continuation tracks for `ctx`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn next_tracks_in(
+    deadline: Instant,
     navidrome: &dyn NavidromeOf,
     knowledge: &dyn MusicKnowledge,
     deezer: Option<&DeezerClient>,
@@ -1457,7 +1473,12 @@ pub(crate) async fn next_tracks_in(
         .recent_played_ids
         .iter()
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && user_catalog.by_id.contains_key(*s))
+        .filter(|s| {
+            !s.is_empty()
+                && user_catalog
+                    .get(s)
+                    .is_some_and(|song| filters.allows_catalog_song(song, include_discovery))
+        })
         .take(MAX_RECENT_SEEDS)
         .map(ToOwned::to_owned)
         .collect();
@@ -1475,7 +1496,14 @@ pub(crate) async fn next_tracks_in(
         .filter_map(|id| user_catalog.get(id))
         .collect();
 
-    let graph = gather_graph_signals(knowledge, deezer, &seed_songs, None, GRAPH_TIMEOUT).await;
+    let graph = gather_graph_signals(
+        knowledge,
+        deezer,
+        &seed_songs,
+        None,
+        deadline.min(Instant::now() + GRAPH_TIMEOUT),
+    )
+    .await;
 
     let exclude_set: HashSet<&str> = req
         .exclude_song_ids
@@ -1490,9 +1518,7 @@ pub(crate) async fn next_tracks_in(
         score_and_select(
             &user_catalog.songs,
             &user_catalog.domains,
-            &filters.pending_ids,
-            &filters.pending_keys,
-            &filters.excluded,
+            &filters,
             &recent_played,
             &recent_skipped,
             &exclude_set,
@@ -1539,6 +1565,7 @@ pub(crate) async fn next_tracks_in(
 /// Unified Start Radio backed by the same Sonic + Graph + rich metadata scorer as Endless.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_radio_in(
+    deadline: Instant,
     navidrome: &dyn NavidromeOf,
     knowledge: &dyn MusicKnowledge,
     deezer: Option<&DeezerClient>,
@@ -1560,10 +1587,14 @@ pub(crate) async fn start_radio_in(
     let mut owned_tracks: Vec<SeedRadioTrack> = Vec::new();
     let mut seed_song_ids: Vec<String> = Vec::new();
     let mut owned_keys: HashSet<String> = HashSet::new();
-    let mut banned_seed_ids: HashSet<String> = HashSet::new();
     let mut fetched_seed_song = None;
+    let explicit_id = req
+        .seed_song_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    if let Some(song_id) = req.seed_song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(song_id) = explicit_id {
         if let Some(song) = navi
             .get_song(song_id)
             .await
@@ -1588,63 +1619,36 @@ pub(crate) async fn start_radio_in(
         )
     })?;
 
-    if seed_mbid.is_none() {
-        seed_mbid = tokio::time::timeout(
-            RADIO_RESOLVE_TIMEOUT,
-            knowledge.resolve_artist(&seed_artist),
-        )
-        .await
-        .ok()
-        .and_then(|res| res.ok())
-        .flatten();
-    }
-
     let user_catalog = fetch_user_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
     let catalog = &user_catalog.songs;
-    let filters = load_discovery_filter_sets(db, &ctx.user_id).await;
+    let mut filters = load_discovery_filter_sets(db, &ctx.user_id).await;
 
-    let library_keys: HashSet<String> = catalog.iter().map(|s| s.track_key.clone()).collect();
     let seed_artist_key = discovery_name(&seed_artist);
     let include_discovery = settings.endless_include_discovery;
 
-    let is_excluded_discovery = |song: &CatalogSong| -> bool {
-        filters
-            .excluded
-            .matches_song(&song.id, &song.track_key, &song.path)
-    };
-    let is_pending_discovery = |song: &CatalogSong| -> bool {
-        filters.pending_ids.contains(&song.id)
-            || filters.pending_keys.contains(&song.track_key)
-            || is_discovery_path(&song.path)
-    };
-    let is_allowed_seed = |song: &CatalogSong| -> bool {
-        song.rating != 1
-            && !is_excluded_discovery(song)
-            && (include_discovery || !is_pending_discovery(song))
-    };
-
-    // Apply hard rating != 1, ownership (`user_catalog`), and excluded-discovery guardrails to
-    // explicit `seed_song_id` before pushing to `owned_tracks` / `seed_song_ids`. If banned or
-    // missing from the live catalog, leave `seed_song_ids` empty so the `seed_artist` fallback
-    // below can still seed Radio with valid tracks by the same artist.
+    // Both the live song and the owned catalog entry must qualify. Record a live rejection
+    // in the request's exclusions so a stale catalog cannot reintroduce it on any other path.
     if let Some(song) = fetched_seed_song {
         let artist_name = song.artist.clone().unwrap_or_default();
         let song_track_key = CandidateSet::key(&artist_name, &song.title);
         let song_path = song.path.as_deref().unwrap_or("");
         let catalog_entry = user_catalog.get(&song.id);
-        let catalog_rating_is_one = catalog_entry.is_some_and(|c| c.rating == 1);
-        let is_excluded_seed = filters
-            .excluded
-            .matches_song(&song.id, &song_track_key, song_path)
-            || catalog_entry.is_some_and(is_excluded_discovery);
-        if song.user_rating == Some(1)
-            || catalog_rating_is_one
-            || is_excluded_seed
-            || catalog_entry.is_none()
+        if song.user_rating == Some(1) && catalog_entry.is_some_and(|s| s.rating != 1) {
+            // This request still owns its snapshot. Future refills and artist-only stations
+            // must read the new rating without waiting for the catalog's normal expiry.
+            invalidate_user_catalog_cache(&ctx.user_id);
+        }
+        if !filters.allows(
+            &song.id,
+            &song_track_key,
+            song_path,
+            song.user_rating.unwrap_or_default(),
+            include_discovery,
+        ) || !catalog_entry.is_some_and(|s| filters.allows_catalog_song(s, include_discovery))
         {
-            banned_seed_ids.insert(song.id);
+            filters.excluded.song_ids.insert(song.id);
         } else {
             seed_song_ids.push(song.id.clone());
             owned_keys.insert(song_track_key);
@@ -1679,10 +1683,14 @@ pub(crate) async fn start_radio_in(
                     .or_else(|| catalog_entry.and_then(|c| c.content_type.clone())),
             });
         }
+    } else if let Some(id) = explicit_id {
+        filters.excluded.song_ids.insert(id.to_string());
     }
 
-    // If seeded by artist (+ optional track) without seed_song_id, locate best library seed tracks.
+    // Locate eligible tracks by title or artist when no explicit seed was accepted.
     if seed_song_ids.is_empty() {
+        let is_allowed_seed =
+            |song: &CatalogSong| filters.allows_catalog_song(song, include_discovery);
         if let Some(ref track_name) = seed_track {
             let target_key = CandidateSet::key(&seed_artist, track_name);
             if let Some(found) = catalog
@@ -1698,12 +1706,6 @@ pub(crate) async fn start_radio_in(
                         seed_artist: seed_artist.clone(),
                     },
                 ));
-            } else {
-                for found in catalog.iter().filter(|s| s.track_key == target_key) {
-                    if found.rating == 1 || is_excluded_discovery(found) {
-                        banned_seed_ids.insert(found.id.clone());
-                    }
-                }
             }
         }
         if seed_song_ids.is_empty() {
@@ -1724,35 +1726,45 @@ pub(crate) async fn start_radio_in(
         }
     }
 
-    seed_song_ids
-        .retain(|id| user_catalog.by_id.contains_key(id.as_str()) && !banned_seed_ids.contains(id));
-
     let seed_songs: Vec<&CatalogSong> = seed_song_ids
         .iter()
         .filter_map(|id| user_catalog.get(id))
         .collect();
 
-    // Fetch primary seed artist's similar artists (bounded) in parallel with recording/tag/Deezer
-    // signals so `POST /api/radio/start` stays well inside `client-core`'s 1.5s timeout.
+    // Resolve the main artist once, alongside the other lookups. Prefer an ID from the
+    // selected songs so an unavailable search service cannot hide a known artist.
+    if seed_mbid.is_none() {
+        seed_mbid = seed_songs
+            .iter()
+            .filter(|s| s.artist_key == seed_artist_key)
+            .find_map(|s| s.mbz_artist_id.clone());
+    }
     let (mut graph, primary_neighbours) = tokio::join!(
         gather_graph_signals(
             knowledge,
             deezer,
             &seed_songs,
-            seed_mbid.as_ref().map(|_| seed_artist_key.as_str()),
-            RADIO_GRAPH_TIMEOUT,
+            Some(&seed_artist_key),
+            deadline.min(Instant::now() + RADIO_GRAPH_TIMEOUT),
         ),
         async {
-            let Some(ref mbid) = seed_mbid else {
+            let mbid = match seed_mbid {
+                Some(id) => Some(id),
+                None => optional_lookup(
+                    deadline.min(Instant::now() + RADIO_RESOLVE_TIMEOUT),
+                    knowledge.resolve_artist(&seed_artist),
+                )
+                .await
+                .flatten(),
+            };
+            let Some(mbid) = mbid else {
                 return Vec::new();
             };
-            tokio::time::timeout(
-                RADIO_GRAPH_TIMEOUT,
-                knowledge.similar_artists(&seed_artist, mbid, 12),
+            optional_lookup(
+                deadline.min(Instant::now() + RADIO_GRAPH_TIMEOUT),
+                knowledge.similar_artists(&seed_artist, &mbid, 12),
             )
             .await
-            .ok()
-            .and_then(|r| r.ok())
             .unwrap_or_default()
         }
     );
@@ -1771,11 +1783,8 @@ pub(crate) async fn start_radio_in(
 
     let remaining = limit.saturating_sub(owned_tracks.len());
     if remaining > 0 {
-        let already_in_radio: HashSet<&str> = owned_tracks
-            .iter()
-            .map(|t| t.song_id.as_str())
-            .chain(banned_seed_ids.iter().map(String::as_str))
-            .collect();
+        let already_in_radio: HashSet<&str> =
+            owned_tracks.iter().map(|t| t.song_id.as_str()).collect();
         let feel = EndlessFeel::from_str_lossy(&settings.endless_feel);
 
         let (selected, _used_sonic) = {
@@ -1784,9 +1793,7 @@ pub(crate) async fn start_radio_in(
             score_and_select(
                 catalog,
                 &user_catalog.domains,
-                &filters.pending_ids,
-                &filters.pending_keys,
-                &filters.excluded,
+                &filters,
                 &seed_song_ids,
                 &[],
                 &already_in_radio,
@@ -1831,55 +1838,53 @@ pub(crate) async fn start_radio_in(
     // Only fetch remote prefetch candidates when the owned library did not already fill `limit`,
     // and run them in parallel under a strict 500ms total timeout.
     let mut prefetch_candidates: Vec<Candidate> = Vec::new();
-    if owned_tracks.len() < limit && !primary_neighbours.is_empty() {
+    if owned_tracks.len() < limit && !primary_neighbours.is_empty() && Instant::now() < deadline {
         let targets: Vec<_> = primary_neighbours
             .iter()
             .filter_map(|n| n.artist.mbid.as_deref().map(|mbid| (n, mbid)))
             .take(MAX_PREFETCH_CANDIDATES)
             .collect();
 
+        let cutoff = deadline.min(Instant::now() + RADIO_PREFETCH_TIMEOUT);
         let top_futs = targets.iter().map(|&(neighbour, n_mbid)| async move {
-            let tracks = knowledge
-                .artist_top_tracks(n_mbid, 3)
+            let tracks = optional_lookup(cutoff, knowledge.artist_top_tracks(n_mbid, 3))
                 .await
                 .unwrap_or_default();
             (neighbour, tracks)
         });
 
-        if let Ok(results) =
-            tokio::time::timeout(RADIO_PREFETCH_TIMEOUT, futures::future::join_all(top_futs)).await
-        {
-            let mut seen_prefetch: HashSet<String> = HashSet::new();
-            for (neighbour, top) in results {
-                if prefetch_candidates.len() >= MAX_PREFETCH_CANDIDATES {
+        let results = futures::future::join_all(top_futs).await;
+        let library_keys: HashSet<&str> = catalog.iter().map(|s| s.track_key.as_str()).collect();
+        let mut seen_prefetch: HashSet<String> = HashSet::new();
+        for (neighbour, top) in results {
+            if prefetch_candidates.len() >= MAX_PREFETCH_CANDIDATES {
+                break;
+            }
+            for tr in top {
+                let key = CandidateSet::key(&tr.artist.name, &tr.title);
+                if !library_keys.contains(key.as_str())
+                    && !owned_keys.contains(&key)
+                    && seen_prefetch.insert(key)
+                {
+                    prefetch_candidates.push(Candidate {
+                        artist: tr.artist.name.clone(),
+                        track: tr.title,
+                        album: tr.album,
+                        mbid: tr.mbid,
+                        score: neighbour.score,
+                        signals: vec!["seed_radio_similar".into()],
+                        source: "seed_radio".into(),
+                        artist_listener_count: None,
+                        primary_genre: None,
+                        release_year: None,
+                        artist_mbid: tr.artist.mbid,
+                        reason: Some(CandidateReason::SimilarArtist {
+                            seed_artist: seed_artist.clone(),
+                            artist: tr.artist.name,
+                        }),
+                        culture_bucket: Some(CultureBucket::TasteWildcard),
+                    });
                     break;
-                }
-                for tr in top {
-                    let key = CandidateSet::key(&tr.artist.name, &tr.title);
-                    if !library_keys.contains(&key)
-                        && !owned_keys.contains(&key)
-                        && seen_prefetch.insert(key)
-                    {
-                        prefetch_candidates.push(Candidate {
-                            artist: tr.artist.name.clone(),
-                            track: tr.title,
-                            album: None,
-                            mbid: tr.mbid,
-                            score: neighbour.score,
-                            signals: vec!["seed_radio_similar".into()],
-                            source: "seed_radio".into(),
-                            artist_listener_count: None,
-                            primary_genre: None,
-                            release_year: None,
-                            artist_mbid: tr.artist.mbid,
-                            reason: Some(CandidateReason::SimilarArtist {
-                                seed_artist: seed_artist.clone(),
-                                artist: tr.artist.name,
-                            }),
-                            culture_bucket: Some(CultureBucket::TasteWildcard),
-                        });
-                        break;
-                    }
                 }
             }
         }
@@ -1969,15 +1974,16 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct StubKnowledge {
         similar_artists: HashMap<String, Vec<Neighbour>>,
+        resolve_delay: Duration,
+        similar_delay: Duration,
     }
 
     impl StubKnowledge {
         fn empty() -> Self {
-            Self {
-                similar_artists: HashMap::new(),
-            }
+            Self::default()
         }
     }
 
@@ -1988,6 +1994,9 @@ mod tests {
         }
 
         async fn resolve_artist(&self, name: &str) -> Result<Option<String>, KnowledgeError> {
+            if !self.resolve_delay.is_zero() {
+                tokio::time::sleep(self.resolve_delay).await;
+            }
             Ok(self
                 .similar_artists
                 .contains_key(name)
@@ -2000,6 +2009,9 @@ mod tests {
             _seed_mbid: &str,
             limit: usize,
         ) -> Result<Vec<Neighbour>, KnowledgeError> {
+            if !self.similar_delay.is_zero() {
+                tokio::time::sleep(self.similar_delay).await;
+            }
             Ok(self
                 .similar_artists
                 .get(seed_name)
@@ -2090,6 +2102,7 @@ mod tests {
             path: format!("{artist}/{album}/{title}.flac"),
             mbz_recording_id: None,
             mbz_artist_id: None,
+            native_library: None,
             replay_gain: None,
             rg_track_gain: None,
             bpm: None,
@@ -2124,9 +2137,7 @@ mod tests {
         let (picked, _) = score_and_select(
             &catalog,
             &domains,
-            &HashSet::new(),
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &DiscoveryFilterSets::default(),
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -2154,7 +2165,10 @@ mod tests {
         disc.path = "Discovery/Balanced/Pending Track.flac".into();
         let catalog = vec![seed, regular, disc];
 
-        let pending_ids = HashSet::from(["s-disc".to_string()]);
+        let filters = DiscoveryFilterSets {
+            pending_ids: HashSet::from(["s-disc".to_string()]),
+            ..Default::default()
+        };
         let seed_refs = vec![&catalog[0]];
         let mut rng = StdRng::seed_from_u64(0xE1D1_0002);
 
@@ -2162,9 +2176,7 @@ mod tests {
         let (excluded, _) = score_and_select(
             &catalog,
             &domains,
-            &pending_ids,
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &filters,
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -2185,9 +2197,7 @@ mod tests {
         let (included, _) = score_and_select(
             &catalog,
             &domains,
-            &pending_ids,
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &filters,
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -2264,9 +2274,7 @@ mod tests {
         let (picked, used_sonic) = score_and_select(
             &catalog,
             &domains,
-            &HashSet::new(),
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &DiscoveryFilterSets::default(),
             &["s-seed".into()],
             &["s-skip".into()],
             &HashSet::from(["s-seed"]),
@@ -2314,9 +2322,7 @@ mod tests {
         let (picked, _) = score_and_select(
             &catalog,
             &domains,
-            &HashSet::new(),
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &DiscoveryFilterSets::default(),
             &["s-0".into()],
             &[],
             &HashSet::from(["s-0"]),
@@ -2355,9 +2361,7 @@ mod tests {
         let (relaxed, _) = score_and_select(
             &tiny,
             &tiny_domains,
-            &HashSet::new(),
-            &HashSet::new(),
-            &ExcludedDiscoverySets::default(),
+            &DiscoveryFilterSets::default(),
             &["t-1".into()],
             &[],
             &HashSet::from(["t-1"]),
@@ -2419,9 +2423,7 @@ mod tests {
             let (t, _) = score_and_select(
                 &catalog,
                 &domains,
-                &HashSet::new(),
-                &HashSet::new(),
-                &ExcludedDiscoverySets::default(),
+                &DiscoveryFilterSets::default(),
                 &["s-seed".into()],
                 &[],
                 &exclude,
@@ -2440,9 +2442,7 @@ mod tests {
             let (a, _) = score_and_select(
                 &catalog,
                 &domains,
-                &HashSet::new(),
-                &HashSet::new(),
-                &ExcludedDiscoverySets::default(),
+                &DiscoveryFilterSets::default(),
                 &["s-seed".into()],
                 &[],
                 &exclude,
@@ -2518,9 +2518,11 @@ mod tests {
         );
         let kb = StubKnowledge {
             similar_artists: sim,
+            ..Default::default()
         };
 
         let resp = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -2581,6 +2583,7 @@ mod tests {
 
         let sonic = RwLock::new(SonicIndex::default());
         let resp = next_tracks_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -2647,6 +2650,7 @@ mod tests {
 
         // 1. Explicit seed_song_id pointing at a 1-star track must NEVER return that track.
         let by_id = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -2676,6 +2680,7 @@ mod tests {
 
         // 2. Explicit seed_artist + seed_track pointing at a 1-star track must NEVER return it.
         let by_artist_track_hated = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -2704,6 +2709,7 @@ mod tests {
         // 3. Explicit seed_artist + seed_track pointing at a pending discovery track must exclude it
         //    when include_discovery is false.
         let by_artist_track_disc = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -2727,6 +2733,283 @@ mod tests {
                 .iter()
                 .any(|t| t.song_id == "s-disc"),
             "pending discovery seed_artist + seed_track must be excluded when include_discovery is false"
+        );
+    }
+
+    fn radio_songs(seed_rating: u8) -> String {
+        serde_json::json!([
+            {"id":"seed","artist":"Band","title":"First","mbzArtistId":"mb-band","rating":seed_rating,"album":"LP",
+             "albumArtist":"Band","path":"Band/01.flac","size":1000,"libraryId":1,
+             "libraryPath":"/music","missing":false,"updatedAt":"2026-07-01T10:00:00Z"},
+            {"id":"next","artist":"Band","title":"Second","album":"LP2",
+             "albumArtist":"Band","path":"Band/02.flac","size":1000,"libraryId":1,
+             "libraryPath":"/music","missing":false,"updatedAt":"2026-07-01T10:00:00Z"}
+        ])
+        .to_string()
+    }
+
+    fn radio_library() -> NavidromeStub {
+        let stub = NavidromeStub::start();
+        stub.answer("/api/song", &[&radio_songs(5)]);
+        stub.header("/api/song", "X-Total-Count", "2");
+        stub
+    }
+
+    #[tokio::test]
+    async fn live_one_star_rejection_survives_an_immediate_refill_and_artist_radio() {
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("rating-change");
+        folder_of(&db, &ctx.user_id).await;
+        let settings = UserSettings::defaults(&ctx.user_id);
+        let stub = radio_library();
+        let navi = StubNavidrome(stub.client());
+        let kb = StubKnowledge::empty();
+        let sonic = RwLock::new(SonicIndex::default());
+        let cached = fetch_user_catalog_cached(&ctx.user_id, &navi.0)
+            .await
+            .unwrap();
+        assert_eq!(cached.get("seed").unwrap().rating, 5);
+        stub.answer("/api/song", &[&radio_songs(1)]);
+        stub.answer(
+            "/rest/getSong",
+            &[&subsonic_ok(
+                r#""song":{"id":"seed","artist":"Band","title":"First","userRating":1}"#,
+            )],
+        );
+
+        for by_id in [true, false] {
+            let radio = start_radio_in(
+                playback_deadline(),
+                &navi,
+                &kb,
+                None,
+                Some(&db),
+                &sonic,
+                &ctx,
+                &settings,
+                &SeedRadioRequest {
+                    seed_song_id: by_id.then(|| "seed".into()),
+                    seed_artist: (!by_id).then(|| "Band".into()),
+                    seed_track: None,
+                    seed_artist_mbid: None,
+                    limit: Some(5),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(radio.owned_tracks.len(), 1);
+            assert_eq!(radio.owned_tracks[0].song_id, "next");
+
+            if by_id {
+                let refill = next_tracks_in(
+                    playback_deadline(),
+                    &navi,
+                    &kb,
+                    None,
+                    &db,
+                    &sonic,
+                    &ctx,
+                    &settings,
+                    &EndlessRequest {
+                        count: Some(5),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(refill.tracks.len(), 1);
+                assert_eq!(refill.tracks[0].song_id, "next");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_radio_rejections_survive_title_and_artist_selection_from_a_stale_catalog() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let mut settings = UserSettings::defaults("alice");
+        let stub = radio_library();
+        let navi = StubNavidrome(stub.client());
+        let kb = StubKnowledge::empty();
+        let sonic = RwLock::new(SonicIndex::default());
+        let request = SeedRadioRequest {
+            seed_song_id: Some("seed".into()),
+            seed_artist: None,
+            seed_track: None,
+            seed_artist_mbid: None,
+            limit: Some(5),
+        };
+        let cached = fetch_user_catalog_cached(&ctx.user_id, &navi.0)
+            .await
+            .unwrap();
+        assert_eq!(cached.get("seed").unwrap().rating, 5);
+        stub.answer(
+            "/rest/getSong",
+            &[
+                &subsonic_ok(r#""song":{"id":"seed","artist":"Band","title":"First","path":"Discovery/Balanced/01.flac"}"#),
+                &subsonic_ok(r#""song":{"id":"seed","artist":"Band","title":"First","userRating":5}"#),
+            ],
+        );
+
+        for (case, mark_pending, include_discovery) in [
+            ("staged path", false, false),
+            ("pending ID", true, false),
+            ("opted in", false, true),
+        ] {
+            if mark_pending {
+                sqlx::query(
+                    "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                     VALUES ('dt', 'seed', 'Original title', 'Band', 'LP', '/music/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending')",
+                )
+                .bind(&folder_id)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+            settings.endless_include_discovery = include_discovery;
+            let radio = start_radio_in(
+                playback_deadline(),
+                &navi,
+                &kb,
+                None,
+                Some(&db),
+                &sonic,
+                &ctx,
+                &settings,
+                &request,
+            )
+            .await
+            .unwrap();
+            assert!(
+                radio.owned_tracks.iter().any(|t| t.song_id == "next"),
+                "{case}"
+            );
+            assert_eq!(
+                radio.owned_tracks.iter().any(|t| t.song_id == "seed"),
+                settings.endless_include_discovery,
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolving_an_artist_and_loading_neighbours_share_the_same_cutoff() {
+        let seed = make_song("s", "Band", "LP", "First");
+        let knowledge = StubKnowledge {
+            similar_artists: HashMap::from([("Band".into(), Vec::new())]),
+            resolve_delay: Duration::from_millis(700),
+            similar_delay: Duration::from_secs(2),
+        };
+        let deadline = Instant::now() + GRAPH_TIMEOUT;
+        gather_graph_signals(&knowledge, None, &[&seed], None, deadline).await;
+        assert!(Instant::now() >= deadline);
+        assert!(Instant::now() <= deadline + Duration::from_millis(5));
+
+        let mut polled = false;
+        let expired = optional_lookup(deadline, async {
+            polled = true;
+            Ok::<_, ()>(())
+        })
+        .await;
+        assert!(expired.is_none() && !polled);
+    }
+
+    #[tokio::test]
+    async fn live_playback_with_a_saved_token_does_not_wait_for_a_slow_upstream() {
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let mut settings = UserSettings::defaults("alice");
+        settings.listenbrainz_token = Some("saved".into());
+        settings.deezer_recommendations = false;
+        let stub = radio_library();
+        let navi = StubNavidrome(stub.client());
+        let sonic = RwLock::new(SonicIndex::default());
+        let catalog = fetch_user_catalog_cached(&ctx.user_id, &navi.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.get("seed").unwrap().mbz_artist_id.as_deref(),
+            Some("mb-band")
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, mut paths) = tokio::sync::mpsc::unbounded_channel();
+        let upstream = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let seen = seen.clone();
+            async move {
+                seen.send(uri.path().to_string()).unwrap();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                "[]"
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let providers = || {
+            let mut services = DiscoveryServices::for_db(db.clone());
+            services.hosts.listenbrainz = url.clone();
+            services.hosts.labs = url.clone();
+            services.metabrainz_pace.min_interval = Duration::ZERO;
+            build_live_knowledge(&settings, services).unwrap()
+        };
+        let native_timeout = Duration::from_millis(1500);
+        let started = Instant::now();
+        let deadline = playback_deadline();
+        let (knowledge, deezer) = providers();
+        let refill = next_tracks_in(
+            deadline,
+            &navi,
+            &knowledge,
+            deezer.as_ref(),
+            &db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec!["seed".into()],
+                recent_skipped_ids: vec![],
+                exclude_song_ids: vec!["seed".into()],
+                feel: None,
+                count: Some(1),
+                include_discovery: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(started.elapsed() < native_timeout);
+        assert_eq!(refill.tracks[0].song_id, "next");
+        assert_eq!(paths.try_recv().unwrap(), "/similar-artists/json");
+
+        let started = Instant::now();
+        let deadline = playback_deadline();
+        let (knowledge, deezer) = providers();
+        let radio = start_radio_in(
+            deadline,
+            &navi,
+            &knowledge,
+            deezer.as_ref(),
+            Some(&db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Band".into()),
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(5),
+            },
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert!(started.elapsed() < native_timeout);
+        assert!(radio.owned_tracks.iter().any(|song| song.song_id == "next"));
+        assert_eq!(paths.try_recv().unwrap(), "/similar-artists/json");
+        assert!(
+            paths.try_recv().is_err(),
+            "unexpected validation or duplicate lookup"
         );
     }
 
@@ -2840,6 +3123,7 @@ mod tests {
         let sonic = RwLock::new(SonicIndex::default());
         let start = Instant::now();
         let resp = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -2939,6 +3223,7 @@ mod tests {
         let sonic = RwLock::new(SonicIndex::default());
         for include_discovery in [false, true] {
             let resp = next_tracks_in(
+                playback_deadline(),
                 &StubNavidrome(stub.client()),
                 &StubKnowledge::empty(),
                 None,
@@ -3043,6 +3328,7 @@ mod tests {
 
         // 1. Endless must never return the expired track even when include_discovery = true.
         let endless = next_tracks_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -3066,6 +3352,7 @@ mod tests {
 
         // 2. Start Radio by seed_song_id pointing to the expired track.
         let radio_by_id = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -3090,6 +3377,7 @@ mod tests {
 
         // 3. Start Radio by seed_artist + seed_track pointing to the expired track.
         let radio_by_track = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -3114,6 +3402,7 @@ mod tests {
 
         // 4. Start Radio by pure seed_artist.
         let radio_by_artist = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &kb,
             None,
@@ -3391,6 +3680,7 @@ mod tests {
 
         let sonic = RwLock::new(SonicIndex::default());
         let endless = next_tracks_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -3500,6 +3790,7 @@ mod tests {
         // next_tracks_in immediately excludes del_id.
         let sonic = RwLock::new(SonicIndex::default());
         let endless = next_tracks_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -3524,6 +3815,7 @@ mod tests {
 
         // start_radio_in (explicit seed_song_id AND artist seed) immediately excludes del_id.
         let radio_by_id = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -3548,6 +3840,7 @@ mod tests {
             .any(|t| t.song_id == keep_id));
 
         let radio_by_artist = start_radio_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -3670,6 +3963,7 @@ mod tests {
         };
         let settings = UserSettings::defaults("bob");
         let resp = next_tracks_in(
+            playback_deadline(),
             &StubNavidrome(stub.client()),
             &StubKnowledge::empty(),
             None,
@@ -3799,9 +4093,7 @@ mod tests {
             let (picked, used_sonic) = score_and_select(
                 &catalog,
                 &domains,
-                &HashSet::new(),
-                &HashSet::new(),
-                &ExcludedDiscoverySets::default(),
+                &DiscoveryFilterSets::default(),
                 &["s-main-seed".into()],
                 &[],
                 &HashSet::from(["s-main-seed"]),
@@ -3848,9 +4140,7 @@ mod tests {
             let (picked, _) = score_and_select(
                 &catalog,
                 &domains,
-                &HashSet::new(),
-                &HashSet::new(),
-                &ExcludedDiscoverySets::default(),
+                &DiscoveryFilterSets::default(),
                 &["s-disney-2".into()],
                 &[],
                 &HashSet::from(["s-disney-2"]),
@@ -4048,9 +4338,7 @@ mod tests {
             let (picked, used_sonic) = score_and_select(
                 &catalog,
                 &domains,
-                &HashSet::new(),
-                &HashSet::new(),
-                &ExcludedDiscoverySets::default(),
+                &DiscoveryFilterSets::default(),
                 &recent_played,
                 &[],
                 &exclude,

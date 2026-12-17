@@ -83,6 +83,8 @@ impl std::str::FromStr for DiscoveryProfile {
 /// These are the tuning knobs described in the plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     pub exploration_budget: f64,
     pub max_per_artist: u32,
     /// Maximum tracks allowed from the same album (0 disables the cap).
@@ -100,9 +102,16 @@ fn default_max_per_album() -> u32 {
 }
 
 impl ProfileConfig {
+    pub fn allows_track(&self, track: &TrackRef) -> bool {
+        !self.skip_live_recordings
+            || !(track.is_live
+                || crate::live::is_live_recording(&track.title, track.album.as_deref(), None))
+    }
+
     pub fn from_profile(profile: DiscoveryProfile) -> Self {
         match profile {
             DiscoveryProfile::Conservative => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.10,
                 max_per_artist: 3,
                 max_per_album: default_max_per_album(),
@@ -113,6 +122,7 @@ impl ProfileConfig {
                 momentum_weight: 0.5,
             },
             DiscoveryProfile::Balanced => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.20,
                 max_per_artist: 2,
                 max_per_album: default_max_per_album(),
@@ -123,6 +133,7 @@ impl ProfileConfig {
                 momentum_weight: 0.7,
             },
             DiscoveryProfile::Adventurous => Self {
+                skip_live_recordings: false,
                 exploration_budget: 0.35,
                 max_per_artist: 1,
                 max_per_album: default_max_per_album(),
@@ -302,7 +313,14 @@ pub struct ArtistRef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrackRef {
     pub artist: ArtistRef,
+    /// True when the source explicitly identifies a live release.
+    #[serde(default)]
+    pub is_live: bool,
     pub title: String,
+    /// The release the source listed, when known. Track matching remains
+    /// independent of the release so reissues do not bypass exclusions.
+    #[serde(default)]
+    pub album: Option<String>,
     pub mbid: Option<String>,
 }
 
@@ -399,6 +417,10 @@ impl KnownMusic {
 pub struct RecordingFacts {
     pub title: String,
     pub artist: ArtistRef,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub is_live: bool,
     pub first_release_year: Option<u16>,
 }
 
@@ -493,7 +515,9 @@ impl CandidateSet {
     }
 
     /// Insert or update a candidate, merging signals and accumulating score
-    pub fn insert(&mut self, candidate: Candidate) {
+    pub fn insert(&mut self, mut candidate: Candidate) {
+        candidate.album = candidate.album.filter(|a| canonical_album_name(a).is_some());
+        candidate.mbid = candidate.mbid.filter(|id| !id.trim().is_empty());
         let key = Self::key(&candidate.artist, &candidate.track);
         if let Some(existing) = self.candidates.get_mut(&key) {
             existing.score += candidate.score;
@@ -502,15 +526,22 @@ impl CandidateSet {
                     existing.signals.push(signal);
                 }
             }
-            // Preserve first non-None metadata values
+            // A name match can cover distinct recordings. Do not mix release
+            // metadata when both sources identify different recordings.
+            let same_recording = match (&existing.mbid, &candidate.mbid) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => true,
+            };
+            if same_recording {
+                existing.mbid = existing.mbid.take().or(candidate.mbid);
+                existing.album = existing.album.take().or(candidate.album);
+                existing.release_year = existing.release_year.or(candidate.release_year);
+            }
             if existing.artist_listener_count.is_none() {
                 existing.artist_listener_count = candidate.artist_listener_count;
             }
             if existing.primary_genre.is_none() {
                 existing.primary_genre = candidate.primary_genre;
-            }
-            if existing.release_year.is_none() {
-                existing.release_year = candidate.release_year;
             }
             if existing.artist_mbid.is_none() {
                 existing.artist_mbid = candidate.artist_mbid;
@@ -549,6 +580,9 @@ impl CandidateSet {
 /// Structured report of an engine run, capturing every stage's output.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EngineReport {
+    /// The preference used to generate this pool, even if it changed mid-run.
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     pub profile_summary: ProfileSummary,
     pub pipeline_reports: Vec<PipelineReport>,
     pub blend_summary: BlendSummary,
@@ -618,6 +652,9 @@ pub struct DiversifierSummary {
     pub artist_cap_skipped: usize,
     #[serde(default)]
     pub album_cap_skipped: usize,
+    /// Selected tracks for which the album cap could not be applied.
+    #[serde(default)]
+    pub selected_without_album: usize,
     pub genre_quota_skipped: usize,
     pub exploration_backfilled: usize,
     pub effective_exploration_budget: f64,
@@ -2661,11 +2698,13 @@ mod tests {
     fn known_music_knows_an_artist_by_name_or_mbid_and_a_track_by_key_or_recording() {
         let mut k = KnownMusic::default();
         k.add_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "フィッシュマンズ".into(),
                 mbid: Some("D0F25F16-7782-42E8-8047-C16A1CB2B450".into()),
             },
             title: "ナイトクルージング".into(),
+            album: Some("Original release".into()),
             mbid: Some("r1".into()),
         });
         assert!(k.knows_artist(&ArtistRef {
@@ -2677,19 +2716,23 @@ mod tests {
             mbid: None
         }));
         assert!(k.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "x".into(),
                 mbid: None
             },
             title: "y".into(),
+            album: None,
             mbid: Some("R1".into())
         }));
         assert!(k.knows_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "フィッシュマンズ".into(),
                 mbid: None
             },
             title: "ナイトクルージング".into(),
+            album: None,
             mbid: None
         }));
     }
@@ -2739,19 +2782,23 @@ mod tests {
     fn a_library_track_is_known_however_a_source_accents_its_names() {
         let mut known = KnownMusic::default();
         known.add_track(&TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "SKÁLD".into(),
                 mbid: None,
             },
             title: "Ódinn".into(),
+            album: None,
             mbid: None,
         });
         let unaccented = TrackRef {
+            is_live: false,
             artist: ArtistRef {
                 name: "Skald".into(),
                 mbid: None,
             },
             title: "Odinn".into(),
+            album: None,
             mbid: None,
         };
         assert!(known.knows_artist(&unaccented.artist));

@@ -568,7 +568,10 @@ pub(crate) fn navidrome_login_plan<R>(
 #[cfg(feature = "server")]
 #[derive(Debug)] // User has no PartialEq; tests match on the variant
 pub(crate) enum LoginOutcome {
-    SignedIn(models::user::User),
+    SignedIn {
+        user: models::user::User,
+        sync_libraries: bool,
+    },
     Refused(String),
 }
 
@@ -607,7 +610,7 @@ pub(crate) async fn apply_navidrome_login(
         };
         (u, account)
     });
-    let id = match navidrome_login_plan(existing, mode) {
+    let (id, sync_libraries) = match navidrome_login_plan(existing, mode) {
         LoginPlan::RefuseUnlinked => {
             return Ok(LoginOutcome::Refused(format!(
                 "A Soulbeet account named '{username}' exists but is not linked to Navidrome. \
@@ -629,11 +632,11 @@ pub(crate) async fn apply_navidrome_login(
             User::update_navidrome_token_in(db, &user.id, Some(encrypted_password), connected)
                 .await?;
             crate::core::folders::ensure_user_folder_in(db, &user).await;
-            user.id
+            (user.id, true)
         }
         LoginPlan::Link(user) => {
             User::link_navidrome_in(db, &user.id, encrypted_password, connected).await?;
-            user.id
+            (user.id, true)
         }
         LoginPlan::Refresh {
             row: user,
@@ -645,12 +648,18 @@ pub(crate) async fn apply_navidrome_login(
                 User::update_password_in(db, &user.id, password).await?;
                 security::note_password_set(&user.id, password);
             }
-            user.id
+            (
+                user.id,
+                password_changed || user.navidrome_status != connected,
+            )
         }
     };
     User::find_by_id_in(db, &id)
         .await?
-        .map(LoginOutcome::SignedIn)
+        .map(|user| LoginOutcome::SignedIn {
+            user,
+            sync_libraries,
+        })
         .ok_or_else(|| "User not found".to_string())
 }
 
@@ -681,7 +690,7 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
         Credentials::Navidrome => {
             let encrypted =
                 crypto::encrypt(crate::secret_key::current(), &password).map_err(server_error)?;
-            let user = match apply_navidrome_login(
+            let (user, sync_libraries) = match apply_navidrome_login(
                 &DB,
                 username,
                 &password,
@@ -691,7 +700,10 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
             .await
             .map_err(server_error)?
             {
-                LoginOutcome::SignedIn(user) => user,
+                LoginOutcome::SignedIn {
+                    user,
+                    sync_libraries,
+                } => (user, sync_libraries),
                 LoginOutcome::Refused(msg) => return Err(refusal_error(msg)),
             };
 
@@ -700,6 +712,9 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
 
             // Evict any cached client so it picks up the new token
             evict_navidrome_client(&user.id).await;
+            if sync_libraries {
+                crate::core::navidrome_libraries::request_library_sync();
+            }
 
             issue_session_cookie(&cookies, &session, &user)?;
 
@@ -912,6 +927,8 @@ pub async fn connect_navidrome(password: String) -> Result<(), ServerFnError> {
     let _ = models::user_settings::UserSettings::reset_navidrome_banner(&auth.0.user_id).await;
     // A cached client still holds the old password.
     evict_navidrome_client(&auth.0.user_id).await;
+    // Startup can precede the first account with permission to create libraries.
+    crate::core::navidrome_libraries::request_library_sync();
     crate::events::notify_user(
         &auth.0.id(),
         &[
@@ -1185,7 +1202,10 @@ async fn insert_or_fetch_proxy_user_in(
     match inserted {
         Ok(user) => {
             crate::core::folders::ensure_user_folder_in(db, &user).await;
-            Ok(LoginOutcome::SignedIn(user))
+            Ok(LoginOutcome::SignedIn {
+                user,
+                sync_libraries: true,
+            })
         }
         Err(sqlx::Error::Database(e))
             if e.is_unique_violation() || e.message() == "username taken" =>
@@ -1199,7 +1219,10 @@ async fn insert_or_fetch_proxy_user_in(
                         navidrome_proxy_header_configured,
                     )
                     .await?;
-                    Ok(LoginOutcome::SignedIn(updated))
+                    Ok(LoginOutcome::SignedIn {
+                        user: updated,
+                        sync_libraries: true,
+                    })
                 }
                 NameMatch::Several => Ok(LoginOutcome::Refused(several_accounts(username))),
                 NameMatch::None => Err(e.to_string()),
@@ -1225,6 +1248,8 @@ pub(crate) async fn apply_proxy_auth_login(
     match User::find_by_name_in(db, username).await? {
         NameMatch::Several => Ok(LoginOutcome::Refused(several_accounts(username))),
         NameMatch::One(user) => {
+            let sync_libraries = navidrome_status == NavidromeStatus::Connected
+                && user.navidrome_status != NavidromeStatus::Connected.as_str();
             let updated = sync_proxy_user_navidrome_status(
                 db,
                 *user,
@@ -1232,7 +1257,10 @@ pub(crate) async fn apply_proxy_auth_login(
                 navidrome_proxy_header_configured,
             )
             .await?;
-            Ok(LoginOutcome::SignedIn(updated))
+            Ok(LoginOutcome::SignedIn {
+                user: updated,
+                sync_libraries,
+            })
         }
         NameMatch::None => {
             let can_provision = match mode {
@@ -1311,7 +1339,7 @@ pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
         NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
     };
 
-    let user = match apply_proxy_auth_login(
+    let (user, sync_libraries) = match apply_proxy_auth_login(
         &DB,
         &username,
         CONFIG.registration(),
@@ -1321,12 +1349,18 @@ pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
     .await
     .map_err(server_error)?
     {
-        LoginOutcome::SignedIn(user) => user,
+        LoginOutcome::SignedIn {
+            user,
+            sync_libraries,
+        } => (user, sync_libraries),
         LoginOutcome::Refused(msg) => return Err(refusal_error(msg)),
     };
 
     if navidrome_status == NavidromeStatus::InvalidCredentials {
         crate::services::evict_navidrome_client(&user.id).await;
+    }
+    if sync_libraries {
+        crate::core::navidrome_libraries::request_library_sync();
     }
 
     issue_session_cookie(&cookies, &session, &user)?;
@@ -1550,7 +1584,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(outcome, LoginOutcome::SignedIn(u) if u.username == "bob"));
+        assert!(matches!(outcome, LoginOutcome::SignedIn { user: u, .. } if u.username == "bob"));
 
         // Blank/whitespace-only usernames return 401 without touching the limiter or Navidrome.
         let navidrome_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2050,7 +2084,7 @@ mod tests {
 
     fn signed_in(outcome: LoginOutcome) -> User {
         match outcome {
-            LoginOutcome::SignedIn(user) => user,
+            LoginOutcome::SignedIn { user, .. } => user,
             other => panic!("expected a sign-in, got {other:?}"),
         }
     }
@@ -2482,13 +2516,25 @@ mod tests {
     async fn an_unlinked_row_with_the_same_password_is_linked_with_one_bump() {
         let db = test_db::migrated().await;
         User::create_in(&db, "bob", "pw").await.unwrap();
-        let u = signed_in(
-            apply_navidrome_login(&db, "bob", "pw", "enc", RegistrationMode::Navidrome)
-                .await
-                .unwrap(),
-        );
+        let sign_in =
+            || apply_navidrome_login(&db, "bob", "pw", "enc", RegistrationMode::Navidrome);
+        let LoginOutcome::SignedIn {
+            user: u,
+            sync_libraries,
+        } = sign_in().await.unwrap()
+        else {
+            panic!("expected the first link to succeed");
+        };
+        assert!(sync_libraries);
         assert_eq!(u.navidrome_token.as_deref(), Some("enc"));
         assert_eq!(u.credentials_version, 1);
+        assert!(matches!(
+            sign_in().await.unwrap(),
+            LoginOutcome::SignedIn {
+                sync_libraries: false,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -3190,7 +3236,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let LoginOutcome::SignedIn(user) = created else {
+        let LoginOutcome::SignedIn { user, .. } = created else {
             panic!("expected SignedIn");
         };
         assert_eq!(user.username, "alice");
@@ -3208,7 +3254,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(signed_in, LoginOutcome::SignedIn(u) if u.id == user.id));
+        assert!(matches!(signed_in, LoginOutcome::SignedIn { user: u, .. } if u.id == user.id));
     }
 
     #[tokio::test]

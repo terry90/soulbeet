@@ -1,10 +1,14 @@
 package org.soulbeet.corebindings
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiClientConfig
+import org.soulbeet.core.SharedAudioStorage
 import org.soulbeet.core.SoulbeetCoreHandle
 import org.soulbeet.core.SoulbeetCoreHandleInterface
 
@@ -41,8 +45,12 @@ object SoulbeetCoreProvider {
     private val lock = Any()
     private val initMutex = Mutex()
 
-    @Volatile
-    private var instance: CoreClient? = null
+    private val currentClient = MutableStateFlow<CoreClient?>(null)
+    val clients: StateFlow<CoreClient?> = currentClient.asStateFlow()
+
+    private var instance: CoreClient?
+        get() = currentClient.value
+        set(value) { currentClient.value = value }
 
     @Volatile
     private var initializer: (suspend () -> CoreClient?)? = null
@@ -133,13 +141,14 @@ object SoulbeetCoreProvider {
      * Synchronously opens and installs the shared [CoreClient] if not already initialized.
      * Safe to invoke from `Application.onCreate` or `ContentProvider` initialization paths.
      */
-    fun openSync(config: FfiClientConfig): CoreClient {
+    fun openSync(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
         instance?.let { return it }
         val (result, deferred) = synchronized(lock) {
             instance?.let { return it }
             val created = UniFFiCoreClient(SoulbeetCoreHandle.openSync(config))
-            instance = created
+            storage?.let(created::setSharedAudioStorage)
             explicitlyUnconfigured = false
+            instance = created
             created to readyDeferred
         }
         deferred.complete(result)
@@ -149,9 +158,10 @@ object SoulbeetCoreProvider {
     /**
      * Asynchronously opens and installs the shared [CoreClient] if not already initialized.
      */
-    suspend fun open(config: FfiClientConfig): CoreClient {
+    suspend fun open(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
         instance?.let { return it }
         val opened = UniFFiCoreClient(SoulbeetCoreHandle.open(config))
+        storage?.let(opened::setSharedAudioStorage)
         var discardNew = false
         val (winner, deferred) = synchronized(lock) {
             val existing = instance
@@ -159,8 +169,8 @@ object SoulbeetCoreProvider {
                 discardNew = true
                 existing to readyDeferred
             } else {
-                instance = opened
                 explicitlyUnconfigured = false
+                instance = opened
                 opened to readyDeferred
             }
         }
@@ -177,8 +187,8 @@ object SoulbeetCoreProvider {
      */
     fun install(client: CoreClient) {
         val deferred = synchronized(lock) {
-            instance = client
             explicitlyUnconfigured = false
+            instance = client
             readyDeferred
         }
         deferred.complete(client)
@@ -186,15 +196,24 @@ object SoulbeetCoreProvider {
 
     /**
      * Clears the active [CoreClient] reference, optionally closing it, and resets cold-start state.
+     *
+     * When [markUnconfigured] is `true`, marks the provider explicitly unconfigured BEFORE emitting
+     * `null` on [clients] so collectors synchronously observe `isExplicitlyUnconfigured() == true`.
      */
-    fun clear(closeExisting: Boolean = false) {
-        val previous = synchronized(lock) {
+    fun clear(closeExisting: Boolean = false, markUnconfigured: Boolean = false) {
+        val (previous, previousDeferred) = synchronized(lock) {
             val prev = instance
-            instance = null
+            val prevDeferred = readyDeferred
+            explicitlyUnconfigured = markUnconfigured
             initializer = null
-            explicitlyUnconfigured = false
-            readyDeferred = CompletableDeferred()
-            prev
+            readyDeferred = CompletableDeferred<CoreClient?>().apply {
+                if (markUnconfigured) complete(null)
+            }
+            instance = null
+            prev to prevDeferred
+        }
+        if (markUnconfigured) {
+            previousDeferred.complete(null)
         }
         if (closeExisting && previous != null) {
             runCatching { previous.close() }

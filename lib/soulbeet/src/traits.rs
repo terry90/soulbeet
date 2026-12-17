@@ -42,6 +42,24 @@ pub trait MetadataProvider: Send + Sync {
         limit: usize,
     ) -> std::result::Result<Vec<MetadataSearchResult>, MetadataError>;
 
+    /// Discovery only. Providers with structured release data can exclude
+    /// live releases before ranking and applying their result limit.
+    async fn search_studio_tracks(
+        &self,
+        artist: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<MetadataSearchResult>, MetadataError> {
+        let mut results = self.search_tracks(artist, query, limit).await?;
+        results.retain(|result| match result {
+            MetadataSearchResult::Track(track) => {
+                !shared::live::is_live_recording(&track.title, track.album_title.as_deref(), None)
+            }
+            MetadataSearchResult::Album(_) => false,
+        });
+        Ok(results)
+    }
+
     async fn get_album(&self, id: &str) -> std::result::Result<AlbumWithTracks, MetadataError>;
 
     /// Lists distinct official audio editions (pressings) for an album release or release group.

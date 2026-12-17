@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -69,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
@@ -90,6 +95,9 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.theme.LocalSoulbeetColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetNoticeBanner
@@ -124,6 +132,7 @@ fun SettingsSheet(
     onChangeEndlessTriggerRemaining: (Int) -> Unit = {},
     onToggleEndlessIncludeDiscovery: (Boolean) -> Unit = {},
     onSelectCacheQuota: (Long) -> Unit,
+    onSelectDownloadFolder: (Uri?) -> Unit,
     onClearUnpinnedCache: () -> Unit,
     onToggleAutoPinDriveMix: (Boolean) -> Unit = {},
     onToggleAutoPinStarred: (Boolean) -> Unit = {},
@@ -661,6 +670,10 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.borderSubtle)
 
+            DownloadLocation(state.config.downloadTreeUri, permissionCheckRevision, onSelectDownloadFolder)
+
+            HorizontalDivider(color = colors.borderSubtle)
+
             // 3c. Offline Cache Quota & Cleanup
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val cacheStats = state.cacheStats
@@ -791,9 +804,9 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
                     Column {
-                        Text("Android Auto Secondary Button", style = type.body, color = colors.textPrimary)
+                        Text("Android Auto controls", style = type.body, color = colors.textPrimary)
                         Text(
-                            "Slot 2 action when playing permanent Library tracks",
+                            "Choose the button next to Star for songs in your library.",
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -1271,7 +1284,7 @@ fun SettingsSheet(
             },
             text = {
                 Text(
-                    text = "Disconnect from server? Local cache and saved credentials on this device will be cleared.",
+                    text = "Disconnect and clear your sign-in details and private downloads? Music in shared folders will stay on this device.",
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1306,6 +1319,98 @@ fun SettingsSheet(
             onDismiss = onDismissChangePassword,
             onSubmit = onSubmitChangePassword,
         )
+    }
+}
+
+@Composable
+private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val context = LocalContext.current
+    val tree = remember(treeUri) { treeUri?.let(Uri::parse) }
+    var available by remember(tree) { mutableStateOf(true) }
+    LaunchedEffect(tree, revision) {
+        available = tree == null || withContext(Dispatchers.IO) {
+            DeviceAudioStorage.canWrite(context.contentResolver, tree)
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
+        result?.let(onSelect)
+    }
+    val unavailable = tree != null && !available
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(
+                Icons.Filled.Folder,
+                contentDescription = null,
+                tint = if (unavailable) colors.crimsonText else colors.leafText,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Download location", style = type.body, color = colors.textPrimary)
+                Text(
+                    text = tree?.let { DeviceAudioStorage.folderName(it) } ?: "Only in Soulbeet",
+                    style = type.bodySm,
+                    color = when {
+                        tree == null -> colors.textSecondary
+                        unavailable -> colors.crimsonText
+                        else -> colors.leafText
+                    },
+                )
+            }
+        }
+        Text(
+            text = when {
+                tree == null -> "Choose a shared folder to play new downloads in other apps and keep them if you uninstall Soulbeet."
+                !available -> "Soulbeet can’t save music here. Choose the folder again to restore access or pick a new one."
+                else -> "New downloads are available to other apps and stay if you uninstall Soulbeet. Cleanup can still remove unpinned songs."
+            },
+            style = type.bodySm,
+            color = if (unavailable) colors.crimsonText else colors.textSecondary,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = {
+                    picker.launch(
+                        if (tree != null && available) DocumentsContract.buildDocumentUriUsingTree(
+                            tree, DocumentsContract.getTreeDocumentId(tree),
+                        ) else DeviceAudioStorage.musicFolder,
+                    )
+                },
+                shape = SoulbeetShapes.full,
+                border = BorderStroke(1.dp, colors.borderDefault),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = if (tree == null || !available) "Choose folder" else "Change folder",
+                    style = type.bodySm,
+                    color = colors.leafText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (tree != null) {
+                TextButton(
+                    onClick = { onSelect(null) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "Use private storage",
+                        style = type.bodySm,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

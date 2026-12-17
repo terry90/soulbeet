@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -122,6 +123,36 @@ class EndlessQueueTest {
         assertEquals(5_000L, EndlessQueueHelper.computeBackoffMs(1))
         assertEquals(10_000L, EndlessQueueHelper.computeBackoffMs(2))
         assertEquals(60_000L, EndlessQueueHelper.computeBackoffMs(10))
+    }
+
+    @Test
+    fun shuffledRecoveryAndGeneratedOccurrencesSurviveRestart() = runTest {
+        val core = FakeCoreClient()
+        val ids = listOf("a", "b", "c", "a")
+        val order = listOf(2, 0, 1, 3)
+        ids.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        val items = ids.mapIndexed { raw, id ->
+            AutoBrowseTree.mapTrack(core.tracksById.getValue(id), "org.soulbeet.art", isEndless = raw == 3)
+        }
+        val before = fakePlayer(items, 2, true, ShuffledOrderTimeline(order.toIntArray()))
+        assertEquals(0, ShuffleOrderHelper.nextCachedIndex(before, setOf("a", "b")))
+        PlaybackSessionStore.enqueueSave(
+            core,
+            SessionSnapshot(ids, 2, 42_000L, false, "Drive Mix", order, listOf(3)),
+        )
+        val restored = requireNotNull(PlaybackSessionStore.restoreSession(core, "org.soulbeet.art"))
+        val after = fakePlayer(
+            restored.items,
+            restored.startIndex,
+            restored.shuffleOrder.isNotEmpty(),
+            ShuffledOrderTimeline(restored.shuffleOrder.toIntArray()),
+        )
+        assertEquals(42_000L, restored.startPositionMs)
+        assertEquals(order, restored.shuffleOrder)
+        assertEquals(0, ShuffleOrderHelper.nextCachedIndex(after, setOf("a", "b")))
+        assertEquals(1, ShuffleOrderHelper.nextCachedIndex(after, setOf("b")))
+        assertNull(ShuffleOrderHelper.nextCachedIndex(after, setOf("c")))
+        assertEquals(listOf(3), EndlessQueueHelper.collectUnplayedEndlessIndicesDescending(after))
     }
 
     @Test

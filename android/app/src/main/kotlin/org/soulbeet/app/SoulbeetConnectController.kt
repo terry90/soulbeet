@@ -13,7 +13,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +56,7 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,6 +147,7 @@ internal interface ConnectPlaybackBridge {
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
         isAlbumContext: Boolean = false,
+        queueEndless: List<Boolean> = emptyList(),
     )
 }
 
@@ -183,6 +188,7 @@ private class MediaControllerConnectBridge(
         shuffle: Boolean?,
         repeatMode: Int?,
         isAlbumContext: Boolean,
+        queueEndless: List<Boolean>,
     ) = delegate.playQueueAtPosition(
         tracks = tracks,
         startIndex = startIndex,
@@ -193,6 +199,7 @@ private class MediaControllerConnectBridge(
         shuffle = shuffle,
         repeatMode = repeatMode,
         isAlbumContext = isAlbumContext,
+        queueEndless = queueEndless,
     )
 }
 
@@ -298,6 +305,7 @@ class SoulbeetConnectController internal constructor(
     private val commandGeneration = AtomicLong(0L)
     private val commandChannel = Channel<QueuedConnectCommand>(Channel.UNLIMITED)
     private val commandWorkerLock = Any()
+    private var activeQueueCommand: Job? = null
 
     private val connectWsJob = AtomicReference<Job?>(null)
     private val connectWsGen = AtomicLong(0L)
@@ -374,12 +382,38 @@ class SoulbeetConnectController internal constructor(
         ref.getAndSet(null)?.cancel()
     }
 
+    // Preserve FIFO for additive edits. A pause or replacement can cancel even the current
+    // network batch without stopping this worker or allowing a stale edit to reach the player.
+    private suspend fun runQueueCommand(queued: QueuedConnectCommand) = coroutineScope {
+        val task = synchronized(commandWorkerLock) {
+            if (queued.generation != commandGeneration.get()) return@coroutineScope
+            launch(start = CoroutineStart.LAZY) {
+                handleConnectCommand(queued.command, queued.generation)
+            }.also { activeQueueCommand = it }
+        }
+        try {
+            task.join()
+        } finally {
+            synchronized(commandWorkerLock) {
+                if (activeQueueCommand === task) activeQueueCommand = null
+            }
+        }
+    }
+
     private fun ensureCommandWorkerRunning() {
         synchronized(commandWorkerLock) {
             if (commandWorkerJob.get()?.isActive == true) return
             val job = appScope.launch(start = CoroutineStart.LAZY) {
                 for (queued in commandChannel) {
-                    handleConnectCommand(queued.command, queued.generation)
+                    when (queued.command) {
+                        is FfiConnectCommand.EnqueueNext,
+                        is FfiConnectCommand.EnqueueLast,
+                        is FfiConnectCommand.ReplaceUpcoming,
+                        is FfiConnectCommand.LoadQueue,
+                        is FfiConnectCommand.TransferPlayback,
+                        -> runQueueCommand(queued)
+                        else -> handleConnectCommand(queued.command, queued.generation)
+                    }
                 }
             }
             if (replaceJobGuarded(commandWorkerJob, job, requireAttached = false)) {
@@ -394,7 +428,11 @@ class SoulbeetConnectController internal constructor(
             is FfiConnectCommand.LoadQueue,
             is FfiConnectCommand.TransferPlayback,
             is FfiConnectCommand.ReplaceUpcoming,
-            -> commandGeneration.incrementAndGet()
+            -> synchronized(commandWorkerLock) {
+                val next = commandGeneration.incrementAndGet()
+                activeQueueCommand?.cancel()
+                next
+            }
             else -> commandGeneration.get()
         }
         ensureCommandWorkerRunning()
@@ -440,18 +478,21 @@ class SoulbeetConnectController internal constructor(
             var prevTrackId: String? = null
             var prevPlaying = false
             var prevQueueIds: List<String> = emptyList()
+            var prevQueueMetas: List<QueueTrackMeta> = emptyList()
             var prevIndex = -1
             var prevEndless = mediaRepository.playbackState.value.endlessEnabled
 
             mediaRepository.playbackState.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
                 val playChanged = pb.isPlaying != prevPlaying
-                val queueChanged = pb.queueTrackIds != prevQueueIds || pb.currentIndex != prevIndex
+                val queueChanged = pb.queueTrackIds != prevQueueIds ||
+                    pb.queueTrackMetas != prevQueueMetas || pb.currentIndex != prevIndex
                 val endlessChanged = pb.endlessEnabled != prevEndless
 
                 prevTrackId = pb.currentTrackId
                 prevPlaying = pb.isPlaying
                 prevQueueIds = pb.queueTrackIds
+                prevQueueMetas = pb.queueTrackMetas
                 prevIndex = pb.currentIndex
                 prevEndless = pb.endlessEnabled
 
@@ -665,6 +706,7 @@ class SoulbeetConnectController internal constructor(
         cancelJob(snapshotPublishJob)
         synchronized(commandWorkerLock) {
             cancelJob(commandWorkerJob)
+            activeQueueCommand = null
         }
         while (commandChannel.tryReceive().isSuccess) {
             // Drain any stale queued commands from the detached session.
@@ -1073,13 +1115,13 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.EnqueueNext -> {
-                    enqueueRemoteSongs(songIds = cmd.songIds, next = true)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueNext)
                 }
                 is FfiConnectCommand.EnqueueLast -> {
-                    enqueueRemoteSongs(songIds = cmd.songIds, next = false)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueLast)
                 }
                 is FfiConnectCommand.ReplaceUpcoming -> {
-                    replaceUpcomingRemoteSongs(songIds = cmd.songIds, expectedGeneration = generation)
+                    editRemoteQueue(cmd.songIds, generation, playbackBridge::replaceUpcoming)
                 }
                 is FfiConnectCommand.LoadQueue -> {
                     applyIncomingConnectQueue(
@@ -1200,36 +1242,10 @@ class SoulbeetConnectController internal constructor(
         return seen.values.toList()
     }
 
-    private suspend fun enqueueRemoteSongs(songIds: List<String>, next: Boolean) {
-        val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleaned.isEmpty()) return
-        val core = coreAwaitProvider() ?: return
-        val knownFallbacks = collectKnownRemoteQueueItems()
-        val tracks = withContext(ioDispatcher) {
-            hydrateConnectTracks(
-                core = core,
-                songIds = cleaned,
-                fallbackItems = knownFallbacks,
-            )
-        }
-        if (tracks.isEmpty()) return
-        val offlineIds = withContext(ioDispatcher) {
-            runCatching { core.listOfflineTracks().mapTo(HashSet()) { it.trackId } }
-                .getOrDefault(emptySet())
-        }
-        withContext(mainDispatcher) {
-            if (next) {
-                playbackBridge.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
-            } else {
-                playbackBridge.enqueueLast(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
-            }
-        }
-        scheduleSnapshotPublish()
-    }
-
-    private suspend fun replaceUpcomingRemoteSongs(
+    private suspend fun editRemoteQueue(
         songIds: List<String>,
         expectedGeneration: Long,
+        edit: (List<FfiTrack>, Set<String>, String?) -> Unit,
     ) {
         if (commandGeneration.get() != expectedGeneration) return
         val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
@@ -1242,6 +1258,7 @@ class SoulbeetConnectController internal constructor(
                 core = core,
                 songIds = cleaned,
                 fallbackItems = knownFallbacks,
+                syncMissingForPlayback = { commandGeneration.get() == expectedGeneration },
             )
         }
         if (tracks.isEmpty() || commandGeneration.get() != expectedGeneration) return
@@ -1253,7 +1270,7 @@ class SoulbeetConnectController internal constructor(
         var applied = false
         withContext(mainDispatcher) {
             if (commandGeneration.get() != expectedGeneration) return@withContext
-            playbackBridge.replaceUpcoming(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
+            edit(tracks, offlineIds, "Connect")
             applied = true
         }
         if (!applied || commandGeneration.get() != expectedGeneration) return
@@ -1281,6 +1298,7 @@ class SoulbeetConnectController internal constructor(
             rawIds = songIds,
             startIndex = startIndex,
             activeSongId = activeSongId,
+            queueEndless = fallbackSnapshot?.queueEndless.orEmpty(),
         )
         if (resolved.cleanedIds.isEmpty()) return
         val core = coreAwaitProvider() ?: return
@@ -1299,6 +1317,7 @@ class SoulbeetConnectController internal constructor(
                 activeSongId = activeSongId ?: resolved.targetSongId,
                 activeIndex = resolved.resolvedStartIndex,
                 activeIsPendingDiscovery = activeIsPendingDiscovery,
+                syncMissingForPlayback = { commandGeneration.get() == expectedGeneration },
             )
         }
         if (tracks.isEmpty() || commandGeneration.get() != expectedGeneration) return
@@ -1333,6 +1352,7 @@ class SoulbeetConnectController internal constructor(
                 shuffle = shuffle,
                 repeatMode = repeatMode,
                 isAlbumContext = AutoBrowseTree.inferAlbumContext(tracks),
+                queueEndless = resolved.queueEndless,
             )
             if (endless == true) {
                 playbackBridge.setEndlessEnabled(true)
@@ -1371,6 +1391,7 @@ internal data class ResolvedConnectQueueIds(
     val cleanedIds: List<String>,
     val resolvedStartIndex: Int,
     val targetSongId: String?,
+    val queueEndless: List<Boolean> = emptyList(),
 )
 
 /**
@@ -1381,17 +1402,20 @@ internal fun resolveCleanedQueueAndStartIndex(
     rawIds: List<String>,
     startIndex: Int,
     activeSongId: String? = null,
+    queueEndless: List<Boolean> = emptyList(),
 ): ResolvedConnectQueueIds {
     val trimmed = rawIds.map { it.trim() }
     val targetAtRawIndex = trimmed.getOrNull(startIndex)?.takeIf { it.isNotEmpty() }
     val targetSongId = targetAtRawIndex ?: activeSongId?.trim()?.takeIf { it.isNotEmpty() }
 
     val cleaned = ArrayList<String>(trimmed.size)
+    val origins = ArrayList<Boolean>(trimmed.size)
     var indexMatchingRawPos: Int? = null
     trimmed.forEachIndexed { rawIdx, id ->
         if (id.isNotEmpty()) {
             val newIdx = cleaned.size
             cleaned.add(id)
+            origins.add(queueEndless.size == rawIds.size && queueEndless[rawIdx])
             if (rawIdx == startIndex) {
                 indexMatchingRawPos = newIdx
             }
@@ -1406,6 +1430,7 @@ internal fun resolveCleanedQueueAndStartIndex(
     val clampedIndex = resolvedIndex.coerceIn(0, cleaned.lastIndex)
     return ResolvedConnectQueueIds(
         cleanedIds = cleaned,
+        queueEndless = origins,
         resolvedStartIndex = clampedIndex,
         targetSongId = targetSongId ?: cleaned[clampedIndex],
     )
@@ -1548,6 +1573,10 @@ internal fun buildPlaybackSnapshotFromState(
         positionMs = positionMs.coerceAtLeast(0L).toULong(),
         durationMs = pb.durationMs.coerceAtLeast(0L).toULong(),
         queueSongIds = idWindow.items,
+        queueEndless = idWindow.items.mapIndexed { slot, id ->
+            val meta = pb.queueTrackMetas.getOrNull(idWindow.offset + slot)
+            meta != null && meta.trackId == id && meta.isEndless
+        },
         queueIndex = relativeQueueIndex.toUInt(),
         queueWindowStart = idWindow.offset.toUInt(),
         volume = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
@@ -1664,11 +1693,37 @@ internal suspend fun hydrateConnectTracks(
     activeSongId: String? = null,
     activeIndex: Int = 0,
     activeIsPendingDiscovery: Boolean = false,
+    syncMissingForPlayback: (() -> Boolean)? = null,
 ): List<FfiTrack> {
     if (songIds.isEmpty()) return emptyList()
     val localById = runCatching { core.getTracksByIds(songIds) }
         .getOrDefault(emptyList())
-        .associateBy { it.id }
+        .associateByTo(HashMap()) { it.id }
+
+    // Media3 resolves each playable item from SQLite again. Persist new songs before
+    // handing it the queue, without synchronizing songs just to display a remote queue.
+    if (syncMissingForPlayback != null && !core.isOfflineOnly()) {
+        val missing = songIds.distinct().filterNot(localById::containsKey)
+        for ((batch, ids) in missing.chunked(6).withIndex()) {
+            if (!syncMissingForPlayback()) return emptyList()
+            // A previous song sync may already have populated its entire album.
+            if (batch > 0) core.getTracksByIds(ids).associateByTo(localById) { it.id }
+            val fetched = coroutineScope {
+                ids.filterNot(localById::containsKey).map { id ->
+                    async {
+                        try {
+                            core.syncSongById(id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll()
+            }
+            fetched.filterNotNull().associateByTo(localById) { it.id }
+        }
+    }
 
     val fallbackById = LinkedHashMap<String, FfiConnectQueueItem>()
     for (item in fallbackItems) {

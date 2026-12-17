@@ -115,6 +115,7 @@ function createRuntimeDirs(): void {
   for (const dir of [
     'downloads',
     'music',
+    'music/_default',
     'data',
     'data/beets-libraries',
     'navidrome',

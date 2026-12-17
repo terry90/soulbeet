@@ -152,6 +152,9 @@ pub struct SearchSpec {
     /// Keep files scored below the backend's floor, each flagged `below_floor`.
     #[serde(default)]
     pub keep_below_floor: bool,
+    /// Discovery only. Discard live recordings before selecting a best match per folder.
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     /// Pacing priority for rate-limited backends such as slskd.
     #[serde(default)]
     pub priority: SearchPriority,
@@ -169,6 +172,7 @@ impl SearchSpec {
             tracks,
             text: None,
             keep_below_floor: false,
+            skip_live_recordings: false,
             priority: SearchPriority::Interactive,
             direct_scope: None,
         }
@@ -181,6 +185,7 @@ impl SearchSpec {
             tracks: Vec::new(),
             text: Some(text.into()),
             keep_below_floor: false,
+            skip_live_recordings: false,
             priority: SearchPriority::Interactive,
             direct_scope: Some(scope),
         }

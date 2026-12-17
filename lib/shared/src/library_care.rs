@@ -277,6 +277,50 @@ pub struct DuplicateGroupView {
     pub copies: Vec<DuplicateCopyView>,
 }
 
+/// A clear quality difference, shared by automatic selection and its live review.
+/// A missing bitrate is represented by zero.
+pub fn clearly_lower_quality(
+    format: &str,
+    rate: u32,
+    better_format: &str,
+    better_rate: u32,
+) -> bool {
+    crate::download::is_lossy_format(format)
+        && (crate::download::is_lossless_format(better_format)
+            || (format.eq_ignore_ascii_case(better_format) && rate > 0 && rate < better_rate))
+}
+
+impl DuplicateGroupView {
+    /// Only automate clear quality differences. File size, stars and play count
+    /// can break ranking ties, but do not make a recording lower quality.
+    pub fn lower_quality_copies(&self) -> impl Iterator<Item = &DuplicateCopyView> {
+        let keeper = self.copies.iter().find(|copy| {
+            self.same_recording == Some(true)
+                && copy.is_own_folder
+                && self.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str())
+        });
+        self.copies.iter().filter(move |copy| {
+            let Some(best) = keeper else { return false };
+            copy.is_own_folder
+                && copy.song_id != best.song_id
+                && clearly_lower_quality(
+                    copy.format.as_deref().unwrap_or_default(),
+                    copy.bitrate_kbps.unwrap_or_default(),
+                    best.format.as_deref().unwrap_or_default(),
+                    best.bitrate_kbps.unwrap_or_default(),
+                )
+        })
+    }
+}
+
+/// Automatic selections depend on a specific higher-quality copy. A listener
+/// checking an individual box makes an independent selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateSelection {
+    pub song_id: String,
+    pub keep_song_id: Option<String>,
+}
+
 /// Duplicate scan report returned by `GET /api/library-care/duplicates`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuplicatesReport {
@@ -300,10 +344,19 @@ pub struct BatchDeletePreviewItem {
     pub guard: DeleteGuardPreview,
 }
 
+/// The exact set marked for removal, bound to one listener's review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchDeleteConfirmation {
+    pub review_id: String,
+    pub song_ids: Vec<String>,
+}
+
 /// Multi-Listener Delete Guard preview across a batch of selected duplicates.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchDeletePreview {
     pub entries: Vec<BatchDeletePreviewItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<BatchDeleteConfirmation>,
     pub deletable_count: usize,
     pub protected_count: usize,
     pub blocked_count: usize,

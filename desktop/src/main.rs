@@ -358,33 +358,31 @@ fn DesktopShell() -> Element {
                     "q" | "Q" => st.toggle_drawer(DrawerTab::Queue),
                     "i" | "I" => st.toggle_drawer(DrawerTab::Inspector),
                     "s" | "S" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             let next = !track.starred;
                             st.star_track(player, track, next);
                         }
                     }
                     "p" | "P" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             if track.is_discovery {
                                 st.keep_track(player, track);
                             }
                         }
                     }
                     "x" | "X" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             st.drop_track(player, track);
                         }
                     }
                     "r" | "R" => {
-                        if let Some(track) = player.state_signal().peek().current_track.clone() {
+                        if let Some(track) = player.current_track() {
                             st.start_local_radio(player, track);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {
-                        if let (Some(track), Ok(rating)) = (
-                            player.state_signal().peek().current_track.clone(),
-                            key.parse::<u8>(),
-                        ) {
+                        if let (Some(track), Ok(rating)) = (player.current_track(), key.parse::<u8>())
+                        {
                             st.rate_track(player, track, rating);
                         }
                     }

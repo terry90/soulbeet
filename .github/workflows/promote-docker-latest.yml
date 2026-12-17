@@ -8,12 +8,17 @@ on:
         required: true
         type: string
 
+permissions: {}
+
 env:
   REGISTRY: docker.io
   IMAGE_NAME: docccccc/soulbeet
 
 jobs:
   promote:
+    concurrency:
+      group: docker-image-promotion
+      queue: max
     runs-on: ubuntu-latest
     steps:
       - name: Validate source tag
@@ -42,19 +47,19 @@ jobs:
           SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
           set -euo pipefail
-          for TIER in light medium full; do
-            docker buildx imagetools create --prefer-index=false \
-              -t "${IMAGE_NAME}:latest-${TIER}-amd64" \
-              "${IMAGE_NAME}:${SOURCE_TAG}-${TIER}-amd64"
-            docker buildx imagetools create --prefer-index=false \
-              -t "${IMAGE_NAME}:latest-${TIER}-arm64" \
-              "${IMAGE_NAME}:${SOURCE_TAG}-${TIER}-arm64"
-            docker buildx imagetools create \
-              -t "${IMAGE_NAME}:latest-${TIER}" \
-              "${IMAGE_NAME}:${SOURCE_TAG}-${TIER}-amd64" \
-              "${IMAGE_NAME}:${SOURCE_TAG}-${TIER}-arm64"
+          # Resolve the complete release before touching :latest. Copy the
+          # actual published index rather than rebuilding it from moving tags.
+          declare -A digests
+          for tier in light medium full; do
+            for suffix in "$tier" "$tier-amd64" "$tier-arm64"; do
+              digests[$suffix]=$(docker buildx imagetools inspect \
+                "$IMAGE_NAME:$SOURCE_TAG-$suffix" --format '{{json .Manifest}}' \
+                | jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))')
+            done
           done
-          docker buildx imagetools create \
-            -t "${IMAGE_NAME}:latest" \
-            "${IMAGE_NAME}:${SOURCE_TAG}-light-amd64" \
-            "${IMAGE_NAME}:${SOURCE_TAG}-light-arm64"
+          for suffix in "${!digests[@]}"; do
+            docker buildx imagetools create --prefer-index=false \
+              -t "$IMAGE_NAME:latest-$suffix" "$IMAGE_NAME@${digests[$suffix]}"
+          done
+          docker buildx imagetools create --prefer-index=false \
+            -t "$IMAGE_NAME:latest" "$IMAGE_NAME@${digests[light]}"

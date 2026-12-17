@@ -10,9 +10,9 @@ use dioxus::prelude::*;
 use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
 use shared::library_care::{
     AuditedFolderSummary, BackfillItemStatus, BackfillJobState, BackfillJobStatus,
-    BackfillPreviewReport, BackfillRequest, BatchDeletePreview, CareTrackSelection,
-    DuplicatesReport, LibraryAuditReport, LowBitrateQuery, LowBitrateReport, LowBitrateTrackItem,
-    DEFAULT_BACKFILL_LIMIT, MAX_DUPLICATE_DELETE_BATCH,
+    BackfillPreviewReport, BackfillRequest, BatchDeleteConfirmation, BatchDeletePreview,
+    CareTrackSelection, DuplicateSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery,
+    LowBitrateReport, LowBitrateTrackItem, DEFAULT_BACKFILL_LIMIT, MAX_DUPLICATE_DELETE_BATCH,
 };
 use shared::system::{ReadinessSeverity, SystemReadiness};
 
@@ -134,7 +134,8 @@ pub fn LibraryCareStudio(
     let mut local_backfill = use_signal(|| None::<BackfillJobStatus>);
 
     // Duplicates selection & Batch Delete Guard modal
-    let mut selected_duplicates = use_signal(HashSet::<String>::new);
+    // Each automatic selection remembers the specific copy to keep. Manual choices have none.
+    let mut selected_duplicates = use_signal(HashMap::<String, Option<String>>::new);
     let mut delete_preview = use_signal(|| None::<BatchDeletePreview>);
     let mut delete_preview_loading = use_signal(|| false);
     let mut delete_executing = use_signal(|| false);
@@ -219,6 +220,7 @@ pub fn LibraryCareStudio(
                 }
                 Err(e) => {
                     if *dups_req_id.peek() == next_dups_id {
+                        duplicates_report.set(None);
                         duplicates_error.set(Some(friendly_error(&e)));
                     }
                 }
@@ -339,42 +341,50 @@ pub fn LibraryCareStudio(
     };
 
     let open_duplicate_delete_preview = move |_| {
-        let ids: Vec<String> = selected_duplicates
+        if delete_preview_loading() || delete_executing() || duplicates_loading() {
+            return;
+        }
+        let scan = dups_req_id();
+        let selections: Vec<_> = selected_duplicates
             .read()
             .iter()
             .take(MAX_DUPLICATE_DELETE_BATCH)
-            .cloned()
+            .map(|(song_id, keep_song_id)| DuplicateSelection {
+                song_id: song_id.clone(),
+                keep_song_id: keep_song_id.clone(),
+            })
             .collect();
-        if ids.is_empty() {
+        if selections.is_empty() {
             return;
         }
         delete_error.set(None);
         delete_preview_loading.set(true);
         spawn(async move {
-            match auth
-                .call(api::library_care_duplicates_preview_delete(ids))
-                .await
-            {
-                Ok(preview) => delete_preview.set(Some(preview)),
-                Err(e) => delete_error.set(Some(friendly_error(&e))),
+            let result = auth
+                .call(api::library_care_duplicates_preview_delete(selections))
+                .await;
+            if dups_req_id() == scan {
+                match result {
+                    Ok(preview) => delete_preview.set(Some(preview)),
+                    Err(e) => delete_error.set(Some(friendly_error(&e))),
+                }
             }
             delete_preview_loading.set(false);
         });
     };
 
-    let execute_duplicate_delete = move |_| {
-        let Some(prev) = delete_preview.read().clone() else {
-            return;
-        };
-        let ids: Vec<String> = prev.entries.into_iter().map(|e| e.song_id).collect();
-        if ids.is_empty() {
+    let execute_duplicate_delete = move |confirmation: BatchDeleteConfirmation| {
+        if delete_executing()
+            || delete_preview.read().as_ref().and_then(|p| p.confirmation.as_ref())
+                != Some(&confirmation)
+        {
             return;
         }
         delete_error.set(None);
         delete_executing.set(true);
         spawn(async move {
             match auth
-                .call(api::library_care_duplicates_execute_delete(ids))
+                .call(api::library_care_duplicates_execute_delete(confirmation))
                 .await
             {
                 Ok(result) => {
@@ -473,6 +483,17 @@ pub fn LibraryCareStudio(
     });
 
     let selected_dup_count = selected_duplicates.read().len();
+    let duplicate_selection_busy =
+        duplicates_loading() || delete_preview_loading() || delete_executing();
+    let scope = selected_folder_id();
+    let lower_quality_ids: HashMap<_, _> = duplicates
+        .iter()
+        .flat_map(|report| &report.groups)
+        .flat_map(|group| group.lower_quality_copies().map(move |copy| (copy, group)))
+        .filter(|(copy, _)| scope.is_none() || copy.folder_id == scope)
+        .take(MAX_DUPLICATE_DELETE_BATCH)
+        .map(|(copy, group)| (copy.song_id.clone(), group.recommended_keep_song_id.clone()))
+        .collect();
 
     rsx! {
         div { class: "space-y-6",
@@ -863,37 +884,24 @@ pub fn LibraryCareStudio(
                                     "Duplicate Songs"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary",
-                                    "Compare copies side by side. Every removal passes through Household Delete Protection before touching storage."
+                                    "Select up to {MAX_DUPLICATE_DELETE_BATCH} lower-quality copies of the same recordings. Review other versions individually."
                                 }
                             }
                             if let Some(rep) = duplicates.as_ref() {
                                 if !rep.groups.is_empty() {
                                     div { class: "flex flex-wrap items-center gap-2 min-w-0 max-w-full",
-                                        button {
-                                            r#type: "button",
-                                            class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
-                                            onclick: {
-                                                let groups = rep.groups.clone();
-                                                move |_| {
-                                                    let mut next = HashSet::new();
-                                                    for g in &groups {
-                                                        for c in &g.copies {
-                                                            if c.is_own_folder
-                                                                && g.recommended_keep_song_id.as_deref() != Some(c.song_id.as_str())
-                                                                && next.len() < MAX_DUPLICATE_DELETE_BATCH
-                                                            {
-                                                                next.insert(c.song_id.clone());
-                                                            }
-                                                        }
-                                                    }
-                                                    selected_duplicates.set(next);
-                                                }
-                                            },
-                                            "Select Lower-Quality Copies"
+                                        if !lower_quality_ids.is_empty() {
+                                            button {
+                                                r#type: "button",
+                                                class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
+                                                disabled: duplicate_selection_busy,
+                                                onclick: move |_| selected_duplicates.set(lower_quality_ids.clone()),
+                                                "Select Lower-Quality Copies"
+                                            }
                                         }
                                         button {
                                             r#type: "button",
-                                            disabled: selected_dup_count == 0 || delete_preview_loading(),
+                                            disabled: selected_dup_count == 0 || duplicate_selection_busy,
                                             class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-crimson-solid text-beet-text-primary hover:brightness-110 disabled:opacity-45 text-[12px] font-semibold transition-[filter] cursor-pointer",
                                             onclick: open_duplicate_delete_preview,
                                             if delete_preview_loading() {
@@ -913,7 +921,8 @@ pub fn LibraryCareStudio(
                             div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3 text-[12px] text-beet-crimson-text",
                                 "{err}"
                             }
-                        } else if duplicates_loading() && duplicates.is_none() {
+                        }
+                        if duplicates_loading() && duplicates.is_none() {
                             div { class: "py-8 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                                 IconLoader { size: 15 }
                                 span { "Scanning for duplicate songs..." }
@@ -944,17 +953,24 @@ pub fn LibraryCareStudio(
                                                         "{group.artist}"
                                                     }
                                                 }
-                                                if group.same_recording == Some(false) {
+                                                if group.same_recording != Some(true) {
                                                     span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 text-beet-gold text-[11px] font-medium shrink-0",
-                                                        "May be different recordings"
+                                                        if group.same_recording == Some(false) {
+                                                            "Different recordings"
+                                                        } else {
+                                                            "Check these versions"
+                                                        }
                                                     }
                                                 }
                                             }
                                             div { class: "grid grid-cols-1 md:grid-cols-2 gap-2.5",
                                                 for copy in group.copies.iter() {
                                                     {
-                                                        let is_keep = group.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str());
-                                                        let is_checked = selected_duplicates.read().contains(&copy.song_id);
+                                                        let is_keep = group.same_recording == Some(true)
+                                                            && copy.is_own_folder
+                                                            && group.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str());
+                                                        let outside_scope = scope.is_some() && copy.folder_id != scope;
+                                                        let is_checked = selected_duplicates.read().contains_key(&copy.song_id);
                                                         let sid = copy.song_id.clone();
                                                         let fmt_text = match (copy.format.as_deref(), copy.bitrate_kbps) {
                                                             (Some(f), Some(br)) if br > 0 => format!("{} · {br} kbps", f.to_ascii_uppercase()),
@@ -976,14 +992,17 @@ pub fn LibraryCareStudio(
                                                                     label { class: "inline-flex items-start gap-2 min-w-[160px] flex-1 cursor-pointer",
                                                                         input {
                                                                             r#type: "checkbox",
-                                                                            disabled: !copy.is_own_folder,
+                                                                            disabled: !copy.is_own_folder || outside_scope || duplicate_selection_busy
+                                                                                || (!is_checked && selected_dup_count >= MAX_DUPLICATE_DELETE_BATCH),
                                                                             checked: is_checked,
                                                                             class: "mt-0.5 shrink-0",
                                                                             onchange: move |e| {
                                                                                 let mut set = selected_duplicates.write();
                                                                                 if e.checked() {
                                                                                     if set.len() < MAX_DUPLICATE_DELETE_BATCH {
-                                                                                        set.insert(sid.clone());
+                                                                                        // Selecting the keeper cancels suggestions that relied on it.
+                                                                                        set.retain(|_, keep| keep.as_ref() != Some(&sid));
+                                                                                        set.insert(sid.clone(), None);
                                                                                     }
                                                                                 } else {
                                                                                     set.remove(&sid);
@@ -1004,9 +1023,9 @@ pub fn LibraryCareStudio(
                                                                     }
                                                                     if is_keep {
                                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold whitespace-nowrap shrink-0",
-                                                                            "Best copy"
+                                                                            "Your best copy"
                                                                         }
-                                                                    } else if !copy.is_own_folder {
+                                                                    } else if !copy.is_own_folder || outside_scope {
                                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high text-beet-text-tertiary text-[10px] font-semibold whitespace-nowrap shrink-0",
                                                                             "Other folder"
                                                                         }

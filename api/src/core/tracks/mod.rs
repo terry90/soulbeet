@@ -297,6 +297,20 @@ pub(crate) async fn trigger_and_wait_scan(
             return ScanWaitOutcome::Failed(e.failure(stage, e.to_string()));
         }
     };
+    trigger_and_wait_scan_after(db, navidrome, user, own, stage, max_wait, baseline).await
+}
+
+/// As above, with the caller's saved baseline so a deferred restore can
+/// recognize the same scan even if it completes after the wait ends.
+pub(crate) async fn trigger_and_wait_scan_after(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    user: &UserId,
+    own: &Arc<NavidromeClient>,
+    stage: Stage,
+    max_wait: Duration,
+    baseline: chrono::DateTime<chrono::Utc>,
+) -> ScanWaitOutcome {
     match scan::start_scan_for(db, navidrome, &scan::SCAN_ROLES, user, own).await {
         Ok(ScanStart::Started) => {}
         Ok(ScanStart::NoAccount) => return ScanWaitOutcome::NoScanAccount,

@@ -134,6 +134,7 @@ struct FolderSettingsSnapshot {
     archival_upgrade_mode: ArchivalUpgradeMode,
     discovery_enabled: bool,
     discovery_seasonal_enabled: bool,
+    discovery_skip_live_recordings: bool,
     discovery_profiles: String,
     pl_name_safe: String,
     pl_name_mix: String,
@@ -162,6 +163,7 @@ impl FolderSettingsSnapshot {
             archival_upgrade_mode: s.archival_upgrade_mode,
             discovery_enabled: s.discovery_enabled,
             discovery_seasonal_enabled: s.discovery_seasonal_enabled,
+            discovery_skip_live_recordings: s.discovery_skip_live_recordings,
             discovery_profiles: s.discovery_profiles.clone(),
             pl_name_safe: profile_value(&s.discovery_playlist_name, safe, name_text, "Comfort Zone"),
             pl_name_mix: profile_value(&s.discovery_playlist_name, mix, name_text, "Fresh Picks"),
@@ -883,6 +885,8 @@ fn DiscoverySettingsForm(
     let discovery_enabled_busy = use_signal(|| false);
     let mut discovery_seasonal_enabled = use_signal(|| initial.discovery_seasonal_enabled);
     let discovery_seasonal_enabled_busy = use_signal(|| false);
+    let mut skip_live = use_signal(|| initial.discovery_skip_live_recordings);
+    let skip_live_busy = use_signal(|| false);
     let mut discovery_profiles = use_signal(|| initial.discovery_profiles.clone());
     let mut pl_name_safe = use_signal(|| initial.pl_name_safe.clone());
     let mut pl_name_mix = use_signal(|| initial.pl_name_mix.clone());
@@ -904,6 +908,7 @@ fn DiscoverySettingsForm(
             deezer_recommendations.set(next.deezer_recommendations);
             discovery_enabled.set(next.discovery_enabled);
             discovery_seasonal_enabled.set(next.discovery_seasonal_enabled);
+            skip_live.set(next.discovery_skip_live_recordings);
             discovery_profiles.set(next.discovery_profiles);
             pl_name_safe.set(next.pl_name_safe);
             pl_name_mix.set(next.pl_name_mix);
@@ -1033,6 +1038,36 @@ fn DiscoverySettingsForm(
                                 move |on| {
                                     auth.call(api::update_user_settings(api::UpdateUserSettings {
                                         discovery_seasonal_enabled: Some(on),
+                                        ..Default::default()
+                                    }))
+                                },
+                            ),
+                        }
+                    }
+                    SettingRow {
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                "Skip Live Recordings"
+                            }
+                            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                                "Leave live performances out of new Discovery picks and seasonal mixes. Songs you already have stay in place."
+                            }
+                        }
+                        Toggle {
+                            on: skip_live(),
+                            on_class: "bg-beet-leaf-solid",
+                            aria_label: "Skip Live Recordings",
+                            disabled: skip_live_busy(),
+                            onclick: move |_| save_toggle_with_callback(
+                                skip_live,
+                                discovery_error,
+                                discovery_saved,
+                                skip_live_busy,
+                                settings_ctx,
+                                on_discovery_settings_changed,
+                                move |on| {
+                                    auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                        discovery_skip_live_recordings: Some(on),
                                         ..Default::default()
                                     }))
                                 },
@@ -1477,6 +1512,7 @@ mod tests {
             archival_upgrade_mode: ArchivalUpgradeMode::AllLossy,
             discovery_enabled: true,
             discovery_seasonal_enabled: false,
+            discovery_skip_live_recordings: true,
             discovery_profiles: "Conservative,Adventurous".to_string(),
             discovery_playlist_name: r#"{"Conservative":"My Safe","Balanced":"My Mix","Adventurous":"My Wild"}"#.to_string(),
             discovery_track_count: r#"{"Conservative":15,"Balanced":20,"Adventurous":25}"#.to_string(),
@@ -1513,6 +1549,15 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
 
         assert!(html.contains("Discovery Playlists"), "{html}");
+        assert!(html.contains("Skip Live Recordings"), "{html}");
+        assert!(
+            html.split("<button").any(|button| {
+                let attrs = button.split('>').next().unwrap_or_default();
+                attrs.contains("aria-label=\"Skip Live Recordings\"")
+                    && attrs.contains("aria-checked=\"true\"")
+            }),
+            "{html}"
+        );
         assert!(html.contains("value=\"My Safe\""), "{html}");
         assert!(html.contains("value=\"My Wild\""), "{html}");
         assert!(html.contains("value=\"alice_lb\""), "{html}");

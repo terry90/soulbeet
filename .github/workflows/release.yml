@@ -46,32 +46,54 @@ on:
           - completed
           - draft
 
+# Serialize validation through publication so two releases cannot both
+# validate against the same history and then publish in reverse order.
+concurrency:
+  group: release
+  queue: max
+
 jobs:
   bump-version:
-    if: github.event_name == 'workflow_dispatch'
+    # Only a new tag may be excluded from its own versionCode comparison.
+    # Force-updating a published tag must never rebuild the same version.
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: ubuntu-latest
     outputs:
       tag: v${{ steps.bump.outputs.new_version }}
       version: ${{ steps.bump.outputs.new_version }}
+      version_code: ${{ steps.bump.outputs.version_code }}
+      commit: ${{ steps.revision.outputs.commit }}
     permissions:
       contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0 # Include all tags for the versionCode check.
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
 
       - name: Configure Git
+        if: github.event_name == 'workflow_dispatch'
         run: |
           git config user.name "GitHub Action"
           git config user.email "action@github.com"
 
-      - name: Bump Version
+      - name: Validate release version and bump on dispatch
         id: bump
         env:
           BUMP_TYPE: ${{ inputs.bump_type }}
           CUSTOM_TAG: ${{ inputs.custom_tag }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            code=$(python3 scripts/release_version.py "$GITHUB_REF_NAME" --pushed)
+            echo "new_version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "version_code=$code" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           TARGET="$BUMP_TYPE"
           if [[ -n "$CUSTOM_TAG" ]]; then
             TARGET="$CUSTOM_TAG"
@@ -79,6 +101,7 @@ jobs:
           ./scripts/bump_version.sh "$TARGET"
 
       - name: Commit and Push
+        if: github.event_name == 'workflow_dispatch'
         env:
           NEW_VERSION: ${{ steps.bump.outputs.new_version }}
         run: |
@@ -89,38 +112,49 @@ jobs:
           fi
 
       - name: Create and Push Tag
+        if: github.event_name == 'workflow_dispatch'
         env:
           NEW_VERSION: ${{ steps.bump.outputs.new_version }}
         run: |
           git tag "v${NEW_VERSION}"
           git push origin "v${NEW_VERSION}"
 
+      # For a dispatch the release commit was created above, after checkout.
+      - name: Record validated release commit
+        id: revision
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build-and-push:
     needs: bump-version
-    if: "!cancelled() && (needs.bump-version.result == 'success' || github.event_name == 'push')"
+    permissions:
+      contents: read
     uses: ./.github/workflows/image-build-push.yml
     with:
-      ref: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+      ref: ${{ needs.bump-version.outputs.tag }}
+      commit: ${{ needs.bump-version.outputs.commit }}
       tags: |
-        type=raw,value=${{ needs.bump-version.outputs.tag || github.ref_name }}
-        type=raw,value=${{ needs.bump-version.outputs.version || 'noop' }},enable=${{ needs.bump-version.outputs.version != '' }}
-        type=raw,value=latest,enable=${{ inputs.promote_latest == true || !contains(needs.bump-version.outputs.tag || github.ref_name, '-') }}
+        type=raw,value=${{ needs.bump-version.outputs.tag }}
+        type=raw,value=${{ needs.bump-version.outputs.version }}
+        type=raw,value=latest,enable=${{ inputs.promote_latest == true || !contains(needs.bump-version.outputs.tag, '-') }}
     secrets: inherit
 
   build-android:
     needs: bump-version
-    if: "!cancelled() && (needs.bump-version.result == 'success' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
-      version_name: ${{ steps.version.outputs.version_name }}
+      version_name: ${{ needs.bump-version.outputs.version }}
+    env:
+      RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
+      SOULBEET_VERSION_NAME: ${{ needs.bump-version.outputs.version }}
+      SOULBEET_VERSION_CODE: ${{ needs.bump-version.outputs.version_code }}
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -149,9 +183,11 @@ jobs:
             "ndk;27.2.12479018"
           NDK_DIR="${SDK_ROOT}/ndk/27.2.12479018"
           test -d "${NDK_DIR}/toolchains/llvm/prebuilt"
-          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}"
+          } >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -168,64 +204,6 @@ jobs:
 
       - name: Build client-core JNI libraries and Kotlin bindings
         run: ./scripts/build-android-core.sh --profile release --abis "arm64-v8a armeabi-v7a x86_64"
-
-      - name: Compute Android version metadata
-        id: version
-        env:
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
-        run: |
-          VERSION_NAME="${RELEASE_TAG#v}"
-          WITHOUT_META="${VERSION_NAME%%+*}"
-          CORE_VERSION="${WITHOUT_META%%-*}"
-          IFS='.' read -r MAJOR MINOR PATCH _ <<< "$CORE_VERSION"
-          MAJOR="${MAJOR:-0}"
-          MINOR="${MINOR:-0}"
-          PATCH="${PATCH:-0}"
-          [[ "$MAJOR" =~ ^[0-9]+$ ]] || MAJOR=0
-          [[ "$MINOR" =~ ^[0-9]+$ ]] || MINOR=0
-          [[ "$PATCH" =~ ^[0-9]+$ ]] || PATCH=0
-
-          # Partition 0..98 by prerelease channel so Play versionCode stays strictly monotonic:
-          # unnumbered -> 0, alpha-0..30 -> 2..32 (1000001 reserved), beta-0..32 -> 33..65, rc-0..32 -> 66..98, stable -> 99.
-          if [[ "$WITHOUT_META" == *-* ]]; then
-            PRERELEASE="${WITHOUT_META#*-}"
-            PRERELEASE_LOWER="${PRERELEASE,,}"
-            if [[ "$PRERELEASE_LOWER" =~ ([0-9]+)$ ]]; then
-              NUM=$((10#${BASH_REMATCH[1]}))
-              if [[ "$PRERELEASE_LOWER" == alpha* ]]; then
-                BASE=2
-                MAX_NUM=30
-              elif [[ "$PRERELEASE_LOWER" == beta* ]]; then
-                BASE=33
-                MAX_NUM=32
-              elif [[ "$PRERELEASE_LOWER" == rc* ]]; then
-                BASE=66
-                MAX_NUM=32
-              else
-                BASE=1
-                MAX_NUM=97
-              fi
-              if [[ "$NUM" -gt "$MAX_NUM" ]]; then
-                echo "ERROR: prerelease number ${NUM} exceeds bucket limit ${MAX_NUM} for ${RELEASE_TAG}" >&2
-                exit 1
-              fi
-              PRE=$((BASE + NUM))
-            else
-              PRE=0
-            fi
-          else
-            PRE=99
-          fi
-
-          VERSION_CODE=$((10#$MAJOR * 1000000 + 10#$MINOR * 10000 + 10#$PATCH * 100 + PRE))
-          if [[ "$VERSION_CODE" -lt 1 ]]; then
-            VERSION_CODE=1
-          fi
-          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
-          echo "SOULBEET_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "SOULBEET_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "Android versionName=$VERSION_NAME versionCode=$VERSION_CODE"
 
       - name: Decode release keystore (if configured)
         id: signing
@@ -302,7 +280,6 @@ jobs:
 
   build-desktop-linux:
     needs: bump-version
-    if: "!cancelled() && (needs.bump-version.result == 'success' || github.event_name == 'push')"
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -310,7 +287,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Install desktop, GTK/WebKitGTK bundling, and audio-only libmpv dependencies
         run: >
@@ -364,7 +341,7 @@ jobs:
 
       - name: Build self-contained Linux AppImage (glibc <= 2.35)
         env:
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
         run: |
           mkdir -p dist
           OUT_PATH="dist/soulbeet-${RELEASE_TAG}-linux-x86_64.AppImage"
@@ -388,7 +365,6 @@ jobs:
 
   build-desktop-flatpak:
     needs: bump-version
-    if: "!cancelled() && (needs.bump-version.result == 'success' || github.event_name == 'push')"
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -396,7 +372,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Install Flatpak toolchain
         run: >
@@ -424,7 +400,7 @@ jobs:
 
       - name: Build Linux Flatpak bundle
         env:
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
         run: |
           mkdir -p dist
           OUT_PATH="dist/soulbeet-${RELEASE_TAG}-linux-x86_64.flatpak"
@@ -440,7 +416,6 @@ jobs:
 
   build-desktop-windows:
     needs: bump-version
-    if: "!cancelled() && (needs.bump-version.result == 'success' || github.event_name == 'push')"
     runs-on: windows-latest
     permissions:
       contents: read
@@ -448,7 +423,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Set up MSVC developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
@@ -541,7 +516,7 @@ jobs:
       - name: Build and bundle Windows desktop release
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
         run: |
           $ErrorActionPreference = "Stop"
           if (-not (Test-Path $env:MPV_LIB_PATH)) { throw "Missing $env:MPV_LIB_PATH" }
@@ -607,7 +582,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Download client release artifacts
         uses: actions/download-artifact@v8
@@ -636,11 +611,17 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
           PROMOTE_LATEST: ${{ inputs.promote_latest == true }}
         run: |
+          # A release job can be retried after the image job checked the tag.
+          git fetch --depth=1 origin "refs/tags/$RELEASE_TAG"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release tag $RELEASE_TAG no longer points to the validated commit"
+            exit 1
+          fi
           flags=()
-          # v1.2.3-rc.1 and the like are test builds, not the latest release,
+          # v1.2.3-rc-1 and the like are test builds, not the latest release,
           # unless promote_latest was explicitly requested via workflow_dispatch.
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             flags+=(--latest)
@@ -648,6 +629,7 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" \
+            --verify-tag \
             --title "$RELEASE_TAG" \
             --generate-notes \
             "${flags[@]}" \
@@ -683,7 +665,7 @@ jobs:
         if: steps.check-sa.outputs.configured == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.tag || github.ref }}
+          ref: ${{ needs.bump-version.outputs.commit }}
 
       - name: Download Android App Bundle (AAB)
         if: steps.check-sa.outputs.configured == 'true'
@@ -696,7 +678,7 @@ jobs:
         if: steps.check-sa.outputs.configured == 'true'
         id: play
         env:
-          RELEASE_TAG: ${{ needs.bump-version.outputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.bump-version.outputs.tag }}
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
           REQUESTED_TRACK: ${{ inputs.play_track || 'auto' }}
           REQUESTED_STATUS: ${{ inputs.play_status || vars.GOOGLE_PLAY_DEFAULT_STATUS || 'completed' }}
@@ -713,9 +695,11 @@ jobs:
           else
             TRACK="$REQUESTED_TRACK"
           fi
-          echo "track=$TRACK" >> "$GITHUB_OUTPUT"
-          echo "status=$REQUESTED_STATUS" >> "$GITHUB_OUTPUT"
-          echo "release_name=${VERSION_NAME:-${RELEASE_TAG#v}}" >> "$GITHUB_OUTPUT"
+          {
+            echo "track=$TRACK"
+            echo "status=$REQUESTED_STATUS"
+            echo "release_name=${VERSION_NAME:-${RELEASE_TAG#v}}"
+          } >> "$GITHUB_OUTPUT"
 
           mkdir -p play-whatsnew
           python3 - <<'PY' > play-whatsnew/whatsnew-en-US

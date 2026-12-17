@@ -790,7 +790,7 @@ mod tests {
                     source_path: track.to_string_lossy().into_owned(),
                     display_name: "loose.flac".into(),
                     is_album_dir: false,
-                    file_count: 1,
+                    audio_files: vec![track.to_path_buf()],
                 }],
             )
             .await

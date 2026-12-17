@@ -175,6 +175,33 @@ impl Acquire {
     pub(crate) fn job_changed(&self, id: &str) {
         self.runners.look_again(id);
     }
+
+    /// Start an initial or retried search with the same rules for choosing a second tier.
+    /// Retry checks backend availability before it changes the job's state.
+    pub(super) async fn start_job_search(
+        &self,
+        ctx: &UserCtx,
+        usable: Usable,
+        run: SearchRun,
+        min_score: f64,
+        excluded_sources: &[String],
+    ) -> Result<tokio::task::JoinHandle<SearchProgress>, Failure> {
+        let since = chrono::Utc::now().timestamp() - RECENT_FAILURES_SECS;
+        let failures = store::recent_failures(&self.db, since)
+            .await
+            .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+        start_stored_multi(
+            &self.searches,
+            &self.ledger,
+            ctx,
+            usable,
+            run,
+            min_score,
+            excluded_sources.to_vec(),
+            failures,
+        )
+        .await
+    }
 }
 
 /// The services the server is configured with.
@@ -690,26 +717,21 @@ impl Runner<'_> {
             }
         };
         let usable = self.acquire.effects.usable_backends(self.ctx).await?;
-        let since = chrono::Utc::now().timestamp() - RECENT_FAILURES_SECS;
-        let failures = store::recent_failures(&self.acquire.db, since)
-            .await
-            .unwrap_or_default();
         let run = SearchRun {
             id: id.to_string(),
             query,
             spec,
         };
-        let task = start_stored_multi(
-            &self.acquire.searches,
-            &self.acquire.ledger,
-            self.ctx,
-            usable,
-            run,
-            self.options.min_score,
-            self.job.excluded_sources.clone(),
-            failures,
-        )
-        .await?;
+        let task = self
+            .acquire
+            .start_job_search(
+                self.ctx,
+                usable,
+                run,
+                self.options.min_score,
+                &self.job.excluded_sources,
+            )
+            .await?;
         task.await.map_err(|e| {
             warn!("The search of job {} stopped: {e}", self.job.id);
             search_unanswered()
@@ -1105,6 +1127,7 @@ mod test_effects {
                 monitor_batch_id: fresh.batch_id.clone(),
                 batch_label: fresh.label.clone(),
                 request: uuid::Uuid::new_v4().to_string(),
+                transfer_policy: None,
             };
             (self.ledger.record_stored(sent).await)
                 .map_err(|e| database_failure(Stage::Enqueue, e))?;

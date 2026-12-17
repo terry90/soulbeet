@@ -5,7 +5,7 @@ set -e
 BUMP_TYPE=$1
 
 if [ -z "$BUMP_TYPE" ]; then
-    echo "Usage: $0 <patch|minor|major|X.Y.Z[-prerelease]>"
+    echo "Usage: $0 <patch|minor|major|X.Y.Z[-alpha-N|-beta-N|-rc-N]>"
     exit 1
 fi
 
@@ -30,13 +30,12 @@ elif [ "$BUMP_TYPE" == "minor" ]; then
 elif [ "$BUMP_TYPE" == "patch" ]; then
     PATCH=$((PATCH + 1))
     NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-elif [[ "$BUMP_TYPE" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    NEW_VERSION="${BUMP_TYPE#v}"
 else
-    echo "Invalid bump type. Use patch, minor, major, or an explicit semver version."
-    exit 1
+    NEW_VERSION="${BUMP_TYPE#v}"
 fi
 
+# Check both the workspace and published tags before editing any files.
+VERSION_CODE=$(python3 "$(dirname "$0")/release_version.py" "v$NEW_VERSION" --after "v$CURRENT_VERSION")
 echo "Bumping version from $CURRENT_VERSION to $NEW_VERSION"
 
 # we don't care about atomic versioning, set everything to the same version
@@ -68,5 +67,6 @@ cargo update --workspace
 
 # for GitHub Actions
 if [ -n "$GITHUB_OUTPUT" ]; then
-    echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
+    echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+    echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
 fi

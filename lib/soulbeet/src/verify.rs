@@ -24,7 +24,8 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 /// Verification strictness applied to a downloaded audio file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VerifyPolicy {
     /// Acquire & Play fast path: non-zero size, `lofty` container/duration,
     /// and start/middle/end packet spot-decode. No silence or spectral pass.

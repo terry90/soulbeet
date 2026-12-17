@@ -19,6 +19,8 @@ services:
       # (at least 32 random bytes, for example openssl rand -hex 32).
       # Passed on only when it is set.
       - SECRET_KEY
+      # Set SONIC=false in .env to skip audio analysis without changing the build.
+      - SONIC=${SONIC:-true}
       # Optional: uncomment NAVIDROME_URL and SLSKD_URL together with the commented-out
       # navidrome / slskd services below (and depends_on), or point them at existing host/LAN instances.
       # Set ND_MUSICFOLDER=/music/_default on Navidrome so per-user hardlinked libraries

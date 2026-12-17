@@ -8,8 +8,7 @@ use chrono::DateTime;
 use serde::Serialize;
 use shared::failure::{cut_json, Failure, FailureCode, RetryAdvice, Stage, TEXT_MAX_CHARS};
 use shared::recommendation::{
-    Candidate, DiscoveryProfile, Listen, PlayedArtist, ProfileConfig, SourceError, SourceErrors,
-    TimePeriod,
+    Candidate, DiscoveryProfile, Listen, PlayedArtist, SourceError, SourceErrors, TimePeriod,
 };
 use soulbeet::engine::{build_profile, recommend};
 use soulbeet::history::listenbrainz::ListenBrainzHistory;
@@ -542,7 +541,7 @@ pub(crate) async fn recommendations_preview_in(
         return Err(recommend::no_seeds(build.errors.into_vec()));
     }
 
-    let config = ProfileConfig::from_profile(profile);
+    let config = settings.profile_config(profile);
     let (candidates, report) =
         recommend(&build, &generators, knowledge.as_ref(), &config, limit).await;
 

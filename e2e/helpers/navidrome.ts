@@ -49,13 +49,16 @@ export async function subsonicAs(
   return answer;
 }
 
-/** GET {navidromeUrl}/rest/stream for the song as `user`; the body is discarded. */
-export async function streamAs(user: TestUser, songId: string): Promise<{ status: number; contentType: string | null }> {
+/** GET {navidromeUrl}/rest/stream for the song as `user`; returns status, content type, and byte length. */
+export async function streamAs(
+  user: TestUser,
+  songId: string,
+): Promise<{ status: number; contentType: string | null; bytes: number }> {
   const query = subsonicAuth(user);
   query.set('id', songId);
   const response = await fetch(`${navidromeUrl}/rest/stream?${query}`);
-  await response.arrayBuffer();
-  return { status: response.status, contentType: response.headers.get('content-type') };
+  const bytes = (await response.arrayBuffer()).byteLength;
+  return { status: response.status, contentType: response.headers.get('content-type'), bytes };
 }
 
 /**

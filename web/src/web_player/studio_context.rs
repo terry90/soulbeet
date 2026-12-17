@@ -10,9 +10,7 @@ use shared::client::{
     ClientBootstrap, ConnectClientMessage, ConnectDevice, DeleteGuardPreview,
     NavidromeSessionInfo, TrackLyrics,
 };
-use shared::download::{
-    AcquireAndPlayInitialStatus, AcquireAndPlayRequest, ArchivalUpgradeJob, DownloadProgress,
-};
+use shared::download::{AcquireAndPlayRequest, ArchivalUpgradeJob, DownloadProgress};
 use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::library_care::BackfillJobStatus;
@@ -25,7 +23,7 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, web_cover_art_url, AcquireStageBadge, Auth,
+    format_candidate_reason, friendly_error, web_cover_art_url, Auth,
     ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
@@ -36,6 +34,7 @@ use super::connect::save_device_name;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
+use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
     is_player_track_hidden_by_pending_drop, AcquireTrackState, AlbumGuardLoading,
@@ -129,10 +128,17 @@ pub struct WebStudioContext {
     pub sound_profile_req_id: Signal<u64>,
     pub vibe_initial_filter: Signal<Option<VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<ContextualMixDefinition>>,
+    /// Monotonic queue/endless revision solely to wake Connect snapshot publishing.
+    pub connect_queue_rev: Signal<u64>,
+    /// Connect hydration/edit generation token invalidated only by superseding intents.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub transfer_gen: Signal<u64>,
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub remote_enqueue_gen_bumps: Signal<u64>,
+    /// A pending Connect replacement owns the queue until it finishes or a new command wins.
+    pub connect_hydration_gen: Signal<Option<u64>>,
+    /// Full incoming queue while the audio engine already plays just its active song,
+    /// or active slot translation state while pre-install edits wait behind a pending enqueue.
+    pub(super) pending_connect_transfer: Signal<Option<super::connect::PendingConnectTransfer>>,
+    pub connect_queue_edits: Signal<ui::ConnectQueueEdits>,
     pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
@@ -160,6 +166,15 @@ pub struct WebStudioContext {
 
 pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
+}
+
+/// The HTTP reply supplies the ID needed to consume buffered download events.
+/// Keep it alive across route changes, but cancel it with the player provider.
+pub(super) fn spawn_acquire_request(
+    states: Signal<HashMap<String, AcquireTrackState>>,
+    request: impl std::future::Future<Output = ()> + 'static,
+) {
+    dioxus::core::Runtime::current().in_scope(states.origin_scope(), || spawn(request));
 }
 
 impl WebStudioContext {
@@ -266,24 +281,6 @@ impl WebStudioContext {
         }
         if *self.unread_notifications.peek() != merged_unread {
             self.unread_notifications.set(merged_unread);
-        }
-    }
-
-    /// Current generation of destructive queue transitions (excluding non-destructive
-    /// remote `EnqueueNext` / `EnqueueLast` completions so concurrent enqueues never
-    /// cancel one another while still advancing `transfer_gen` for Connect snapshots).
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn destructive_transfer_gen(&self) -> u64 {
-        self.transfer_gen
-            .peek()
-            .wrapping_sub(*self.remote_enqueue_gen_bumps.peek())
-    }
-
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn record_remote_enqueue_delta(&mut self, delta: u64) {
-        if delta > 0 {
-            let next = self.remote_enqueue_gen_bumps.peek().wrapping_add(delta);
-            self.remote_enqueue_gen_bumps.set(next);
         }
     }
 
@@ -481,6 +478,8 @@ impl WebStudioContext {
         self.archival_upgrades.set(Vec::new());
         self.controlled_device_id.set(None);
         self.downloads.write().clear();
+        self.acquire_states.write().clear();
+        self.manual_choice_modal.set(None);
         self.server_epoch.set(None);
         self.applied_revisions.set(DomainRevisions::default());
         self.dirty_domains.write().clear();
@@ -853,6 +852,24 @@ impl WebStudioContext {
 
     pub fn dismiss_toast(&mut self) {
         self.toast_notice.set(None);
+    }
+
+    pub fn open_acquire_picker(&mut self, key: &str) {
+        let choice = self.acquire_states.peek().get(key).and_then(|state| {
+            let (search_id, groups) = state.manual_choice.as_ref()?;
+            Some(ManualChoiceModalState {
+                recording_mbid: state.request.recording_mbid.clone(),
+                catalog_id: state.catalog_id.clone(),
+                artist: state.request.artist.clone(),
+                title: state.request.title.clone(),
+                search_id: search_id.clone(),
+                groups: groups.clone(),
+            })
+        });
+        if let Some(choice) = choice {
+            self.downloads_drawer_open.set(false);
+            self.manual_choice_modal.set(Some(choice));
+        }
     }
 
     pub fn dismiss_acquire_state(&mut self, key: &str) {
@@ -1741,103 +1758,89 @@ impl WebStudioContext {
         catalog_id: Option<String>,
         auto_play: bool,
     ) {
-        if player.offline_only() {
-            self.show_toast("Disable Offline Only mode to acquire catalog tracks.");
-            return;
-        }
-        let mut studio = *self;
-        let recording_mbid = req.recording_mbid.clone();
         let catalog_id = catalog_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
+        let target = self.controlled_device_id.peek().clone();
+        self.submit_acquire(
+            auth,
+            player,
+            AcquireTrackState::pending(req, catalog_id, auto_play, target),
+        );
+    }
+
+    pub fn retry_acquire(&mut self, auth: Auth, player: PlayerContext, key: &str) {
+        let retry = self
+            .acquire_states
+            .peek()
+            .get(key)
+            .and_then(AcquireTrackState::retry);
+        if let Some(retry) = retry {
+            self.submit_acquire(auth, player, retry);
+        }
+    }
+
+    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
+        if player.offline_only() {
+            self.show_toast("Turn off Offline Only to download this track.");
+            return;
+        }
+        let mut studio = *self;
+        let request = Rc::clone(&state.request);
         let key = acquire_key(
-            recording_mbid.as_deref(),
-            catalog_id.as_deref(),
-            &req.artist,
-            &req.title,
+            request.recording_mbid.as_deref(),
+            state.catalog_id.as_deref(),
+            &request.artist,
+            &request.title,
         );
-        let artist = req.artist.clone();
-        let title = req.title.clone();
-        let album = req.album.clone();
-        let duration_s = req.duration_s;
-
-        studio.acquire_states.write().insert(
-            key.clone(),
-            AcquireTrackState {
-                request_id: String::new(),
-                job_id: None,
-                recording_mbid: recording_mbid.clone(),
-                catalog_id: catalog_id.clone(),
-                artist: artist.clone(),
-                title: title.clone(),
-                badge: AcquireStageBadge::Acquiring { label: None },
-                manual_choice: None,
-                auto_play,
-            },
-        );
-
-        spawn(async move {
-            match auth.call(api::acquire_and_play(req)).await {
-                Ok(resp) => match resp.status {
-                    AcquireAndPlayInitialStatus::AlreadyOwned {
-                        navidrome_song_id,
-                        codec,
-                        ..
-                    } => {
-                        studio.acquire_states.write().remove(&key);
-                        if auto_play {
-                            let cover = studio
-                                .navidrome_info()
-                                .map(|_| web_cover_art_url(&navidrome_song_id, 256));
-                            let mut pt = PlayerTrack {
-                                id: navidrome_song_id.clone(),
-                                title: title.clone(),
-                                artist: artist.clone(),
-                                album,
-                                cover_art_url: cover,
-                                cover_art_id: Some(navidrome_song_id),
-                                duration_secs: duration_s,
-                                codec_badge: codec,
-                                ..Default::default()
-                            };
-                            studio.apply_curation_overrides(&mut pt);
-                            player.play_track(pt);
-                        } else {
-                            studio.show_toast(format!("\"{title}\" is already in your library."));
-                        }
-                    }
-                    AcquireAndPlayInitialStatus::Started { job_id, .. } => {
-                        if let Some(slot) = studio.acquire_states.write().get_mut(&key) {
-                            slot.request_id = resp.request_id;
-                            slot.job_id = Some(job_id);
-                        }
-                        if !auto_play {
-                            studio.show_toast(
-                                "Added to downloads. It will appear in your library shortly.",
-                            );
-                        }
-                    }
-                },
-                Err(e) => {
-                    studio.acquire_states.write().insert(
-                        key,
-                        AcquireTrackState {
-                            request_id: String::new(),
-                            job_id: None,
-                            recording_mbid,
-                            catalog_id,
-                            artist,
-                            title,
-                            badge: AcquireStageBadge::Failed {
-                                message: Some(friendly_error(&e)),
-                            },
-                            manual_choice: None,
-                            auto_play,
-                        },
-                    );
-                }
-            }
+        studio.acquire_states.write().insert(key.clone(), state);
+        spawn_acquire_request(studio.acquire_states, async move {
+            let response = auth
+                .call(api::acquire_and_play((*request).clone()))
+                .await
+                .map_err(|error| friendly_error(&error));
+            let effect = apply_acquire_response(
+                &mut studio.acquire_states.write(),
+                &key,
+                &request,
+                response,
+                studio.controlled_device_id.peek().as_deref(),
+            );
+            studio.apply_acquire_effect(player, effect);
         });
+    }
+
+    pub(super) fn apply_acquire_effect(
+        &mut self,
+        player: PlayerContext,
+        effect: Option<AcquireEffect>,
+    ) {
+        match effect {
+            Some(AcquireEffect::Play {
+                request,
+                song_id,
+                codec,
+            }) => {
+                let mut track = PlayerTrack {
+                    cover_art_url: self
+                        .navidrome_info()
+                        .map(|_| web_cover_art_url(&song_id, 256)),
+                    cover_art_id: Some(song_id.clone()),
+                    id: song_id,
+                    title: request.title.clone(),
+                    artist: request.artist.clone(),
+                    album: request.album.clone(),
+                    duration_secs: request.duration_s,
+                    codec_badge: codec,
+                    ..Default::default()
+                };
+                self.apply_curation_overrides(&mut track);
+                player.play_track(track);
+                self.show_toast(format!("Playing “{}”.", request.title));
+            }
+            Some(AcquireEffect::Toast(message)) => self.show_toast(message),
+            None => {}
+        }
     }
 }
 

@@ -4,6 +4,7 @@ use crate::auth::UserCtx;
 use crate::core::database_failure;
 use crate::folder_policy::{canonical_folder_path, overlap, Overlap, PolicyFolder, PolicyRows};
 use crate::models::folder::Folder;
+use crate::models::library_import::ManifestFile;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::library_import::{
     LibraryImportBatch, LibraryImportItem, LibraryScanPreview, LibraryScanUnitPreview,
@@ -442,6 +443,55 @@ pub(crate) async fn validate_unit_before_beets(
     }
 
     Ok(item_canon)
+}
+
+/// The scan decides which files may change. Never expand an album directory
+/// again when retrying, even if its current file count happens to match.
+pub(crate) async fn validated_unit_files_in(
+    db: &SqlitePool,
+    batch: &LibraryImportBatch,
+    item: &LibraryImportItem,
+) -> Result<(PathBuf, Vec<ManifestFile>), Failure> {
+    let source = validate_unit_before_beets(batch, item).await?;
+    let files = crate::models::library_import::item_audio_files_in(db, item)
+        .await
+        .map_err(|e| database_failure(Stage::Import, e))?
+        .ok_or_else(|| {
+            invalid_input("Scan this album again so we can confirm which songs to import.")
+        })?;
+    let changed = || {
+        invalid_input("The selected files have changed. Scan this folder again before importing.")
+    };
+    if files.is_empty() || item.file_count != files.len() as u64 {
+        return Err(changed());
+    }
+    let mut seen = HashSet::new();
+    for entry in &files {
+        let file = &entry.path;
+        let meta = tokio::fs::symlink_metadata(file)
+            .await
+            .map_err(|_| changed())?;
+        if !seen.insert(file)
+            || !is_audio_path(file)
+            || !meta.is_file()
+            || crate::core::delete_guard::unlink::FileId::of(&meta) != entry.identity
+        {
+            return Err(changed());
+        }
+        if item.is_album_dir {
+            if !file.starts_with(&source)
+                || has_symlink_relative_to(file, &source).await
+                || !tokio::fs::canonicalize(file)
+                    .await
+                    .is_ok_and(|p| p == *file)
+            {
+                return Err(changed());
+            }
+        } else if file != &source {
+            return Err(changed());
+        }
+    }
+    Ok((source, files))
 }
 
 fn is_excluded_dir(dir: &Path, exclude_dirs: &[PathBuf]) -> bool {

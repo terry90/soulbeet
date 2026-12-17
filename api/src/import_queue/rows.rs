@@ -106,6 +106,19 @@ pub fn rows_for_done(
     job: &ImportJob,
     done: &JobOutcome,
 ) -> Vec<DownloadProgress> {
+    if done.input_changed {
+        return rows
+            .iter()
+            .cloned()
+            .map(|row| {
+                DownloadProgress {
+                    retryable: false,
+                    ..row
+                }
+                .failed_with(super::source_changed())
+            })
+            .collect();
+    }
     let result = &done.result;
     // The result's text, unlike the outcome's, carries the task count.
     let text = result.to_string();
@@ -241,6 +254,7 @@ mod tests {
 
     fn job(source: &str, mode: ImportMode) -> ImportJob {
         ImportJob {
+            stamps: None,
             sources: vec![PathBuf::from(source)],
             files: vec![PathBuf::from(source)],
             target: PathBuf::from("/music"),
@@ -262,6 +276,7 @@ mod tests {
             result,
             new_files: vec![],
             ran: true,
+            input_changed: false,
             replaced: vec![],
             not_replaced: vec![],
             retry_in: None,

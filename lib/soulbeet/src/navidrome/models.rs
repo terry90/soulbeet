@@ -256,6 +256,13 @@ pub struct SubsonicNamedGenre {
     pub name: String,
 }
 
+/// Identity of the library that owns a native song's relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSongLibrary {
+    pub id: i64,
+    pub path: std::sync::Arc<str>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubsonicSong {
@@ -306,6 +313,9 @@ pub struct SubsonicSong {
     pub track: Option<u32>,
     #[serde(default)]
     pub path: Option<String>,
+    /// Retained when projecting the native catalog. Subsonic paths alone have no such identity.
+    #[serde(skip)]
+    pub native_library: Option<NativeSongLibrary>,
     /// OpenSubsonic ReplayGain metadata (`replayGain: { trackGain, albumGain, trackPeak, albumPeak }`).
     #[serde(default)]
     pub replay_gain: Option<ReplayGainInfo>,

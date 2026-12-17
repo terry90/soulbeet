@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -270,9 +271,29 @@ class MediaLibraryResolverAndHardeningTest {
         val core = FakeCoreClient().apply {
             playbackSourceHandler = { _, _ -> throw FfiException.Offline("track not cached") }
         }
-        val factory = SoulbeetDataSourceFactory(coreProvider = { core })
+        val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
         val ds = factory.createDataSource()
         ds.open(DataSpec(SoulbeetDataSourceFactory.trackUri("uncached-1")))
+    }
+
+    @Test
+    fun enablingOfflineOnlyPreventsRangeSeeksFromReusingTheStream() {
+        val core = FakeCoreClient().apply {
+            playbackSourceHandler = { _, _ ->
+                FfiPlaybackSource.StreamUrl("https://music.example.com/stream", "flac", null, emptyList())
+            }
+        }
+        val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+        val ds = factory.createDataSource() as SoulbeetDataSource
+        val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song"))
+        val seek = initial.buildUpon().setPosition(256L).build()
+        ds.resolveSoulbeetSource(initial)
+        ds.resolveSoulbeetSource(seek)
+        assertEquals(listOf("song" to false), core.playbackSourceCalls)
+        core.setOfflineOnly(true)
+        val error = runCatching { ds.resolveSoulbeetSource(seek) }.exceptionOrNull()
+        assertTrue(error is OfflineTrackUnavailableException)
+        assertEquals(listOf("song" to false, "song" to true), core.playbackSourceCalls)
     }
 
     @Test
@@ -316,6 +337,7 @@ class MediaLibraryResolverAndHardeningTest {
         }
 
         val ds = SoulbeetDataSource(
+            context = ApplicationProvider.getApplicationContext(),
             coreProvider = { core },
             qualityProfileProvider = { FfiAudioQualityProfile.CellularOpus160 },
             httpDataSourceFactory = plainFactory,

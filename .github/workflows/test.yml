@@ -13,6 +13,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   # A called run gets its caller's github context, so the workflow name keeps
   # it from cancelling this workflow's own run for the same push, or being
@@ -37,6 +40,9 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+
+      - name: Check release versions and image promotion
+        run: python3 scripts/test_release.py
 
       # Same version as the Dockerfile builder image.
       - name: Install Rust toolchain

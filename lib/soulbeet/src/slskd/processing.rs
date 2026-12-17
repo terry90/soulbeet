@@ -1,7 +1,8 @@
 use crate::audio::is_audio_path;
 use crate::matching::assign::assign_tracks;
 use crate::matching::diagnostics::{
-    classify_path_rejection, RejectionCollector, REASON_BELOW_THRESHOLD, REASON_LOCKED_ONLY,
+    classify_path_rejection, RejectionCollector, REASON_BELOW_THRESHOLD, REASON_LIVE_RECORDING,
+    REASON_LOCKED_ONLY,
 };
 use crate::matching::direct::{
     direct_text_score, direct_tokens, file_display_name, folder_display_name,
@@ -52,6 +53,7 @@ pub fn process_search_responses(
     searched_album: Option<&str>,
     expected_tracks: &[WantedTrack],
     keep_below_floor: bool,
+    skip_live_recordings: bool,
 ) -> Processed {
     let mut not_audio = 0;
     let mut below_floor = 0;
@@ -92,6 +94,17 @@ pub fn process_search_responses(
         for file in &resp.files {
             if !kept_as_audio(&file.filename) {
                 not_audio += 1;
+                continue;
+            }
+            // A live take can win the single assignment for its folder. Remove
+            // it before ranking so a studio take in that folder is still eligible.
+            if skip_live_recordings && shared::live::is_live_file(&file.filename, searched_artist) {
+                rejections.record(
+                    resp.username.clone(),
+                    file.filename.clone(),
+                    None,
+                    REASON_LIVE_RECORDING,
+                );
                 continue;
             }
 
@@ -633,7 +646,8 @@ mod tests {
             title: "Wake Up".into(),
             duration_s: None,
         }];
-        let processed = process_search_responses(&[response], "Kowloon", None, &wanted, true);
+        let processed =
+            process_search_responses(&[response], "Kowloon", None, &wanted, true, false);
         let mut counts: Vec<(String, u32)> = (processed.albums.iter())
             .flat_map(|album| &album.tracks)
             .map(|track| (track.base.filename.clone(), track.base.folder_audio_files))
@@ -684,6 +698,7 @@ mod tests {
             "Marrow Choir",
             Some("Winter Songs"),
             &tracks,
+            false,
             false,
         );
         assert_eq!(processed.below_floor, 1);
@@ -754,8 +769,14 @@ mod tests {
         // The title the share names, and one no folder of it shares a word
         // with, as a translated or romanised title does.
         for title in ["Bigger Than All of Us", "Größer als wir alle"] {
-            let processed =
-                process_search_responses(&responses, "Above & Beyond", Some(title), &tracks, false);
+            let processed = process_search_responses(
+                &responses,
+                "Above & Beyond",
+                Some(title),
+                &tracks,
+                false,
+                false,
+            );
             assert_eq!(processed.albums.len(), 1, "{title}");
             let album = &processed.albums[0];
             assert_eq!(album_files(album), both_discs, "{title}");
@@ -778,6 +799,7 @@ mod tests {
             "Marrow Choir",
             Some("Winter Songs"),
             &deluxe,
+            false,
             false,
         );
         assert_eq!(processed.albums.len(), 1);
@@ -803,6 +825,7 @@ mod tests {
             "Marrow Choir",
             Some("Winter Songs"),
             &unknown,
+            false,
             false,
         );
         let mut files = album_files(&processed.albums[0]);
@@ -859,6 +882,7 @@ mod tests {
             "Marrow Choir",
             Some("Winter Songs"),
             &tracks,
+            false,
             false,
         );
         assert!(processed.albums.is_empty());
@@ -935,6 +959,7 @@ mod tests {
             Some("Come Over"),
             &studio_wanted,
             false,
+            false,
         );
         assert_eq!(processed.albums.len(), 1);
         assert_eq!(processed.albums[0].username, "studio_peer");
@@ -951,6 +976,7 @@ mod tests {
             Some("Come Over"),
             &studio_wanted,
             true,
+            false,
         );
         let remix_album = kept
             .albums
@@ -966,6 +992,7 @@ mod tests {
             "Kowloon",
             Some("Come Over (Live)"),
             &live_wanted,
+            false,
             false,
         );
         assert_eq!(live_processed.albums.len(), 2);
@@ -988,9 +1015,34 @@ mod tests {
             Some("MTV Unplugged in New York"),
             &unplugged_wanted,
             false,
+            false,
         );
         assert_eq!(unplugged_processed.albums.len(), 1);
         assert!(!unplugged_processed.albums[0].tracks[0].below_floor);
+
+        // The band Live can have both versions in one folder. The studio
+        // recording must still win when the artist's name permits either.
+        let discovery = process_search_responses(
+            &[resp(
+                "peer",
+                vec![
+                    mk_file(r"Music\Live\Throwing Copper\01 - I Alone (Live).flac"),
+                    mk_file(r"Music\Live\Throwing Copper\01 - I Alone.flac"),
+                    mk_file(r"Live at Leeds\Live\Throwing Copper\01 - I Alone.flac"),
+                ],
+            )],
+            "Live",
+            Some("Throwing Copper"),
+            &wanted(&[("I Alone", 240)]),
+            false,
+            true,
+        );
+        assert_eq!(
+            discovery.rejection_counts.get(REASON_LIVE_RECORDING),
+            Some(&2)
+        );
+        assert_eq!(discovery.albums.len(), 1);
+        assert_eq!(discovery.albums[0].tracks.len(), 1);
     }
 
     #[test]

@@ -183,6 +183,8 @@ impl std::str::FromStr for DiscoveryStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DiscoveryConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub skip_live_recordings: bool,
     pub folder_id: Option<String>,
     pub folder_name: Option<String>,
     pub track_counts: std::collections::HashMap<String, u32>,

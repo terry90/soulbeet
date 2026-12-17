@@ -954,17 +954,38 @@ fn rank_and_select_albums(
     selected
 }
 
+/// A recording can also have a studio release. Remove live editions before
+/// choosing its album, and omit the recording if no other edition remains.
+fn retain_studio_releases(recording: &mut Recording) -> bool {
+    use shared::live::is_live_recording;
+
+    if is_live_recording(&recording.title, recording.disambiguation.as_deref(), None) {
+        return false;
+    }
+    let Some(releases) = recording.releases.as_mut().filter(|r| !r.is_empty()) else {
+        return true;
+    };
+    releases.retain(|release| {
+        let group = release.release_group.as_ref();
+        !group.is_some_and(|g| g.secondary_types.contains(&ReleaseGroupSecondaryType::Live))
+            && !is_live_recording("", Some(&release.title), None)
+            && !is_live_recording("", group.map(|g| g.title.as_str()), None)
+    });
+    !releases.is_empty()
+}
+
 async fn search_tracks_with(
     client: &MusicBrainzClient,
     query: &str,
     by_artist: Option<(&str, &[ArtistMatch])>,
     limit: u8,
+    skip_live_recordings: bool,
 ) -> Result<Vec<(Track, TrackVariantKind, Option<String>)>, MetadataError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let fetch_limit = (limit.max(1) as u16 * 4).clamp(60, 100) as u8;
-    let search_results = with_retry("MusicBrainz track search", || {
+    let mut search_results = with_retry("MusicBrainz track search", || {
         let search_query = titled_query("recording", query, "artistname", by_artist);
         async move {
             Recording::search(search_query)
@@ -976,6 +997,9 @@ async fn search_tracks_with(
     })
     .await?;
 
+    if skip_live_recordings {
+        search_results.entities.retain_mut(retain_studio_releases);
+    }
     Ok(rank_and_select_tracks_detailed(
         search_results.entities,
         query,
@@ -1021,6 +1045,16 @@ pub async fn search(
     search_type: SearchType,
     limit: u8,
 ) -> Result<Vec<SearchResult>, MetadataError> {
+    search_with_options(artist.as_deref(), query, search_type, limit, false).await
+}
+
+async fn search_with_options(
+    artist: Option<&str>,
+    query: &str,
+    search_type: SearchType,
+    limit: u8,
+    skip_live_recordings: bool,
+) -> Result<Vec<SearchResult>, MetadataError> {
     let client = musicbrainz_client();
 
     info!(
@@ -1037,14 +1071,16 @@ pub async fn search(
         Some(name) => named_artists(name, search_artists(name, FILTER_ARTISTS).await?),
         None => Vec::new(),
     };
-    let by_artist = artist.as_deref().map(|name| (name, found.as_slice()));
+    let by_artist = artist.map(|name| (name, found.as_slice()));
 
     let results = match search_type {
-        SearchType::Track => search_tracks_with(client, query, by_artist, limit)
-            .await?
-            .into_iter()
-            .map(|(track, _, _)| SearchResult::Track(track))
-            .collect(),
+        SearchType::Track => {
+            search_tracks_with(client, query, by_artist, limit, skip_live_recordings)
+                .await?
+                .into_iter()
+                .map(|(track, _, _)| SearchResult::Track(track))
+                .collect()
+        }
         SearchType::Album => search_albums_with(client, query, by_artist, limit)
             .await?
             .into_iter()
@@ -1109,7 +1145,7 @@ async fn search_unified_with(
     let intent = QueryVariantIntent::from_query(trimmed);
     let page_limit = limit.min(100) as u8;
 
-    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit)
+    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit, false)
         .await?
         .into_iter()
         .map(|(track, variant, artist_mbid)| {
@@ -1687,6 +1723,11 @@ pub(crate) fn is_non_audio_medium_format(format: Option<&str>) -> bool {
         || lower.contains("floppy")
 }
 
+/// Older releases may have no video flag. Only an explicit video is excluded.
+pub(crate) fn is_audio_recording(video: Option<bool>) -> bool {
+    video != Some(true)
+}
+
 /// Extracts audio-only tracks and their primary artist MBIDs from `release`,
 /// skipping non-audio media formats (e.g. bonus DVD-Video discs) and individual
 /// recordings flagged with `video == Some(true)`.
@@ -1702,7 +1743,7 @@ fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Opti
             if let Some(release_tracks) = &medium.tracks {
                 for track in release_tracks {
                     if let Some(recording) = &track.recording {
-                        if recording.video == Some(true) {
+                        if !is_audio_recording(recording.video) {
                             continue;
                         }
                         let artist_mbid = primary_artist_mbid(&recording.artist_credit)
@@ -1829,11 +1870,7 @@ fn audio_track_count_for_medium(medium: &Media) -> u32 {
     if let Some(tracks) = medium.tracks.as_deref() {
         tracks
             .iter()
-            .filter(|t| {
-                t.recording
-                    .as_ref()
-                    .is_none_or(|rec| rec.video != Some(true))
-            })
+            .filter(|t| is_audio_recording(t.recording.as_ref().and_then(|rec| rec.video)))
             .count() as u32
     } else {
         medium.track_count
@@ -2589,6 +2626,15 @@ impl crate::MetadataProvider for MusicBrainzProvider {
     ) -> Result<Vec<SearchResult>, MetadataError> {
         let artist_opt = artist.map(String::from);
         search(&artist_opt, query, SearchType::Track, limit.min(100) as u8).await
+    }
+
+    async fn search_studio_tracks(
+        &self,
+        artist: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, MetadataError> {
+        search_with_options(artist, query, SearchType::Track, limit.min(100) as u8, true).await
     }
 
     async fn get_album(&self, id: &str) -> Result<AlbumWithTracks, MetadataError> {
@@ -3788,6 +3834,30 @@ mod tests {
     }
 
     #[test]
+    fn discovery_excludes_live_editions_before_choosing_the_recordings_album() {
+        let live = make_release(
+            "concert",
+            "Any Last Words",
+            Some("Official"),
+            None,
+            Some("Album"),
+            &["Live"],
+        );
+        let studio = make_release("studio", "Wonder", None, None, Some("Album"), &[]);
+        let recording = |releases| make_recording("r", "Song", "Band", None, None, releases);
+        assert!(!retain_studio_releases(&mut recording(vec![live.clone()])));
+        let mut both = recording(vec![live, studio]);
+        assert!(retain_studio_releases(&mut both));
+        assert_eq!(best_recording_release(&both).unwrap().id, "studio");
+
+        assert!(retain_studio_releases(&mut recording(vec![])));
+        let mut concert = make_recording("r", "Song", "Band", None, Some("live: 1994"), vec![]);
+        assert!(!retain_studio_releases(&mut concert));
+        let unplugged = make_release("r", "MTV Unplugged", None, None, None, &[]);
+        assert!(!retain_studio_releases(&mut recording(vec![unplugged])));
+    }
+
+    #[test]
     fn single_box_multi_word_queries_search_across_title_and_artist_without_excluding_compilations()
     {
         let q = lucene(&titled_query(
@@ -4398,8 +4468,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn album_from_release_and_catalog_detail_filter_dvd_video_and_video_recordings() {
+    #[tokio::test]
+    async fn release_shares_and_catalog_filter_dvd_video_and_video_recordings() {
+        use crate::playlist_import::listenbrainz::fetch_release_from;
+        use crate::test_http::{serve, Reply};
+        use shared::playlist_import::PlaylistPlatform;
+
         let release_json = serde_json::json!({
             "id": "11111111-2222-4333-8444-555555555555",
             "title": "Hybrid Deluxe Album",
@@ -4497,6 +4571,24 @@ mod tests {
         let album = album_from_release(release);
         let titles: Vec<&str> = album.tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["Opening Song", "Second Song"]);
+
+        for (platform, host) in [
+            (PlaylistPlatform::ListenBrainz, "listenbrainz.org"),
+            (PlaylistPlatform::MusicBrainz, "musicbrainz.org"),
+        ] {
+            let (base, _) = serve(vec![Reply {
+                status: 200,
+                body: release_json.to_string(),
+            }]);
+            let id = release_json["id"].as_str().unwrap();
+            let url = format!("https://{host}/release/{id}");
+            let shared = fetch_release_from(&base, id, platform, &url, false).await.unwrap();
+            assert_eq!(shared.platform, platform);
+            assert_eq!(
+                shared.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+                titles
+            );
+        }
 
         let detail = catalog_album_detail_from_release(serde_json::from_value(release_json).unwrap());
         assert_eq!(detail.album.track_count, Some(2));

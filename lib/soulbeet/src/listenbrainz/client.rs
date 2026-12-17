@@ -216,6 +216,7 @@ impl ListenBrainzClient {
             .into_iter()
             .filter_map(|t| {
                 Some(PlaylistTrack {
+                    album: t.album,
                     recording_mbid: t.identifier.first().map(|u| last_segment(u).to_string()),
                     artist_mbid: t
                         .extension
@@ -527,7 +528,7 @@ impl ListenBrainzClient {
     ) -> Result<HashMap<String, RecordingMetadata>, RemoteError> {
         let body = RecordingMetadataQuery {
             recording_mbids,
-            inc: "artist",
+            inc: "artist release",
         };
         Ok(self
             .http
@@ -767,7 +768,7 @@ mod tests {
         );
         assert_eq!(
             sent.body,
-            r#"{"recording_mbids":["45f17c9f-41d0-42b7-82d4-f2be545aadbb"],"inc":"artist"}"#
+            r#"{"recording_mbids":["45f17c9f-41d0-42b7-82d4-f2be545aadbb"],"inc":"artist release"}"#
         );
         let flowers = &map["45f17c9f-41d0-42b7-82d4-f2be545aadbb"];
         assert_eq!(flowers.recording.name, "Watch the Flowers Grow");
@@ -1118,6 +1119,7 @@ mod tests {
             PlaylistTrack {
                 title: "Fauna".into(),
                 creator: "Carbon Based Lifeforms".into(),
+                album: Some("Seeker".into()),
                 recording_mbid: Some("22c7fa7f-2404-4103-8267-6a98b4b1f8ee".into()),
                 artist_mbid: Some("8229a8f1-b315-4fae-af57-b3eb71efdaf4".into()),
             }
@@ -1151,12 +1153,14 @@ mod tests {
                 PlaylistTrack {
                     title: "Lido".into(),
                     creator: "Bicep".into(),
+                    album: None,
                     recording_mbid: Some("418bce6c-1195-4cf2-b5c0-4cf163acbd46".into()),
                     artist_mbid: None,
                 },
                 PlaylistTrack {
                     title: "Memory Arc".into(),
                     creator: "Rival Consoles".into(),
+                    album: None,
                     recording_mbid: Some("f1ff69d8-0ee1-4978-a194-2725659ea543".into()),
                     artist_mbid: Some("803f2853-7e3e-4dff-96a7-9f77b5f56de5".into()),
                 },

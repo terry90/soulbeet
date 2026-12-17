@@ -3,7 +3,7 @@
 //! Runs gently in the background only when the optional Python/ONNX runtime is present
 //! (`:full` image or local dev setup). On `:light` and `:medium` builds, `start()` hydrates any
 //! persisted rows into `SonicIndex` and exits immediately with zero background tasks and zero idle
-//! worker RAM.
+//! worker RAM. An explicit `SONIC=false` also skips the runtime probe, cache hydration and exports.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -30,6 +30,7 @@ use crate::core::delete_guard::paths as navidrome_paths;
 use crate::core::library_import::COORDINATOR;
 use crate::db::DB;
 use crate::import_queue::IMPORT_QUEUE;
+use crate::models::app_config::{keys, AppConfig};
 use crate::models::track_audio_features::TrackAudioFeatureRow;
 use crate::models::user::User;
 use crate::services;
@@ -59,9 +60,9 @@ const EVICTED_TOMBSTONE_TTL: Duration = Duration::from_secs(15 * 60);
 /// Process-wide Sonic indexer manager and live embedding matrix.
 pub static SONIC: LazyLock<SonicManager> = LazyLock::new(SonicManager::new);
 
-/// Starts the background sonic indexer task (idempotent).
-pub fn start() {
-    SONIC.start_background();
+/// Read the saved pause before accepting controls or starting any scans.
+pub async fn start() {
+    SONIC.start_background().await;
 }
 
 struct PendingSong {
@@ -81,7 +82,10 @@ struct CachedUserNeighbors {
 
 /// Manages the in-memory `SonicIndex` and optional background ONNX worker processes.
 pub struct SonicManager {
-    runtime: SonicRuntimeInfo,
+    /// None means explicitly disabled. An installed edition without a worker
+    /// can still use its saved analysis while an opted-out server cannot.
+    runtime: Option<SonicRuntimeInfo>,
+    control_lock: tokio::sync::Mutex<()>,
     index: RwLock<SonicIndex>,
     export_epoch: AtomicU64,
     analyzed_since_epoch: AtomicU64,
@@ -109,18 +113,23 @@ pub struct SonicManager {
 
 impl SonicManager {
     fn new() -> Self {
-        let runtime = probe_sonic_runtime();
         let workers = std::env::var("SOULBEET_SONIC_WORKERS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u8>().ok())
             .map(|n| n.clamp(MIN_WORKERS, MAX_WORKERS))
             .unwrap_or(MIN_WORKERS);
-        Self::with_runtime(runtime, workers)
+        Self::configured(CONFIG.sonic_enabled(), workers, probe_sonic_runtime)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_runtime(runtime: SonicRuntimeInfo, workers: u8) -> Self {
+        Self::configured(true, workers, || runtime)
+    }
+
+    fn configured(enabled: bool, workers: u8, probe: impl FnOnce() -> SonicRuntimeInfo) -> Self {
         Self {
-            runtime,
+            runtime: enabled.then(probe),
+            control_lock: tokio::sync::Mutex::new(()),
             index: RwLock::new(SonicIndex::default()),
             export_epoch: AtomicU64::new(0),
             analyzed_since_epoch: AtomicU64::new(0),
@@ -157,13 +166,18 @@ impl SonicManager {
         let _ = tokio::time::timeout(timeout, rx.wait_for(|&done| done)).await;
     }
 
-    /// Whether the local Python/ONNX runtime and ffmpeg binary are installed and usable.
+    /// Whether analysis is enabled on this installation and its tools are available.
     pub fn is_available(&self) -> bool {
-        self.runtime.available
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.available)
     }
 
     /// Whether the in-memory embedding matrix currently holds at least one analyzed track.
     pub fn has_embeddings(&self) -> bool {
+        if self.runtime.is_none() {
+            return false;
+        }
         let index = self.index.read().unwrap_or_else(|e| e.into_inner());
         !index.is_empty()
     }
@@ -194,6 +208,12 @@ impl SonicManager {
 
     /// Current status snapshot for the admin/client Sonic status endpoint.
     pub fn status(&self) -> SonicIndexStatus {
+        let Some(runtime) = &self.runtime else {
+            return SonicIndexStatus {
+                state: SonicIndexerState::Disabled,
+                ..Default::default()
+            };
+        };
         let available = self.is_available();
         let paused = self.paused.load(Ordering::SeqCst);
         let yield_reason = self
@@ -238,35 +258,46 @@ impl SonicManager {
             workers: self.workers.load(Ordering::SeqCst),
             paused,
             yield_reason,
-            model_name: self.runtime.model_name.clone(),
+            model_name: runtime.model_name.clone(),
             last_error,
         }
     }
 
-    /// Applies an administrative control command (`Pause`, `Resume`, `Rescan`, `SetWorkers`).
-    pub fn control(&self, action: SonicControlAction) -> Result<SonicIndexStatus, Failure> {
+    /// Persist the admin choice before waking the scanner. Serializing the
+    /// database write and state change keeps concurrent controls in order.
+    pub(crate) async fn control_in(
+        &self,
+        db: &SqlitePool,
+        action: SonicControlAction,
+    ) -> Result<SonicIndexStatus, Failure> {
         if !self.is_available() {
             return Err(Failure::new(
                 FailureCode::InvalidInput,
                 Stage::Input,
                 RetryAdvice::NotRetryable,
-                "Sonic audio analysis is not available in this server build",
+                if self.runtime.is_none() {
+                    "Audio analysis was turned off when the server started"
+                } else {
+                    "Audio analysis is unavailable on this server"
+                },
             ));
         }
 
+        let _lock = self.control_lock.lock().await;
         match action {
-            SonicControlAction::Pause => {
-                self.paused.store(true, Ordering::SeqCst);
-                self.notify.notify_one();
-            }
-            SonicControlAction::Resume => {
-                self.paused.store(false, Ordering::SeqCst);
-                self.notify.notify_one();
-            }
-            SonicControlAction::Rescan => {
-                self.rescan_requested.store(true, Ordering::SeqCst);
-                self.paused.store(false, Ordering::SeqCst);
-                self.notify.notify_one();
+            SonicControlAction::Pause | SonicControlAction::Resume | SonicControlAction::Rescan => {
+                let paused = action == SonicControlAction::Pause;
+                AppConfig::set_in(
+                    db,
+                    keys::SONIC_PAUSED,
+                    if paused { "true" } else { "false" },
+                )
+                .await
+                .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
+                if action == SonicControlAction::Rescan {
+                    self.rescan_requested.store(true, Ordering::SeqCst);
+                }
+                self.paused.store(paused, Ordering::SeqCst);
             }
             SonicControlAction::SetWorkers { workers } => {
                 if !(MIN_WORKERS..=MAX_WORKERS).contains(&workers) {
@@ -274,19 +305,33 @@ impl SonicManager {
                         FailureCode::InvalidInput,
                         Stage::Input,
                         RetryAdvice::NotRetryable,
-                        format!(
-                            "Sonic worker count must be {MIN_WORKERS} to {MAX_WORKERS}, not {workers}"
-                        ),
+                        format!("Choose between {MIN_WORKERS} and {MAX_WORKERS} tracks at a time"),
                     ));
                 }
                 let prev = self.workers.swap(workers, Ordering::SeqCst);
                 if workers != prev {
                     self.worker_scale_epoch.fetch_add(1, Ordering::SeqCst);
                 }
-                self.notify.notify_one();
             }
         }
+        self.notify.notify_one();
         Ok(self.status())
+    }
+
+    async fn restore_pause_in(&self, db: &SqlitePool) {
+        if !self.is_available() {
+            return;
+        }
+        let _lock = self.control_lock.lock().await;
+        let paused = match AppConfig::get_in(db, keys::SONIC_PAUSED).await {
+            Ok(saved) => saved.as_deref() == Some("true"),
+            Err(e) => {
+                warn!("Could not restore the audio analysis setting: {e}");
+                self.set_last_error(Some("Could not read the saved pause setting.".into()));
+                true
+            }
+        };
+        self.paused.store(paused, Ordering::SeqCst);
     }
 
     fn should_break_for_scale_up(&self, batch_scale_epoch: u64, live_slots: usize) -> bool {
@@ -353,6 +398,9 @@ impl SonicManager {
         id3_bpm_by_song: &HashMap<String, f32>,
         since_version: Option<u64>,
     ) -> SonicNeighborsResponse {
+        if self.runtime.is_none() {
+            return SonicNeighborsResponse::default();
+        }
         let catalog_hash = hash_catalog_and_bpms(allowed_song_ids, id3_bpm_by_song);
         let epoch = self.export_epoch();
 
@@ -475,7 +523,7 @@ impl SonicManager {
     /// Prioritizes newly imported `song_id`s at the front of the indexing queue and wakes the
     /// background loop immediately.
     pub fn enqueue_song_ids(&self, song_ids: Vec<String>) {
-        if song_ids.is_empty() {
+        if self.runtime.is_none() || song_ids.is_empty() {
             return;
         }
         {
@@ -652,6 +700,9 @@ impl SonicManager {
     /// (`MIN_COMPATIBLE_EMBEDDING_VERSION..=ANALYZER_VERSION`) so rolling v1/v2->v3 backfills
     /// preserve zero-downtime live embeddings on boot.
     pub(crate) async fn hydrate_from_db(&self, db: &SqlitePool) {
+        if self.runtime.is_none() {
+            return;
+        }
         match TrackAudioFeatureRow::list_valid_for_version_range(
             db,
             MIN_COMPATIBLE_EMBEDDING_VERSION,
@@ -700,14 +751,19 @@ impl SonicManager {
         }
     }
 
-    fn start_background(&'static self) {
+    async fn start_background(&'static self) {
+        let Some(runtime) = &self.runtime else {
+            info!("SONIC=false: skipping audio analysis and saved results");
+            return;
+        };
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.restore_pause_in(&DB).await;
         struct LoopDoneGuard(&'static SonicManager);
         impl Drop for LoopDoneGuard {
             fn drop(&mut self) {
-                let _ = self.0.loop_done.send(true);
+                self.0.loop_done.send_replace(true);
             }
         }
         tokio::spawn(async move {
@@ -716,26 +772,22 @@ impl SonicManager {
 
             if !self.is_available() {
                 debug!(
-                    reason = self
-                        .runtime
-                        .missing_reason
-                        .as_deref()
-                        .unwrap_or("unavailable"),
+                    reason = runtime.missing_reason.as_deref().unwrap_or("unavailable"),
                     "Sonic audio analysis runtime not present; skipping background indexer"
                 );
                 return;
             }
 
             info!(
-                model = %self.runtime.model_name,
+                model = %runtime.model_name,
                 workers = self.workers.load(Ordering::SeqCst),
                 "Starting gentle background sonic audio indexer"
             );
-            self.run_loop().await;
+            self.run_loop(runtime).await;
         });
     }
 
-    async fn run_loop(&'static self) {
+    async fn run_loop(&'static self, runtime: &'static SonicRuntimeInfo) {
         let mut workers: Vec<SonicWorkerProcess> = Vec::new();
         let mut yielding_since: Option<Instant> = None;
         let mut shutdown = crate::globals::shutdown_signal();
@@ -891,7 +943,7 @@ impl SonicManager {
                     }
                 }
                 while workers.len() < target_workers {
-                    match SonicWorkerProcess::spawn(&self.runtime) {
+                    match SonicWorkerProcess::spawn(runtime) {
                         Ok(w) => workers.push(w),
                         Err(e) => {
                             warn!("Failed to spawn sonic worker process: {e}");
@@ -920,6 +972,7 @@ impl SonicManager {
                     let live_slots = Arc::clone(&live_slots);
                     handles.push(tokio::spawn(async move {
                         self.run_worker_slot(
+                            runtime,
                             slot,
                             batch_scale_epoch,
                             batch_started_gen,
@@ -953,6 +1006,7 @@ impl SonicManager {
     #[allow(clippy::too_many_arguments)]
     async fn run_worker_slot(
         &'static self,
+        runtime: &'static SonicRuntimeInfo,
         slot: usize,
         batch_scale_epoch: u64,
         batch_started_gen: u64,
@@ -1074,7 +1128,11 @@ impl SonicManager {
                         .await;
                     }
                     worker.shutdown().await;
-                    match SonicWorkerProcess::spawn(&self.runtime) {
+                    if self.paused.load(Ordering::SeqCst) || *shutdown.borrow() {
+                        live_slots.fetch_sub(1, Ordering::SeqCst);
+                        return None;
+                    }
+                    match SonicWorkerProcess::spawn(runtime) {
                         Ok(fresh) => worker = fresh,
                         Err(spawn_err) => {
                             warn!("Failed to respawn sonic worker: {spawn_err}");
@@ -1837,39 +1895,145 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unavailable_manager_reports_unavailable_and_refuses_controls() {
+    #[tokio::test]
+    async fn unavailable_manager_reports_unavailable_and_refuses_controls() {
+        let db = test_db::migrated().await;
         let mgr = SonicManager::with_runtime(stub_runtime(false), 1);
         assert!(!mgr.is_available());
         let st = mgr.status();
         assert!(!st.available);
         assert_eq!(st.state, SonicIndexerState::Unavailable);
-        assert!(mgr.control(SonicControlAction::Pause).is_err());
+        assert!(mgr
+            .control_in(&db, SonicControlAction::Pause)
+            .await
+            .is_err());
     }
 
-    #[test]
-    fn control_actions_update_state_and_validate_worker_bounds() {
+    #[tokio::test]
+    async fn startup_opt_out_skips_probe_scans_and_exports_without_erasing_saved_results() {
+        static DISABLED: LazyLock<SonicManager> = LazyLock::new(|| {
+            SonicManager::configured(false, 4, || panic!("disabled server probed the runtime"))
+        });
+        let db = test_db::migrated().await;
+        AppConfig::set_in(&db, keys::SONIC_PAUSED, "true")
+            .await
+            .unwrap();
+        let row = TrackAudioFeatureRow {
+            file_key: "cached".into(),
+            song_id: "song".into(),
+            analyzer_version: ANALYZER_VERSION,
+            embedding_dim: 2,
+            embedding_f16: encode_f16_le(&[1., 0.]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &row).await.unwrap();
+        DISABLED.start_background().await;
+        assert!(!DISABLED.started.load(Ordering::SeqCst));
+        DISABLED.hydrate_from_db(&db).await;
+        DISABLED.enqueue_song_ids(vec!["song".into()]);
+        assert!(!DISABLED.has_priority_ids());
+        assert!(!DISABLED.has_embeddings());
+        assert!(DISABLED.index().read().unwrap().is_empty());
+        assert!(!DISABLED.is_available());
+        assert_eq!(DISABLED.status().state, SonicIndexerState::Disabled);
+        for action in [
+            SonicControlAction::Resume,
+            SonicControlAction::Rescan,
+            SonicControlAction::Pause,
+            SonicControlAction::SetWorkers { workers: 2 },
+        ] {
+            assert!(DISABLED.control_in(&db, action).await.is_err());
+        }
+        assert!(!DISABLED.rescan_requested.load(Ordering::SeqCst));
+        let response = DISABLED
+            .export_neighbors_for_user(
+                "alice",
+                &HashSet::from(["song".into()]),
+                &HashMap::new(),
+                Some(42),
+            )
+            .await;
+        assert_eq!(response, SonicNeighborsResponse::default());
+        assert!(DISABLED.neighbors_cache.lock().unwrap().is_empty());
+
+        let enabled = SonicManager::with_runtime(stub_runtime(true), 1);
+        enabled.restore_pause_in(&db).await;
+        enabled.hydrate_from_db(&db).await;
+        assert_eq!(enabled.status().state, SonicIndexerState::Paused);
+        assert!(enabled.has_embeddings());
+    }
+
+    #[tokio::test]
+    async fn pause_survives_restart_until_an_admin_resumes_or_rescans() {
+        let db = test_db::migrated().await;
+        let restart = || async {
+            let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+            mgr.restore_pause_in(&db).await;
+            mgr
+        };
+        for action in [SonicControlAction::Resume, SonicControlAction::Rescan] {
+            let mgr = restart().await;
+            assert_eq!(mgr.status().state, SonicIndexerState::Idle);
+            mgr.control_in(&db, SonicControlAction::Pause)
+                .await
+                .unwrap();
+            mgr.control_in(&db, SonicControlAction::SetWorkers { workers: 2 })
+                .await
+                .unwrap();
+            let rebooted = restart().await;
+            assert_eq!(rebooted.status().state, SonicIndexerState::Paused);
+            rebooted.control_in(&db, action).await.unwrap();
+            assert_eq!(restart().await.status().state, SonicIndexerState::Idle);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_unwritable_setting_never_starts_a_scan() {
+        let db = test_db::migrated().await;
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        db.close().await;
+        mgr.restore_pause_in(&db).await;
+        assert!(mgr
+            .control_in(&db, SonicControlAction::Rescan)
+            .await
+            .is_err());
+        assert!(!mgr.rescan_requested.load(Ordering::SeqCst));
+        assert_eq!(mgr.status().state, SonicIndexerState::Paused);
+    }
+
+    #[tokio::test]
+    async fn control_actions_update_state_and_validate_worker_bounds() {
+        let db = test_db::migrated().await;
         let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
         assert_eq!(mgr.status().state, SonicIndexerState::Idle);
 
-        let paused = mgr.control(SonicControlAction::Pause).unwrap();
+        let paused = mgr
+            .control_in(&db, SonicControlAction::Pause)
+            .await
+            .unwrap();
         assert!(paused.paused);
         assert_eq!(paused.state, SonicIndexerState::Paused);
 
-        let resumed = mgr.control(SonicControlAction::Resume).unwrap();
+        let resumed = mgr
+            .control_in(&db, SonicControlAction::Resume)
+            .await
+            .unwrap();
         assert!(!resumed.paused);
         assert_eq!(resumed.state, SonicIndexerState::Idle);
 
         let scaled = mgr
-            .control(SonicControlAction::SetWorkers { workers: 3 })
+            .control_in(&db, SonicControlAction::SetWorkers { workers: 3 })
+            .await
             .unwrap();
         assert_eq!(scaled.workers, 3);
 
         assert!(mgr
-            .control(SonicControlAction::SetWorkers { workers: 0 })
+            .control_in(&db, SonicControlAction::SetWorkers { workers: 0 })
+            .await
             .is_err());
         assert!(mgr
-            .control(SonicControlAction::SetWorkers { workers: 5 })
+            .control_in(&db, SonicControlAction::SetWorkers { workers: 5 })
+            .await
             .is_err());
     }
 
@@ -2031,15 +2195,17 @@ mod tests {
         assert_eq!(refreshed_a.entries.len(), 2);
     }
 
-    #[test]
-    fn set_workers_signals_active_batch_scale_up_cleanly() {
+    #[tokio::test]
+    async fn set_workers_signals_active_batch_scale_up_cleanly() {
+        let db = test_db::migrated().await;
         let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
         let initial_epoch = mgr.worker_scale_epoch.load(Ordering::SeqCst);
         assert!(!mgr.should_break_for_scale_up(initial_epoch, 1));
 
         // Raising workers bumps scale epoch and instructs active batch (1 slot) to break cleanly.
         let status = mgr
-            .control(SonicControlAction::SetWorkers { workers: 3 })
+            .control_in(&db, SonicControlAction::SetWorkers { workers: 3 })
+            .await
             .unwrap();
         assert_eq!(status.workers, 3);
         assert!(mgr.should_break_for_scale_up(initial_epoch, 1));
@@ -2052,7 +2218,8 @@ mod tests {
 
         // Scaling down does not trigger scale-up break (excess slots exit via `slot >= desired`).
         let scaled_down = mgr
-            .control(SonicControlAction::SetWorkers { workers: 2 })
+            .control_in(&db, SonicControlAction::SetWorkers { workers: 2 })
+            .await
             .unwrap();
         assert_eq!(scaled_down.workers, 2);
         assert!(!mgr.should_break_for_scale_up(new_epoch, 3));

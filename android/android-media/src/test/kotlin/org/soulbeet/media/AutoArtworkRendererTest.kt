@@ -33,7 +33,6 @@ class AutoArtworkRendererTest {
         context = ApplicationProvider.getApplicationContext()
         AutoArtworkRenderer.clearLegacyCleanupStateForTests()
         File(context.cacheDir, AutoArtworkRenderer.CACHE_DIR_NAME).deleteRecursively()
-        File(context.cacheDir, AutoArtworkRenderer.LEGACY_CACHE_DIR_NAME).deleteRecursively()
     }
 
     @Test
@@ -294,22 +293,42 @@ class AutoArtworkRendererTest {
     }
 
     @Test
-    fun cacheDirectoryIsV2AndCleansUpStaleV1Directory() {
-        val legacyDir = File(context.cacheDir, AutoArtworkRenderer.LEGACY_CACHE_DIR_NAME).apply {
-            mkdirs()
+    fun renderingRetiresBothOlderArtworkCaches() {
+        val older = listOf(1, 2).map { version ->
+            File(context.cacheDir, "auto_sleeves_v$version").apply {
+                mkdirs()
+                File(this, "sleeve_drive.png").writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
         }
-        val stalePng = File(legacyDir, "sleeve_drive.png").apply {
-            writeBytes(byteArrayOf(1, 2, 3, 4))
-        }
-        assertTrue(legacyDir.exists() && stalePng.exists())
-
         val rendered = AutoArtworkRenderer.renderOrGetCachedSleeve(context, "drive")
         assertNotNull(rendered)
-        assertEquals("auto_sleeves_v2", rendered!!.parentFile?.name)
-        assertFalse(
-            "Stale cacheDir/auto_sleeves_v1 must be cleaned up on first v2 render",
-            legacyDir.exists(),
-        )
+        assertEquals("auto_sleeves_v3", rendered!!.parentFile?.name)
+        older.forEach { assertFalse(it.exists()) }
+    }
+
+    @Test
+    fun driveAndRadarHaveVisibleMarksInAllFourQuadrantsAt48Pixels() {
+        for (slug in listOf("drive", "weekly_radar")) {
+            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+            val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
+            val tile = Bitmap.createScaledBitmap(full, 48, 48, true)
+            val base = Bitmap.createScaledBitmap(backdrop, 48, 48, true)
+            try {
+                for (left in listOf(0, 24)) {
+                    for (top in listOf(0, 24)) {
+                        var visible = 0
+                        for (x in left until left + 24) {
+                            for (y in top until top + 24) {
+                                if (rgbDelta(tile.getPixel(x, y), base.getPixel(x, y)) >= 120) visible++
+                            }
+                        }
+                        assertTrue("$slug at ($left, $top) has only $visible distinct pixels", visible >= 12)
+                    }
+                }
+            } finally {
+                listOf(full, backdrop, tile, base).forEach { it.recycle() }
+            }
+        }
     }
 
     @Test
@@ -317,20 +336,20 @@ class AutoArtworkRendererTest {
         val authority = "org.soulbeet.app.art"
 
         val normalUri = CoverArtContentProvider.sleeveUriFor(authority, "spring")
-        assertEquals("2", normalUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
+        assertEquals(AutoArtworkRenderer.RENDER_VERSION.toString(), normalUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
         assertEquals("spring", CoverArtContentProvider.parseSleeveSlug(normalUri))
 
         val genreUri = CoverArtContentProvider.sleeveUriFor(authority, "genre:Jazz")
-        assertEquals("2", genreUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
+        assertEquals(AutoArtworkRenderer.RENDER_VERSION.toString(), genreUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
         assertEquals("Jazz", genreUri.getQueryParameter(CoverArtContentProvider.QUERY_LABEL))
         assertEquals("genre", CoverArtContentProvider.parseSleeveSlug(genreUri))
 
         val explicitLabelUri = CoverArtContentProvider.sleeveUriFor(authority, "genre", "Ambient")
-        assertEquals("2", explicitLabelUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
+        assertEquals(AutoArtworkRenderer.RENDER_VERSION.toString(), explicitLabelUri.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
         assertEquals("Ambient", explicitLabelUri.getQueryParameter(CoverArtContentProvider.QUERY_LABEL))
         assertEquals("genre", CoverArtContentProvider.parseSleeveSlug(explicitLabelUri))
 
-        // Backward-compatible parsing without v=2
+        // Backward-compatible parsing without a version
         val unversioned = Uri.parse("content://$authority/sleeve/valentines")
         assertEquals("valentines", CoverArtContentProvider.parseSleeveSlug(unversioned))
         val unversionedGenre = Uri.parse("content://$authority/sleeve/genre?label=Soul")
@@ -345,11 +364,11 @@ class AutoArtworkRendererTest {
         val seededTile = CoverArtContentProvider.tileUriFor(authority, "playlist", "Road Trip")
         assertEquals("playlist", CoverArtContentProvider.parseTileKind(seededTile))
         assertEquals("Road Trip", seededTile.getQueryParameter(CoverArtContentProvider.QUERY_FALLBACK_SEED))
-        assertEquals("2", seededTile.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
+        assertEquals(AutoArtworkRenderer.RENDER_VERSION.toString(), seededTile.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
 
         val blankSeedTile = CoverArtContentProvider.tileUriFor(authority, "album", "   ")
         assertEquals("album", CoverArtContentProvider.parseTileKind(blankSeedTile))
-        assertEquals("2", blankSeedTile.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
+        assertEquals(AutoArtworkRenderer.RENDER_VERSION.toString(), blankSeedTile.getQueryParameter(CoverArtContentProvider.QUERY_VERSION))
 
         // Backward-compatible parsing for legacy unversioned tile URIs
         val legacySeeded = Uri.parse("content://$authority/tile/playlist?seed=Road%20Trip")

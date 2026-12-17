@@ -1414,6 +1414,7 @@ mod tests {
         let slot = row.job.clone().unwrap();
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: StoredImport {
+                stamps: None,
                 sources: vec![wait.import.clone().into()],
                 files: vec![wait.import.clone().into()],
                 target: wait.library.clone(),

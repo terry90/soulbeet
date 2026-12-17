@@ -5,6 +5,7 @@
 //! silently mutate the other user's file bytes, size, and mtime. Breaking the
 //! hardlink into a private inode before writing guarantees complete isolation.
 
+use crate::core::delete_guard::unlink::FileId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -83,7 +84,21 @@ impl FolderMutationLocks {
 /// content and modification time. Returns `Ok(true)` if a hardlink was broken,
 /// `Ok(false)` if the file already had a single link.
 pub fn break_hardlink_if_shared(path: &Path) -> std::io::Result<bool> {
+    detach_shared_file(path, None).map(|id| id.is_some())
+}
+
+/// Return the identity read from our private copy before publishing it. A
+/// caller that may roll the change back must never adopt a later replacement.
+pub(crate) fn detach_shared_file(
+    path: &Path,
+    expected: Option<FileId>,
+) -> std::io::Result<Option<FileId>> {
     let meta = std::fs::symlink_metadata(path)?;
+    let original = FileId::of(&meta);
+    let changed = || std::io::Error::other("The file changed while making a private copy");
+    if expected.is_some_and(|id| id != original) {
+        return Err(changed());
+    }
     if meta.file_type().is_symlink() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -91,18 +106,18 @@ pub fn break_hardlink_if_shared(path: &Path) -> std::io::Result<bool> {
         ));
     }
     if !meta.is_file() {
-        return Ok(false);
+        return Ok(None);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if meta.nlink() <= 1 {
-            return Ok(false);
+            return Ok(None);
         }
     }
     #[cfg(not(unix))]
     {
-        return Ok(false);
+        return Ok(None);
     }
 
     let parent = path.parent().ok_or_else(|| {
@@ -114,29 +129,35 @@ pub fn break_hardlink_if_shared(path: &Path) -> std::io::Result<bool> {
     let mtime = meta.modified().ok();
     let tmp = parent.join(format!(".soulbeet-cow-{}.tmp", uuid::Uuid::new_v4()));
 
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<FileId> {
         let mut src = std::fs::File::open(path)?;
+        if FileId::of(&src.metadata()?) != original {
+            return Err(changed());
+        }
         let mut dst = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)?;
-        std::io::copy(&mut src, &mut dst)?;
+        if std::io::copy(&mut src, &mut dst)? != meta.len() {
+            return Err(changed());
+        }
         let _ = dst.set_permissions(meta.permissions());
         if let Some(mtime) = mtime {
             let _ = dst.set_modified(mtime);
         }
         dst.sync_all()?;
-        drop(dst);
+        let private = FileId::of(&dst.metadata()?);
+        if FileId::of(&std::fs::symlink_metadata(path)?) != original {
+            return Err(changed());
+        }
         std::fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(private)
     })();
 
-    if let Err(e) = result {
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e);
     }
-
-    Ok(true)
+    result.map(Some)
 }
 
 #[cfg(test)]
