@@ -331,7 +331,7 @@ fn QueueTabBody(
 
     rsx! {
         div { class: "p-3 space-y-4",
-            div { class: "flex items-center justify-between gap-2 px-1",
+            div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1",
                 div { class: "flex items-center gap-1.5 min-w-0",
                     span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
                         "{queue_len} IN QUEUE"
@@ -952,17 +952,17 @@ fn InspectorTabBody(
                                 r#type: "button",
                                 aria_label: "Drop discovery track",
                                 title: "Drop from discovery",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
+                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
                                 onclick: move |_| on_drop.call(track_drop.clone()),
                                 IconThumbsDown { size: 14 }
-                                span { "Drop" }
+                                span { class: "min-w-0 truncate", "Drop" }
                             }
                             button {
                                 r#type: "button",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| on_keep.call(track_keep.clone()),
                                 IconCheck { size: 14 }
-                                span { "Keep" }
+                                span { class: "min-w-0 truncate", "Keep" }
                             }
                         }
                     }

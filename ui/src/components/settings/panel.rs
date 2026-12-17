@@ -15,20 +15,20 @@ pub(super) const LABEL_CLASS: &str =
     "block text-[12px] leading-[1.4] font-medium text-beet-text-secondary mb-1.5";
 /// Standard 40px text/secret input styling inside settings panels.
 pub(super) const SETTINGS_INPUT_CLASS: &str = "w-full h-10 min-h-[40px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid focus:bg-beet-surface text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
-/// Primary positive action pill (40px height, aligned with inputs and steppers).
-pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 min-h-[40px] h-10 text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Compact primary action button (36px height, for section headers and inline list actions).
-pub(super) const COMPACT_PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] h-9 text-[12.5px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+/// Primary positive action pill (40px min-height, aligned with inputs and steppers).
+pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 py-1.5 min-h-10 text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+/// Compact primary action button (36px min-height, for section headers and inline list actions).
+pub(super) const COMPACT_PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-9 text-[12.5px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 /// Secondary action button aligned to 40px form height.
-pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] h-10 text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-10 text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 /// Secondary action button aligned to 36px inline row height.
-pub(super) const SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] h-9 text-[12.5px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Compact secondary action button (36px height).
+pub(super) const SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-9 text-[12.5px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+/// Compact secondary action button (36px min-height).
 pub(super) const COMPACT_SECONDARY_BUTTON_CLASS: &str = SECONDARY_BUTTON_CLASS;
 /// Quiet destructive action button aligned to 40px form height (for Clear next to Save/Test).
-pub(super) const FORM_REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] h-10 text-[13px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Quiet destructive action button (36px height, tinted only on hover).
-pub(super) const REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3 min-h-[36px] h-9 text-[12.5px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const FORM_REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-10 text-[13px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+/// Quiet destructive action button (36px min-height, tinted only on hover).
+pub(super) const REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-9 text-[12.5px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 
 /// Semantic color tone for uniform `22px` Settings badges/tags.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -103,7 +103,7 @@ pub fn SettingsSection(
             aria_label: "{title}",
             class: "space-y-3",
             div { class: "space-y-1",
-                div { class: "flex items-center justify-between gap-3 min-h-[24px]",
+                div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-h-[24px]",
                     h2 { class: "text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display",
                         "{title}"
                     }
@@ -185,7 +185,7 @@ pub fn SegmentedControl(
         div {
             role: "radiogroup",
             aria_label: "{aria_label}",
-            class: "inline-flex items-center h-10 min-h-[40px] p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5 shrink-0 {width_cls}",
+            class: "inline-flex items-center h-10 min-h-[40px] min-w-0 max-w-full overflow-x-auto no-scrollbar p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5 shrink-0 {width_cls}",
             for opt in options {
                 {
                     let active = opt.value == value;

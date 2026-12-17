@@ -20,9 +20,9 @@ use client_core::db::{
 };
 use client_core::error::CoreError;
 use client_core::models::{
-    AudioQualityProfile, CachePolicy, ClientConfig, ConnectClientMessageDto, ConnectCommandDto,
-    ConnectDeviceDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, LocalAlbum,
-    LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
+    AudioQualityProfile, AutoBrowseGroupKind, CachePolicy, ClientConfig, ConnectClientMessageDto,
+    ConnectCommandDto, ConnectDeviceDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform,
+    LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
     PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
     SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
 };
@@ -3569,8 +3569,9 @@ async fn hardening_connect_ws_clamps_heartbeat_and_stops_reconnect_on_401() {
 async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rejection() {
     use client_core::auto_browse::{
         AUTO_FOR_YOU_DRIVE_MIX, AUTO_FOR_YOU_TRIAGE, AUTO_PLAYLIST_STARRED, AUTO_RADIO_SHUFFLE,
-        AUTO_TAB_FOR_YOU, AUTO_TAB_PLAYLISTS, AUTO_TAB_RADIO, GROUP_CONTINUE_LISTENING,
-        GROUP_DISCOVER, GROUP_GENRES, GROUP_QUICK_STATIONS, GROUP_RIGHT_NOW,
+        AUTO_TAB_FOR_YOU, AUTO_TAB_PLAYLISTS, AUTO_TAB_RADIO, GROUP_ALBUMS, GROUP_ARTISTS,
+        GROUP_ARTIST_RADIO, GROUP_CONTINUE_LISTENING, GROUP_DISCOVER, GROUP_GENRES,
+        GROUP_QUICK_STATIONS, GROUP_RIGHT_NOW,
     };
     use client_core::cache::is_navidrome_placeholder_bytes;
     use client_core::db::{upsert_album, upsert_artist, upsert_discovery_track, upsert_playlist, upsert_track};
@@ -3757,6 +3758,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
     let for_you = core.auto_browse().children(AUTO_TAB_FOR_YOU, false).await.unwrap();
     assert_eq!(for_you[0].id, AUTO_FOR_YOU_DRIVE_MIX);
     assert_eq!(for_you[0].group_title.as_deref(), Some(GROUP_RIGHT_NOW));
+    assert_eq!(for_you[0].group_kind, Some(AutoBrowseGroupKind::RightNow));
     assert_eq!(for_you[0].sleeve_slug.as_deref(), Some("drive"));
     assert!(for_you[0].playable && for_you[0].browsable);
 
@@ -3766,16 +3768,31 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
 
     let radar = for_you.iter().find(|n| n.id == "playlist:pl-radar").unwrap();
     assert_eq!(radar.group_title.as_deref(), Some(GROUP_DISCOVER));
+    assert_eq!(radar.group_kind, Some(AutoBrowseGroupKind::Discover));
     assert_eq!(radar.sleeve_slug.as_deref(), Some("weekly_radar"));
     assert!(radar.cover_art_id.is_none(), "mix sleeve playlists must not fetch Navidrome pl-* art");
 
     let triage = for_you.iter().find(|n| n.id == AUTO_FOR_YOU_TRIAGE).unwrap();
     assert_eq!(triage.group_title.as_deref(), Some(GROUP_DISCOVER));
+    assert_eq!(triage.group_kind, Some(AutoBrowseGroupKind::Discover));
     assert_eq!(triage.sleeve_slug.as_deref(), Some("triage"));
     assert!(triage.playable && triage.browsable);
 
     assert!(for_you.iter().all(|n| n.group_title.as_deref() != Some(GROUP_CONTINUE_LISTENING)));
+    assert!(for_you.iter().all(|n| n.group_kind != Some(AutoBrowseGroupKind::ContinueListening)));
     assert!(core.auto_children(AUTO_LIB_RECENT).await.unwrap().iter().any(|n| n.id == "album:al-1"));
+
+    let library_root = core.auto_browse().children(AUTO_TAB_LIBRARY, false).await.unwrap();
+    assert!(library_root.iter().any(|n| {
+        n.id == "az:a-d"
+            && n.group_title.as_deref() == Some(GROUP_ARTISTS)
+            && n.group_kind == Some(AutoBrowseGroupKind::Artists)
+    }));
+    assert!(library_root.iter().any(|n| {
+        n.id == "az_album:a-d"
+            && n.group_title.as_deref() == Some(GROUP_ALBUMS)
+            && n.group_kind == Some(AutoBrowseGroupKind::Albums)
+    }));
 
     // Voice search resolves Drive Mix directly
     let voice_drive = core
@@ -3797,10 +3814,18 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
     let radio = core.auto_browse().children(AUTO_TAB_RADIO, false).await.unwrap();
     assert_eq!(radio[0].id, AUTO_RADIO_SHUFFLE);
     assert_eq!(radio[0].group_title.as_deref(), Some(GROUP_QUICK_STATIONS));
+    assert_eq!(radio[0].group_kind, Some(AutoBrowseGroupKind::QuickStations));
     assert_eq!(radio[0].sleeve_slug.as_deref(), Some("shuffle"));
-    assert!(radio
-        .iter()
-        .any(|n| n.id == "radio:genre:Synthwave" && n.group_title.as_deref() == Some(GROUP_GENRES)));
+    assert!(radio.iter().any(|n| {
+        n.id == "radio:genre:Synthwave"
+            && n.group_title.as_deref() == Some(GROUP_GENRES)
+            && n.group_kind == Some(AutoBrowseGroupKind::Genres)
+    }));
+    assert!(radio.iter().any(|n| {
+        n.id == "radio:artist:ar-1"
+            && n.group_title.as_deref() == Some(GROUP_ARTIST_RADIO)
+            && n.group_kind == Some(AutoBrowseGroupKind::ArtistRadio)
+    }));
 
     // 4. Placeholder detector never falsely flags normal image bytes
     assert!(!is_navidrome_placeholder_bytes(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
@@ -10509,6 +10534,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     assert_eq!(resumed.len(), AUTO_FOR_YOU_LIMIT);
     assert_eq!(resumed[0].id, "for_you:resume:trk-existing-null");
     assert_eq!(resumed[0].group_title.as_deref(), Some(GROUP_CONTINUE_LISTENING));
+    assert_eq!(resumed[0].group_kind, Some(AutoBrowseGroupKind::ContinueListening));
     assert!(resumed[0].subtitle.as_deref().unwrap().ends_with(" · 1:27 elapsed"));
     assert!(resumed.iter().all(|n| !n.id.starts_with("album:")));
     assert!(resumed.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
@@ -10520,6 +10546,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         .unwrap();
     assert_eq!(dm1.sleeve_slug.as_deref(), Some("taste_island_core_1"));
     assert_eq!(dm1.group_title.as_deref(), Some(GROUP_DAILY_MIXES));
+    assert_eq!(dm1.group_kind, Some(AutoBrowseGroupKind::DailyMixes));
 
     // Verify Holiday & Christmas maps to taste_island_specialty_holiday (NOT winter_holiday) via for_you
     let spec_dir = TempDir::new().unwrap();

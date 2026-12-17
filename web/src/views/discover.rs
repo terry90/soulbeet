@@ -988,22 +988,22 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     title: "Drop track (5s undo)",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
+                                                    class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
                                                     onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
                                                     IconThumbsDown { size: 13 }
-                                                    span { "Drop" }
+                                                    span { class: "truncate", "Drop" }
                                                 }
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 sm:px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                                    class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                                     onclick: move |_| studio.keep_track(auth, player, t_keep.clone()),
                                                     IconCheck { size: 13 }
-                                                    span { "Keep" }
+                                                    span { class: "truncate", "Keep" }
                                                 }
                                                 if deck_len > 1 {
                                                     button {
                                                         r#type: "button",
-                                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong text-[12px] font-semibold cursor-pointer transition-colors",
+                                                        class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong text-[12px] font-semibold cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             let next_idx = (active_idx + 1) % deck_len;
                                                             deck_cursor.set(next_idx);
@@ -1020,7 +1020,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                                             }
                                                         },
                                                         IconSkipForward { size: 13 }
-                                                        span { "Skip" }
+                                                        span { class: "truncate", "Skip" }
                                                     }
                                                 }
                                             }

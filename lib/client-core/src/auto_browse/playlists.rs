@@ -13,7 +13,7 @@ impl PlaylistRow {
     fn into_node(
         self,
         offline: bool,
-        group: Option<&str>,
+        group: Option<AutoBrowseGroupKind>,
         art: &HashMap<String, String>,
     ) -> AutoBrowseNode {
         let pl = self.playlist;
@@ -37,7 +37,8 @@ impl PlaylistRow {
             cover_art_id: cover,
             is_offline_ready: total > 0 && self.saved == total,
             is_pending_discovery: matches!(pl.kind.as_str(), "discovery" | "rolling" | "seasonal"),
-            group_title: group.map(str::to_string),
+            group_title: group.map(|g| g.default_title().to_string()),
+            group_kind: group,
             sleeve_slug: sleeve,
         }
     }
@@ -130,6 +131,7 @@ impl AutoBrowseEngine {
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: None,
+                group_kind: None,
                 sleeve_slug: Some("starred".to_string()),
             });
         }
@@ -221,6 +223,7 @@ impl AutoBrowseEngine {
         let mut node = track_to_node(track, &art, saved);
         node.id = format!("for_you:resume:{id}");
         node.group_title = Some(GROUP_CONTINUE_LISTENING.to_string());
+        node.group_kind = Some(AutoBrowseGroupKind::ContinueListening);
         node.subtitle = Some(subtitle);
         Ok(Some(node))
     }
@@ -298,25 +301,26 @@ impl AutoBrowseEngine {
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: Some(GROUP_RIGHT_NOW.to_string()),
+                group_kind: Some(AutoBrowseGroupKind::RightNow),
                 sleeve_slug: Some("drive".to_string()),
             });
         }
         nodes.extend(
             now.into_iter()
                 .take(now_limit.saturating_sub(usize::from(drive.is_some())))
-                .map(|row| row.into_node(offline, Some(GROUP_RIGHT_NOW), &art)),
+                .map(|row| row.into_node(offline, Some(AutoBrowseGroupKind::RightNow), &art)),
         );
         nodes.extend(
             daily
                 .into_iter()
                 .take(daily_limit)
-                .map(|(_, row)| row.into_node(offline, Some(GROUP_DAILY_MIXES), &art)),
+                .map(|(_, row)| row.into_node(offline, Some(AutoBrowseGroupKind::DailyMixes), &art)),
         );
         nodes.extend(
             discover
                 .into_iter()
                 .take(discover_limit.saturating_sub(usize::from(picks)))
-                .map(|row| row.into_node(offline, Some(GROUP_DISCOVER), &art)),
+                .map(|row| row.into_node(offline, Some(AutoBrowseGroupKind::Discover), &art)),
         );
         if picks && discover_limit > 0 {
             nodes.push(AutoBrowseNode {
@@ -331,6 +335,7 @@ impl AutoBrowseEngine {
                 is_offline_ready: saved == pending,
                 is_pending_discovery: true,
                 group_title: Some(GROUP_DISCOVER.to_string()),
+                group_kind: Some(AutoBrowseGroupKind::Discover),
                 sleeve_slug: Some("triage".to_string()),
             });
         }

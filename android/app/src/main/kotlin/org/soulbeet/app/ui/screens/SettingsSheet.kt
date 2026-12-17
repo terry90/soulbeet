@@ -19,6 +19,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -88,6 +91,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MainActivity
@@ -116,7 +120,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     state: AppUiState,
@@ -366,18 +370,21 @@ fun SettingsSheet(
                         label = "Auto",
                         selected = isAutoQuality,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
+                        horizontalPadding = 6.dp,
                         modifier = Modifier.weight(1f),
                     )
                     SegmentedOptionChip(
                         label = "Opus 160",
                         selected = isOpus,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
+                        horizontalPadding = 6.dp,
                         modifier = Modifier.weight(1f),
                     )
                     SegmentedOptionChip(
                         label = "Lossless",
                         selected = isFlac,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
+                        horizontalPadding = 6.dp,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -412,16 +419,18 @@ fun SettingsSheet(
                         )
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ReplayGainMode.entries.forEach { modeOption ->
                         SegmentedOptionChip(
                             label = modeOption.label,
                             selected = activeRgMode == modeOption,
                             onClick = { onSelectReplayGainMode(modeOption.storageKey) },
-                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.widthIn(min = 72.dp),
                         )
                     }
                 }
@@ -544,18 +553,21 @@ fun SettingsSheet(
                             label = "Tight",
                             selected = endlessFeel == ENDLESS_FEEL_TIGHT,
                             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
+                            horizontalPadding = 6.dp,
                             modifier = Modifier.weight(1f),
                         )
                         SegmentedOptionChip(
                             label = "Balanced",
                             selected = endlessFeel == ENDLESS_FEEL_BALANCED,
                             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
+                            horizontalPadding = 6.dp,
                             modifier = Modifier.weight(1f),
                         )
                         SegmentedOptionChip(
                             label = "Adventurous",
                             selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
                             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
+                            horizontalPadding = 6.dp,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -714,13 +726,14 @@ fun SettingsSheet(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     quotaOptions.forEach { (bytes, label) ->
                         SegmentedOptionChip(
                             label = label,
                             selected = effectiveMaxBytes == bytes,
                             onClick = { onSelectCacheQuota(bytes) },
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1630,6 +1643,7 @@ private fun SegmentedOptionChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 8.dp,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1643,7 +1657,10 @@ private fun SegmentedOptionChip(
         ),
         modifier = modifier.heightIn(min = 48.dp),
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp),
+        ) {
             Text(
                 text = label,
                 style = type.bodySm,

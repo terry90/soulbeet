@@ -11,8 +11,8 @@ use crate::db::{
 };
 use crate::error::CoreResult;
 use crate::models::{
-    AutoBrowseKind, AutoBrowseNode, LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack,
-    PersistedPlaybackSession, VoiceMatchKind, VoiceMatchResult,
+    AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, LocalAlbum, LocalArtist, LocalPlaylist,
+    LocalTrack, PersistedPlaybackSession, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::search::build_fts5_query;
 
@@ -186,6 +186,7 @@ impl AutoBrowseEngine {
             is_offline_ready: offline_count > 0,
             is_pending_discovery: false,
             group_title: None,
+            group_kind: None,
             sleeve_slug: Some("offline".to_string()),
         });
         nodes.push(folder_node(
@@ -208,6 +209,7 @@ impl AutoBrowseEngine {
                 AutoBrowseKind::Folder,
             );
             n.group_title = Some(GROUP_ARTISTS.to_string());
+            n.group_kind = Some(AutoBrowseGroupKind::Artists);
             nodes.push(n);
         }
         for (bucket_id, label, _, _) in AZ_ALBUM_BUCKETS {
@@ -218,6 +220,7 @@ impl AutoBrowseEngine {
                 AutoBrowseKind::Folder,
             );
             n.group_title = Some(GROUP_ALBUMS.to_string());
+            n.group_kind = Some(AutoBrowseGroupKind::Albums);
             nodes.push(n);
         }
         if offline_only {
@@ -709,6 +712,7 @@ impl AutoBrowseEngine {
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: Some(GROUP_QUICK_STATIONS.to_string()),
+                group_kind: Some(AutoBrowseGroupKind::QuickStations),
                 sleeve_slug: Some("shuffle".to_string()),
             });
         }
@@ -746,6 +750,7 @@ impl AutoBrowseEngine {
                     is_offline_ready: mood_saved == mood_total,
                     is_pending_discovery: false,
                     group_title: Some(GROUP_QUICK_STATIONS.to_string()),
+                    group_kind: Some(AutoBrowseGroupKind::QuickStations),
                     sleeve_slug: Some(sleeve.to_string()),
                 });
             }
@@ -779,6 +784,7 @@ impl AutoBrowseEngine {
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
                 group_title: Some(GROUP_GENRES.to_string()),
+                group_kind: Some(AutoBrowseGroupKind::Genres),
                 sleeve_slug: Some(format!("genre:{genre}")),
             });
         }
@@ -816,6 +822,7 @@ impl AutoBrowseEngine {
                     is_offline_ready: false,
                     is_pending_discovery: false,
                     group_title: Some(GROUP_ARTIST_RADIO.to_string()),
+                    group_kind: Some(AutoBrowseGroupKind::ArtistRadio),
                     sleeve_slug: None,
                 });
             }
@@ -1865,6 +1872,7 @@ fn folder_node(
         is_offline_ready: false,
         is_pending_discovery: false,
         group_title: None,
+        group_kind: None,
         sleeve_slug: None,
     }
 }
@@ -1890,6 +1898,7 @@ fn track_to_node(
         is_offline_ready,
         is_pending_discovery: track.is_discovery,
         group_title: None,
+        group_kind: None,
         sleeve_slug: None,
     }
 }

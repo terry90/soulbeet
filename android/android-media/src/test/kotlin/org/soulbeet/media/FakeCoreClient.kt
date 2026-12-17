@@ -592,6 +592,7 @@ open class FakeCoreClient : CoreClient {
             isOfflineReady: Boolean = false,
             isPendingDiscovery: Boolean = false,
             groupTitle: String? = null,
+            groupKind: org.soulbeet.core.FfiAutoBrowseGroupKind? = null,
             sleeveSlug: String? = null,
         ): FfiAutoBrowseNode = FfiAutoBrowseNode(
             id = id,
@@ -605,6 +606,7 @@ open class FakeCoreClient : CoreClient {
             isOfflineReady = isOfflineReady,
             isPendingDiscovery = isPendingDiscovery,
             groupTitle = groupTitle,
+            groupKind = groupKind,
             sleeveSlug = sleeveSlug,
         )
 

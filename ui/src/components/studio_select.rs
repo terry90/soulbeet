@@ -357,7 +357,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                             class: if opt.description.is_some() {
                                                 "block text-[13px] font-medium leading-snug truncate"
                                             } else {
-                                                "block text-[13px] font-medium leading-snug whitespace-nowrap"
+                                                "block text-[13px] font-medium leading-snug whitespace-nowrap truncate"
                                             },
                                             "{opt.label}"
                                         }

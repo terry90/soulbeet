@@ -689,6 +689,9 @@
   .inline-flex {
     display: inline-flex;
   }
+  .inline-grid {
+    display: inline-grid;
+  }
   .table {
     display: table;
   }
@@ -956,6 +959,12 @@
   }
   .min-h-0 {
     min-height: 0px;
+  }
+  .min-h-9 {
+    min-height: calc(var(--spacing) * 9);
+  }
+  .min-h-10 {
+    min-height: calc(var(--spacing) * 10);
   }
   .min-h-14 {
     min-height: calc(var(--spacing) * 14);
@@ -1287,11 +1296,26 @@
   .max-w-\[65\%\] {
     max-width: 65%;
   }
+  .max-w-\[68px\] {
+    max-width: 68px;
+  }
   .max-w-\[88\%\] {
     max-width: 88%;
   }
   .max-w-\[92vw\] {
     max-width: 92vw;
+  }
+  .max-w-\[96px\] {
+    max-width: 96px;
+  }
+  .max-w-\[110px\] {
+    max-width: 110px;
+  }
+  .max-w-\[140px\] {
+    max-width: 140px;
+  }
+  .max-w-\[150px\] {
+    max-width: 150px;
   }
   .max-w-\[160px\] {
     max-width: 160px;
@@ -1323,6 +1347,9 @@
   .max-w-\[calc\(100vw-2rem\)\] {
     max-width: calc(100vw - 2rem);
   }
+  .max-w-\[min\(18rem\,90vw\)\] {
+    max-width: min(18rem, 90vw);
+  }
   .max-w-\[min\(22rem\,calc\(100vw-2rem\)\)\] {
     max-width: min(22rem, calc(100vw - 2rem));
   }
@@ -1352,6 +1379,9 @@
   }
   .min-w-6 {
     min-width: calc(var(--spacing) * 6);
+  }
+  .min-w-52 {
+    min-width: calc(var(--spacing) * 52);
   }
   .min-w-\[18px\] {
     min-width: 18px;
@@ -1579,9 +1609,6 @@
   }
   .grid-cols-\[auto_1fr\] {
     grid-template-columns: auto 1fr;
-  }
-  .grid-cols-\[minmax\(0\,1\.25fr\)_minmax\(0\,1\.05fr\)_minmax\(0\,0\.85fr\)\] {
-    grid-template-columns: minmax(0,1.25fr) minmax(0,1.05fr) minmax(0,0.85fr);
   }
   .grid-rows-\[0fr\] {
     grid-template-rows: 0fr;
@@ -4691,6 +4718,9 @@
     .sm\:justify-end {
       justify-content: flex-end;
     }
+    .sm\:gap-1\.5 {
+      gap: calc(var(--spacing) * 1.5);
+    }
     .sm\:gap-2 {
       gap: calc(var(--spacing) * 2);
     }
@@ -5032,6 +5062,9 @@
     .md\:w-full {
       width: 100%;
     }
+    .md\:max-w-\[150px\] {
+      max-width: 150px;
+    }
     .md\:max-w-\[340px\] {
       max-width: 340px;
     }
@@ -5068,8 +5101,8 @@
     .md\:grid-cols-5 {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
-    .md\:grid-cols-\[216px_minmax\(0\,1fr\)\] {
-      grid-template-columns: 216px minmax(0,1fr);
+    .md\:grid-cols-\[228px_minmax\(0\,1fr\)\] {
+      grid-template-columns: 228px minmax(0,1fr);
     }
     .md\:flex-col {
       flex-direction: column;
@@ -5211,6 +5244,9 @@
     .lg\:w-\[36px\] {
       width: 36px;
     }
+    .lg\:max-w-\[240px\] {
+      max-width: 240px;
+    }
     .lg\:min-w-0 {
       min-width: 0px;
     }
@@ -5266,6 +5302,9 @@
     }
     .xl\:w-auto {
       width: auto;
+    }
+    .xl\:max-w-none {
+      max-width: none;
     }
     .xl\:min-w-\[60px\] {
       min-width: 60px;
@@ -5635,6 +5674,10 @@
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+  .beet-hyphens {
+    hyphens: auto;
+    overflow-wrap: anywhere;
   }
 }
 html {

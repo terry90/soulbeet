@@ -393,6 +393,18 @@ fn normalize_slug(slug: &str) -> String {
 /// while preserving distinct custom/unknown slugs.
 pub fn normalize_mix_slug(slug: &str) -> String {
     let lower = slug.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("mix.taste_island.core.") {
+        let rest = rest.replace('-', "_");
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return format!("taste_island_core_{rest}");
+        }
+    }
+    if let Some(rest) = lower.strip_prefix("mix.taste_island.specialty.") {
+        let rest = rest.replace('-', "_");
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return format!("taste_island_specialty_{rest}");
+        }
+    }
     let stripped = lower
         .strip_prefix("mix.seasonal.")
         .or_else(|| lower.strip_prefix("mix.moment."))
@@ -564,8 +576,68 @@ fn render_sakura_bloom_svg(
     }
 }
 
-/// Resolves a curated Soulbeet Mix Sleeve slug from an explicit slug, playlist comment
-/// (`soulbeet:contextual:<slug>` or `soulbeet discovery`), or canonical Soulbeet playlist name.
+/// Resolves a curated Mix Sleeve slug from a stable `i18n_key` (for example `mix.moment.drive`,
+/// `mix.seasonal.winter_holiday`, `mix.rolling.balanced`, `mix.taste_island.core.1`, or
+/// `mix.taste_island.specialty.musical`), a `soulbeet:contextual:` / `soulbeet:i18n:` comment
+/// marker, or a canonical slug / prefix (`ctx_*`, `taste_island_*`, or known built-in slug).
+///
+/// Returns `None` for arbitrary display titles or unrecognized playlist names so callers can
+/// safely fall back to legacy English title matching or real cover art.
+pub fn resolve_mix_sleeve_slug_by_key(key: &str) -> Option<String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    for marker in ["soulbeet:contextual:", "soulbeet:i18n:"] {
+        if let Some(idx) = lower.find(marker) {
+            let after = &lower[idx + marker.len()..];
+            let token: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+                .collect();
+            if !token.is_empty() {
+                return Some(normalize_slug(&token));
+            }
+        }
+    }
+
+    if lower.starts_with("mix.seasonal.")
+        || lower.starts_with("mix.moment.")
+        || lower.starts_with("mix.rolling.")
+        || lower.starts_with("mix.custom.")
+        || lower.starts_with("mix.taste_island.core.")
+        || lower.starts_with("mix.taste_island.specialty.")
+    {
+        let normalized = normalize_slug(&lower);
+        return (!normalized.is_empty()).then_some(normalized);
+    }
+
+    let normalized = normalize_slug(&lower);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let underscored = lower.replace('-', "_");
+    let has_canonical_prefix = underscored.starts_with("ctx_")
+        || underscored.starts_with("taste_island_core_")
+        || underscored.starts_with("taste_island_specialty_");
+    let is_known_builtin = canonical_mix_sleeve_slug(&normalized) != "curated_mix"
+        || normalized.starts_with("taste_island_core_")
+        || normalized.starts_with("taste_island_specialty_")
+        || normalized == "time_capsules";
+
+    if has_canonical_prefix || is_known_builtin {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+/// Resolves a curated Soulbeet Mix Sleeve slug from an explicit slug / `i18n_key`, playlist comment
+/// (`soulbeet:contextual:<slug>`, `soulbeet:i18n:<key>`, or `soulbeet discovery`), or canonical
+/// Soulbeet playlist name (legacy English fallback).
 ///
 /// Returns `None` for normal user playlists and non-Soulbeet smart playlists (such as
 /// `[T] 3+ Stars - Random`) so those playlists render their real Navidrome cover art.
@@ -575,21 +647,16 @@ pub fn resolve_playlist_mix_sleeve_slug(
     comment: Option<&str>,
 ) -> Option<String> {
     if let Some(slug) = explicit_slug.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(normalize_slug(slug));
+        return Some(
+            resolve_mix_sleeve_slug_by_key(slug).unwrap_or_else(|| normalize_slug(slug)),
+        );
     }
 
     if let Some(comment_raw) = comment.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = comment_raw.to_ascii_lowercase();
-        if let Some(idx) = lower.find("soulbeet:contextual:") {
-            let after = &lower[idx + "soulbeet:contextual:".len()..];
-            let token: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
-                .collect();
-            if !token.is_empty() {
-                return Some(normalize_slug(&token));
-            }
+        if let Some(slug) = resolve_mix_sleeve_slug_by_key(comment_raw) {
+            return Some(slug);
         }
+        let lower = comment_raw.to_ascii_lowercase();
         if lower.contains("soulbeet discovery") {
             let combined = format!("{lower} {}", name.to_ascii_lowercase());
             if combined.contains("comfort") || combined.contains("conservative") {
@@ -600,6 +667,10 @@ pub fn resolve_playlist_mix_sleeve_slug(
             }
             return Some("weekly_radar".to_string());
         }
+    }
+
+    if let Some(slug) = resolve_mix_sleeve_slug_by_key(name) {
+        return Some(slug);
     }
 
     let name_lower = name.trim().to_lowercase();
@@ -3696,6 +3767,61 @@ mod tests {
         assert_eq!(
             resolve_playlist_mix_sleeve_slug(None, "Weekend Roadtrip", Some("Personal mix")),
             None
+        );
+    }
+
+    #[test]
+    fn resolves_mix_sleeve_slug_from_stable_i18n_keys_and_canonical_prefixes() {
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.moment.drive").as_deref(),
+            Some("drive")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.seasonal.winter_holiday").as_deref(),
+            Some("winter_holiday")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.rolling.weekly_radar").as_deref(),
+            Some("balanced")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.taste_island.core.2").as_deref(),
+            Some("taste_island_core_2")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.taste_island.specialty.musical").as_deref(),
+            Some("taste_island_specialty_musical")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("mix.custom.rainy_midnight").as_deref(),
+            Some("rainy_midnight")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("ctx_late_night").as_deref(),
+            Some("late_night")
+        );
+        assert_eq!(
+            resolve_mix_sleeve_slug_by_key("Weekend Roadtrip"),
+            None
+        );
+        // Localized display titles still resolve via explicit key or comment marker.
+        assert_eq!(
+            resolve_playlist_mix_sleeve_slug(
+                Some("mix.moment.drive"),
+                "Trajet en voiture",
+                None
+            )
+            .as_deref(),
+            Some("drive")
+        );
+        assert_eq!(
+            resolve_playlist_mix_sleeve_slug(
+                None,
+                "Mix quotidien 1",
+                Some("soulbeet:i18n:mix.taste_island.core.1")
+            )
+            .as_deref(),
+            Some("taste_island_core_1")
         );
     }
 

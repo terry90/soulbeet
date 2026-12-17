@@ -975,8 +975,8 @@ pub fn StudioPlayerBar(
                 div {
                     role: "status",
                     aria_live: "polite",
-                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1 flex items-center justify-between gap-2 text-[12px]",
-                    div { class: "flex items-center gap-2 min-w-0",
+                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[12px]",
+                    div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
                         DevicePlatformIcon {
                             platform: rplatform,
                             size: 14,
@@ -985,7 +985,7 @@ pub fn StudioPlayerBar(
                         if rplaying {
                             ConnectEqBars {}
                         }
-                        span { class: "font-medium truncate",
+                        span { class: "font-medium min-w-0 truncate",
                             if rplaying {
                                 "Listening on {rname}"
                             } else {
@@ -993,11 +993,11 @@ pub fn StudioPlayerBar(
                             }
                         }
                     }
-                    div { class: "flex items-center gap-1.5 shrink-0",
+                    div { class: "flex items-center gap-1 sm:gap-1.5 shrink-0 max-w-full",
                         if let Some(claim_cb) = on_claim_active_device {
                             button {
                                 r#type: "button",
-                                class: "h-6 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] whitespace-nowrap",
+                                class: "h-6 px-2 sm:px-2.5 max-w-[140px] sm:max-w-none truncate rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
                                 onclick: move |_| claim_cb.call(()),
                                 "Play here"
                             }
@@ -1005,7 +1005,7 @@ pub fn StudioPlayerBar(
                         if let Some(ctrl_cb) = on_control_device {
                             button {
                                 r#type: "button",
-                                class: "h-6 px-2.5 rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium hover:bg-beet-surface-high cursor-pointer transition-colors whitespace-nowrap",
+                                class: "h-6 px-2 sm:px-2.5 max-w-[110px] sm:max-w-none truncate rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium hover:bg-beet-surface-high cursor-pointer transition-colors",
                                 onclick: move |_| ctrl_cb.call(None),
                                 "Local"
                             }
@@ -1823,8 +1823,8 @@ pub fn StudioPlayerBar(
                     // Remote Control Banner inside Mobile Now Playing Sheet
                     if let Some((ref rname, rplatform, rplaying)) = remote_banner_info {
                         div {
-                            class: "mx-4 mb-1 px-3 py-1.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text flex items-center justify-between gap-2 text-[12px] shrink-0",
-                            div { class: "flex items-center gap-2 min-w-0",
+                            class: "mx-4 mb-1 px-3 py-1.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[12px] shrink-0",
+                            div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
                                 DevicePlatformIcon {
                                     platform: rplatform,
                                     size: 14,
@@ -1833,7 +1833,7 @@ pub fn StudioPlayerBar(
                                 if rplaying {
                                     ConnectEqBars {}
                                 }
-                                span { class: "font-medium truncate",
+                                span { class: "font-medium min-w-0 truncate",
                                     if rplaying {
                                         "Listening on {rname}"
                                     } else {
@@ -1841,11 +1841,11 @@ pub fn StudioPlayerBar(
                                     }
                                 }
                             }
-                            div { class: "flex items-center gap-1.5 shrink-0",
+                            div { class: "flex items-center gap-1 sm:gap-1.5 shrink-0 max-w-full",
                                 if let Some(claim_cb) = on_claim_active_device {
                                     button {
                                         r#type: "button",
-                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer whitespace-nowrap",
+                                        class: "h-7 px-2 sm:px-2.5 max-w-[140px] sm:max-w-none truncate rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer",
                                         onclick: move |_| claim_cb.call(()),
                                         "Play here"
                                     }
@@ -1853,7 +1853,7 @@ pub fn StudioPlayerBar(
                                 if let Some(ctrl_cb) = on_control_device {
                                     button {
                                         r#type: "button",
-                                        class: "h-7 px-2 rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium cursor-pointer whitespace-nowrap",
+                                        class: "h-7 px-2 max-w-[110px] sm:max-w-none truncate rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium cursor-pointer",
                                         onclick: move |_| ctrl_cb.call(None),
                                         "Local"
                                     }
@@ -2116,34 +2116,34 @@ pub fn StudioPlayerBar(
                             button {
                                 r#type: "button",
                                 aria_label: "Open Lyrics",
-                                class: "min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     now_playing_open.set(false);
                                     on_toggle_drawer.call(DrawerTab::Lyrics);
                                 },
                                 IconMic2 { size: 16 }
-                                span { class: "text-[11px] font-medium", "Lyrics" }
+                                span { class: "text-[11px] font-medium truncate max-w-full", "Lyrics" }
                             }
 
                             button {
                                 r#type: "button",
                                 aria_label: "Open Queue",
-                                class: "min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     now_playing_open.set(false);
                                     on_toggle_drawer.call(DrawerTab::Queue);
                                 },
                                 IconListMusic { size: 16 }
-                                span { class: "text-[11px] font-medium", "Queue" }
+                                span { class: "text-[11px] font-medium truncate max-w-full", "Queue" }
                             }
 
                             button {
                                 r#type: "button",
                                 aria_label: "Connect devices",
                                 class: if is_remote_mode || other_device_count > 0 {
-                                    "relative min-h-[44px] rounded-[8px] bg-beet-leaf-surface hover:bg-beet-surface-high border border-beet-leaf-solid/35 flex flex-col items-center justify-center gap-1 py-1.5 text-beet-leaf-text cursor-pointer transition-colors"
+                                    "relative min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-leaf-surface hover:bg-beet-surface-high border border-beet-leaf-solid/35 flex flex-col items-center justify-center gap-1 py-1.5 text-beet-leaf-text cursor-pointer transition-colors"
                                 } else {
-                                    "relative min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors"
+                                    "relative min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors"
                                 },
                                 onclick: move |_| connect_open.set(true),
                                 if let Some((_, rplatform, _)) = remote_banner_info {
@@ -2151,7 +2151,7 @@ pub fn StudioPlayerBar(
                                 } else {
                                     IconLaptop { size: 16 }
                                 }
-                                span { class: "text-[11px] font-medium", "Devices" }
+                                span { class: "text-[11px] font-medium truncate max-w-full", "Devices" }
                                 if is_remote_mode || other_device_count > 0 {
                                     span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
                                 }
@@ -2164,13 +2164,13 @@ pub fn StudioPlayerBar(
                                         button {
                                             r#type: "button",
                                             aria_label: "Start Track Radio",
-                                            class: "min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-accent-text cursor-pointer transition-colors",
+                                            class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-accent-text cursor-pointer transition-colors",
                                             onclick: move |_| {
                                                 now_playing_open.set(false);
                                                 on_start_radio.call(t_radio.clone());
                                             },
                                             IconRadio { size: 16 }
-                                            span { class: "text-[11px] font-medium", "Radio" }
+                                            span { class: "text-[11px] font-medium truncate max-w-full", "Radio" }
                                         }
                                     }
                                 }
@@ -2178,9 +2178,9 @@ pub fn StudioPlayerBar(
                                 button {
                                     r#type: "button",
                                     disabled: true,
-                                    class: "min-h-[44px] rounded-[8px] bg-beet-surface border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-disabled opacity-50",
+                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-disabled opacity-50",
                                     IconRadio { size: 16 }
-                                    span { class: "text-[11px] font-medium", "Radio" }
+                                    span { class: "text-[11px] font-medium truncate max-w-full", "Radio" }
                                 }
                             }
 
@@ -2188,26 +2188,26 @@ pub fn StudioPlayerBar(
                                 button {
                                     r#type: "button",
                                     aria_label: "Share track",
-                                    class: "min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-leaf-text cursor-pointer transition-colors",
+                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-leaf-text cursor-pointer transition-colors",
                                     onclick: move |_| {
                                         now_playing_open.set(false);
                                         share_cb.call(track.clone());
                                     },
                                     IconShare2 { size: 16 }
-                                    span { class: "text-[11px] font-medium", "Share" }
+                                    span { class: "text-[11px] font-medium truncate max-w-full", "Share" }
                                 }
                             } else {
                                 button {
                                     r#type: "button",
                                     aria_label: "Open Track Inspector",
                                     disabled: !has_track,
-                                    class: "min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 cursor-pointer transition-colors",
+                                    class: "min-w-0 min-h-[44px] px-1 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 cursor-pointer transition-colors",
                                     onclick: move |_| {
                                         now_playing_open.set(false);
                                         open_inspector();
                                     },
                                     IconInfo { size: 16 }
-                                    span { class: "text-[11px] font-medium", "Inspect" }
+                                    span { class: "text-[11px] font-medium truncate max-w-full", "Inspect" }
                                 }
                             }
                         }

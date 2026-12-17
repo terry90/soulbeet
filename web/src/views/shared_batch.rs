@@ -943,7 +943,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                         button {
                                                             r#type: "button",
                                                             disabled: action_busy(),
-                                                            class: "h-11 sm:h-9 px-2.5 whitespace-nowrap rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+                                                            class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
                                                                 let t = t_for_next_mob.clone();
@@ -966,12 +966,12 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 });
                                                             },
                                                             IconListMusic { size: 13 }
-                                                            span { "Play Next" }
+                                                            span { class: "min-w-0 truncate", "Play Next" }
                                                         }
                                                         button {
                                                             r#type: "button",
                                                             disabled: action_busy(),
-                                                            class: "h-11 sm:h-9 px-2.5 whitespace-nowrap rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+                                                            class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
                                                                 let t = t_for_queue_mob.clone();
@@ -994,7 +994,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 });
                                                             },
                                                             IconListPlus { size: 13 }
-                                                            span { "Add to Queue" }
+                                                            span { class: "min-w-0 truncate", "Add to Queue" }
                                                         }
                                                     }
                                                 }
@@ -1079,7 +1079,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                             button {
                                 r#type: "button",
                                 disabled: ready_count == 0 || action_busy(),
-                                class: "h-11 sm:h-10 px-3 whitespace-nowrap rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                                class: "min-w-0 h-11 sm:h-10 px-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| {
                                     let list = ready_for_next.clone();
                                     let cov = cover_for_next.clone();
@@ -1112,13 +1112,13 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                     });
                                 },
                                 IconListMusic { size: 15 }
-                                span { "Play Next" }
+                                span { class: "min-w-0 truncate", "Play Next" }
                             }
 
                             button {
                                 r#type: "button",
                                 disabled: ready_count == 0 || action_busy(),
-                                class: "h-11 sm:h-10 px-3 whitespace-nowrap rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                                class: "min-w-0 h-11 sm:h-10 px-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| {
                                     let list = ready_for_queue.clone();
                                     let cov = cover_for_queue.clone();
@@ -1151,7 +1151,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                     });
                                 },
                                 IconListPlus { size: 15 }
-                                span { "Add to Queue" }
+                                span { class: "min-w-0 truncate", "Add to Queue" }
                             }
                         }
 

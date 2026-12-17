@@ -406,7 +406,15 @@ private fun MainStudioShell(
                             selected = selected,
                             onClick = { viewModel.selectTab(tab) },
                             icon = { Icon(imageVector = icon, contentDescription = tab.label) },
-                            label = { Text(text = tab.label, style = type.monoXs) },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    style = type.monoXs,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = colors.leafText,
                                 selectedTextColor = colors.leafText,
@@ -1437,6 +1445,8 @@ private fun FloatingMiniPlayer(
                         color = colors.leafText.copy(alpha = 0.85f),
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 104.dp),
                     )
                 }
                 HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
@@ -1504,9 +1514,11 @@ private fun FloatingMiniPlayer(
                                 color = colors.accentSurface,
                                 shape = SoulbeetShapes.full,
                                 border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
-                                modifier = Modifier.semantics {
-                                    contentDescription = "Preview, not scrobbled until kept"
-                                },
+                                modifier = Modifier
+                                    .widthIn(max = 96.dp)
+                                    .semantics {
+                                        contentDescription = "Preview, not scrobbled until kept"
+                                    },
                             ) {
                                 Text(
                                     text = "PREVIEW",
@@ -1514,6 +1526,7 @@ private fun FloatingMiniPlayer(
                                     color = colors.accentText,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
                             }

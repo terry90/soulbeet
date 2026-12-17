@@ -475,16 +475,16 @@ pub fn StudioSidebar(
                                                 }
                                                 span { class: "min-w-0 truncate", "{pl.name}" }
                                             }
-                                            span { class: "flex items-center gap-1.5 shrink-0",
+                                            span { class: "flex items-center gap-1.5 shrink-0 min-w-0",
                                                 if pl.is_offline_pinned {
-                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "Pinned offline" }
                                                 }
                                                 if pl.is_preparing {
-                                                    span { class: "shrink-0 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {prep_badge_cls}",
+                                                    span { class: "max-w-[96px] truncate tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {prep_badge_cls}",
                                                         "{prep_badge}"
                                                     }
                                                 } else {
-                                                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
                                                         "{pl.song_count}"
                                                     }
                                                 }
@@ -542,16 +542,16 @@ pub fn StudioSidebar(
                                                 IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
                                                 span { class: "truncate", "{pl.name}" }
                                             }
-                                            span { class: "flex items-center gap-1.5 shrink-0",
+                                            span { class: "flex items-center gap-1.5 shrink-0 min-w-0",
                                                 if is_smart_badge {
-                                                    span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold tracking-wider",
+                                                    span { class: "max-w-[68px] truncate px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold tracking-wider",
                                                         "SMART"
                                                     }
                                                 }
                                                 if pl.is_offline_pinned {
-                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "Pinned offline" }
                                                 }
-                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
                                                     "{pl.song_count}"
                                                 }
                                             }
@@ -566,18 +566,18 @@ pub fn StudioSidebar(
 
             // Account Footer
             div { class: "p-3 border-t border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
-                div { class: "min-w-0",
+                div { class: "min-w-0 flex-1",
                     p { class: "text-[13px] font-medium text-beet-text-primary truncate",
                         {username.as_deref().unwrap_or("Listener")}
                     }
-                    div { class: "flex items-center gap-2",
-                        p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary",
+                    div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0",
+                        p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary shrink-0",
                             "SOULBEET"
                         }
                         if let Some(whats_new_cb) = on_whats_new {
                             button {
                                 r#type: "button",
-                                class: "tabular-nums-mono text-[10px] text-beet-text-tertiary hover:text-beet-accent-text transition-colors cursor-pointer",
+                                class: "min-w-0 truncate tabular-nums-mono text-[10px] text-beet-text-tertiary hover:text-beet-accent-text transition-colors cursor-pointer",
                                 onclick: move |_| whats_new_cb.call(()),
                                 "What's new"
                             }
@@ -627,11 +627,11 @@ pub fn StudioTopBar(
         header { class: "bg-beet-canvas shrink-0 z-20 overflow-hidden safe-top",
             div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
                 // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
-            div { class: "flex items-center gap-2 sm:gap-2.5 shrink-0",
+            div { class: "flex items-center gap-2 sm:gap-2.5 min-w-0 max-w-[180px] lg:max-w-[240px] shrink-0",
                 div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
-                span { class: "hidden sm:block text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary whitespace-nowrap",
+                span { class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                     "{active.label()}"
                 }
             }
@@ -712,28 +712,33 @@ pub fn StudioTopBar(
                         }
                     },
                     class: if needs_attention_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[180px] xl:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else if active_transfers_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[160px] xl:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] md:w-auto md:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] md:w-auto md:max-w-[150px] xl:max-w-none md:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
                     if needs_attention_count > 0 {
                         span { class: "md:hidden leading-none", "{needs_attention_count}" }
-                        span { class: "hidden md:inline",
-                            if active_transfers_count > 0 {
+                        if active_transfers_count > 0 {
+                            span { class: "hidden md:inline xl:hidden min-w-0 truncate",
+                                "{needs_attention_count} Attention"
+                            }
+                            span { class: "hidden xl:inline min-w-0 truncate",
                                 "{needs_attention_count} Attention · {active_transfers_count} Active"
-                            } else {
+                            }
+                        } else {
+                            span { class: "hidden md:inline min-w-0 truncate",
                                 "{needs_attention_count} Attention"
                             }
                         }
                     } else if active_transfers_count > 0 {
                         span { class: "md:hidden leading-none", "{active_transfers_count}" }
-                        span { class: "hidden md:inline", "{active_transfers_count} Active" }
+                        span { class: "hidden md:inline min-w-0 truncate", "{active_transfers_count} Active" }
                     } else {
-                        span { class: "hidden md:inline", "Transfers" }
+                        span { class: "hidden md:inline min-w-0 truncate", "Transfers" }
                     }
                 }
 
@@ -862,7 +867,7 @@ pub fn StudioMobileNav(
                             key: "mob-{section.label()}",
                             href: "{section.href()}",
                             aria_current: if is_active { Some("page") } else { None },
-                            class: "flex-1 flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
+                            class: "flex-1 min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
                             onclick: move |evt| {
                                 evt.prevent_default();
                                 on_navigate.call(section);
@@ -890,7 +895,7 @@ pub fn StudioMobileNav(
                                     }
                                 }
                             }
-                            span { class: "text-[10px] font-medium leading-tight", "{section.label()}" }
+                            span { class: "text-[10px] font-medium leading-tight truncate max-w-full", "{section.label()}" }
                         }
                     }
                 }

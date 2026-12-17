@@ -19,7 +19,8 @@ use client_core::db::{
 };
 use client_core::ffi::{
     default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
-    FfiAudioQualityProfile, FfiAutoDownloadEvent, FfiAutoNodeKind, FfiCachePolicy, FfiCacheStats,
+    FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
+    FfiCachePolicy, FfiCacheStats,
     FfiClientConfig, FfiConnectCommand, FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState,
     FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions, FfiDrainReport, FfiError,
     FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession,
@@ -203,6 +204,7 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
         let tabs = handle.auto_root_tabs();
         assert_eq!(tabs.len(), 4);
         assert_eq!(tabs[0].kind, FfiAutoNodeKind::Tab);
+        assert_eq!(tabs[0].group_kind, None);
 
         // Zero-network sync cover-art miss.
         let miss = handle
@@ -224,6 +226,14 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
             &tmp2, None, false,
         )))
         .unwrap();
+        let library_nodes =
+            futures::executor::block_on(handle2.auto_children("tab:library".into())).unwrap();
+        assert!(library_nodes
+            .iter()
+            .any(|n| n.id == "az:a-d" && n.group_kind == Some(FfiAutoBrowseGroupKind::Artists)));
+        assert!(library_nodes
+            .iter()
+            .any(|n| n.id == "az_album:a-d" && n.group_kind == Some(FfiAutoBrowseGroupKind::Albums)));
         futures::executor::block_on(handle2.set_soulbeet_auth(FfiSoulbeetAuth::SessionCookie {
             token: "cookie-val".to_string(),
         }))

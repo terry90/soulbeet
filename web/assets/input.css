@@ -342,6 +342,12 @@
         -ms-overflow-style: none;
         scrollbar-width: none;
     }
+
+    /* Localized long-word wrapping opt-in (e.g. German/Finnish compound words) */
+    .beet-hyphens {
+        hyphens: auto;
+        overflow-wrap: anywhere;
+    }
 }
 
 @utility safe-top {

@@ -10,6 +10,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
+import org.soulbeet.core.FfiAutoBrowseGroupKind
 import org.soulbeet.core.FfiAutoBrowseNode
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiEndlessTrack
@@ -283,7 +284,9 @@ object AutoBrowseTree {
             if (!node.groupTitle.isNullOrBlank()) {
                 putString(EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE_HINT, node.groupTitle)
             }
-            if (node.groupTitle == GROUP_CONTINUE_LISTENING) {
+            val isContinueListening = node.groupKind == FfiAutoBrowseGroupKind.CONTINUE_LISTENING ||
+                (node.groupKind == null && node.groupTitle == GROUP_CONTINUE_LISTENING)
+            if (isContinueListening) {
                 putInt(
                     EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM,
                     MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,

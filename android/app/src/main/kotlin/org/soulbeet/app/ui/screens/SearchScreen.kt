@@ -243,6 +243,9 @@ fun SearchScreen(
                                 text = filter.label,
                                 style = type.bodySm,
                                 color = if (selected) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

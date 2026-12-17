@@ -691,9 +691,9 @@ pub fn TrackRow(
                             Some(stage) if stage.is_in_flight() => {
                                 let label = stage.badge_label();
                                 rsx! {
-                                    span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                    span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                         IconLoader { size: 13 }
-                                        "{label}"
+                                        span { class: "truncate", "{label}" }
                                     }
                                 }
                             }
@@ -707,20 +707,20 @@ pub fn TrackRow(
                                             r#type: "button",
                                             title: "{tip}",
                                             aria_label: format!("Pick source for {title}"),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 pick_cb.call(());
                                             },
                                             IconSlidersHorizontal { size: 13 }
-                                            "PICK SOURCE"
+                                            span { class: "truncate", "PICK SOURCE" }
                                         }
                                     } else {
                                         span {
                                             title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                             IconSlidersHorizontal { size: 13 }
-                                            "PICK SOURCE"
+                                            span { class: "truncate", "PICK SOURCE" }
                                         }
                                     }
                                 }
@@ -735,19 +735,19 @@ pub fn TrackRow(
                                             r#type: "button",
                                             title: "{tip}",
                                             aria_label: format!("Retry acquiring {title}"),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
                                             },
                                             IconRefreshCw { size: 13 }
-                                            "RETRY"
+                                            span { class: "truncate", "RETRY" }
                                         }
                                     } else {
                                         span {
                                             title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
-                                            "FAILED"
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                            span { class: "truncate", "FAILED" }
                                         }
                                     }
                                 }
@@ -759,14 +759,14 @@ pub fn TrackRow(
                                             r#type: "button",
                                             aria_label: format!("Acquire and play {title}"),
                                             title: "Acquire and play",
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
                                             },
                                             IconPlus { size: 14 }
-                                            span { class: "hidden sm:inline", "Acquire & Play" }
-                                            span { class: "sm:hidden", "Play" }
+                                            span { class: "hidden sm:inline truncate", "Acquire & Play" }
+                                            span { class: "sm:hidden truncate", "Play" }
                                         }
                                     }
                                 }

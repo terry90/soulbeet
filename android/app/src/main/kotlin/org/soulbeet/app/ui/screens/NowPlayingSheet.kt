@@ -111,6 +111,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
@@ -361,7 +362,7 @@ fun NowPlayingSheet(
                             Box(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .widthIn(min = 48.dp)
+                                    .widthIn(min = 48.dp, max = 128.dp)
                                     .clip(SoulbeetShapes.full)
                                     .clickable { showSleepTimerSheet = true }
                                     .semantics {
@@ -392,6 +393,7 @@ fun NowPlayingSheet(
                                             color = colors.accentText,
                                             maxLines = 1,
                                             softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -462,6 +464,7 @@ fun NowPlayingSheet(
                                 onClick = onClaimActiveDevice,
                                 color = colors.leafSolid,
                                 shape = SoulbeetShapes.full,
+                                modifier = Modifier.widthIn(max = 128.dp),
                             ) {
                                 Text(
                                     text = "Play here",
@@ -469,6 +472,7 @@ fun NowPlayingSheet(
                                     color = colors.leafInk,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                                 )
                             }
@@ -910,14 +914,14 @@ fun NowPlayingSheet(
                     // Bottom Utility Strip: Connect Devices, Synced Lyrics, Up Next Queue
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(
                             onClick = onOpenConnect,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             modifier = Modifier
-                                .weight(1f, fill = false)
+                                .weight(1f)
                                 .heightIn(min = 44.dp),
                         ) {
                             Icon(
@@ -930,20 +934,23 @@ fun NowPlayingSheet(
                                 },
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = controlledDevice?.name ?: "Devices",
                                 style = type.bodySm,
                                 color = if (isRemote) colors.leafText else colors.textSecondary,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         TextButton(
                             onClick = onToggleLyrics,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Lyrics,
@@ -951,20 +958,23 @@ fun NowPlayingSheet(
                                 tint = if (state.showLyricsPanel) colors.leafText else colors.textMuted,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "Lyrics",
                                 style = type.bodySm,
                                 color = if (state.showLyricsPanel) colors.leafText else colors.textSecondary,
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         TextButton(
                             onClick = onOpenQueue,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -972,23 +982,32 @@ fun NowPlayingSheet(
                                 tint = colors.textMuted,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             val queueCount = if (effectiveQueue.isNotEmpty()) {
                                 effectiveQueue.size
                             } else {
                                 pb.queueTrackIds.size
                             }
+                            val showQueueCount = !(!isRemote && state.isLoadingQueue && queueCount == 0)
                             Text(
-                                text = if (!isRemote && state.isLoadingQueue && queueCount == 0) {
-                                    "Queue"
-                                } else {
-                                    "Queue ($queueCount)"
-                                },
+                                text = "Queue",
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (showQueueCount) {
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "($queueCount)",
+                                    style = type.monoXs,
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -1071,10 +1090,14 @@ private fun SoulbeetSliderTrack(
             .fillMaxWidth()
             .height(4.dp),
     ) {
+        val isRtl = layoutDirection == LayoutDirection.Rtl
         val y = size.height / 2f
         val stroke = size.height
-        val startX = stroke / 2f
-        val endX = (size.width - startX).coerceAtLeast(startX)
+        val leftX = stroke / 2f
+        val rightX = (size.width - leftX).coerceAtLeast(leftX)
+        val startX = if (isRtl) rightX else leftX
+        val endX = if (isRtl) leftX else rightX
+        val span = endX - startX
         drawLine(
             color = inactiveColor,
             start = Offset(startX, y),
@@ -1083,7 +1106,7 @@ private fun SoulbeetSliderTrack(
             cap = StrokeCap.Round,
         )
         if (clampedBuffered > clamped && bufferedColor != Color.Unspecified) {
-            val bufferedEnd = startX + ((endX - startX) * clampedBuffered)
+            val bufferedEnd = startX + (span * clampedBuffered)
             drawLine(
                 color = bufferedColor,
                 start = Offset(startX, y),
@@ -1093,7 +1116,7 @@ private fun SoulbeetSliderTrack(
             )
         }
         if (clamped > 0f) {
-            val activeEnd = startX + ((endX - startX) * clamped)
+            val activeEnd = startX + (span * clamped)
             drawLine(
                 color = activeColor,
                 start = Offset(startX, y),

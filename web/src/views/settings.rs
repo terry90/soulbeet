@@ -227,7 +227,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
             }
 
             // 2-column Studio Settings workspace on md+, horizontal scrollable pills on mobile
-            div { class: "grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
+            div { class: "grid grid-cols-1 md:grid-cols-[228px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
                 // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
                 nav {
                     role: "tablist",
@@ -416,14 +416,14 @@ fn RailTabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "inline-flex items-center md:w-full gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
+            class: "inline-flex items-center md:w-full min-w-0 gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
             onmounted: move |e| onmounted.call(e),
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
                 TabIcon { tab }
             }
-            span { "{tab.label()}" }
+            span { class: "min-w-0 truncate", "{tab.label()}" }
         }
     }
 }

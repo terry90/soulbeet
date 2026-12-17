@@ -239,7 +239,7 @@ pub fn SetupView() -> Element {
                 div {
                     role: "tablist",
                     aria_label: "Sign-in method",
-                    class: "grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,0.85fr)] gap-1.5",
+                    class: "grid grid-cols-3 gap-1.5",
                     button {
                         r#type: "button",
                         role: "tab",

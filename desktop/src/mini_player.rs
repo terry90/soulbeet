@@ -158,9 +158,9 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                     if track.is_discovery {
                                         span {
                                             title: "Preview: plays are not counted until kept",
-                                            class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                            class: "inline-flex items-center gap-0.5 max-w-[96px] px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                                             IconSparkles { size: 10 }
-                                            "Preview"
+                                            span { class: "truncate", "Preview" }
                                         }
                                     }
                                 }

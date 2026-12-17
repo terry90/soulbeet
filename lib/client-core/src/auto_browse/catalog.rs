@@ -315,6 +315,7 @@ impl AutoBrowseEngine {
                     is_offline_ready: saved > 0 && saved == total,
                     is_pending_discovery: false,
                     group_title: None,
+                    group_kind: None,
                     sleeve_slug: None,
                 }
             })

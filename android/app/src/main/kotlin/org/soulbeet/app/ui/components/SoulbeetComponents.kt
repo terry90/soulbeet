@@ -282,17 +282,43 @@ internal fun extractCleanFallbackInitial(title: String): String? {
     return firstAlnum.uppercaseChar().toString()
 }
 
+private fun resolveSleeveSlugFromI18nKey(i18nKey: String?): String? {
+    val key = i18nKey?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+    val mapped = when {
+        key == "mix.taste_island.specialty.musical" -> "taste_island_specialty_musical"
+        key == "mix.taste_island.specialty.holiday" -> "taste_island_specialty_holiday"
+        key == "mix.taste_island.specialty.kids" -> "taste_island_specialty_kids"
+        key.startsWith("mix.taste_island.core.") -> {
+            val ordinal = key.removePrefix("mix.taste_island.core.").toIntOrNull()
+            if (ordinal != null && ordinal >= 1) "taste_island_core_$ordinal" else return null
+        }
+        else -> normalizeMixSlug(key)
+    }
+    return if (mixSleeveSpecFor(mapped).motif != MixMotif.FALLBACK ||
+        mapped.startsWith("taste_island_")
+    ) {
+        mapped
+    } else {
+        null
+    }
+}
+
 /**
- * Resolves a playlist's [slug], [name], and [kind] to a known Midnight Studio Mix Sleeve slug
- * when it matches a curated/seasonal/moment Soulbeet mix. Returns `null` for regular user
- * playlists and custom smart playlists (e.g. `[T] 3+ Stars - Random`) so they display Navidrome's
- * real 2x2 collage or the Midnight Studio playlist emblem fallback.
+ * Resolves a playlist's [i18nKey], [slug], [name], and [kind] to a known Midnight Studio Mix Sleeve
+ * slug when it matches a curated/seasonal/moment Soulbeet mix. Matches [i18nKey] and [slug] before
+ * falling back to legacy English title matching so localized playlist names keep their sleeve
+ * artwork. Returns `null` for regular user playlists and custom smart playlists (e.g.
+ * `[T] 3+ Stars - Random`) so they display Navidrome's real 2x2 collage or the Midnight Studio
+ * playlist emblem fallback.
  */
 internal fun resolvePlaylistSleeveSlug(
     name: String,
     slug: String? = null,
     kind: String? = null,
+    i18nKey: String? = null,
 ): String? {
+    resolveSleeveSlugFromI18nKey(i18nKey)?.let { return it }
+
     val trimmedSlug = slug?.trim()?.takeIf { it.isNotEmpty() }
     if (trimmedSlug != null) {
         val normalized = normalizeMixSlug(trimmedSlug)
@@ -373,12 +399,13 @@ fun PlaylistArtwork(
     modifier: Modifier = Modifier,
     slug: String? = null,
     kind: String? = null,
+    i18nKey: String? = null,
     shape: Shape = SoulbeetShapes.xs,
     showBorder: Boolean = true,
     isActive: Boolean = false,
 ) {
-    val sleeveSlug = remember(name, slug, kind) {
-        resolvePlaylistSleeveSlug(name = name, slug = slug, kind = kind)
+    val sleeveSlug = remember(name, slug, kind, i18nKey) {
+        resolvePlaylistSleeveSlug(name = name, slug = slug, kind = kind, i18nKey = i18nKey)
     }
     if (sleeveSlug != null) {
         val spec = remember(sleeveSlug) { mixSleeveSpecFor(sleeveSlug) }
@@ -1157,7 +1184,7 @@ fun DiscoveryCurationRow(
                 .alpha(disabledAlpha),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1173,6 +1200,8 @@ fun DiscoveryCurationRow(
                     style = type.body,
                     color = colors.crimsonText,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1206,7 +1235,7 @@ fun DiscoveryCurationRow(
                 onKeep()
             },
             enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.leafSolid,
                 contentColor = colors.leafInk,
@@ -1228,6 +1257,8 @@ fun DiscoveryCurationRow(
                 text = "Keep",
                 style = type.body,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

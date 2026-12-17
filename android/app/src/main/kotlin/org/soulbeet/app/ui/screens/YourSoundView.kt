@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CloudOff
@@ -546,7 +546,8 @@ private fun YourSoundPortraitBody(
                             color = colors.textPrimary,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.width(52.dp),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(min = 52.dp, max = 96.dp),
                         )
                         Box(
                             modifier = Modifier

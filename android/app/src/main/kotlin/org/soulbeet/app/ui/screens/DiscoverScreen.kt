@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -557,10 +558,10 @@ fun DiscoverScreen(
 
                 // 2a. Daily Mixes (silently omitted when empty)
                 if (sections.hasDailyMixes) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "Daily Mixes",
@@ -568,13 +569,16 @@ fun DiscoverScreen(
                             color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .align(Alignment.CenterVertically)
+                                .padding(end = 8.dp),
                         )
                         if (sections.specialtyDailyMixes.isNotEmpty() && sections.coreDailyMixes.isNotEmpty()) {
                             DailyMixSegmentedSwitch(
                                 selected = effectiveDailyTab,
                                 specialtyCount = sections.specialtyDailyMixes.size,
                                 onSelect = { dailyMixTab = it },
+                                modifier = Modifier.align(Alignment.CenterVertically),
                             )
                         }
                     }
@@ -913,11 +917,13 @@ private fun DailyMixSegmentedSwitch(
                 color = if (coreSelected) colors.surfaceHighest else Color.Transparent,
                 shape = SoulbeetShapes.full,
                 border = if (coreSelected) BorderStroke(1.dp, colors.borderStrong) else null,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(max = 136.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "Core",
@@ -927,6 +933,7 @@ private fun DailyMixSegmentedSwitch(
                         color = if (coreSelected) colors.textPrimary else colors.textMuted,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -937,11 +944,13 @@ private fun DailyMixSegmentedSwitch(
                 color = if (specSelected) colors.surfaceHighest else Color.Transparent,
                 shape = SoulbeetShapes.full,
                 border = if (specSelected) BorderStroke(1.dp, colors.borderStrong) else null,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(max = 164.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "Specialty ($specialtyCount)",
@@ -951,6 +960,7 @@ private fun DailyMixSegmentedSwitch(
                         color = if (specSelected) colors.textPrimary else colors.textMuted,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
