@@ -44,8 +44,7 @@ use crate::cache::CacheManager;
 use crate::connect::{ConnectClient, ConnectState};
 use crate::error::{CoreError, CoreResult};
 use crate::locale::{
-    normalize_preference_input, LocaleState, CURSOR_RESOLVED_LOCALE, CURSOR_UI_LOCALE,
-    CURSOR_UI_LOCALE_DIRTY,
+    normalize_preference_input, LocaleState, CURSOR_UI_LOCALE, CURSOR_UI_LOCALE_DIRTY,
 };
 use crate::models::{
     AudioQualityProfile, AutoBrowseNode, CachePolicy, CacheStats, ClientBootstrapDto, ClientConfig,
@@ -296,14 +295,16 @@ impl SoulbeetCore {
         match normalized {
             Some(loc) => {
                 let tag = loc.bcp47().to_string();
+                let active_gen = self.locale.set_active_in_memory(loc);
+                self.locale.set_preference_in_memory(Some(tag.clone()));
                 db::set_cursor(&self.pool, CURSOR_UI_LOCALE, &tag).await?;
-                db::set_cursor(&self.pool, CURSOR_RESOLVED_LOCALE, &tag).await?;
-                self.locale.set_preference_in_memory(Some(tag));
-                self.locale.set_active_in_memory(loc);
+                self.locale
+                    .persist_resolved_if_current(&self.pool, loc, active_gen)
+                    .await?;
             }
             None => {
-                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
                 self.locale.set_preference_in_memory(None);
+                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
             }
         }
         db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "1").await?;
@@ -330,11 +331,10 @@ impl SoulbeetCore {
         let gen = self.locale.set_active_in_memory(resolved);
         let pool = self.pool.clone();
         let locale_state = self.locale.clone();
-        let tag = resolved.bcp47();
         self.runtime.spawn(async move {
-            if locale_state.active_generation() == gen {
-                let _ = db::set_cursor(&pool, CURSOR_RESOLVED_LOCALE, tag).await;
-            }
+            let _ = locale_state
+                .persist_resolved_if_current(&pool, resolved, gen)
+                .await;
         });
     }
 

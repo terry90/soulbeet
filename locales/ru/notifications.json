@@ -1,0 +1,12 @@
+{
+  "notifications.title": "Уведомления",
+  "notifications.empty": "Уведомлений пока нет.",
+  "notifications.mark_all_read": "Прочитать все",
+  "notifications.unread_count": {
+    "one": "{count} непрочитанное уведомление",
+    "few": "{count} непрочитанных уведомления",
+    "many": "{count} непрочитанных уведомлений",
+    "other": "{count} непрочитанных уведомления"
+  },
+  "notifications.download_complete": "«{title}» уже в вашей медиатеке."
+}

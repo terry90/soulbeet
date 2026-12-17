@@ -68,12 +68,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -84,6 +86,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
+import org.soulbeet.app.R
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -310,7 +313,7 @@ private fun MainStudioShell(
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
             SoulbeetTopAppBar(
-                title = state.selectedTab.label,
+                title = stringResource(state.selectedTab.labelRes()),
                 offlineOnly = state.config.offlineOnly,
                 unreadNotifications = state.unreadNotificationCount,
                 activeTransfers = state.activeTransfersCount,
@@ -388,43 +391,11 @@ private fun MainStudioShell(
 
                 HorizontalDivider(color = colors.borderSubtle)
 
-                NavigationBar(
-                    containerColor = colors.surface,
-                    contentColor = colors.textPrimary,
-                    tonalElevation = 0.dp,
+                SoulbeetBottomNavigationBar(
+                    selectedTab = state.selectedTab,
+                    onSelectTab = viewModel::selectTab,
                     modifier = Modifier.navigationBarsPadding(),
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val selected = state.selectedTab == tab
-                        val icon = when (tab) {
-                            AppTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
-                            AppTab.DISCOVER -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
-                            AppTab.SEARCH -> if (selected) Icons.Filled.Search else Icons.Outlined.Search
-                            AppTab.LIBRARY -> if (selected) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic
-                        }
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { viewModel.selectTab(tab) },
-                            icon = { Icon(imageVector = icon, contentDescription = tab.label) },
-                            label = {
-                                Text(
-                                    text = tab.label,
-                                    style = type.monoXs,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = colors.leafText,
-                                selectedTextColor = colors.leafText,
-                                indicatorColor = colors.leafSurface,
-                                unselectedIconColor = colors.textMuted,
-                                unselectedTextColor = colors.textMuted,
-                            ),
-                        )
-                    }
-                }
+                )
             }
         },
     ) { innerPadding ->
@@ -1091,6 +1062,76 @@ private fun MainStudioShell(
     }
 }
 
+internal fun AppTab.labelRes(): Int = when (this) {
+    AppTab.HOME -> R.string.android_nav_home
+    AppTab.DISCOVER -> R.string.android_nav_discover
+    AppTab.SEARCH -> R.string.android_nav_search
+    AppTab.LIBRARY -> R.string.android_nav_library
+}
+
+@Composable
+internal fun SoulbeetBottomNavigationBar(
+    selectedTab: AppTab,
+    onSelectTab: (AppTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val navLabelStyle = if (fontScale > 1.15f) {
+        type.bodySm.copy(
+            fontSize = 9.5.sp,
+            lineHeight = 12.sp,
+            letterSpacing = (-0.02).em,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+        )
+    } else {
+        type.bodySm.copy(
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+        )
+    }
+    NavigationBar(
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        tonalElevation = 0.dp,
+        modifier = modifier,
+    ) {
+        AppTab.entries.forEach { tab ->
+            val selected = selectedTab == tab
+            val label = stringResource(tab.labelRes())
+            val icon = when (tab) {
+                AppTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+                AppTab.DISCOVER -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
+                AppTab.SEARCH -> if (selected) Icons.Filled.Search else Icons.Outlined.Search
+                AppTab.LIBRARY -> if (selected) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic
+            }
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelectTab(tab) },
+                icon = { Icon(imageVector = icon, contentDescription = label) },
+                label = {
+                    Text(
+                        text = label,
+                        style = navLabelStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.leafText,
+                    selectedTextColor = colors.leafText,
+                    indicatorColor = colors.leafSurface,
+                    unselectedIconColor = colors.textMuted,
+                    unselectedTextColor = colors.textMuted,
+                ),
+            )
+        }
+    }
+}
+
 @Composable
 private fun SoulbeetTopAppBar(
     title: String,
@@ -1149,7 +1190,7 @@ private fun SoulbeetTopAppBar(
                     ) {
                         Icon(
                             imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = "Connect devices",
+                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
                             tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
                         )
                     }
@@ -1159,9 +1200,9 @@ private fun SoulbeetTopAppBar(
                 val hasUnread = unreadNotifications > 0
                 val notifBadgeText = if (unreadNotifications > 9) "9+" else "$unreadNotifications"
                 val notifDescription = if (hasUnread) {
-                    "Notifications: $unreadNotifications unread"
+                    stringResource(R.string.android_topbar_notifications_unread_cd, unreadNotifications)
                 } else {
-                    "Notifications"
+                    stringResource(R.string.android_topbar_notifications_cd)
                 }
                 IconButton(
                     onClick = onOpenNotifications,
@@ -1226,7 +1267,7 @@ private fun SoulbeetTopAppBar(
                     hasActive ->
                         "Server transfers: $activeTransfers active"
                     else ->
-                        "Server transfers"
+                        stringResource(R.string.android_topbar_transfers_cd)
                 }
                 IconButton(
                     onClick = onOpenTransfers,
@@ -1271,9 +1312,9 @@ private fun SoulbeetTopAppBar(
                 val offlineGoldSurface = colors.goldSurface
                 val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
                 val statusDescription = if (offlineOnly) {
-                    "Offline Only active. Tap to go online"
+                    stringResource(R.string.android_topbar_offline_active_cd)
                 } else {
-                    "Online. Tap to switch to Offline Only"
+                    stringResource(R.string.android_topbar_online_cd)
                 }
                 Box(
                     modifier = Modifier
@@ -1306,7 +1347,7 @@ private fun SoulbeetTopAppBar(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = "Offline",
+                                    text = stringResource(R.string.android_topbar_offline),
                                     style = type.monoXs,
                                     color = offlineGold,
                                     maxLines = 1,
@@ -1335,7 +1376,7 @@ private fun SoulbeetTopAppBar(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = stringResource(R.string.android_topbar_settings_cd),
                         tint = colors.textSecondary,
                     )
                 }
@@ -1430,9 +1471,9 @@ private fun FloatingMiniPlayer(
                     }
                     Text(
                         text = if (pb.isPlaying) {
-                            "Listening on ${controlledDevice.name}"
+                            stringResource(R.string.android_player_listening_on, controlledDevice.name)
                         } else {
-                            "Controlling ${controlledDevice.name}"
+                            stringResource(R.string.android_player_controlling, controlledDevice.name)
                         },
                         style = type.monoXs,
                         color = colors.leafText,
@@ -1441,7 +1482,7 @@ private fun FloatingMiniPlayer(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "DEVICES",
+                        text = stringResource(R.string.android_player_devices).uppercase(),
                         style = type.monoXs,
                         color = colors.leafText.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -1485,7 +1526,11 @@ private fun FloatingMiniPlayer(
                 ) {
                     Text(
                         text = pb.title.ifBlank {
-                            if (controlledDevice != null) "Nothing playing" else "Soulbeet"
+                            if (controlledDevice != null) {
+                                stringResource(R.string.android_player_nothing_playing)
+                            } else {
+                                stringResource(R.string.app_name)
+                            }
                         },
                         style = type.body,
                         color = colors.textPrimary,
@@ -1511,18 +1556,19 @@ private fun FloatingMiniPlayer(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (pb.isPendingDiscovery) {
+                            val previewCd = stringResource(R.string.android_player_preview_cd)
                             Surface(
                                 color = colors.accentSurface,
                                 shape = SoulbeetShapes.full,
                                 border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
                                 modifier = Modifier
-                                    .widthIn(max = 96.dp)
+                                    .widthIn(max = 108.dp)
                                     .semantics {
-                                        contentDescription = "Preview, not scrobbled until kept"
+                                        contentDescription = previewCd
                                     },
                             ) {
                                 Text(
-                                    text = "PREVIEW",
+                                    text = stringResource(R.string.android_player_preview).uppercase(),
                                     style = type.monoXs,
                                     color = colors.accentText,
                                     maxLines = 1,
@@ -1545,7 +1591,7 @@ private fun FloatingMiniPlayer(
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = "Connect devices",
+                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
                             tint = when {
                                 isRemote -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
@@ -1570,13 +1616,15 @@ private fun FloatingMiniPlayer(
                         if (pb.isPendingDiscovery) {
                             Icon(
                                 imageVector = Icons.Filled.Check,
-                                contentDescription = "Keep Discovery track",
+                                contentDescription = stringResource(R.string.android_player_keep_discovery_cd),
                                 tint = colors.leafText,
                             )
                         } else {
                             Icon(
                                 imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = if (pb.isStarred) "Remove from favorites" else "Favorite track",
+                                contentDescription = stringResource(
+                                    if (pb.isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
+                                ),
                                 tint = if (pb.isStarred) colors.accentText else colors.textMuted,
                             )
                         }
@@ -1593,7 +1641,9 @@ private fun FloatingMiniPlayer(
                     val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
                     Icon(
                         imageVector = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (showPause) "Pause" else "Play",
+                        contentDescription = stringResource(
+                            if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
+                        ),
                         tint = colors.leafText,
                         modifier = Modifier.size(28.dp),
                     )

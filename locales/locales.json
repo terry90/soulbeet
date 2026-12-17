@@ -32,6 +32,14 @@
       "tier": "complete",
       "dir": "ltr",
       "plural_rule": "es"
+    },
+    {
+      "code": "ru",
+      "native_name": "Русский",
+      "english_name": "Russian",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "slavic_ru"
     }
   ]
 }

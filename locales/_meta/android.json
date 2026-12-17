@@ -60,5 +60,590 @@
     "max_chars": 24,
     "context": "Android Auto browse root shelf for resuming listening",
     "android": "media"
+  },
+
+  "auto_tab_for_you": {
+    "slot": "android_auto_tab",
+    "max_chars": 15,
+    "context": "Android Auto root tab for personalized recommendations and mixes"
+  },
+  "auto_tab_playlists": {
+    "slot": "android_auto_tab",
+    "max_chars": 15,
+    "context": "Android Auto root tab for user and smart playlists"
+  },
+  "auto_tab_library": {
+    "slot": "android_auto_tab",
+    "max_chars": 15,
+    "context": "Android Auto root tab for the user's music library"
+  },
+  "auto_tab_radio": {
+    "slot": "android_auto_tab",
+    "max_chars": 15,
+    "context": "Android Auto root tab for radio stations"
+  },
+
+  "auto_group_right_now": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto For You section header for right-now contextual mixes"
+  },
+  "auto_group_daily_mixes": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto For You section header for daily mixes"
+  },
+  "auto_group_discover": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto For You section header for discovery playlists and picks"
+  },
+  "auto_group_continue_listening": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto For You section header for resuming the last session"
+  },
+  "auto_group_quick_stations": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto Radio section header for shuffle and mood stations"
+  },
+  "auto_group_genres": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto Radio section header for genre radio stations"
+  },
+  "auto_group_artist_radio": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto Radio section header for artist radio stations"
+  },
+  "auto_group_artists": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto Library section header for A-Z artist buckets"
+  },
+  "auto_group_albums": {
+    "slot": "android_auto_group",
+    "max_chars": 24,
+    "context": "Android Auto Library section header for A-Z album buckets"
+  },
+
+  "auto_browse_downloads": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto Library folder for offline downloaded tracks"
+  },
+  "auto_browse_no_downloads": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto subtitle when no tracks are downloaded offline"
+  },
+  "auto_browse_songs_ready": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto subtitle showing how many offline songs are ready"
+  },
+  "auto_browse_recently_added": {
+    "slot": "android_auto_item",
+    "max_chars": 24,
+    "context": "Android Auto Library folder for recently added albums"
+  },
+  "auto_browse_recent_artists": {
+    "slot": "android_auto_item",
+    "max_chars": 24,
+    "context": "Android Auto Library folder for recent artists"
+  },
+  "auto_browse_artists": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 16,
+    "context": "Android Auto subtitle label for artist catalog buckets"
+  },
+  "auto_browse_albums": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 16,
+    "context": "Android Auto subtitle label for album catalog buckets"
+  },
+  "auto_browse_library_shuffle": {
+    "slot": "android_auto_item",
+    "max_chars": 24,
+    "context": "Android Auto Radio quick station to shuffle the library"
+  },
+  "auto_browse_drive_mix": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto built-in Drive Mix playlist title"
+  },
+  "auto_browse_new_picks": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto folder for pending discovery triage tracks"
+  },
+  "auto_browse_starred_favorites": {
+    "slot": "android_auto_item",
+    "max_chars": 24,
+    "context": "Android Auto playlist entry for starred favorite tracks"
+  },
+  "auto_browse_mood_upbeat": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto upbeat mood radio station title"
+  },
+  "auto_browse_mood_upbeat_sub": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto upbeat mood radio station subtitle"
+  },
+  "auto_browse_mood_chill": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto chill mood radio station title"
+  },
+  "auto_browse_mood_chill_sub": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto chill mood radio station subtitle"
+  },
+  "auto_browse_mood_late_night": {
+    "slot": "android_auto_item",
+    "max_chars": 20,
+    "context": "Android Auto late night mood radio station title"
+  },
+  "auto_browse_mood_late_night_sub": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto late night mood radio station subtitle"
+  },
+  "auto_browse_genre_radio": {
+    "slot": "android_auto_item",
+    "max_chars": 28,
+    "context": "Android Auto genre radio station title template"
+  },
+  "auto_browse_artist_radio": {
+    "slot": "android_auto_item",
+    "max_chars": 28,
+    "context": "Android Auto artist radio station title template"
+  },
+  "auto_browse_artist_station": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 28,
+    "context": "Android Auto subtitle for an artist radio station"
+  },
+  "auto_browse_downloaded_count": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto subtitle when all tracks or offline tracks are downloaded"
+  },
+  "auto_browse_downloaded_of_total": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 38,
+    "context": "Android Auto subtitle showing partial offline download progress"
+  },
+  "auto_browse_album_count": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 24,
+    "context": "Android Auto artist subtitle showing number of albums"
+  },
+  "auto_browse_resume_elapsed": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 40,
+    "context": "Android Auto continue-listening subtitle with artist and elapsed position"
+  },
+
+  "android_nav_home": {
+    "slot": "android_bottom_nav",
+    "max_chars": 12,
+    "context": "Android bottom navigation tab label for Home",
+    "android": "app"
+  },
+  "android_nav_discover": {
+    "slot": "android_bottom_nav",
+    "max_chars": 12,
+    "context": "Android bottom navigation tab label for Discover",
+    "android": "app"
+  },
+  "android_nav_search": {
+    "slot": "android_bottom_nav",
+    "max_chars": 12,
+    "context": "Android bottom navigation tab label for Search",
+    "android": "app"
+  },
+  "android_nav_library": {
+    "slot": "android_bottom_nav",
+    "max_chars": 14,
+    "context": "Android bottom navigation tab label for Library",
+    "android": "app"
+  },
+
+  "android_topbar_offline": {
+    "slot": "android_badge",
+    "max_chars": 14,
+    "context": "Top app bar pill shown when Offline Only mode is active",
+    "android": "app"
+  },
+  "android_topbar_offline_active_cd": {
+    "slot": "android_a11y",
+    "max_chars": 64,
+    "context": "Accessibility description for Offline toggle when offline mode is active",
+    "android": "app"
+  },
+  "android_topbar_online_cd": {
+    "slot": "android_a11y",
+    "max_chars": 64,
+    "context": "Accessibility description for Offline toggle when online",
+    "android": "app"
+  },
+  "android_topbar_connect_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for Connect devices button",
+    "android": "app"
+  },
+  "android_topbar_notifications_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for notifications button",
+    "android": "app"
+  },
+  "android_topbar_notifications_unread_cd": {
+    "slot": "android_a11y",
+    "max_chars": 48,
+    "context": "Accessibility description for notifications button with unread count",
+    "android": "app"
+  },
+  "android_topbar_transfers_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for server transfers button",
+    "android": "app"
+  },
+  "android_topbar_settings_cd": {
+    "slot": "android_a11y",
+    "max_chars": 24,
+    "context": "Accessibility description for settings button",
+    "android": "app"
+  },
+
+  "android_player_devices": {
+    "slot": "android_utility_button",
+    "max_chars": 14,
+    "context": "Mini player and Now Playing utility button label for Connect devices",
+    "android": "app"
+  },
+  "android_player_lyrics": {
+    "slot": "android_utility_button",
+    "max_chars": 14,
+    "context": "Now Playing utility button label for synced lyrics",
+    "android": "app"
+  },
+  "android_player_queue": {
+    "slot": "android_utility_button",
+    "max_chars": 14,
+    "context": "Now Playing utility button label for playback queue",
+    "android": "app"
+  },
+  "android_player_preview": {
+    "slot": "android_badge",
+    "max_chars": 14,
+    "context": "Compact pill badge indicating a pending discovery preview track",
+    "android": "app"
+  },
+  "android_player_preview_cd": {
+    "slot": "android_a11y",
+    "max_chars": 64,
+    "context": "Accessibility description explaining a preview track is not scrobbled until kept",
+    "android": "app"
+  },
+  "android_player_play_here": {
+    "slot": "android_pill_action",
+    "max_chars": 18,
+    "context": "Compact pill button to transfer remote playback onto this phone",
+    "android": "app"
+  },
+  "android_player_local": {
+    "slot": "android_pill_action",
+    "max_chars": 12,
+    "context": "Compact pill button to switch back to local playback",
+    "android": "app"
+  },
+  "android_player_listening_on": {
+    "slot": "android_banner",
+    "max_chars": 40,
+    "context": "Banner text showing active playback on another Connect device",
+    "android": "app"
+  },
+  "android_player_controlling": {
+    "slot": "android_banner",
+    "max_chars": 40,
+    "context": "Banner text showing remote control of a paused Connect device",
+    "android": "app"
+  },
+  "android_player_nothing_playing": {
+    "slot": "android_label",
+    "max_chars": 28,
+    "context": "Fallback player title when nothing is playing",
+    "android": "app"
+  },
+  "android_player_play_cd": {
+    "slot": "android_a11y",
+    "max_chars": 20,
+    "context": "Accessibility description for Play button",
+    "android": "app"
+  },
+  "android_player_pause_cd": {
+    "slot": "android_a11y",
+    "max_chars": 20,
+    "context": "Accessibility description for Pause button",
+    "android": "app"
+  },
+  "android_player_next_cd": {
+    "slot": "android_a11y",
+    "max_chars": 24,
+    "context": "Accessibility description for Next track button",
+    "android": "app"
+  },
+  "android_player_prev_cd": {
+    "slot": "android_a11y",
+    "max_chars": 24,
+    "context": "Accessibility description for Previous track button",
+    "android": "app"
+  },
+  "android_player_shuffle_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for Shuffle toggle button",
+    "android": "app"
+  },
+  "android_player_repeat_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for Repeat cycle button",
+    "android": "app"
+  },
+  "android_player_collapse_cd": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility description for collapsing the Now Playing sheet",
+    "android": "app"
+  },
+  "android_player_playing_from": {
+    "slot": "android_eyebrow",
+    "max_chars": 24,
+    "context": "Small uppercase header above the playback source name in Now Playing",
+    "android": "app"
+  },
+  "android_player_remote_control": {
+    "slot": "android_eyebrow",
+    "max_chars": 24,
+    "context": "Small uppercase header in Now Playing when controlling a remote device",
+    "android": "app"
+  },
+  "android_player_star_cd": {
+    "slot": "android_a11y",
+    "max_chars": 24,
+    "context": "Accessibility description for starring/favoriting a track",
+    "android": "app"
+  },
+  "android_player_unstar_cd": {
+    "slot": "android_a11y",
+    "max_chars": 28,
+    "context": "Accessibility description for removing a track from favorites",
+    "android": "app"
+  },
+  "android_player_star_and_keep_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for starring and keeping a discovery track",
+    "android": "app"
+  },
+  "android_player_keep_discovery_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for mini player Keep discovery button",
+    "android": "app"
+  },
+  "android_player_remove_library_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for removing a track from the library",
+    "android": "app"
+  },
+  "android_player_add_playlist_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for adding a track to a playlist",
+    "android": "app"
+  },
+  "android_player_share_cd": {
+    "slot": "android_a11y",
+    "max_chars": 24,
+    "context": "Accessibility description for sharing a track",
+    "android": "app"
+  },
+  "android_player_track_radio_cd": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Accessibility description for starting track radio",
+    "android": "app"
+  },
+
+  "android_curation_drop": {
+    "slot": "android_curation_pill",
+    "max_chars": 14,
+    "context": "Discovery curation pill button label to drop/discard a track",
+    "android": "app"
+  },
+  "android_curation_keep": {
+    "slot": "android_curation_pill",
+    "max_chars": 14,
+    "context": "Discovery curation pill button label to keep a track",
+    "android": "app"
+  },
+
+  "android_sleep_timer_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 24,
+    "context": "Sleep Timer sheet title and button content description",
+    "android": "app"
+  },
+  "android_sleep_timer_active_cd": {
+    "slot": "android_a11y",
+    "max_chars": 48,
+    "context": "Accessibility description when the sleep timer is active",
+    "android": "app"
+  },
+  "android_sleep_timer_subtitle": {
+    "slot": "android_sheet_subtitle",
+    "max_chars": 64,
+    "context": "Sleep Timer sheet description when inactive",
+    "android": "app"
+  },
+  "android_sleep_timer_end_of_track": {
+    "slot": "android_option",
+    "max_chars": 24,
+    "context": "Sleep Timer option to stop at the end of the current track",
+    "android": "app"
+  },
+  "android_sleep_timer_end_of_track_sub": {
+    "slot": "android_option_sub",
+    "max_chars": 52,
+    "context": "Sleep Timer subtitle for the End of Track option",
+    "android": "app"
+  },
+  "android_sleep_timer_stops_cleanly": {
+    "slot": "android_option_sub",
+    "max_chars": 52,
+    "context": "Active Sleep Timer subtitle for End of Track mode",
+    "android": "app"
+  },
+  "android_sleep_timer_fade_hint": {
+    "slot": "android_option_sub",
+    "max_chars": 52,
+    "context": "Active Sleep Timer subtitle explaining the fade-out",
+    "android": "app"
+  },
+  "android_sleep_timer_turn_off": {
+    "slot": "android_button",
+    "max_chars": 18,
+    "context": "Button to cancel an active sleep timer",
+    "android": "app"
+  },
+  "android_sleep_timer_min_unit": {
+    "slot": "android_unit",
+    "max_chars": 8,
+    "context": "Short minutes unit label on sleep timer preset tiles",
+    "android": "app"
+  },
+
+  "android_endless_title": {
+    "slot": "android_section_title",
+    "max_chars": 20,
+    "context": "Queue sheet Endless playback section title",
+    "android": "app"
+  },
+  "android_endless_title_count": {
+    "slot": "android_section_title",
+    "max_chars": 28,
+    "context": "Queue sheet Endless playback title with track count",
+    "android": "app"
+  },
+  "android_endless_paused_repeat": {
+    "slot": "android_hint",
+    "max_chars": 48,
+    "context": "Hint shown when Endless playback is paused because Repeat is enabled",
+    "android": "app"
+  },
+  "android_endless_description": {
+    "slot": "android_hint",
+    "max_chars": 64,
+    "context": "Short description of Endless playback when disabled",
+    "android": "app"
+  },
+  "android_endless_loading": {
+    "slot": "android_hint",
+    "max_chars": 48,
+    "context": "Loading status while fetching Endless tracks",
+    "android": "app"
+  },
+  "android_endless_refresh_cd": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility description for refreshing Endless tracks",
+    "android": "app"
+  },
+  "android_endless_feel_tight": {
+    "slot": "android_segmented_3",
+    "max_chars": 14,
+    "context": "Endless Feel segmented option for close/similar tracks",
+    "android": "app"
+  },
+  "android_endless_feel_balanced": {
+    "slot": "android_segmented_3",
+    "max_chars": 14,
+    "context": "Endless Feel segmented option for balanced similarity",
+    "android": "app"
+  },
+  "android_endless_feel_adventurous": {
+    "slot": "android_segmented_3",
+    "max_chars": 14,
+    "context": "Endless Feel segmented option for adventurous discovery",
+    "android": "app"
+  },
+
+  "android_queue_up_next": {
+    "slot": "android_sheet_title",
+    "max_chars": 20,
+    "context": "Up Next queue sheet title",
+    "android": "app"
+  },
+  "android_queue_clear": {
+    "slot": "android_button",
+    "max_chars": 20,
+    "context": "Button to clear the playback queue",
+    "android": "app"
+  },
+  "android_queue_empty": {
+    "slot": "android_empty_state",
+    "max_chars": 28,
+    "context": "Empty state text when the queue has no tracks",
+    "android": "app"
+  },
+  "android_connect_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 24,
+    "context": "Connect Devices bottom sheet title",
+    "android": "app"
+  },
+  "android_connect_use_local": {
+    "slot": "android_pill_action",
+    "max_chars": 18,
+    "context": "Pill button to switch back to local device control",
+    "android": "app"
+  },
+  "android_connect_play_phone": {
+    "slot": "android_pill_action",
+    "max_chars": 24,
+    "context": "Pill button to transfer playback onto this Android phone",
+    "android": "app"
   }
 }

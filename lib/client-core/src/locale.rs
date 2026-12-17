@@ -30,6 +30,7 @@ pub struct LocaleState {
     active: StdRwLock<Locale>,
     pref_gen: AtomicU64,
     active_gen: AtomicU64,
+    resolved_write_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for LocaleState {
@@ -45,6 +46,7 @@ impl LocaleState {
             active: StdRwLock::new(active),
             pref_gen: AtomicU64::new(0),
             active_gen: AtomicU64::new(0),
+            resolved_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -113,6 +115,21 @@ impl LocaleState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = locale;
         gen
+    }
+
+    /// Serializes SQLite persistence of `CURSOR_RESOLVED_LOCALE` under a mutex so an older
+    /// background `set_active_locale` task can never overwrite a newer generation.
+    pub async fn persist_resolved_if_current(
+        &self,
+        pool: &SqlitePool,
+        locale: Locale,
+        gen: u64,
+    ) -> CoreResult<()> {
+        let _guard = self.resolved_write_lock.lock().await;
+        if self.active_generation() == gen {
+            db::set_cursor(pool, CURSOR_RESOLVED_LOCALE, locale.bcp47()).await?;
+        }
+        Ok(())
     }
 }
 

@@ -67,6 +67,7 @@ class LocaleManagerTest {
         assertEquals("Automatique (Système)", LocalizedContext.wrap(context, "fr").getString(R.string.settings_language_auto))
         assertEquals("Automatisch (System)", LocalizedContext.wrap(context, "de").getString(R.string.settings_language_auto))
         assertEquals("Automático (Sistema)", LocalizedContext.wrap(context, "es").getString(R.string.settings_language_auto))
+        assertEquals("Авто (система)", LocalizedContext.wrap(context, "ru").getString(R.string.settings_language_auto))
         assertEquals("Auto (System)", LocalizedContext.wrap(context, "en").getString(R.string.settings_language_auto))
     }
 }

@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::{
     submitted_text, Autofill, FieldKind, FieldLook, IconEye, IconEyeOff, IconLoader, Logo,
@@ -38,6 +39,7 @@ pub struct Props {
 
 #[component]
 pub fn Login(props: Props) -> Element {
+    let t = use_i18n();
     let mut error = use_signal(|| "".to_string());
     let mut is_submitting = use_signal(|| false);
     let mut proxy_submitting = use_signal(|| false);
@@ -102,7 +104,7 @@ pub fn Login(props: Props) -> Element {
               "Soulbeet"
             }
             p { class: "text-sm text-beet-text-secondary mt-1",
-              "Sign in to your personal studio"
+              "{t.auth_subtitle()}"
             }
           }
 
@@ -123,21 +125,21 @@ pub fn Login(props: Props) -> Element {
                 label {
                   class: "block text-xs font-medium text-beet-text-secondary mb-1.5",
                   r#for: "login-username",
-                  "Username"
+                  "{t.auth_username_label()}"
                 }
                 TextInput {
                   look: FieldLook::Login,
                   id: "login-username",
                   name: USERNAME,
                   autofill: Autofill::Username,
-                  placeholder: "Enter username",
+                  placeholder: t.auth_username_placeholder(),
                 }
               }
               div {
                 label {
                   class: "block text-xs font-medium text-beet-text-secondary mb-1.5",
                   r#for: "login-password",
-                  "Password"
+                  "{t.auth_password_label()}"
                 }
                 div { class: "relative",
                   TextInput {
@@ -145,15 +147,15 @@ pub fn Login(props: Props) -> Element {
                     id: "login-password",
                     name: PASSWORD,
                     autofill: Autofill::CurrentPassword,
-                    placeholder: "Enter password",
+                    placeholder: t.auth_password_placeholder(),
                     kind: if show_password() { FieldKind::Text } else { FieldKind::Password },
                     class: "pr-12",
                   }
                   button {
                     r#type: "button",
-                    aria_label: "Show password",
+                    aria_label: "{t.auth_show_password()}",
                     aria_pressed: if show_password() { "true" } else { "false" },
-                    title: if show_password() { "Hide password" } else { "Show password" },
+                    title: if show_password() { t.auth_hide_password() } else { t.auth_show_password() },
                     class: "absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                     onclick: move |_| show_password.toggle(),
                     if show_password() {
@@ -193,9 +195,9 @@ pub fn Login(props: Props) -> Element {
               aria_busy: if is_submitting() { "true" } else { "false" },
               if is_submitting() {
                 IconLoader { size: 16 }
-                span { "Signing in..." }
+                span { "{t.auth_signing_in()}" }
               } else {
-                span { "Sign in" }
+                span { "{t.auth_sign_in()}" }
                 svg {
                   class: "w-4 h-4 group-hover:translate-x-0.5 transition-transform",
                   fill: "none",
@@ -215,7 +217,7 @@ pub fn Login(props: Props) -> Element {
           if has_proxy || has_sso {
             div { class: "flex items-center gap-3 my-6",
               div { class: "flex-1 h-px bg-beet-border-subtle" }
-              span { class: "text-xs text-beet-text-tertiary uppercase tracking-wider", "or" }
+              span { class: "text-xs text-beet-text-tertiary uppercase tracking-wider", "{t.auth_or_divider()}" }
               div { class: "flex-1 h-px bg-beet-border-subtle" }
             }
             div { class: "space-y-3",
@@ -227,9 +229,9 @@ pub fn Login(props: Props) -> Element {
                   onclick: handle_proxy_login,
                   if proxy_busy {
                     IconLoader { size: 16 }
-                    span { "Signing in with Single Sign-On..." }
+                    span { "{t.auth_sso_proxy_signing_in()}" }
                   } else {
-                    "Sign in with Single Sign-On"
+                    "{t.auth_sso_proxy_button()}"
                   }
                 }
               }
@@ -247,7 +249,7 @@ pub fn Login(props: Props) -> Element {
                     class: "w-full min-h-[44px] h-11 px-4 rounded-[8px] bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
                     "type": "submit",
                     disabled: is_submitting() || proxy_busy,
-                    "Sign in with {provider}"
+                    "{t.auth_sso_provider_button(&provider)}"
                   }
                 }
               }

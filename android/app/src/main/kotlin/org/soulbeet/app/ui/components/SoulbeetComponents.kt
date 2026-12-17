@@ -96,6 +96,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +108,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.R
 import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
@@ -1157,16 +1159,19 @@ fun DiscoveryCurationRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isStarred: Boolean = false,
-    starContentDescription: String = if (isStarred) "Remove from favorites" else "Favorite and Keep",
+    starContentDescription: String? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
     val disabledAlpha = if (enabled) 1f else 0.5f
+    val resolvedStarCd = starContentDescription ?: stringResource(
+        if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_and_keep_cd,
+    )
 
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -1184,7 +1189,7 @@ fun DiscoveryCurationRow(
                 .alpha(disabledAlpha),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1192,12 +1197,12 @@ fun DiscoveryCurationRow(
                     imageVector = Icons.Filled.ThumbDown,
                     contentDescription = null,
                     tint = colors.crimsonText,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = "Drop",
-                    style = type.body,
+                    text = stringResource(R.string.android_curation_drop),
+                    style = type.body.copy(fontSize = 13.sp, lineHeight = 17.sp),
                     color = colors.crimsonText,
                     maxLines = 1,
                     softWrap = false,
@@ -1222,7 +1227,7 @@ fun DiscoveryCurationRow(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = starContentDescription,
+                    contentDescription = resolvedStarCd,
                     tint = colors.accentText,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1235,7 +1240,7 @@ fun DiscoveryCurationRow(
                 onKeep()
             },
             enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.leafSolid,
                 contentColor = colors.leafInk,
@@ -1250,12 +1255,12 @@ fun DiscoveryCurationRow(
             Icon(
                 imageVector = Icons.Filled.Check,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "Keep",
-                style = type.body,
+                text = stringResource(R.string.android_curation_keep),
+                style = type.body.copy(fontSize = 13.sp, lineHeight = 17.sp),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,

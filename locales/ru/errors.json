@@ -1,0 +1,8 @@
+{
+  "errors.generic": "Что-то пошло не так. Попробуйте ещё раз.",
+  "errors.network": "Не удалось подключиться к серверу Soulbeet.",
+  "errors.unauthorized": "Войдите, чтобы продолжить.",
+  "errors.not_found": "Запрошенный элемент не найден.",
+  "errors.playback_failed": "Не удалось воспроизвести «{title}».",
+  "errors.retry": "Повторить"
+}

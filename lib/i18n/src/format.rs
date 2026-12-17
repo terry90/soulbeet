@@ -1,10 +1,10 @@
-use crate::Locale;
+use crate::{plural_rule_slavic_ru, Locale, PluralCategory};
 
 /// Format an unsigned integer with locale-appropriate thousands separators.
 pub fn format_number(locale: Locale, value: u64) -> String {
     let digits = value.to_string();
     let sep = match locale {
-        Locale::Fr => "\u{202F}",
+        Locale::Fr | Locale::Ru => "\u{202F}",
         Locale::De | Locale::Es => ".",
         Locale::En => ",",
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
@@ -31,6 +31,7 @@ pub fn format_number(locale: Locale, value: u64) -> String {
 pub fn format_bytes(locale: Locale, bytes: u64) -> String {
     let units: [&str; 5] = match locale {
         Locale::Fr => ["o", "Ko", "Mo", "Go", "To"],
+        Locale::Ru => ["Б", "КБ", "МБ", "ГБ", "ТБ"],
         Locale::En | Locale::De | Locale::Es => ["B", "KB", "MB", "GB", "TB"],
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => ["B", "KB", "MB", "GB", "TB"],
@@ -48,7 +49,7 @@ pub fn format_bytes(locale: Locale, bytes: u64) -> String {
     }
 
     let decimal_sep = match locale {
-        Locale::Fr | Locale::De | Locale::Es => ',',
+        Locale::Fr | Locale::De | Locale::Es | Locale::Ru => ',',
         Locale::En => '.',
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => '.',
@@ -121,6 +122,23 @@ pub fn format_duration(locale: Locale, total_seconds: u64) -> String {
                 format!("{seconds} s")
             }
         }
+        Locale::Ru => {
+            if hours > 0 {
+                if minutes == 0 {
+                    format!("{hours} ч")
+                } else {
+                    format!("{hours} ч {minutes} мин")
+                }
+            } else if minutes > 0 {
+                if seconds == 0 {
+                    format!("{minutes} мин")
+                } else {
+                    format!("{minutes} мин {seconds} с")
+                }
+            } else {
+                format!("{seconds} с")
+            }
+        }
         Locale::En => format_duration_en(hours, minutes, seconds),
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => format_duration_en(hours, minutes, seconds),
@@ -161,6 +179,10 @@ pub const fn format_short_month(locale: Locale, month: u8) -> &'static str {
     const ES: [&str; 12] = [
         "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
     ];
+    const RU: [&str; 12] = [
+        "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.",
+        "дек.",
+    ];
 
     if month < 1 || month > 12 {
         return "";
@@ -171,6 +193,7 @@ pub const fn format_short_month(locale: Locale, month: u8) -> &'static str {
         Locale::Fr => FR[idx],
         Locale::De => DE[idx],
         Locale::Es => ES[idx],
+        Locale::Ru => RU[idx],
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => EN[idx],
     }
@@ -201,7 +224,7 @@ pub fn format_short_iso_date(locale: Locale, iso: &str) -> String {
     match locale {
         Locale::Fr => format!("{day} {month_name} {year}"),
         Locale::De => format!("{day}. {month_name} {year}"),
-        Locale::Es => format!("{day} {month_name} {year}"),
+        Locale::Es | Locale::Ru => format!("{day} {month_name} {year}"),
         Locale::En => format!("{month_name} {day}, {year}"),
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => format!("{month_name} {day}, {year}"),
@@ -215,6 +238,7 @@ pub fn format_relative_minutes(locale: Locale, minutes: u64) -> String {
             Locale::Fr => "à l'instant".to_string(),
             Locale::De => "gerade eben".to_string(),
             Locale::Es => "ahora mismo".to_string(),
+            Locale::Ru => "только что".to_string(),
             Locale::En => "just now".to_string(),
             #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
             Locale::Pseudo => "just now".to_string(),
@@ -231,6 +255,7 @@ pub fn format_relative_minutes(locale: Locale, minutes: u64) -> String {
             }
         }
         Locale::Es => format!("hace {minutes} min"),
+        Locale::Ru => format!("{minutes} мин назад"),
         Locale::En => format!("{minutes} min ago"),
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => format!("{minutes} min ago"),
@@ -265,6 +290,11 @@ pub fn format_relative_hours(locale: Locale, hours: u64) -> String {
                 format!("hace {hours} horas")
             }
         }
+        Locale::Ru => match plural_rule_slavic_ru(hours) {
+            PluralCategory::One => format!("{hours} час назад"),
+            PluralCategory::Few => format!("{hours} часа назад"),
+            _ => format!("{hours} часов назад"),
+        },
         Locale::En => format_relative_hours_en(hours),
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         Locale::Pseudo => format_relative_hours_en(hours),
@@ -291,6 +321,13 @@ pub fn format_relative_days(locale: Locale, days: u64) -> String {
         (Locale::Es, 0) => "hoy".to_string(),
         (Locale::Es, 1) => "ayer".to_string(),
         (Locale::Es, n) => format!("hace {n} días"),
+        (Locale::Ru, 0) => "сегодня".to_string(),
+        (Locale::Ru, 1) => "вчера".to_string(),
+        (Locale::Ru, n) => match plural_rule_slavic_ru(n) {
+            PluralCategory::One => format!("{n} день назад"),
+            PluralCategory::Few => format!("{n} дня назад"),
+            _ => format!("{n} дней назад"),
+        },
         (Locale::En, n) => format_relative_days_en(n),
         #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
         (Locale::Pseudo, n) => format_relative_days_en(n),

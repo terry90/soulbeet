@@ -44,6 +44,10 @@ class LocalizedContextTest {
         val esCtx = LocalizedContext.wrap(base, "es")
         assertEquals("Guardar", esCtx.getString(R.string.auto_action_keep))
         assertEquals("Seguir escuchando", esCtx.getString(R.string.auto_continue_listening))
+
+        val ruCtx = LocalizedContext.wrap(base, "ru")
+        assertEquals("Оставить", ruCtx.getString(R.string.auto_action_keep))
+        assertEquals("Продолжить", ruCtx.getString(R.string.auto_continue_listening))
     }
 
     @Test
@@ -53,6 +57,7 @@ class LocalizedContextTest {
         assertEquals("fr", LocalizedContext.effectiveBcp47(base, "fr-CA"))
         assertEquals("de", LocalizedContext.effectiveBcp47(base, "de-AT"))
         assertEquals("es", LocalizedContext.effectiveBcp47(base, "es-419"))
+        assertEquals("ru", LocalizedContext.effectiveBcp47(base, "ru-RU"))
         assertEquals("en", LocalizedContext.effectiveBcp47(base, "en-GB"))
         assertEquals("fr", LocalizedContext.effectiveBcp47(base, "FR_fr"))
         assertEquals("en", LocalizedContext.effectiveBcp47(base, "ja-JP"))

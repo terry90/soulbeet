@@ -165,6 +165,23 @@ fn french_pluralization_treats_zero_and_one_as_singular() {
     assert_eq!(en.player_track_count(0), "0 tracks");
     assert_eq!(en.player_track_count(1), "1 track");
     assert_eq!(en.player_queue_summary(3, "Late Night"), "3 tracks in Late Night");
+
+    let ru = Translator(Locale::Ru);
+    assert_eq!(plural_category(Locale::Ru, 0), PluralCategory::Many);
+    assert_eq!(plural_category(Locale::Ru, 1), PluralCategory::One);
+    assert_eq!(plural_category(Locale::Ru, 2), PluralCategory::Few);
+    assert_eq!(plural_category(Locale::Ru, 5), PluralCategory::Many);
+    assert_eq!(plural_category(Locale::Ru, 11), PluralCategory::Many);
+    assert_eq!(plural_category(Locale::Ru, 21), PluralCategory::One);
+    assert_eq!(plural_category(Locale::Ru, 22), PluralCategory::Few);
+    assert_eq!(plural_category(Locale::Ru, 25), PluralCategory::Many);
+    assert_eq!(ru.player_track_count(0), "0 треков");
+    assert_eq!(ru.player_track_count(1), "1 трек");
+    assert_eq!(ru.player_track_count(2), "2 трека");
+    assert_eq!(ru.player_track_count(5), "5 треков");
+    assert_eq!(ru.player_track_count(11), "11 треков");
+    assert_eq!(ru.player_track_count(21), "21 трек");
+    assert_eq!(ru.player_track_count(24), "24 трека");
 }
 
 #[test]
@@ -194,6 +211,8 @@ fn bcp47_and_accept_language_resolution() {
     assert_eq!(Locale::from_bcp47("fr_CA"), Some(Locale::Fr));
     assert_eq!(Locale::from_bcp47("DE-at"), Some(Locale::De));
     assert_eq!(Locale::from_bcp47("es-419"), Some(Locale::Es));
+    assert_eq!(Locale::from_bcp47("ru"), Some(Locale::Ru));
+    assert_eq!(Locale::from_bcp47("ru-RU"), Some(Locale::Ru));
     assert_eq!(Locale::from_bcp47("ja-JP"), None);
     assert_eq!(Locale::from_bcp47(""), None);
 
@@ -213,8 +232,10 @@ fn bcp47_and_accept_language_resolution() {
 
     assert_eq!(Locale::En.dir(), TextDir::Ltr);
     assert_eq!(Locale::En.dir().as_str(), "ltr");
-    assert_eq!(Locale::selectable().len(), 4);
+    assert_eq!(Locale::selectable().len(), 5);
     assert_eq!(Locale::Fr.native_name(), "Français");
+    assert_eq!(Locale::Ru.native_name(), "Русский");
+    assert_eq!(Locale::Ru.bcp47(), "ru");
     assert_eq!(Locale::De.bcp47(), "de");
 }
 
@@ -292,6 +313,10 @@ fn locale_aware_formatters() {
     );
     assert_eq!(format::format_number(Locale::De, 1_234_567), "1.234.567");
     assert_eq!(format::format_number(Locale::Es, 1_234_567), "1.234.567");
+    assert_eq!(
+        format::format_number(Locale::Ru, 1_234_567),
+        "1\u{202F}234\u{202F}567"
+    );
 
     assert_eq!(format::format_bytes(Locale::En, 512), "512 B");
     assert_eq!(format::format_bytes(Locale::Fr, 512), "512 o");
@@ -303,16 +328,29 @@ fn locale_aware_formatters() {
         "3,0 Go"
     );
     assert_eq!(format::format_bytes(Locale::De, 1536), "1,5 KB");
+    assert_eq!(format::format_bytes(Locale::Ru, 512), "512 Б");
+    assert_eq!(format::format_bytes(Locale::Ru, 1536), "1,5 КБ");
+    assert_eq!(format::format_bytes(Locale::Ru, 2 * 1024 * 1024), "2,0 МБ");
+    assert_eq!(
+        format::format_bytes(Locale::Ru, 3 * 1024 * 1024 * 1024),
+        "3,0 ГБ"
+    );
 
     assert_eq!(format::format_duration(Locale::En, 45), "45s");
     assert_eq!(format::format_duration(Locale::Fr, 3720), "1 h 2 min");
     assert_eq!(format::format_duration(Locale::De, 3720), "1 Std. 2 Min.");
     assert_eq!(format::format_duration(Locale::Es, 125), "2 min 5 s");
+    assert_eq!(format::format_duration(Locale::Ru, 3720), "1 ч 2 мин");
+    assert_eq!(format::format_duration(Locale::Ru, 125), "2 мин 5 с");
+    assert_eq!(format::format_duration(Locale::Ru, 45), "45 с");
 
     assert_eq!(format::format_short_month(Locale::En, 1), "Jan");
     assert_eq!(format::format_short_month(Locale::Fr, 1), "janv.");
     assert_eq!(format::format_short_month(Locale::De, 3), "März");
     assert_eq!(format::format_short_month(Locale::Es, 12), "dic");
+    assert_eq!(format::format_short_month(Locale::Ru, 1), "янв.");
+    assert_eq!(format::format_short_month(Locale::Ru, 5), "мая");
+    assert_eq!(format::format_short_month(Locale::Ru, 12), "дек.");
     assert_eq!(format::format_short_month(Locale::En, 0), "");
 
     assert_eq!(
@@ -331,6 +369,10 @@ fn locale_aware_formatters() {
         format::format_short_iso_date(Locale::Es, "2026-01-05"),
         "5 ene 2026"
     );
+    assert_eq!(
+        format::format_short_iso_date(Locale::Ru, "2026-01-05"),
+        "5 янв. 2026"
+    );
 
     assert_eq!(format::format_relative_minutes(Locale::En, 0), "just now");
     assert_eq!(format::format_relative_minutes(Locale::Fr, 5), "il y a 5 min");
@@ -342,4 +384,15 @@ fn locale_aware_formatters() {
     assert_eq!(format::format_relative_days(Locale::Fr, 1), "hier");
     assert_eq!(format::format_relative_days(Locale::De, 4), "vor 4 Tagen");
     assert_eq!(format::format_relative_days(Locale::Es, 2), "hace 2 días");
+    assert_eq!(format::format_relative_minutes(Locale::Ru, 0), "только что");
+    assert_eq!(format::format_relative_minutes(Locale::Ru, 5), "5 мин назад");
+    assert_eq!(format::format_relative_hours(Locale::Ru, 1), "1 час назад");
+    assert_eq!(format::format_relative_hours(Locale::Ru, 3), "3 часа назад");
+    assert_eq!(format::format_relative_hours(Locale::Ru, 5), "5 часов назад");
+    assert_eq!(format::format_relative_hours(Locale::Ru, 21), "21 час назад");
+    assert_eq!(format::format_relative_days(Locale::Ru, 0), "сегодня");
+    assert_eq!(format::format_relative_days(Locale::Ru, 1), "вчера");
+    assert_eq!(format::format_relative_days(Locale::Ru, 2), "2 дня назад");
+    assert_eq!(format::format_relative_days(Locale::Ru, 5), "5 дней назад");
+    assert_eq!(format::format_relative_days(Locale::Ru, 21), "21 день назад");
 }

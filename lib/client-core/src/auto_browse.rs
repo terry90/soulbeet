@@ -118,13 +118,23 @@ impl AutoBrowseEngine {
         self.locale.active()
     }
 
+    fn translator(&self) -> soulbeet_i18n::Translator {
+        soulbeet_i18n::Translator(self.active_locale())
+    }
+
     /// Returns the 4 fixed Android Auto root tabs (`For You`, `Playlists`, `Library`, `Radio`).
     pub fn root_tabs(&self) -> Vec<AutoBrowseNode> {
+        let t = self.translator();
         vec![
-            folder_node(AUTO_TAB_FOR_YOU, "For You", None, AutoBrowseKind::Tab),
-            folder_node(AUTO_TAB_PLAYLISTS, "Playlists", None, AutoBrowseKind::Tab),
-            folder_node(AUTO_TAB_LIBRARY, "Library", None, AutoBrowseKind::Tab),
-            folder_node(AUTO_TAB_RADIO, "Radio", None, AutoBrowseKind::Tab),
+            folder_node(AUTO_TAB_FOR_YOU, t.auto_tab_for_you(), None, AutoBrowseKind::Tab),
+            folder_node(
+                AUTO_TAB_PLAYLISTS,
+                t.auto_tab_playlists(),
+                None,
+                AutoBrowseKind::Tab,
+            ),
+            folder_node(AUTO_TAB_LIBRARY, t.auto_tab_library(), None, AutoBrowseKind::Tab),
+            folder_node(AUTO_TAB_RADIO, t.auto_tab_radio(), None, AutoBrowseKind::Tab),
         ]
     }
 
@@ -179,17 +189,18 @@ impl AutoBrowseEngine {
     }
 
     async fn library_root_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
+        let t = self.translator();
         let saved = self.available_ids("1", None).await?;
         let offline_count = saved.len();
 
         let mut nodes = Vec::with_capacity(3 + AZ_BUCKETS.len() + AZ_ALBUM_BUCKETS.len());
         nodes.push(AutoBrowseNode {
             id: AUTO_LIB_OFFLINE.to_string(),
-            title: "Downloads".to_string(),
-            subtitle: Some(match offline_count {
-                0 => "No downloads yet".to_string(),
-                1 => "1 song ready".to_string(),
-                _ => format!("{offline_count} songs ready"),
+            title: t.auto_browse_downloads().to_string(),
+            subtitle: Some(if offline_count == 0 {
+                t.auto_browse_no_downloads().to_string()
+            } else {
+                t.auto_browse_songs_ready(offline_count as u64)
             }),
             kind: AutoBrowseKind::Folder,
             playable: offline_count > 0,
@@ -204,13 +215,13 @@ impl AutoBrowseEngine {
         });
         nodes.push(folder_node(
             AUTO_LIB_RECENT,
-            "Recently Added",
-            Some("Albums".to_string()),
+            t.auto_browse_recently_added(),
+            Some(t.auto_browse_albums().to_string()),
             AutoBrowseKind::Folder,
         ));
         nodes.push(folder_node(
             AUTO_LIB_RECENT_ARTISTS,
-            "Recent Artists",
+            t.auto_browse_recent_artists(),
             None,
             AutoBrowseKind::Folder,
         ));
@@ -218,10 +229,10 @@ impl AutoBrowseEngine {
             let mut n = folder_node(
                 bucket_id,
                 label,
-                Some("Artists".to_string()),
+                Some(t.auto_browse_artists().to_string()),
                 AutoBrowseKind::Folder,
             );
-            n.group_title = Some(GROUP_ARTISTS.to_string());
+            n.group_title = Some(localized_group_title(t, AutoBrowseGroupKind::Artists).to_string());
             n.group_kind = Some(AutoBrowseGroupKind::Artists);
             nodes.push(n);
         }
@@ -229,10 +240,10 @@ impl AutoBrowseEngine {
             let mut n = folder_node(
                 bucket_id,
                 label,
-                Some("Albums".to_string()),
+                Some(t.auto_browse_albums().to_string()),
                 AutoBrowseKind::Folder,
             );
-            n.group_title = Some(GROUP_ALBUMS.to_string());
+            n.group_title = Some(localized_group_title(t, AutoBrowseGroupKind::Albums).to_string());
             n.group_kind = Some(AutoBrowseGroupKind::Albums);
             nodes.push(n);
         }
@@ -694,6 +705,7 @@ impl AutoBrowseEngine {
     }
 
     async fn radio_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
+        let t = self.translator();
         let mut nodes = Vec::new();
 
         let downloads = self.downloaded_json("t.user_rating != 1", None).await?;
@@ -715,8 +727,8 @@ impl AutoBrowseEngine {
         if total > 0 && (!offline_only || saved > 0) {
             nodes.push(AutoBrowseNode {
                 id: AUTO_RADIO_SHUFFLE.to_string(),
-                title: "Library Shuffle".to_string(),
-                subtitle: Some(download_subtitle(total, saved, offline_only)),
+                title: t.auto_browse_library_shuffle().to_string(),
+                subtitle: Some(download_subtitle(t, total, saved, offline_only)),
                 kind: AutoBrowseKind::RadioSeed,
                 playable: true,
                 browsable: false,
@@ -724,7 +736,9 @@ impl AutoBrowseEngine {
                 cover_art_local_path: None,
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
-                group_title: Some(GROUP_QUICK_STATIONS.to_string()),
+                group_title: Some(
+                    localized_group_title(t, AutoBrowseGroupKind::QuickStations).to_string(),
+                ),
                 group_kind: Some(AutoBrowseGroupKind::QuickStations),
                 sleeve_slug: Some("shuffle".to_string()),
             });
@@ -734,20 +748,20 @@ impl AutoBrowseEngine {
             for (id, title, sub, sleeve) in [
                 (
                     AUTO_RADIO_MOOD_UPBEAT,
-                    "Upbeat",
-                    "Bright, upbeat station",
+                    t.auto_browse_mood_upbeat(),
+                    t.auto_browse_mood_upbeat_sub(),
                     "mood:upbeat",
                 ),
                 (
                     AUTO_RADIO_MOOD_CHILL,
-                    "Chill",
-                    "Laid-back station",
+                    t.auto_browse_mood_chill(),
+                    t.auto_browse_mood_chill_sub(),
                     "mood:chill",
                 ),
                 (
                     AUTO_RADIO_MOOD_LATE_NIGHT,
-                    "Late Night",
-                    "After-hours station",
+                    t.auto_browse_mood_late_night(),
+                    t.auto_browse_mood_late_night_sub(),
                     "late_night",
                 ),
             ] {
@@ -762,7 +776,9 @@ impl AutoBrowseEngine {
                     cover_art_local_path: None,
                     is_offline_ready: mood_saved == mood_total,
                     is_pending_discovery: false,
-                    group_title: Some(GROUP_QUICK_STATIONS.to_string()),
+                    group_title: Some(
+                        localized_group_title(t, AutoBrowseGroupKind::QuickStations).to_string(),
+                    ),
                     group_kind: Some(AutoBrowseGroupKind::QuickStations),
                     sleeve_slug: Some(sleeve.to_string()),
                 });
@@ -787,8 +803,8 @@ impl AutoBrowseEngine {
         for (genre, total, saved) in genres {
             nodes.push(AutoBrowseNode {
                 id: format!("radio:genre:{genre}"),
-                title: format!("{genre} Radio"),
-                subtitle: Some(download_subtitle(total, saved, offline_only)),
+                title: t.auto_browse_genre_radio(&genre),
+                subtitle: Some(download_subtitle(t, total, saved, offline_only)),
                 kind: AutoBrowseKind::RadioSeed,
                 playable: true,
                 browsable: false,
@@ -796,7 +812,7 @@ impl AutoBrowseEngine {
                 cover_art_local_path: None,
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
-                group_title: Some(GROUP_GENRES.to_string()),
+                group_title: Some(localized_group_title(t, AutoBrowseGroupKind::Genres).to_string()),
                 group_kind: Some(AutoBrowseGroupKind::Genres),
                 sleeve_slug: Some(format!("genre:{genre}")),
             });
@@ -821,8 +837,8 @@ impl AutoBrowseEngine {
             for ar in artists {
                 nodes.push(AutoBrowseNode {
                     id: format!("radio:artist:{}", ar.id),
-                    title: format!("{} Radio", ar.name),
-                    subtitle: Some("Artist station".to_string()),
+                    title: t.auto_browse_artist_radio(&ar.name),
+                    subtitle: Some(t.auto_browse_artist_station().to_string()),
                     kind: AutoBrowseKind::RadioSeed,
                     playable: true,
                     browsable: false,
@@ -834,7 +850,9 @@ impl AutoBrowseEngine {
                     cover_art_id: ar.cover_art_id,
                     is_offline_ready: false,
                     is_pending_discovery: false,
-                    group_title: Some(GROUP_ARTIST_RADIO.to_string()),
+                    group_title: Some(
+                        localized_group_title(t, AutoBrowseGroupKind::ArtistRadio).to_string(),
+                    ),
                     group_kind: Some(AutoBrowseGroupKind::ArtistRadio),
                     sleeve_slug: None,
                 });
@@ -1065,6 +1083,7 @@ impl AutoBrowseEngine {
             }
         }
 
+        let t = self.translator();
         // Built-in mixes yield to a playlist with the same name.
         if scope.allows(VoiceScope::Playlist) && best.as_ref().is_none_or(|b| b.score.0 != 4) {
             if let Some(literal) = alias_match(&["drive", "drive mix"]) {
@@ -1076,7 +1095,7 @@ impl AutoBrowseEngine {
                             score: (4, literal, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_FOR_YOU_DRIVE_MIX.to_string(),
-                            label: "Drive Mix".to_string(),
+                            label: t.auto_browse_drive_mix().to_string(),
                             track_ids: tracks.into_iter().map(|t| t.id).collect(),
                         },
                     );
@@ -1092,7 +1111,7 @@ impl AutoBrowseEngine {
                             score: (4, literal, 3, 2, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_PLAYLIST_STARRED.to_string(),
-                            label: "Starred Favorites".to_string(),
+                            label: t.auto_browse_starred_favorites().to_string(),
                             track_ids: nodes
                                 .into_iter()
                                 .map(|n| n.id.trim_start_matches("track:").to_string())
@@ -1109,7 +1128,7 @@ impl AutoBrowseEngine {
                             score: (4, literal, 3, 1, 10_000),
                             kind: VoiceMatchKind::Playlist,
                             target_id: AUTO_RADIO_SHUFFLE.to_string(),
-                            label: "Library Shuffle".to_string(),
+                            label: t.auto_browse_library_shuffle().to_string(),
                             track_ids: nodes
                                 .into_iter()
                                 .map(|n| n.id.trim_start_matches("track:").to_string())
@@ -1137,7 +1156,7 @@ impl AutoBrowseEngine {
                     let (target_id, label, track_ids) = if scope == VoiceScope::Radio {
                         (
                             format!("radio:artist:{}", artist.id),
-                            format!("{} Radio", artist.name),
+                            t.auto_browse_artist_radio(&artist.name),
                             Vec::new(),
                         )
                     } else {
@@ -1867,6 +1886,23 @@ fn normalize_sleeve_slug(raw: &str) -> String {
     }
 }
 
+pub(super) fn localized_group_title(
+    t: soulbeet_i18n::Translator,
+    kind: AutoBrowseGroupKind,
+) -> &'static str {
+    match kind {
+        AutoBrowseGroupKind::RightNow => t.auto_group_right_now(),
+        AutoBrowseGroupKind::DailyMixes => t.auto_group_daily_mixes(),
+        AutoBrowseGroupKind::Discover => t.auto_group_discover(),
+        AutoBrowseGroupKind::ContinueListening => t.auto_group_continue_listening(),
+        AutoBrowseGroupKind::QuickStations => t.auto_group_quick_stations(),
+        AutoBrowseGroupKind::Genres => t.auto_group_genres(),
+        AutoBrowseGroupKind::ArtistRadio => t.auto_group_artist_radio(),
+        AutoBrowseGroupKind::Artists => t.auto_group_artists(),
+        AutoBrowseGroupKind::Albums => t.auto_group_albums(),
+    }
+}
+
 fn folder_node(
     id: &str,
     title: &str,
@@ -2566,5 +2602,141 @@ mod tests {
             pin_day2_before, pin_day2_after_day1_cached,
             "Day 1 cached tracks must not freeze Day 2 Drive Mix pin rotation"
         );
+    }
+
+    #[tokio::test]
+    async fn auto_browse_localizes_tabs_groups_and_plurals_across_locales() {
+        let dir = TempDir::new().unwrap();
+        let cfg = crate::ClientConfig {
+            db_path: dir.path().join("auto_locale.db"),
+            cache_dir: dir.path().join("audio"),
+            cover_art_dir: dir.path().join("covers"),
+            soulbeet_base_url: None,
+            soulbeet_auth: None,
+            navidrome: None,
+            device_id: "dev-auto-locale".into(),
+            device_name: "Auto Locale Test".into(),
+            platform: crate::models::DevicePlatform::AndroidAuto,
+            offline_only: true,
+            cache_policy: crate::models::CachePolicy::default(),
+        };
+        let core = crate::SoulbeetCore::init(cfg).await.unwrap();
+        let pool = core.pool().clone();
+
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO artists (id, name, album_count, starred, updated_at)
+                VALUES ('ar1', 'Daft Punk', 2, 1, 1);
+            INSERT INTO albums (id, name, artist_id, artist_name, song_count, year, updated_at)
+                VALUES ('al1', 'Discovery', 'ar1', 'Daft Punk', 2, 2001, 1);
+            INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, duration_secs, genre, starred, user_rating, updated_at)
+            VALUES
+                ('t1', 'One More Time', 'ar1', 'Daft Punk', 'al1', 'Discovery', 320, 'Electronic', 1, 5, 1),
+                ('t2', 'Aerodynamic', 'ar1', 'Daft Punk', 'al1', 'Discovery', 212, 'Electronic', 0, 4, 1);
+            INSERT INTO playlists (id, name, kind, song_count, updated_at)
+            VALUES
+                ('pl-empty', 'Empty Mix', 'user', 0, 1),
+                ('pl-one', 'Single Hit', 'user', 1, 1),
+                ('pl-two', 'Duo Mix', 'user', 2, 1);
+            INSERT INTO playlist_tracks (playlist_id, position, track_id)
+            VALUES
+                ('pl-one', 0, 't1'),
+                ('pl-two', 0, 't1'),
+                ('pl-two', 1, 't2');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let auto = core.auto_browse();
+        auto.save_resumption_session(&PersistedPlaybackSession {
+            queue_track_ids: vec!["t1".into(), "t2".into()],
+            current_index: 0,
+            position_ms: 95_000,
+            is_playing: false,
+            source_label: None,
+            shuffle_order: vec![0, 1],
+            endless_indices: Vec::new(),
+            updated_at: 1_700_000_000,
+        })
+        .await
+        .unwrap();
+
+        // French
+        core.set_active_locale("fr".to_string());
+        let fr_tabs = auto.children(AUTO_ROOT_ID, false).await.unwrap();
+        let fr_tab_titles: Vec<&str> = fr_tabs.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(fr_tab_titles, vec!["Pour vous", "Playlists", "Bibliothèque", "Radio"]);
+
+        let fr_lib = auto.children(AUTO_TAB_LIBRARY, false).await.unwrap();
+        assert_eq!(fr_lib[0].title, "Téléchargements");
+        assert_eq!(fr_lib[0].subtitle.as_deref(), Some("Aucun téléchargement"));
+        assert_eq!(fr_lib[1].title, "Ajouts récents");
+        assert_eq!(fr_lib[2].title, "Artistes récents");
+        let fr_az_artist = fr_lib.iter().find(|n| n.id == "az:a-d").unwrap();
+        assert_eq!(fr_az_artist.group_title.as_deref(), Some("Artistes (A-Z)"));
+        assert_eq!(fr_az_artist.group_kind, Some(AutoBrowseGroupKind::Artists));
+
+        // Verify French pluralization (0 and 1 -> singular "titre", 2+ -> plural "titres")
+        let fr_playlists = auto.children(AUTO_TAB_PLAYLISTS, false).await.unwrap();
+        let starred = fr_playlists.iter().find(|n| n.id == AUTO_PLAYLIST_STARRED).unwrap();
+        assert_eq!(starred.title, "Favoris");
+        assert_eq!(starred.subtitle.as_deref(), Some("1 titre"));
+        let pl_empty = fr_playlists.iter().find(|n| n.id == "playlist:pl-empty").unwrap();
+        assert_eq!(pl_empty.subtitle.as_deref(), Some("0 titre"));
+        let pl_one = fr_playlists.iter().find(|n| n.id == "playlist:pl-one").unwrap();
+        assert_eq!(pl_one.subtitle.as_deref(), Some("1 titre"));
+        let pl_two = fr_playlists.iter().find(|n| n.id == "playlist:pl-two").unwrap();
+        assert_eq!(pl_two.subtitle.as_deref(), Some("2 titres"));
+
+        let fr_for_you = auto.children(AUTO_TAB_FOR_YOU, false).await.unwrap();
+        assert_eq!(fr_for_you[0].group_kind, Some(AutoBrowseGroupKind::ContinueListening));
+        assert_eq!(fr_for_you[0].group_title.as_deref(), Some("Reprendre"));
+        assert_eq!(fr_for_you[0].subtitle.as_deref(), Some("Daft Punk · 1:35 écoulé"));
+        let drive_mix = fr_for_you.iter().find(|n| n.id == AUTO_FOR_YOU_DRIVE_MIX).unwrap();
+        assert_eq!(drive_mix.title, "Mix route");
+        assert_eq!(drive_mix.group_title.as_deref(), Some("En ce moment"));
+        assert_eq!(drive_mix.group_kind, Some(AutoBrowseGroupKind::RightNow));
+
+        let fr_radio = auto.children(AUTO_TAB_RADIO, false).await.unwrap();
+        let genre_node = fr_radio.iter().find(|n| n.id == "radio:genre:Electronic").unwrap();
+        assert_eq!(genre_node.title, "Radio Electronic");
+        assert_eq!(genre_node.group_kind, Some(AutoBrowseGroupKind::Genres));
+        let artist_radio = fr_radio.iter().find(|n| n.id == "radio:artist:ar1").unwrap();
+        assert_eq!(artist_radio.title, "Radio Daft Punk");
+        assert_eq!(artist_radio.subtitle.as_deref(), Some("Station d'artiste"));
+        assert_eq!(artist_radio.group_title.as_deref(), Some("Radio d'artistes"));
+        assert_eq!(artist_radio.group_kind, Some(AutoBrowseGroupKind::ArtistRadio));
+
+        // German
+        core.set_active_locale("de".to_string());
+        let de_tabs: Vec<String> = auto
+            .root_tabs()
+            .into_iter()
+            .map(|n| n.title)
+            .collect();
+        assert_eq!(de_tabs, vec!["Für dich", "Playlists", "Mediathek", "Radio"]);
+        let de_for_you = auto.children(AUTO_TAB_FOR_YOU, false).await.unwrap();
+        assert_eq!(de_for_you[0].group_title.as_deref(), Some("Weiterhören"));
+        assert_eq!(de_for_you[0].group_kind, Some(AutoBrowseGroupKind::ContinueListening));
+        let de_radio = auto.children(AUTO_TAB_RADIO, false).await.unwrap();
+        let de_genre = de_radio.iter().find(|n| n.id == "radio:genre:Electronic").unwrap();
+        assert_eq!(de_genre.title, "Electronic-Radio");
+
+        // Spanish
+        core.set_active_locale("es".to_string());
+        let es_tabs: Vec<String> = auto
+            .root_tabs()
+            .into_iter()
+            .map(|n| n.title)
+            .collect();
+        assert_eq!(es_tabs, vec!["Para ti", "Playlists", "Biblioteca", "Radio"]);
+        let es_lib = auto.children(AUTO_TAB_LIBRARY, false).await.unwrap();
+        assert_eq!(es_lib[0].title, "Descargas");
+        assert_eq!(es_lib[0].subtitle.as_deref(), Some("Sin descargas aún"));
+        let es_for_you = auto.children(AUTO_TAB_FOR_YOU, false).await.unwrap();
+        assert_eq!(es_for_you[0].group_title.as_deref(), Some("Seguir escuchando"));
+        assert_eq!(es_for_you[0].subtitle.as_deref(), Some("Daft Punk · 1:35 transcurrido"));
     }
 }

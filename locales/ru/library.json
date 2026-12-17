@@ -1,0 +1,11 @@
+{
+  "library.title": "Медиатека",
+  "library.albums": "Альбомы",
+  "library.artists": "Исполнители",
+  "library.tracks": "Треки",
+  "library.playlist": "Плейлист",
+  "library.playlists": "Плейлисты",
+  "library.favorites": "Избранное",
+  "library.recently_added": "Недавно добавленные",
+  "library.search_placeholder": "Поиск исполнителей, альбомов, треков..."
+}

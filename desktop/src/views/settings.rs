@@ -928,6 +928,22 @@ pub fn ActivityView() -> Element {
     }
 }
 
+fn desktop_replaygain_label(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
+    match mode {
+        ReplayGainMode::Track => t.settings_audio_rg_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_album(),
+        ReplayGainMode::Off => t.settings_audio_rg_off(),
+    }
+}
+
+fn desktop_endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static str {
+    match feel {
+        EndlessFeel::Tight => t.player_endless_feel_tight(),
+        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
+        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
+    }
+}
+
 #[component]
 pub fn SettingsView() -> Element {
     let t = ui::use_i18n();
@@ -1021,21 +1037,15 @@ pub fn SettingsView() -> Element {
 
     let endless_cfg = cfg.endless_settings();
     let endless_feel_desc = match endless_cfg.feel {
-        EndlessFeel::Tight => {
-            "Stays close to the current track's sound, tempo, and mood."
-        }
-        EndlessFeel::Balanced => {
-            "Blends similar-sounding tracks with a gradual drift across artists and genres."
-        }
-        EndlessFeel::Adventurous => {
-            "Branches wider across related artists, tags, and deeper library cuts."
-        }
+        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
+        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
+        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
     };
 
     rsx! {
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
             h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                "Desktop Studio Settings"
+                "{t.settings_desktop_title()}"
             }
 
             // Audio Playback Engine Card
@@ -1043,18 +1053,18 @@ pub fn SettingsView() -> Element {
                 div { class: "flex items-center justify-between gap-3",
                     div {
                         h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "Audio Playback Engine"
+                            "{t.settings_desktop_engine_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Gapless playback, direct lossless decoding, and ReplayGain volume leveling."
+                            "{t.settings_desktop_engine_description()}"
                         }
                         p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary mt-1",
-                            "Audio engine: Built-in"
+                            "{t.settings_desktop_engine_builtin()}"
                         }
                     }
                     div { class: "flex items-center gap-2",
                         span { class: "px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold",
-                            if mpris_active { "MEDIA KEYS ON" } else { "MEDIA KEYS OFF" }
+                            if mpris_active { "{t.settings_desktop_media_keys_on()}" } else { "{t.settings_desktop_media_keys_off()}" }
                         }
                         span {
                             class: if mpv_err.is_some() {
@@ -1062,7 +1072,7 @@ pub fn SettingsView() -> Element {
                             } else {
                                 "px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold"
                             },
-                            if mpv_err.is_some() { "ERROR" } else { "GAPLESS READY" }
+                            if mpv_err.is_some() { "{t.settings_desktop_status_error()}" } else { "{t.settings_desktop_status_gapless_ready()}" }
                         }
                     }
                 }
@@ -1071,17 +1081,17 @@ pub fn SettingsView() -> Element {
                     p { class: "text-[12px] text-beet-crimson-text", "{err}" }
                 }
 
-                if let Some(ref t) = telemetry {
+                if let Some(ref tel) = telemetry {
                     div { class: "p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-secondary",
-                        "Signal Chain: {t.format_signal_chain()}"
+                        "{t.settings_desktop_signal_chain(tel.format_signal_chain())}"
                     }
                 }
 
                 // ReplayGain Segmented Control
                 div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
                     div {
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "Volume Leveling (ReplayGain)" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "Keeps loudness consistent across tracks and albums using embedded tags." }
+                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_desktop_volume_leveling_label()}" }
+                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_desktop_volume_leveling_desc()}" }
                     }
                     div { class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
                         for mode in [ReplayGainMode::Track, ReplayGainMode::Album, ReplayGainMode::Off] {
@@ -1097,7 +1107,7 @@ pub fn SettingsView() -> Element {
                                             "h-8 px-3.5 rounded-full border border-transparent text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
                                         },
                                         onclick: move |_| studio.set_replaygain(mode),
-                                        "{mode.label()}"
+                                        "{desktop_replaygain_label(mode, t)}"
                                     }
                                 }
                             }
@@ -1108,16 +1118,16 @@ pub fn SettingsView() -> Element {
 
             // Endless Playback Card
             section {
-                aria_label: "Endless Playback",
+                aria_label: "{t.settings_endless_section()}",
                 class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                 div { class: "flex items-center gap-2",
                     IconSparkles { size: 16, class: "text-beet-leaf-text".to_string() }
                     div {
                         h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "Endless Playback"
+                            "{t.settings_endless_section()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Automatically queues matching library tracks when your Up Next queue runs low."
+                            "{t.settings_endless_desktop_description()}"
                         }
                     }
                 }
@@ -1126,17 +1136,17 @@ pub fn SettingsView() -> Element {
                 div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
                     div { class: "min-w-0",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Endless Queue Continuation"
+                            "{t.settings_endless_desktop_continuation_label()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Picks matching songs from your server when online, and keeps working seamlessly from your offline library."
+                            "{t.settings_endless_desktop_continuation_desc()}"
                         }
                     }
                     button {
                         r#type: "button",
                         role: "switch",
                         aria_checked: if endless_cfg.enabled { "true" } else { "false" },
-                        aria_label: "Endless Playback",
+                        aria_label: "{t.settings_endless_section()}",
                         class: if endless_cfg.enabled {
                             "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
                         } else {
@@ -1147,7 +1157,7 @@ pub fn SettingsView() -> Element {
                             next.enabled = !next.enabled;
                             studio.update_endless_settings(player, next);
                         },
-                        if endless_cfg.enabled { "On" } else { "Off" }
+                        if endless_cfg.enabled { "{t.settings_endless_toggle_on()}" } else { "{t.settings_endless_toggle_off()}" }
                     }
                 }
 
@@ -1160,7 +1170,7 @@ pub fn SettingsView() -> Element {
                     },
                     div { class: "min-w-0",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Default Feel"
+                            "{t.settings_endless_default_feel_label()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
                             "{endless_feel_desc}"
@@ -1168,7 +1178,7 @@ pub fn SettingsView() -> Element {
                     }
                     div {
                         role: "radiogroup",
-                        aria_label: "Endless feel",
+                        aria_label: "{t.player_endless_feel_aria()}",
                         class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
                         for feel in EndlessFeel::ALL {
                             {
@@ -1191,7 +1201,7 @@ pub fn SettingsView() -> Element {
                                                 studio.update_endless_settings(player, next);
                                             }
                                         },
-                                        "{feel.label()}"
+                                        "{desktop_endless_feel_label(feel, t)}"
                                     }
                                 }
                             }
@@ -1209,16 +1219,16 @@ pub fn SettingsView() -> Element {
                     div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
                         div { class: "min-w-0",
                             p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "Batch Size"
+                                "{t.settings_endless_batch_size()}"
                             }
                             p { class: "text-[11px] text-beet-text-tertiary",
-                                "Tracks appended per refill (1 to 20)"
+                                "{t.settings_endless_batch_size_desktop_hint()}"
                             }
                         }
                         div { class: "inline-flex items-center gap-1.5 shrink-0",
                             button {
                                 r#type: "button",
-                                aria_label: "Decrease Endless batch size",
+                                aria_label: "{t.settings_endless_batch_size_dec()}",
                                 disabled: endless_cfg.batch_size <= 1,
                                 class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
@@ -1233,7 +1243,7 @@ pub fn SettingsView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                aria_label: "Increase Endless batch size",
+                                aria_label: "{t.settings_endless_batch_size_inc()}",
                                 disabled: endless_cfg.batch_size >= 20,
                                 class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
@@ -1249,16 +1259,16 @@ pub fn SettingsView() -> Element {
                     div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
                         div { class: "min-w-0",
                             p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "Refill Trigger"
+                                "{t.settings_endless_refill_trigger()}"
                             }
                             p { class: "text-[11px] text-beet-text-tertiary",
-                                "Fetch more when tracks left reach (1 to 10)"
+                                "{t.settings_endless_refill_trigger_desktop_hint()}"
                             }
                         }
                         div { class: "inline-flex items-center gap-1.5 shrink-0",
                             button {
                                 r#type: "button",
-                                aria_label: "Decrease Endless refill trigger",
+                                aria_label: "{t.settings_endless_refill_trigger_dec()}",
                                 disabled: endless_cfg.trigger_remaining <= 1,
                                 class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
@@ -1274,7 +1284,7 @@ pub fn SettingsView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                aria_label: "Increase Endless refill trigger",
+                                aria_label: "{t.settings_endless_refill_trigger_inc()}",
                                 disabled: endless_cfg.trigger_remaining >= 10,
                                 class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
@@ -1298,17 +1308,17 @@ pub fn SettingsView() -> Element {
                     },
                     div { class: "min-w-0",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Include Staged Discovery Tracks"
+                            "{t.settings_endless_desktop_staged_label()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Allow Endless to weave unreviewed Discovery staging tracks into your queue."
+                            "{t.settings_endless_desktop_staged_desc()}"
                         }
                     }
                     button {
                         r#type: "button",
                         role: "switch",
                         aria_checked: if endless_cfg.include_discovery { "true" } else { "false" },
-                        aria_label: "Include staged Discovery tracks",
+                        aria_label: "{t.settings_endless_desktop_staged_aria()}",
                         class: if endless_cfg.include_discovery {
                             "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
                         } else {
@@ -1319,7 +1329,7 @@ pub fn SettingsView() -> Element {
                             next.include_discovery = !next.include_discovery;
                             studio.update_endless_settings(player, next);
                         },
-                        if endless_cfg.include_discovery { "Included" } else { "Library Only" }
+                        if endless_cfg.include_discovery { "{t.settings_endless_included()}" } else { "{t.settings_endless_library_only()}" }
                     }
                 }
             }
@@ -1342,13 +1352,13 @@ pub fn SettingsView() -> Element {
             // Appearance & Mini-Player Card
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "Appearance & Windows"
+                    "{t.settings_desktop_appearance_windows()}"
                 }
 
                 div { class: "flex items-center justify-between gap-3",
                     div {
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "True-Black OLED Mode" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "Switches the deep midnight-violet canvas to #000000." }
+                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_appearance_oled_label()}" }
+                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_appearance_oled_desktop_description()}" }
                     }
                     button {
                         r#type: "button",
@@ -1359,14 +1369,14 @@ pub fn SettingsView() -> Element {
                             "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[12px] font-medium cursor-pointer"
                         },
                         onclick: move |_| studio.set_oled_mode(!cfg.oled_mode, player),
-                        if cfg.oled_mode { "OLED On" } else { "Midnight Default" }
+                        if cfg.oled_mode { "{t.settings_appearance_oled_on()}" } else { "{t.settings_appearance_midnight_default()}" }
                     }
                 }
 
                 div { class: "flex items-center justify-between gap-3 pt-2 border-t border-beet-border-subtle",
                     div {
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "Floating Always-On-Top Mini-Player" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "Compact 360×110px frameless player with 1-click Discovery Keep / Drop." }
+                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_desktop_mini_player_label()}" }
+                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_desktop_mini_player_desc()}" }
                     }
                     button {
                         r#type: "button",
@@ -1375,9 +1385,9 @@ pub fn SettingsView() -> Element {
                         IconPictureInPicture2 { size: 14 }
                         span {
                             if (studio.mini_player_open)() {
-                                "Close Mini-Player"
+                                "{t.player_close_mini_player()}"
                             } else {
-                                "Launch Mini-Player"
+                                "{t.settings_desktop_launch_mini_player()}"
                             }
                         }
                     }
@@ -1389,24 +1399,24 @@ pub fn SettingsView() -> Element {
                 div { class: "flex items-center gap-2",
                     IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
                     h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                        "Track Sharing"
+                        "{t.settings_desktop_track_sharing_title()}"
                     }
                 }
 
                 div { class: "flex items-center justify-between gap-4",
                     div { class: "min-w-0",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Accept incoming track shares"
+                            "{t.settings_desktop_accept_shares_label()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary mt-0.5 leading-relaxed",
-                            "Allow other household members to share tracks and albums directly into your personal library without duplicating files."
+                            "{t.settings_desktop_accept_shares_desc()}"
                         }
                     }
                     button {
                         r#type: "button",
                         role: "switch",
                         aria_checked: if accept_on { "true" } else { "false" },
-                        aria_label: "Accept incoming track shares",
+                        aria_label: "{t.settings_desktop_accept_shares_label()}",
                         disabled: toggle_disabled,
                         class: format!(
                             "relative w-11 h-6 rounded-full cursor-pointer transition-colors shrink-0 disabled:opacity-45 disabled:cursor-not-allowed {}",
@@ -1439,17 +1449,15 @@ pub fn SettingsView() -> Element {
                                         accept_shares.set(Some(persisted));
                                         accept_error.set(None);
                                         studio.show_notice(if persisted {
-                                            "Incoming track shares enabled."
+                                            t.settings_desktop_shares_enabled_notice()
                                         } else {
-                                            "Incoming track shares disabled."
+                                            t.settings_desktop_shares_disabled_notice()
                                         });
                                     }
                                     Err(err) => {
                                         accept_shares.set(Some(prev));
                                         accept_error.set(Some(err.clone()));
-                                        studio.show_notice(format!(
-                                            "Could not update sharing setting: {err}"
-                                        ));
+                                        studio.show_notice(t.settings_desktop_shares_update_error(&err));
                                     }
                                 }
                                 accept_saving.set(false);
@@ -1466,16 +1474,16 @@ pub fn SettingsView() -> Element {
 
                 if !has_server {
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Connect a Soulbeet server to manage Track Sharing preferences."
+                        "{t.settings_desktop_shares_connect_hint()}"
                     }
                 } else if offline_only {
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Disable Offline Only mode to update Track Sharing preferences."
+                        "{t.settings_desktop_shares_offline_hint()}"
                     }
                 } else if accept_loading() && accept_shares().is_none() {
                     div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary",
                         IconLoader { size: 13 }
-                        span { "Loading sharing preference..." }
+                        span { "{t.settings_desktop_shares_loading()}" }
                     }
                 } else if let Some(err) = accept_error() {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
@@ -1488,7 +1496,7 @@ pub fn SettingsView() -> Element {
                                     let next = accept_reload_nonce.peek().wrapping_add(1);
                                     accept_reload_nonce.set(next);
                                 },
-                                "Retry"
+                                "{t.errors_retry()}"
                             }
                         }
                     }
@@ -1500,10 +1508,10 @@ pub fn SettingsView() -> Element {
                 section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
                     div {
                         h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "Account Password"
+                            "{t.settings_desktop_password_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Update your Soulbeet password. Other signed-in sessions will be signed out."
+                            "{t.settings_desktop_password_desc()}"
                         }
                     }
                     div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
@@ -1514,7 +1522,7 @@ pub fn SettingsView() -> Element {
                             spellcheck: "false",
                             value: "{pw_current}",
                             disabled: offline_only || pw_saving(),
-                            placeholder: "Current password",
+                            placeholder: "{t.settings_desktop_password_current_placeholder()}",
                             class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
                             oninput: move |evt| {
                                 pw_current.set(evt.value());
@@ -1528,7 +1536,7 @@ pub fn SettingsView() -> Element {
                             spellcheck: "false",
                             value: "{pw_next}",
                             disabled: offline_only || pw_saving(),
-                            placeholder: "New password",
+                            placeholder: "{t.settings_desktop_password_new_placeholder()}",
                             class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
                             oninput: move |evt| {
                                 pw_next.set(evt.value());
@@ -1542,7 +1550,7 @@ pub fn SettingsView() -> Element {
                             spellcheck: "false",
                             value: "{pw_confirm}",
                             disabled: offline_only || pw_saving(),
-                            placeholder: "Confirm new password",
+                            placeholder: "{t.settings_desktop_password_confirm_placeholder()}",
                             class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
                             oninput: move |evt| {
                                 pw_confirm.set(evt.value());
@@ -1563,15 +1571,15 @@ pub fn SettingsView() -> Element {
                                 let nxt = pw_next.peek().clone();
                                 let conf = pw_confirm.peek().clone();
                                 if cur.is_empty() {
-                                    pw_error.set(Some("Enter your current password.".into()));
+                                    pw_error.set(Some(t.settings_desktop_password_enter_current().into()));
                                     return;
                                 }
                                 if nxt.is_empty() {
-                                    pw_error.set(Some("Enter a new password.".into()));
+                                    pw_error.set(Some(t.settings_desktop_password_enter_new().into()));
                                     return;
                                 }
                                 if nxt != conf {
-                                    pw_error.set(Some("New passwords do not match.".into()));
+                                    pw_error.set(Some(t.settings_desktop_password_mismatch().into()));
                                     return;
                                 }
                                 pw_saving.set(true);
@@ -1582,7 +1590,7 @@ pub fn SettingsView() -> Element {
                                             pw_current.set(String::new());
                                             pw_next.set(String::new());
                                             pw_confirm.set(String::new());
-                                            studio.show_notice("Password updated.");
+                                            studio.show_notice(t.settings_desktop_password_updated());
                                         }
                                         Err(err) => {
                                             pw_error.set(Some(err));
@@ -1591,7 +1599,7 @@ pub fn SettingsView() -> Element {
                                     pw_saving.set(false);
                                 });
                             },
-                            if pw_saving() { "Updating..." } else { "Update Password" }
+                            if pw_saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_desktop_password_update_btn()}" }
                         }
                     }
                 }
@@ -1600,12 +1608,12 @@ pub fn SettingsView() -> Element {
             // Storage & Server Card
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "Local Storage & Connection"
+                    "{t.settings_desktop_storage_connection_title()}"
                 }
                 div { class: "flex flex-wrap items-center gap-2 pb-2 border-b border-beet-border-subtle",
                     div { class: "flex-1 min-w-[200px]",
                         p { class: "text-[12px] font-medium text-beet-text-secondary mb-1",
-                            "Connect Device Name"
+                            "{t.settings_desktop_device_name_label()}"
                         }
                         input {
                             r#type: "text",
@@ -1624,24 +1632,24 @@ pub fn SettingsView() -> Element {
                             let next = device_name_draft.peek().clone();
                             studio.rename_connect_device(next);
                         },
-                        "Save Name"
+                        "{t.settings_desktop_save_name()}"
                     }
                 }
                 dl { class: "space-y-1.5 text-[12px]",
                     div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "Soulbeet Server" }
+                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_soulbeet_server_label()}" }
                         dd { class: "tabular-nums-mono text-beet-text-primary truncate",
-                            {cfg.soulbeet_base_url.as_deref().unwrap_or("Not set (Direct Navidrome)")}
+                            {cfg.soulbeet_base_url.as_deref().unwrap_or_else(|| t.settings_desktop_not_set_direct_navidrome())}
                         }
                     }
                     div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "Local Library Database" }
+                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_local_db_label()}" }
                         dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
                             "{db_path.display()}"
                         }
                     }
                     div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "Offline Audio Cache" }
+                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_offline_cache_label()}" }
                         dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
                             "{cache_dir.display()}"
                         }
@@ -1653,7 +1661,7 @@ pub fn SettingsView() -> Element {
                         class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold cursor-pointer transition-colors",
                         onclick: move |_| studio.disconnect_server(player),
                         IconLogOut { size: 14 }
-                        span { "Disconnect & Reconfigure" }
+                        span { "{t.settings_desktop_disconnect_reconfigure()}" }
                     }
                 }
             }

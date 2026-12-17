@@ -1,0 +1,14 @@
+{
+  "discover.title": "Обзор",
+  "discover.by_vibe": "Под настроение",
+  "discover.evolving_mixes": "Живые миксы",
+  "discover.keep": "Оставить",
+  "discover.skip": "Пропустить",
+  "discover.continue_listening": "Продолжить",
+  "discover.pending_count": {
+    "one": "{count} трек на оценку",
+    "few": "{count} трека на оценку",
+    "many": "{count} треков на оценку",
+    "other": "{count} трека на оценку"
+  }
+}

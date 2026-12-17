@@ -97,15 +97,15 @@ impl SettingsTab {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, t: ui::Translator) -> &'static str {
         match self {
-            Self::General => "General & Playback",
-            Self::Library => "Library & Quality",
-            Self::Discovery => "Discovery & Taste",
-            Self::Account => "Account & Apps",
-            Self::Users => "Users & Libraries",
-            Self::Connections => "Connections & Backends",
-            Self::System => "System & Health",
+            Self::General => t.settings_tab_general(),
+            Self::Library => t.settings_tab_library(),
+            Self::Discovery => t.settings_tab_discovery(),
+            Self::Account => t.settings_tab_account(),
+            Self::Users => t.settings_tab_users(),
+            Self::Connections => t.settings_tab_connections(),
+            Self::System => t.settings_tab_system(),
         }
     }
 
@@ -169,6 +169,7 @@ fn resolve_settings_tab(tab_param: Option<&str>, is_admin: bool) -> SettingsTab 
 
 #[component]
 pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
+    let t = ui::use_i18n();
     let SsoLinkNotice(sso_notice) = use_context();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
@@ -219,10 +220,10 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
         div { class: "w-full max-w-5xl mx-auto space-y-6 text-beet-text-primary",
             header { class: "space-y-1",
                 h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] text-beet-text-primary font-display",
-                    "Settings"
+                    "{t.settings_title()}"
                 }
                 p { class: "text-[13.5px] leading-[1.45] text-beet-text-secondary",
-                    "Tune playback, library quality, discovery playlists, and server connections."
+                    "{t.settings_subtitle()}"
                 }
             }
 
@@ -231,11 +232,11 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                 // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
                 nav {
                     role: "tablist",
-                    aria_label: "Settings sections",
+                    aria_label: "{t.settings_sections_aria()}",
                     class: "md:sticky md:top-6 -mx-4 px-4 md:mx-0 md:px-0 flex md:flex-col gap-1.5 md:gap-4 overflow-x-auto md:overflow-visible pb-1 md:pb-0 no-scrollbar",
                     div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0",
                         span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            "Personal"
+                            "{t.settings_rail_personal()}"
                         }
                         for tab in SettingsTab::PERSONAL {
                             RailTabButton {
@@ -268,7 +269,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
 
                     div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0 md:pt-3 md:border-t md:border-beet-border-subtle",
                         span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            if is_admin { "Administration" } else { "Server" }
+                            if is_admin { "{t.settings_rail_administration()}" } else { "{t.settings_rail_server()}" }
                         }
                         for &tab in admin_tabs {
                             RailTabButton {
@@ -397,6 +398,7 @@ fn RailTabButton(
     onkeydown: EventHandler<KeyboardEvent>,
     onmounted: EventHandler<MountedEvent>,
 ) -> Element {
+    let t = ui::use_i18n();
     let tab_id = tab.id();
     let state_cls = if active {
         "bg-beet-leaf-solid md:bg-beet-surface text-beet-leaf-ink md:text-beet-text-primary border-beet-leaf-solid md:border-beet-border-default font-semibold"
@@ -424,7 +426,7 @@ fn RailTabButton(
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
                 TabIcon { tab }
             }
-            span { class: "min-w-0 truncate", "{tab.label()}" }
+            span { class: "min-w-0 truncate", "{tab.label(t)}" }
         }
     }
 }
@@ -569,29 +571,30 @@ fn LanguagePanel() -> Element {
 /// Appearance & Display settings panel (True-Black OLED mode, persisted in localStorage).
 #[component]
 fn AppearancePanel() -> Element {
+    let t = ui::use_i18n();
     let OledMode(oled_mode) = use_context();
     let enabled = oled_mode();
 
     rsx! {
         SettingsSection {
-            title: "Appearance",
+            title: t.settings_appearance_section(),
             header_right: Some(rsx! {
-                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
             }),
             SettingList {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "True-Black OLED Mode"
+                            "{t.settings_appearance_oled_label()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Replace midnight violet backgrounds with pure black surfaces (#000000) to save battery on OLED screens."
+                            "{t.settings_appearance_oled_description()}"
                         }
                     }
                     Toggle {
                         on: enabled,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "True-Black OLED Mode",
+                        aria_label: t.settings_appearance_oled_label(),
                         onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
                     }
                 }
@@ -632,6 +635,7 @@ async fn resolve_verified_push_status(
 /// Web Push browser notifications opt-in card under Settings > General.
 #[component]
 fn BrowserNotificationsPanel() -> Element {
+    let t = ui::use_i18n();
     #[cfg(feature = "web")]
     let auth = crate::auth::use_auth();
     #[cfg(feature = "web")]
@@ -663,50 +667,50 @@ fn BrowserNotificationsPanel() -> Element {
     #[cfg(feature = "web")]
     let (badge, subtitle, can_toggle, is_subscribed) = match status.read().as_ref() {
         None => (
-            rsx! { SettingBadge { label: "Checking", tone: BadgeTone::Muted } },
-            "Checking notification support for this browser...".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_checking(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_checking().to_string(),
             false,
             false,
         ),
         Some(st) if !st.secure_context => (
-            rsx! { SettingBadge { label: "HTTPS required", tone: BadgeTone::Muted } },
-            "Browser notifications require HTTPS (in-app notifications are active).".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_https(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_https().to_string(),
             false,
             false,
         ),
         Some(st) if st.ios_needs_home_screen => (
-            rsx! { SettingBadge { label: "Home Screen", tone: BadgeTone::Muted } },
-            "Add Soulbeet to your Home Screen to enable notifications.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_home_screen(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_ios().to_string(),
             false,
             false,
         ),
         Some(st) if !st.supported || st.permission == "unsupported" => (
-            rsx! { SettingBadge { label: "Unavailable", tone: BadgeTone::Muted } },
-            "Not supported in this browser.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_unavailable(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_unsupported().to_string(),
             false,
             false,
         ),
         Some(st) if st.permission == "denied" => (
-            rsx! { SettingBadge { label: "Blocked", tone: BadgeTone::Crimson, dot: true } },
-            "Blocked in browser settings. Allow notifications for this site to get alerts when tabs are closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_blocked(), tone: BadgeTone::Crimson, dot: true } },
+            t.settings_notifications_status_denied().to_string(),
             false,
             false,
         ),
         Some(st) if st.key_mismatch => (
-            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
-            "Notification settings refreshed on the server. Turn on alerts again for this browser.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_refreshed().to_string(),
             true,
             false,
         ),
         Some(st) if st.subscribed => (
-            rsx! { SettingBadge { label: "Active", tone: BadgeTone::Leaf, dot: true } },
-            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_active(), tone: BadgeTone::Leaf, dot: true } },
+            t.settings_notifications_status_ready().to_string(),
             true,
             true,
         ),
         Some(_) => (
-            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
-            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_ready().to_string(),
             true,
             false,
         ),
@@ -714,8 +718,8 @@ fn BrowserNotificationsPanel() -> Element {
 
     #[cfg(not(feature = "web"))]
     let (badge, subtitle, can_toggle, is_subscribed) = (
-        rsx! { SettingBadge { label: "This browser", tone: BadgeTone::Muted } },
-        "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+        rsx! { SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted } },
+        t.settings_notifications_status_ready().to_string(),
         false,
         false,
     );
@@ -732,7 +736,7 @@ fn BrowserNotificationsPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Browser Notifications",
+            title: t.settings_notifications_section(),
             header_right: Some(badge),
             if let Some((is_ok, msg)) = current_notice {
                 div {
@@ -751,7 +755,7 @@ fn BrowserNotificationsPanel() -> Element {
                         div { class: "flex items-center gap-2",
                             IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Shared Music Alerts"
+                                "{t.settings_notifications_shared_title()}"
                             }
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
@@ -766,7 +770,7 @@ fn BrowserNotificationsPanel() -> Element {
                         Toggle {
                             on: is_subscribed,
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Browser notifications for shared music",
+                            aria_label: t.settings_notifications_shared_aria(),
                             disabled: !can_toggle,
                             onclick: move |_| {
                                 #[cfg(feature = "web")]
@@ -829,7 +833,7 @@ fn BrowserNotificationsPanel() -> Element {
                                                         Ok(()) => {
                                                             notice.set(Some((
                                                                 true,
-                                                                "Browser notifications enabled for this device.".to_string(),
+                                                                t.settings_notifications_enabled_notice().to_string(),
                                                             )));
                                                         }
                                                         Err(err) => {
@@ -843,11 +847,11 @@ fn BrowserNotificationsPanel() -> Element {
                                                 }
                                                 Ok(crate::push_bridge::PushSubscribeResult::Failed(code)) => {
                                                     let msg = match code.as_str() {
-                                                        "insecure_context" => "Browser notifications require HTTPS (in-app notifications are active).",
-                                                        "ios_install_required" => "Add Soulbeet to your Home Screen to enable notifications.",
-                                                        "unsupported" => "Not supported in this browser.",
-                                                        "denied" => "Blocked in browser settings.",
-                                                        _ => "Notification permission was not granted.",
+                                                        "insecure_context" => t.settings_notifications_status_https(),
+                                                        "ios_install_required" => t.settings_notifications_status_ios(),
+                                                        "unsupported" => t.settings_notifications_status_unsupported(),
+                                                        "denied" => t.settings_notifications_status_denied_short(),
+                                                        _ => t.settings_notifications_permission_not_granted(),
                                                     };
                                                     notice.set(Some((
                                                         false,
@@ -898,15 +902,18 @@ fn BrowserNotificationsPanel() -> Element {
 /// the top bar keeps extra space for search and the notification bell).
 #[component]
 fn SessionSignOutPanel() -> Element {
+    let t = ui::use_i18n();
     let mut auth = crate::auth::use_auth();
     let mut studio = crate::web_player::use_studio();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let username = auth.username().unwrap_or_else(|| "your account".to_string());
+    let username = auth
+        .username()
+        .unwrap_or_else(|| t.settings_session_your_account().to_string());
 
     rsx! {
         SettingsSection {
-            title: "Session",
+            title: t.settings_session_section(),
             if let Some(err_msg) = error() {
                 div {
                     role: "alert",
@@ -918,10 +925,10 @@ fn SessionSignOutPanel() -> Element {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-0.5",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Sign out"
+                            "{t.nav_sign_out()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary truncate",
-                            "Signed in as {username}"
+                            "{t.settings_session_signed_in_as(&username)}"
                         }
                     }
                     button {
@@ -944,9 +951,8 @@ fn SessionSignOutPanel() -> Element {
                                         clear_persisted_web_session();
                                     }
                                     Err(err) => {
-                                        error.set(Some(format!(
-                                            "Sign-out failed: {}",
-                                            friendly_error(&err)
+                                        error.set(Some(t.settings_session_sign_out_failed(
+                                            friendly_error(&err),
                                         )));
                                         busy.set(false);
                                     }
@@ -958,7 +964,7 @@ fn SessionSignOutPanel() -> Element {
                         } else {
                             IconLogOut { size: 15 }
                         }
-                        span { "Sign Out" }
+                        span { "{t.settings_session_sign_out_btn()}" }
                     }
                 }
             }
@@ -978,9 +984,36 @@ fn format_preamp_db(db: f32) -> String {
     }
 }
 
+fn replaygain_mode_label(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => t.settings_audio_rg_off(),
+        ReplayGainMode::Track => t.settings_audio_rg_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_album(),
+        ReplayGainMode::Auto => t.settings_audio_rg_auto(),
+    }
+}
+
+fn replaygain_mode_description(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
+        ReplayGainMode::Track => t.settings_audio_rg_desc_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_desc_album(),
+        ReplayGainMode::Auto => t.settings_audio_rg_desc_auto(),
+    }
+}
+
+fn endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static str {
+    match feel {
+        EndlessFeel::Tight => t.player_endless_feel_tight(),
+        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
+        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
+    }
+}
+
 /// Playback & Loudness settings panel (ReplayGain mode + Preamp dB, persisted in localStorage).
 #[component]
 fn PlaybackAudioPanel() -> Element {
+    let t = ui::use_i18n();
     let player = use_player();
     let mode = player.replay_gain_mode();
     let preamp_db = sanitize_preamp_db(player.replay_gain_preamp_db());
@@ -989,28 +1022,28 @@ fn PlaybackAudioPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Audio & Loudness",
+            title: t.settings_audio_section(),
             header_right: Some(rsx! {
-                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
             }),
             SettingList {
                 SettingRow { stack: true,
                     div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "ReplayGain Normalization"
+                                "{t.settings_audio_replaygain_label()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "{mode.description()}"
+                                "{replaygain_mode_description(mode, t)}"
                             }
                         }
                         SegmentedControl {
-                            aria_label: "ReplayGain mode",
+                            aria_label: t.settings_audio_replaygain_aria(),
                             value: mode.as_str().to_string(),
                             full_width_mobile: true,
                             options: ReplayGainMode::ALL
                                 .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .map(|o| SegmentOption::new(o.as_str(), replaygain_mode_label(o, t)))
                                 .collect(),
                             on_change: move |val: String| {
                                 if let Some(opt) = ReplayGainMode::ALL.into_iter().find(|o| o.as_str() == val) {
@@ -1029,10 +1062,10 @@ fn PlaybackAudioPanel() -> Element {
                             label {
                                 r#for: "replaygain-preamp-slider",
                                 class: "text-[14px] font-medium text-beet-text-primary block",
-                                "Preamp Gain"
+                                "{t.settings_audio_preamp_label()}"
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary",
-                                "Headroom adjustment applied alongside ReplayGain tags."
+                                "{t.settings_audio_preamp_description()}"
                             }
                         }
                         div { class: "flex items-center gap-2 shrink-0",
@@ -1042,7 +1075,7 @@ fn PlaybackAudioPanel() -> Element {
                                     r#type: "button",
                                     class: "h-[22px] px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                     onclick: move |_| player.set_replay_gain_preamp_db(0.0),
-                                    "Reset"
+                                    "{t.settings_audio_reset()}"
                                 }
                             }
                         }
@@ -1057,7 +1090,7 @@ fn PlaybackAudioPanel() -> Element {
                             step: "0.5",
                             value: "{preamp_db}",
                             disabled: is_off,
-                            aria_label: "ReplayGain preamp in decibels",
+                            aria_label: "{t.settings_audio_preamp_aria()}",
                             class: "flex-1 accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
                             oninput: move |evt| {
                                 if let Ok(val) = evt.value().parse::<f32>() {
@@ -1076,6 +1109,7 @@ fn PlaybackAudioPanel() -> Element {
 /// Endless Playback preferences panel under Settings > General & Playback.
 #[component]
 fn EndlessPlaybackPanel() -> Element {
+    let t = ui::use_i18n();
     let mut settings = use_settings();
     let current = settings.get().unwrap_or_default();
 
@@ -1164,35 +1198,29 @@ fn EndlessPlaybackPanel() -> Element {
     let trigger_remaining = trigger_sig();
     let include_discovery = include_disc_sig();
     let feel_desc = match feel {
-        EndlessFeel::Tight => {
-            "Stays close to the current track's sound, tempo, and mood."
-        }
-        EndlessFeel::Balanced => {
-            "Blends similar-sounding tracks with a gradual drift across artists and genres."
-        }
-        EndlessFeel::Adventurous => {
-            "Branches wider across related artists, tags, and deeper library cuts."
-        }
+        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
+        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
+        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
     };
 
     let error_banner = feedback()
         .and_then(|(ok, msg)| (!ok).then_some(msg));
 
     let header_status = if saving() {
-        rsx! { SettingBadge { label: "Saving", tone: BadgeTone::Muted } }
+        rsx! { SettingBadge { label: t.settings_endless_saving(), tone: BadgeTone::Muted } }
     } else if error_banner.is_some() {
-        rsx! { SettingBadge { label: "Error", tone: BadgeTone::Crimson, dot: true } }
+        rsx! { SettingBadge { label: t.settings_endless_error(), tone: BadgeTone::Crimson, dot: true } }
     } else if feedback().is_some() {
-        rsx! { SettingBadge { label: "Saved", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_saved(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Synced", tone: BadgeTone::Leaf } }
+        rsx! { SettingBadge { label: t.settings_endless_synced(), tone: BadgeTone::Leaf } }
     };
 
     let dim_cls = if enabled { "" } else { "opacity-55" };
 
     rsx! {
         SettingsSection {
-            title: "Endless Playback",
+            title: t.settings_endless_section(),
             header_right: Some(header_status),
             if let Some(err_msg) = error_banner {
                 div {
@@ -1208,17 +1236,17 @@ fn EndlessPlaybackPanel() -> Element {
                         div { class: "flex items-center gap-2",
                             IconSparkles { size: 15, class: "text-beet-leaf-text shrink-0".to_string() }
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Queue Continuation"
+                                "{t.settings_endless_continuation_label()}"
                             }
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Automatically queue matching library tracks when your Up Next queue runs low."
+                            "{t.settings_endless_continuation_description()}"
                         }
                     }
                     Toggle {
                         on: enabled,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Endless Playback",
+                        aria_label: t.settings_endless_section(),
                         onclick: move |_| {
                             let next = !enabled;
                             enabled_sig.set(next);
@@ -1237,19 +1265,19 @@ fn EndlessPlaybackPanel() -> Element {
                     div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Selection Feel"
+                                "{t.settings_endless_feel_label()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                 "{feel_desc}"
                             }
                         }
                         SegmentedControl {
-                            aria_label: "Endless feel",
+                            aria_label: t.player_endless_feel_aria(),
                             value: feel.as_str().to_string(),
                             full_width_mobile: true,
                             options: EndlessFeel::ALL
                                 .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .map(|o| SegmentOption::new(o.as_str(), endless_feel_label(o, t)))
                                 .collect(),
                             on_change: move |val: String| {
                                 let opt = EndlessFeel::from_str_lossy(&val);
@@ -1269,11 +1297,11 @@ fn EndlessPlaybackPanel() -> Element {
                 div { class: "grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-beet-border-subtle {dim_cls}",
                     div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
                         div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "Batch Size" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "Tracks added per refill" }
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_batch_size()}" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_batch_size_hint()}" }
                         }
                         NumberStepper {
-                            aria_label: "Endless batch size",
+                            aria_label: t.settings_endless_batch_size_aria(),
                             value: batch_size,
                             min: 1,
                             max: 20,
@@ -1288,11 +1316,11 @@ fn EndlessPlaybackPanel() -> Element {
                     }
                     div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
                         div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "Refill Trigger" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "Remaining queue tracks" }
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_refill_trigger()}" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_refill_trigger_hint()}" }
                         }
                         NumberStepper {
-                            aria_label: "Endless refill trigger",
+                            aria_label: t.settings_endless_refill_trigger_aria(),
                             value: trigger_remaining,
                             min: 1,
                             max: 10,
@@ -1312,16 +1340,16 @@ fn EndlessPlaybackPanel() -> Element {
                     class: dim_cls.to_string(),
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Include Unreviewed Discovery Picks"
+                            "{t.settings_endless_include_discovery_label()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Weave unreviewed Discovery picks into Endless queues alongside your library."
+                            "{t.settings_endless_include_discovery_description()}"
                         }
                     }
                     Toggle {
                         on: include_discovery,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Include unreviewed Discovery picks",
+                        aria_label: t.settings_endless_include_discovery_aria(),
                         onclick: move |_| {
                             let next = !include_discovery;
                             include_disc_sig.set(next);

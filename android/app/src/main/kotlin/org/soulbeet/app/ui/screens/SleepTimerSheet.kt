@@ -30,8 +30,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -80,7 +82,7 @@ fun SleepTimerSheet(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Sleep Timer",
+                        text = stringResource(R.string.android_sleep_timer_title),
                         style = type.titleMd,
                         color = colors.textPrimary,
                     )
@@ -88,7 +90,7 @@ fun SleepTimerSheet(
                         text = if (sleepTimer.isActive) {
                             sleepTimer.formatHumanRemaining()
                         } else {
-                            "Fade out gently and pause playback automatically"
+                            stringResource(R.string.android_sleep_timer_subtitle)
                         },
                         style = type.bodySm,
                         color = if (sleepTimer.isActive) colors.accentText else colors.textSecondary,
@@ -114,7 +116,7 @@ fun SleepTimerSheet(
                         ) {
                             Text(
                                 text = if (sleepTimer.mode == SleepTimerMode.END_OF_TRACK) {
-                                    "End of Track"
+                                    stringResource(R.string.android_sleep_timer_end_of_track)
                                 } else {
                                     sleepTimer.formatCompactLabel()
                                 },
@@ -123,9 +125,9 @@ fun SleepTimerSheet(
                             )
                             Text(
                                 text = if (sleepTimer.mode == SleepTimerMode.END_OF_TRACK) {
-                                    "Stops cleanly when this song finishes"
+                                    stringResource(R.string.android_sleep_timer_stops_cleanly)
                                 } else {
-                                    "Gentle 5-second fade before pausing"
+                                    stringResource(R.string.android_sleep_timer_fade_hint)
                                 },
                                 style = type.bodySm,
                                 color = colors.textSecondary,
@@ -153,7 +155,7 @@ fun SleepTimerSheet(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "5 min",
+                                        text = "5 ${stringResource(R.string.android_sleep_timer_min_unit)}",
                                         style = type.monoSm,
                                         color = colors.accentText,
                                         maxLines = 1,
@@ -182,7 +184,7 @@ fun SleepTimerSheet(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = "Turn Off",
+                                    text = stringResource(R.string.android_sleep_timer_turn_off),
                                     style = type.bodySm,
                                     color = colors.crimsonText,
                                     maxLines = 1,
@@ -228,7 +230,7 @@ fun SleepTimerSheet(
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "min",
+                                text = stringResource(R.string.android_sleep_timer_min_unit),
                                 style = type.monoXs,
                                 color = colors.textMuted,
                             )
@@ -279,7 +281,7 @@ fun SleepTimerSheet(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "End of Track",
+                            text = stringResource(R.string.android_sleep_timer_end_of_track),
                             style = type.body,
                             color = if (sleepTimer.mode == SleepTimerMode.END_OF_TRACK) {
                                 colors.leafText
@@ -288,7 +290,7 @@ fun SleepTimerSheet(
                             },
                         )
                         Text(
-                            text = "Pause when the current song finishes",
+                            text = stringResource(R.string.android_sleep_timer_end_of_track_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )

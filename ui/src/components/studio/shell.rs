@@ -3,6 +3,7 @@
 
 use dioxus::prelude::*;
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     IconActivity, IconBell, IconCommand, IconCompass, IconHome, IconLibrary, IconListMusic,
@@ -24,14 +25,14 @@ pub enum StudioNavSection {
 }
 
 impl StudioNavSection {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self, t: Translator) -> &'static str {
         match self {
-            Self::Home => "Home",
-            Self::Discover => "Discover",
-            Self::Search => "Search",
-            Self::Library => "Library",
-            Self::Activity => "Activity",
-            Self::Settings => "Settings",
+            Self::Home => t.nav_home(),
+            Self::Discover => t.nav_discover(),
+            Self::Search => t.nav_search(),
+            Self::Library => t.nav_library(),
+            Self::Activity => t.nav_activity(),
+            Self::Settings => t.nav_settings(),
         }
     }
 
@@ -71,6 +72,17 @@ impl PlaylistCategory {
             Self::Discovery => Some("ROLLING"),
             Self::MomentMix => Some("MOMENT"),
             Self::Smart => Some("SMART"),
+            Self::User => None,
+        }
+    }
+
+    /// Localized compact `Commit Mono` category badge label (`None` for plain user playlists).
+    pub fn badge_label_localized(self, t: Translator) -> Option<&'static str> {
+        match self {
+            Self::Seasonal => Some(t.nav_badge_seasonal()),
+            Self::Discovery => Some(t.nav_badge_rolling()),
+            Self::MomentMix => Some(t.nav_badge_moment()),
+            Self::Smart => Some(t.nav_badge_smart()),
             Self::User => None,
         }
     }
@@ -156,6 +168,70 @@ pub struct SidebarPlaylistItem {
     pub preparing_label: Option<String>,
 }
 
+fn localize_prep_phase(phase: shared::navidrome::ProfilePhase, t: Translator) -> &'static str {
+    use shared::navidrome::ProfilePhase;
+    match phase {
+        ProfilePhase::Waiting => t.nav_prep_queued(),
+        ProfilePhase::PullingCandidates => t.nav_prep_scanning(),
+        ProfilePhase::GeneratingRecommendations => t.nav_prep_curating(),
+        ProfilePhase::SearchingSoulseek => t.nav_prep_searching(),
+        ProfilePhase::Downloading => t.nav_prep_downloading(),
+        ProfilePhase::Importing => t.nav_prep_importing(),
+        ProfilePhase::Done | ProfilePhase::Skipped => t.nav_prep_ready(),
+    }
+}
+
+fn localize_mix_prep_status(mix: &ContextualMixSummary, t: Translator) -> String {
+    use shared::recommendation::MixPreparationState;
+    let Some(state) = mix.preparation_state else {
+        return t.nav_prep_preparing().to_string();
+    };
+    match mix.preparation_phase {
+        Some(phase) if phase.is_active() => {
+            let label = localize_prep_phase(phase, t);
+            if matches!(phase, shared::navidrome::ProfilePhase::Waiting) {
+                return label.to_string();
+            }
+            match (mix.preparation_current, mix.preparation_total) {
+                (Some(cur), Some(tot)) if tot > 0 => format!("{label} {cur}/{tot}"),
+                _ => label.to_string(),
+            }
+        }
+        _ => match state {
+            MixPreparationState::Preparing => t.nav_prep_preparing().to_string(),
+            MixPreparationState::Pending => t.nav_prep_pending().to_string(),
+        },
+    }
+}
+
+fn localize_prep_badge(raw: Option<&str>, t: Translator) -> String {
+    let Some(label) = raw else {
+        return t.nav_prep_preparing().to_string();
+    };
+    let trimmed = label.trim();
+    let (head, rest) = match trimmed.split_once(' ') {
+        Some((h, r)) => (h, Some(r)),
+        None => (trimmed, None),
+    };
+    let mapped = match head {
+        "Preparing" => Some(t.nav_prep_preparing()),
+        "Pending" => Some(t.nav_prep_pending()),
+        "Queued" => Some(t.nav_prep_queued()),
+        "Scanning" => Some(t.nav_prep_scanning()),
+        "Curating" => Some(t.nav_prep_curating()),
+        "Searching" => Some(t.nav_prep_searching()),
+        "Downloading" => Some(t.nav_prep_downloading()),
+        "Importing" => Some(t.nav_prep_importing()),
+        "Ready" => Some(t.nav_prep_ready()),
+        _ => None,
+    };
+    match (mapped, rest) {
+        (Some(m), Some(r)) => format!("{m} {r}"),
+        (Some(m), None) => m.to_string(),
+        (None, _) => trimmed.to_string(),
+    }
+}
+
 /// 240px desktop left navigation rail (`surface.sunken` `#0B0312`).
 #[component]
 pub fn StudioSidebar(
@@ -176,6 +252,7 @@ pub fn StudioSidebar(
     #[props(default)] on_whats_new: Option<EventHandler<()>>,
     on_logout: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let nav_items = [
         StudioNavSection::Home,
         StudioNavSection::Discover,
@@ -214,7 +291,7 @@ pub fn StudioSidebar(
 
     rsx! {
         aside {
-            aria_label: "Primary studio navigation",
+            aria_label: "{t.nav_primary_aria()}",
             class: "hidden lg:flex flex-col w-[240px] shrink-0 h-full bg-beet-sunken border-r border-beet-border-subtle select-none safe-top safe-left",
 
             // Brand Header (32px pixel-art Logo: exact multiple of 16px)
@@ -236,7 +313,7 @@ pub fn StudioSidebar(
             }
 
             // Primary Navigation
-            nav { class: "p-3 space-y-1 shrink-0", aria_label: "Main sections",
+            nav { class: "p-3 space-y-1 shrink-0", aria_label: "{t.nav_main_sections_aria()}",
                 for section in nav_items {
                     {
                         let is_active = active == section;
@@ -252,7 +329,7 @@ pub fn StudioSidebar(
                         };
                         rsx! {
                             a {
-                                key: "{section.label()}",
+                                key: "{section.href()}",
                                 href: "{section.href()}",
                                 aria_current: if is_active { Some("page") } else { None },
                                 class: "w-full h-9 px-3 rounded-[8px] border flex items-center justify-between gap-2 text-[14px] font-medium transition-colors duration-150 cursor-pointer {item_cls}",
@@ -269,7 +346,7 @@ pub fn StudioSidebar(
                                         StudioNavSection::Activity => rsx! { IconActivity { size: 17, class: icon_cls } },
                                         StudioNavSection::Settings => rsx! { IconSettings { size: 17, class: icon_cls } },
                                     }
-                                    span { class: "truncate", "{section.label()}" }
+                                    span { class: "truncate", "{section.label(t)}" }
                                 }
                                 if section == StudioNavSection::Activity
                                     && (needs_attention_count > 0 || active_transfers_count > 0)
@@ -277,14 +354,14 @@ pub fn StudioSidebar(
                                     span { class: "flex items-center gap-1 shrink-0",
                                         if needs_attention_count > 0 {
                                             span {
-                                                title: format!("{needs_attention_count} transfers need attention"),
+                                                title: "{t.nav_transfers_attention_title(needs_attention_count as u64)}",
                                                 class: "px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/45 text-beet-gold tabular-nums-mono text-[10px] font-semibold",
                                                 "{needs_attention_count}"
                                             }
                                         }
                                         if active_transfers_count > 0 {
                                             span {
-                                                title: format!("{active_transfers_count} active transfers"),
+                                                title: "{t.nav_transfers_active_title(active_transfers_count as u64)}",
                                                 class: "px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold",
                                                 "{active_transfers_count}"
                                             }
@@ -316,17 +393,17 @@ pub fn StudioSidebar(
                 if playlists_loading {
                     div {
                         aria_busy: "true",
-                        aria_label: "Loading playlists",
+                        aria_label: "{t.nav_loading_playlists_aria()}",
                         class: "space-y-1",
                         div { class: "flex items-center justify-between px-2 min-h-[32px]",
                             p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                "Your Playlists"
+                                "{t.nav_your_playlists()}"
                             }
                             if let Some(create_cb) = on_create_playlist {
                                 button {
                                     r#type: "button",
-                                    aria_label: "New playlist",
-                                    title: "New playlist",
+                                    aria_label: "{t.nav_new_playlist()}",
+                                    title: "{t.nav_new_playlist()}",
                                     class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                     onclick: move |_| create_cb.call(()),
                                     IconPlus { size: 15 }
@@ -353,9 +430,7 @@ pub fn StudioSidebar(
                             let seasonal_preparing = seasonal.is_preparing();
                             let seasonal_active = seasonal.is_actively_preparing();
                             let seasonal_queued = seasonal.is_queued();
-                            let seasonal_prep_label = seasonal
-                                .preparation_status_label()
-                                .unwrap_or_else(|| "Preparing".to_string());
+                            let seasonal_prep_label = localize_mix_prep_status(&seasonal, t);
                             let seasonal_dot_cls = if seasonal_active {
                                 "bg-beet-accent animate-pulse motion-reduce:animate-none"
                             } else if seasonal_queued {
@@ -371,7 +446,7 @@ pub fn StudioSidebar(
                             rsx! {
                                 div { class: "space-y-1.5",
                                     p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                        "Seasonal"
+                                        "{t.nav_seasonal()}"
                                     }
                                     button {
                                         r#type: "button",
@@ -394,13 +469,13 @@ pub fn StudioSidebar(
                                                     if seasonal.track_count == 0 {
                                                         "{seasonal_prep_label}"
                                                     } else {
-                                                        "{seasonal.track_count} TRACKS · {seasonal_prep_label}"
+                                                        "{t.nav_tracks_prep_summary(seasonal.track_count as u64, &seasonal_prep_label)}"
                                                     }
                                                 }
                                             }
                                         } else {
                                             p { class: "tabular-nums-mono text-[10px] text-beet-text-secondary truncate",
-                                                "{seasonal.track_count} TRACKS · SEASONAL PACK"
+                                                "{t.nav_seasonal_pack_summary(seasonal.track_count as u64)}"
                                             }
                                         }
                                     }
@@ -413,7 +488,7 @@ pub fn StudioSidebar(
                     if !mix_playlists.is_empty() {
                         div { class: "space-y-1",
                             p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                "Soulbeet Mixes"
+                                "{t.nav_soulbeet_mixes()}"
                             }
                             for pl in mix_playlists.iter() {
                                 {
@@ -424,10 +499,7 @@ pub fn StudioSidebar(
                                     } else {
                                         ""
                                     };
-                                    let prep_badge = pl
-                                        .preparing_label
-                                        .as_deref()
-                                        .unwrap_or("Preparing");
+                                    let prep_badge = localize_prep_badge(pl.preparing_label.as_deref(), t);
                                     let prep_dot_cls = if pl.is_actively_preparing {
                                         "bg-beet-accent animate-pulse motion-reduce:animate-none"
                                     } else if pl.is_queued {
@@ -477,7 +549,7 @@ pub fn StudioSidebar(
                                             }
                                             span { class: "flex items-center gap-1.5 shrink-0 min-w-0",
                                                 if pl.is_offline_pinned {
-                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "Pinned offline" }
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "{t.nav_pinned_offline()}" }
                                                 }
                                                 if pl.is_preparing {
                                                     span { class: "max-w-[96px] truncate tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {prep_badge_cls}",
@@ -500,13 +572,13 @@ pub fn StudioSidebar(
                     div { class: "space-y-1",
                         div { class: "flex items-center justify-between px-2 min-h-[32px]",
                             p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                "Your Playlists"
+                                "{t.nav_your_playlists()}"
                             }
                             if let Some(create_cb) = on_create_playlist {
                                 button {
                                     r#type: "button",
-                                    aria_label: "New playlist",
-                                    title: "New playlist",
+                                    aria_label: "{t.nav_new_playlist()}",
+                                    title: "{t.nav_new_playlist()}",
                                     class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                     onclick: move |_| create_cb.call(()),
                                     IconPlus { size: 15 }
@@ -515,11 +587,11 @@ pub fn StudioSidebar(
                         }
                         if user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
                             p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
-                                "Connect Navidrome to browse playlists."
+                                "{t.nav_connect_navidrome_playlists()}"
                             }
                         } else if user_playlists.is_empty() {
                             p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
-                                "No personal playlists yet."
+                                "{t.nav_no_personal_playlists()}"
                             }
                         } else {
                             for pl in user_playlists.iter() {
@@ -545,11 +617,11 @@ pub fn StudioSidebar(
                                             span { class: "flex items-center gap-1.5 shrink-0 min-w-0",
                                                 if is_smart_badge {
                                                     span { class: "max-w-[68px] truncate px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold tracking-wider",
-                                                        "SMART"
+                                                        "{t.nav_badge_smart()}"
                                                     }
                                                 }
                                                 if pl.is_offline_pinned {
-                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "Pinned offline" }
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "{t.nav_pinned_offline()}" }
                                                 }
                                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
                                                     "{pl.song_count}"
@@ -568,7 +640,7 @@ pub fn StudioSidebar(
             div { class: "p-3 border-t border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
                 div { class: "min-w-0 flex-1",
                     p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                        {username.as_deref().unwrap_or("Listener")}
+                        {username.as_deref().unwrap_or_else(|| t.nav_listener_fallback())}
                     }
                     div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0",
                         p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary shrink-0",
@@ -579,15 +651,15 @@ pub fn StudioSidebar(
                                 r#type: "button",
                                 class: "min-w-0 truncate tabular-nums-mono text-[10px] text-beet-text-tertiary hover:text-beet-accent-text transition-colors cursor-pointer",
                                 onclick: move |_| whats_new_cb.call(()),
-                                "What's new"
+                                "{t.nav_whats_new()}"
                             }
                         }
                     }
                 }
                 button {
                     r#type: "button",
-                    aria_label: "Sign out",
-                    title: "Sign out",
+                    aria_label: "{t.nav_sign_out()}",
+                    title: "{t.nav_sign_out()}",
                     class: "w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                     onclick: move |_| on_logout.call(()),
                     IconLogOut { size: 16 }
@@ -621,6 +693,7 @@ pub fn StudioTopBar(
     #[props(default)] on_open_culture: Option<EventHandler<()>>,
     #[props(default)] hide_search_bar: bool,
 ) -> Element {
+    let t = use_i18n();
     let settings_active = active == StudioNavSection::Settings;
 
     rsx! {
@@ -632,7 +705,7 @@ pub fn StudioTopBar(
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
                 span { class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                    "{active.label()}"
+                    "{active.label(t)}"
                 }
             }
 
@@ -640,13 +713,13 @@ pub fn StudioTopBar(
             if !hide_search_bar {
                 button {
                     r#type: "button",
-                    aria_label: "Open Command Palette",
+                    aria_label: "{t.nav_open_command_palette()}",
                     class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
                     onclick: move |_| on_open_palette.call(()),
                     span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
                         span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
-                        span { class: "md:hidden truncate", "Search…" }
-                        span { class: "hidden md:inline truncate", "Jump to view, track, or command…" }
+                        span { class: "md:hidden truncate", "{t.nav_search_short()}" }
+                        span { class: "hidden md:inline truncate", "{t.nav_search_placeholder()}" }
                     }
                     span { class: "hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
                         IconCommand { size: 10 }
@@ -662,8 +735,8 @@ pub fn StudioTopBar(
                 if hide_search_bar {
                     button {
                         r#type: "button",
-                        aria_label: "Open Command Palette",
-                        title: "Command Palette (Ctrl+K)",
+                        aria_label: "{t.nav_open_command_palette()}",
+                        title: "{t.nav_command_palette_shortcut()}",
                         class: "inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_open_palette.call(()),
                         IconCommand { size: 12 }
@@ -674,8 +747,8 @@ pub fn StudioTopBar(
                     if let Some(open_culture) = on_open_culture {
                         button {
                             r#type: "button",
-                            title: culture_tooltip.as_deref().unwrap_or("Open Taste & Weather"),
-                            aria_label: culture_tooltip.as_deref().unwrap_or("Open Taste & Weather"),
+                            title: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
+                            aria_label: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
                             class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle hover:bg-beet-surface-high hover:border-beet-border-default hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary transition-colors cursor-pointer shrink-0",
                             onclick: move |_| open_culture.call(()),
                             "{badge}"
@@ -700,11 +773,11 @@ pub fn StudioTopBar(
 
                 button {
                     r#type: "button",
-                    aria_label: "Active transfers drawer",
+                    aria_label: "{t.nav_active_transfers_drawer()}",
                     title: if needs_attention_count > 0 {
-                        format!("{needs_attention_count} transfers need attention")
+                        t.nav_transfers_attention_title(needs_attention_count as u64)
                     } else {
-                        "Active transfers & imports".to_string()
+                        t.nav_active_transfers_imports().to_string()
                     },
                     onmounted: move |evt| {
                         if let Some(cb) = &on_downloads_toggle_mounted {
@@ -724,21 +797,21 @@ pub fn StudioTopBar(
                         span { class: "md:hidden leading-none", "{needs_attention_count}" }
                         if active_transfers_count > 0 {
                             span { class: "hidden md:inline xl:hidden min-w-0 truncate",
-                                "{needs_attention_count} Attention"
+                                "{t.nav_attention_pill(needs_attention_count)}"
                             }
                             span { class: "hidden xl:inline min-w-0 truncate",
-                                "{needs_attention_count} Attention · {active_transfers_count} Active"
+                                "{t.nav_attention_active_pill(needs_attention_count, active_transfers_count)}"
                             }
                         } else {
                             span { class: "hidden md:inline min-w-0 truncate",
-                                "{needs_attention_count} Attention"
+                                "{t.nav_attention_pill(needs_attention_count)}"
                             }
                         }
                     } else if active_transfers_count > 0 {
                         span { class: "md:hidden leading-none", "{active_transfers_count}" }
-                        span { class: "hidden md:inline min-w-0 truncate", "{active_transfers_count} Active" }
+                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_active_pill(active_transfers_count)}" }
                     } else {
-                        span { class: "hidden md:inline min-w-0 truncate", "Transfers" }
+                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_transfers_pill()}" }
                     }
                 }
 
@@ -750,9 +823,9 @@ pub fn StudioTopBar(
                             unread_notifications.to_string()
                         };
                         let notif_aria = if unread_notifications > 0 {
-                            format!("Notifications ({unread_notifications} unread)")
+                            t.nav_notifications_unread_aria(unread_notifications)
                         } else {
-                            "Notifications".to_string()
+                            t.nav_notifications_aria().to_string()
                         };
                         let bell_cls = if notifications_open {
                             "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text transition-colors cursor-pointer shrink-0"
@@ -790,9 +863,9 @@ pub fn StudioTopBar(
                 if let Some(settings_cb) = on_open_settings {
                     a {
                         href: "{StudioNavSection::Settings.href()}",
-                        aria_label: "Settings",
+                        aria_label: "{t.nav_settings()}",
                         aria_current: if settings_active { Some("page") } else { None },
-                        title: "Settings",
+                        title: "{t.nav_settings()}",
                         class: if settings_active {
                             "lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text transition-colors cursor-pointer shrink-0"
                         } else {
@@ -809,8 +882,8 @@ pub fn StudioTopBar(
                 if let Some(logout_cb) = on_logout {
                     button {
                         r#type: "button",
-                        aria_label: "Sign out",
-                        title: "Sign out",
+                        aria_label: "{t.nav_sign_out()}",
+                        title: "{t.nav_sign_out()}",
                         class: "hidden md:inline-flex lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                         onclick: move |_| logout_cb.call(()),
                         IconLogOut { size: 17 }
@@ -832,6 +905,7 @@ pub fn StudioMobileNav(
     #[props(default)] active_transfers_count: usize,
     #[props(default)] needs_attention_count: usize,
 ) -> Element {
+    let t = use_i18n();
     let tabs = [
         StudioNavSection::Home,
         StudioNavSection::Discover,
@@ -842,7 +916,7 @@ pub fn StudioMobileNav(
 
     rsx! {
         nav {
-            aria_label: "Mobile navigation",
+            aria_label: "{t.nav_mobile_aria()}",
             class: "lg:hidden bg-beet-sunken shrink-0 z-30 safe-bottom",
             div { class: "h-[58px] border-t border-beet-border-subtle pl-[calc(0.375rem+env(safe-area-inset-left,0px))] pr-[calc(0.375rem+env(safe-area-inset-right,0px))] flex items-center justify-around",
             for section in tabs {
@@ -864,7 +938,7 @@ pub fn StudioMobileNav(
                     };
                     rsx! {
                         a {
-                            key: "mob-{section.label()}",
+                            key: "mob-{section.href()}",
                             href: "{section.href()}",
                             aria_current: if is_active { Some("page") } else { None },
                             class: "flex-1 min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
@@ -883,19 +957,19 @@ pub fn StudioMobileNav(
                                 }
                                 if section == StudioNavSection::Activity && needs_attention_count > 0 {
                                     span {
-                                        title: format!("{needs_attention_count} transfers need attention"),
+                                        title: "{t.nav_transfers_attention_title(needs_attention_count as u64)}",
                                         class: "absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-beet-gold text-beet-sunken tabular-nums-mono text-[10px] font-bold flex items-center justify-center leading-none shadow-sm",
                                         "{badge_text}"
                                     }
                                 } else if section == StudioNavSection::Activity && active_transfers_count > 0 {
                                     span {
-                                        title: format!("{active_transfers_count} active transfers"),
+                                        title: "{t.nav_transfers_active_title(active_transfers_count as u64)}",
                                         class: "absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-beet-accent-solid text-beet-text-primary tabular-nums-mono text-[10px] font-bold flex items-center justify-center leading-none shadow-sm",
                                         "{badge_text}"
                                     }
                                 }
                             }
-                            span { class: "text-[10px] font-medium leading-tight truncate max-w-full", "{section.label()}" }
+                            span { class: "text-[10px] font-medium leading-tight truncate max-w-full", "{section.label(t)}" }
                         }
                     }
                 }
@@ -1274,5 +1348,68 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("12 TRACKS · Downloading 2/5"), "{html}");
         assert!(html.contains("animate-pulse"), "{html}");
+    }
+
+    #[test]
+    fn shell_renders_french_and_german_copy_inside_locale_provider() {
+        use crate::{Locale, LocaleProvider};
+
+        let render_in = |loc: Locale| {
+            let mut dom = VirtualDom::new_with_props(
+                |loc: Locale| {
+                    rsx! {
+                        LocaleProvider {
+                            initial_locale: loc,
+                            initial_preference: Some(loc),
+                            StudioSidebar {
+                                active: StudioNavSection::Home,
+                                on_navigate: |_| {},
+                                offline_only: false,
+                                on_toggle_offline: |_| {},
+                                playlists: vec![SidebarPlaylistItem {
+                                    id: "m1".into(),
+                                    name: "Comfort Zone".into(),
+                                    song_count: 9,
+                                    is_smart: true,
+                                    is_offline_pinned: false,
+                                    category: PlaylistCategory::Discovery,
+                                    is_preparing: false,
+                                    is_actively_preparing: false,
+                                    is_queued: false,
+                                    preparing_label: None,
+                                }],
+                                on_whats_new: Some(EventHandler::new(|_| {})),
+                                on_logout: |_| {},
+                            }
+                            StudioMobileNav {
+                                active: StudioNavSection::Home,
+                                on_navigate: |_| {},
+                            }
+                        }
+                    }
+                },
+                loc,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+
+        let fr = render_in(Locale::Fr);
+        assert!(fr.contains("Accueil"), "{fr}");
+        assert!(fr.contains("Découvrir"), "{fr}");
+        assert!(fr.contains("Bibliothèque"), "{fr}");
+        assert!(fr.contains("Mix Soulbeet"), "{fr}");
+        assert!(fr.contains("Vos Playlists"), "{fr}");
+        assert!(fr.contains("Nouveautés"), "{fr}");
+        assert!(fr.contains("Déconnexion"), "{fr}");
+
+        let de = render_in(Locale::De);
+        assert!(de.contains("Start"), "{de}");
+        assert!(de.contains("Entdecken"), "{de}");
+        assert!(de.contains("Mediathek"), "{de}");
+        assert!(de.contains("Soulbeet-Mixe"), "{de}");
+        assert!(de.contains("Deine Playlists"), "{de}");
+        assert!(de.contains("Neuigkeiten"), "{de}");
+        assert!(de.contains("Abmelden"), "{de}");
     }
 }

@@ -16,7 +16,7 @@ object LocalizedContext {
     const val UI_SYNC_PREFS_NAME: String = "soulbeet_ui_sync"
     const val UI_SYNC_KEY_LOCALE: String = "ui_locale"
     const val DEFAULT_LOCALE: String = "en"
-    val SUPPORTED_LOCALES: Set<String> = setOf("en", "fr", "de", "es")
+    val SUPPORTED_LOCALES: Set<String> = setOf("en", "fr", "de", "es", "ru")
 
     /**
      * Wraps [context] with a configuration override for [localeTag].
@@ -74,7 +74,7 @@ object LocalizedContext {
     }
 
     /**
-     * Resolves the effective supported BCP-47 locale (`en`, `fr`, `de`, or `es`, defaulting to
+     * Resolves the effective supported BCP-47 locale (`en`, `fr`, `de`, `es`, or `ru`, defaulting to
      * `en`) from [savedTag] (defaulting to [readSavedLocaleTag]) or `Locale.getDefault()`.
      */
     fun effectiveBcp47(

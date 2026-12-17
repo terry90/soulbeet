@@ -22,14 +22,12 @@
   "library.playlist": {
     "slot": "entity_label",
     "max_chars": 16,
-    "context": "Singular label for a playlist",
-    "protected_terms": ["Playlist"]
+    "context": "Singular label for a playlist"
   },
   "library.playlists": {
     "slot": "filter_tab",
     "max_chars": 16,
-    "context": "Playlists tab in the library",
-    "protected_terms": ["Playlists"]
+    "context": "Playlists tab in the library"
   },
   "library.favorites": {
     "slot": "filter_tab",

@@ -345,6 +345,7 @@ fun SettingsSheet(
                     "fr" to "Français",
                     "de" to "Deutsch",
                     "es" to "Español",
+                    "ru" to "Русский",
                 )
 
                 Row(
@@ -1691,7 +1692,7 @@ private fun AutoPinToggleRow(
 }
 
 @Composable
-private fun SegmentedOptionChip(
+internal fun SegmentedOptionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,

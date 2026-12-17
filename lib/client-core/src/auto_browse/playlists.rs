@@ -12,6 +12,7 @@ struct PlaylistRow {
 impl PlaylistRow {
     fn into_node(
         self,
+        t: soulbeet_i18n::Translator,
         offline: bool,
         group: Option<AutoBrowseGroupKind>,
         art: &HashMap<String, String>,
@@ -29,7 +30,7 @@ impl PlaylistRow {
         AutoBrowseNode {
             id: format!("playlist:{}", pl.id),
             title: pl.name,
-            subtitle: Some(download_subtitle(total, self.saved, offline)),
+            subtitle: Some(download_subtitle(t, total, self.saved, offline)),
             kind: AutoBrowseKind::Playlist,
             playable: true,
             browsable: true,
@@ -37,7 +38,7 @@ impl PlaylistRow {
             cover_art_id: cover,
             is_offline_ready: total > 0 && self.saved == total,
             is_pending_discovery: matches!(pl.kind.as_str(), "discovery" | "rolling" | "seasonal"),
-            group_title: group.map(|g| g.default_title().to_string()),
+            group_title: group.map(|g| localized_group_title(t, g).to_string()),
             group_kind: group,
             sleeve_slug: sleeve,
         }
@@ -101,6 +102,7 @@ impl AutoBrowseEngine {
     }
 
     pub(super) async fn playlist_nodes(&self, offline: bool) -> CoreResult<Vec<AutoBrowseNode>> {
+        let t = self.translator();
         let mut nodes = Vec::new();
         let downloads = self
             .downloaded_json(
@@ -121,8 +123,8 @@ impl AutoBrowseEngine {
         if total > 0 && (!offline || saved > 0) {
             nodes.push(AutoBrowseNode {
                 id: AUTO_PLAYLIST_STARRED.to_string(),
-                title: "Starred Favorites".to_string(),
-                subtitle: Some(download_subtitle(total, saved, offline)),
+                title: t.auto_browse_starred_favorites().to_string(),
+                subtitle: Some(download_subtitle(t, total, saved, offline)),
                 kind: AutoBrowseKind::Playlist,
                 playable: true,
                 browsable: true,
@@ -146,7 +148,7 @@ impl AutoBrowseEngine {
         let art = self.playlist_art(&rows).await?;
         nodes.extend(
             rows.into_iter()
-                .map(|row| row.into_node(offline, None, &art)),
+                .map(|row| row.into_node(t, offline, None, &art)),
         );
         Ok(nodes)
     }
@@ -216,13 +218,16 @@ impl AutoBrowseEngine {
         } else {
             format!("{}:{:02}", elapsed / 60, elapsed % 60)
         };
+        let t = self.translator();
         let art = self
             .cover_art_map_for(track.cover_art_id.as_deref())
             .await?;
-        let subtitle = format!("{} · {position} elapsed", track.artist_name);
+        let subtitle = t.auto_browse_resume_elapsed(&track.artist_name, &position);
         let mut node = track_to_node(track, &art, saved);
         node.id = format!("for_you:resume:{id}");
-        node.group_title = Some(GROUP_CONTINUE_LISTENING.to_string());
+        node.group_title = Some(
+            localized_group_title(t, AutoBrowseGroupKind::ContinueListening).to_string(),
+        );
         node.group_kind = Some(AutoBrowseGroupKind::ContinueListening);
         node.subtitle = Some(subtitle);
         Ok(Some(node))
@@ -288,11 +293,12 @@ impl AutoBrowseEngine {
             discover.len() + usize::from(picks),
             AUTO_FOR_YOU_LIMIT - nodes.len(),
         );
+        let t = self.translator();
         if let Some((total, saved)) = drive {
             nodes.push(AutoBrowseNode {
                 id: AUTO_FOR_YOU_DRIVE_MIX.to_string(),
-                title: "Drive Mix".to_string(),
-                subtitle: Some(download_subtitle(total as i64, saved as i64, offline)),
+                title: t.auto_browse_drive_mix().to_string(),
+                subtitle: Some(download_subtitle(t, total as i64, saved as i64, offline)),
                 kind: AutoBrowseKind::Playlist,
                 playable: true,
                 browsable: true,
@@ -300,7 +306,9 @@ impl AutoBrowseEngine {
                 cover_art_local_path: None,
                 is_offline_ready: saved == total,
                 is_pending_discovery: false,
-                group_title: Some(GROUP_RIGHT_NOW.to_string()),
+                group_title: Some(
+                    localized_group_title(t, AutoBrowseGroupKind::RightNow).to_string(),
+                ),
                 group_kind: Some(AutoBrowseGroupKind::RightNow),
                 sleeve_slug: Some("drive".to_string()),
             });
@@ -308,25 +316,27 @@ impl AutoBrowseEngine {
         nodes.extend(
             now.into_iter()
                 .take(now_limit.saturating_sub(usize::from(drive.is_some())))
-                .map(|row| row.into_node(offline, Some(AutoBrowseGroupKind::RightNow), &art)),
+                .map(|row| row.into_node(t, offline, Some(AutoBrowseGroupKind::RightNow), &art)),
         );
         nodes.extend(
             daily
                 .into_iter()
                 .take(daily_limit)
-                .map(|(_, row)| row.into_node(offline, Some(AutoBrowseGroupKind::DailyMixes), &art)),
+                .map(|(_, row)| {
+                    row.into_node(t, offline, Some(AutoBrowseGroupKind::DailyMixes), &art)
+                }),
         );
         nodes.extend(
             discover
                 .into_iter()
                 .take(discover_limit.saturating_sub(usize::from(picks)))
-                .map(|row| row.into_node(offline, Some(AutoBrowseGroupKind::Discover), &art)),
+                .map(|row| row.into_node(t, offline, Some(AutoBrowseGroupKind::Discover), &art)),
         );
         if picks && discover_limit > 0 {
             nodes.push(AutoBrowseNode {
                 id: AUTO_FOR_YOU_TRIAGE.to_string(),
-                title: "New Picks".to_string(),
-                subtitle: Some(download_subtitle(pending, saved, offline)),
+                title: t.auto_browse_new_picks().to_string(),
+                subtitle: Some(download_subtitle(t, pending, saved, offline)),
                 kind: AutoBrowseKind::Folder,
                 playable: true,
                 browsable: true,
@@ -334,7 +344,9 @@ impl AutoBrowseEngine {
                 cover_art_local_path: None,
                 is_offline_ready: saved == pending,
                 is_pending_discovery: true,
-                group_title: Some(GROUP_DISCOVER.to_string()),
+                group_title: Some(
+                    localized_group_title(t, AutoBrowseGroupKind::Discover).to_string(),
+                ),
                 group_kind: Some(AutoBrowseGroupKind::Discover),
                 sleeve_slug: Some("triage".to_string()),
             });
