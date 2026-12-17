@@ -272,6 +272,7 @@ pub(crate) fn track(
     TrackRef {
         artist: artist(artist_name, artist_mbid),
         title: title.to_string(),
+        album: None,
         mbid: recording.map(str::to_string),
     }
 }

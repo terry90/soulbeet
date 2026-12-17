@@ -103,6 +103,7 @@ fn played_track(r: LbRecording) -> PlayedTrack {
                 mbid: r.artist_mbids.first().cloned(),
             },
             title: r.track_name,
+            album: r.release_name,
             mbid: r.recording_mbid,
         },
         plays: r.listen_count,
@@ -176,6 +177,7 @@ impl ListeningHistory for ListenBrainzHistory {
                             .and_then(|m| m.artist_mbids.first().cloned()),
                     },
                     title: meta.track_name,
+                    album: meta.release_name,
                     mbid: mapping.and_then(|m| m.recording_mbid).or(f.recording_mbid),
                 })
             })
@@ -220,6 +222,7 @@ impl ListeningHistory for ListenBrainzHistory {
                                     .and_then(|m| m.artist_mbids.first().cloned()),
                             },
                             title: meta.track_name,
+                            album: meta.release_name,
                             mbid,
                         })
                     }
@@ -229,6 +232,7 @@ impl ListeningHistory for ListenBrainzHistory {
                             mbid: None,
                         },
                         title: String::new(),
+                        album: None,
                         mbid: Some(mbid),
                     }),
                 }
@@ -287,6 +291,10 @@ mod tests {
         let tracks = h.top_tracks(TimePeriod::AllTime, 5).await.unwrap();
         assert_eq!(tracks[0].track.title, "Just for a Day (Sunday)");
         assert_eq!(
+            tracks[0].track.album.as_deref(),
+            Some("Maps From the Wilderness")
+        );
+        assert_eq!(
             tracks[0].track.artist.mbid.as_deref(),
             Some("3fa17b15-b8d1-46c4-a0e3-6e0f2a064a1d")
         );
@@ -306,6 +314,7 @@ mod tests {
         let loved = h.favourites().await.unwrap();
         assert_eq!(loved.len(), 2);
         assert_eq!(loved[0].title, "Heaven Knows (DNMO remix)");
+        assert_eq!(loved[0].album.as_deref(), Some("Heaven Knows (DNMO remix)"));
         assert_eq!(
             loved[0].mbid.as_deref(),
             Some("40313583-d07e-4ed3-a2db-1a6d3f63906e")

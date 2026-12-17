@@ -175,8 +175,7 @@ impl NavidromeClient {
         self.list_browse_songs_filtered(start, end, missing).await
     }
 
-    /// Every song read `SONG_PAGE` at a time through `list_browse_songs` until a short page,
-    /// deduplicated by song id in first-seen order.
+    /// Every song in a complete listing, checked against Navidrome's count.
     pub async fn all_browse_songs(&self, include_missing: bool) -> Result<BrowseSongPage> {
         let missing = (!include_missing).then_some(false);
         self.all_browse_songs_filtered(missing).await
@@ -217,32 +216,38 @@ impl NavidromeClient {
         Ok(BrowseSongPage { songs, total })
     }
 
-    /// Every song matching `missing`, paged `SONG_PAGE` at a time until a short page,
-    /// deduplicated by song id in first-seen order.
-    pub async fn all_browse_songs_filtered(
-        &self,
-        missing: Option<bool>,
-    ) -> Result<BrowseSongPage> {
+    /// Offset pages can shift as the scanner changes the library. Never hand a partial
+    /// catalog to callers that use absence to decide which files can be removed.
+    pub async fn all_browse_songs_filtered(&self, missing: Option<bool>) -> Result<BrowseSongPage> {
         let mut songs = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut start = 0;
+        let mut expected = None;
+        let mut start = 0u32;
+        let inconsistent =
+            |reason: &str| NavidromeError::Parse(format!("Inconsistent song pages: {reason}"));
         loop {
-            let page = self
-                .list_browse_songs_filtered(start, start + SONG_PAGE, missing)
-                .await?;
-            let short = page.songs.len() < SONG_PAGE as usize;
+            let end = start
+                .checked_add(SONG_PAGE)
+                .ok_or_else(|| inconsistent("page overflow"))?;
+            let page = self.list_browse_songs_filtered(start, end, missing).await?;
+            let total = *expected.get_or_insert(page.total);
+            if total != page.total {
+                return Err(inconsistent("total changed during the listing"));
+            }
+            let expected_rows = total.saturating_sub(u64::from(start)).min(SONG_PAGE.into());
+            if page.songs.len() as u64 != expected_rows {
+                return Err(inconsistent("row count differs from the reported total"));
+            }
             for song in page.songs {
-                if seen.insert(song.song.id.clone()) {
-                    songs.push(song);
+                if song.song.id.trim().is_empty() || !seen.insert(song.song.id.clone()) {
+                    return Err(inconsistent("empty or repeated song ID"));
                 }
+                songs.push(song);
             }
-            if short {
-                return Ok(BrowseSongPage {
-                    songs,
-                    total: page.total,
-                });
+            if songs.len() as u64 == total {
+                return Ok(BrowseSongPage { songs, total });
             }
-            start += SONG_PAGE;
+            start = end;
         }
     }
 
@@ -471,6 +476,56 @@ mod tests {
         assert!(requests[1].target.contains("missing=false"));
         assert!(!requests[2].target.contains("missing="));
         assert!(requests[3].target.contains("missing=true"));
+    }
+
+    #[tokio::test]
+    async fn offset_pages_must_cover_the_same_total_without_repeated_songs() {
+        let row = |id| {
+            serde_json::json!({
+                "id": format!("s{id}"), "libraryId": 1, "libraryPath": "/music",
+                "path": format!("{id}.flac"), "title": "Song", "artist": "Artist",
+                "albumArtist": "Artist", "album": "Album", "size": 1, "missing": false,
+                "updatedAt": "2026-11-01T10:00:00Z"
+            })
+        };
+        let page = |rows: Vec<serde_json::Value>, total: u64| {
+            (
+                Reply {
+                    status: 200,
+                    body: serde_json::to_string(&rows).unwrap(),
+                },
+                vec![("X-Total-Count", total.to_string())],
+            )
+        };
+        let first = (0..1000).map(row).collect::<Vec<_>>();
+        for (tail, total, valid) in [
+            // Song 1000 moved to the front, pushing 999 onto both pages.
+            (vec![row(999)], 1001, false),
+            (vec![row(1000)], 1002, false),
+            (vec![], 1001, false),
+            (vec![row(1000)], 1001, true),
+        ] {
+            let (url, seen) = serve_with_headers(vec![
+                (
+                    Reply {
+                        status: 200,
+                        body: r#"{"token":"jwt"}"#.into(),
+                    },
+                    vec![],
+                ),
+                page(first.clone(), 1001),
+                page(tail, total),
+            ]);
+            let result = client(&url).all_browse_songs(false).await;
+            assert!(seen.lock().unwrap()[2].target.contains("_start=1000"));
+            if valid {
+                assert_eq!(result.unwrap().songs.len(), 1001);
+            } else {
+                assert!(
+                    matches!(result, Err(NavidromeError::Parse(e)) if e.starts_with("Inconsistent song pages"))
+                );
+            }
+        }
     }
 
     #[tokio::test]

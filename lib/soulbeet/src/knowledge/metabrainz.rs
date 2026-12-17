@@ -76,6 +76,7 @@ impl MetaBrainzKnowledge {
                     mbid: Some(artist_mbid.to_string()),
                 },
                 title: r.recording_name,
+                album: None,
                 mbid: Some(r.recording_mbid),
             })
             .collect())
@@ -110,6 +111,7 @@ impl MetaBrainzKnowledge {
                         mbid: Some(artist_mbid.to_string()),
                     },
                     title: f.title.clone(),
+                    album: f.album.clone(),
                     mbid: Some(id),
                 })
             })
@@ -250,7 +252,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             )
             .await?
         } else {
-            let key = format!("kc1:lb:top-tracks:radio:{artist_mbid}");
+            let key = format!("kc2:lb:top-tracks:radio:{artist_mbid}");
             cached(
                 cache,
                 &key,
@@ -394,7 +396,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
     }
 
     async fn tag_tracks(&self, tag: &str, count: usize) -> Result<Vec<TrackRef>, KnowledgeError> {
-        let key = format!("kc1:lb:tag-tracks:{tag}:{count}");
+        let key = format!("kc2:lb:tag-tracks:{tag}:{count}");
         cached(self.cache.as_ref(), &key, TTL_TAG_TRACKS, async {
             let ids: Vec<String> = self
                 .listenbrainz
@@ -411,6 +413,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
                     Some(TrackRef {
                         artist: f.artist,
                         title: f.title,
+                        album: f.album,
                         mbid: Some(id),
                     })
                 })
@@ -439,7 +442,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             return Ok(Vec::new());
         }
         let key = format!(
-            "kc1:lb:multi-tag:{}:{}-{}:{}:{}",
+            "kc2:lb:multi-tag:{}:{}-{}:{}:{}",
             operator.as_str(),
             pop_begin,
             pop_end,
@@ -463,6 +466,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
                     Some(TrackRef {
                         artist: f.artist,
                         title: f.title,
+                        album: f.album,
                         mbid: Some(id),
                     })
                 })
@@ -478,7 +482,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
         let lb = &self.listenbrainz;
         let facts: HashMap<String, Option<RecordingFacts>> = cached_each(
             self.cache.as_ref(),
-            "kc1:lb:recording:",
+            "kc2:lb:recording:",
             recording_mbids,
             TTL_RECORDINGS,
             POSTED_BATCH,
@@ -684,6 +688,7 @@ fn scaled_tags(tags: Option<ArtistTags>) -> Vec<WeightedTag> {
 fn recording_facts(m: RecordingMetadata) -> RecordingFacts {
     RecordingFacts {
         title: m.recording.name,
+        album: m.release.and_then(|r| r.name),
         artist: ArtistRef {
             name: m.artist.name,
             mbid: m.artist.artists.into_iter().next().map(|a| a.artist_mbid),
@@ -925,6 +930,7 @@ mod tests {
                     mbid: Some(WONDER_WHO.into())
                 },
                 title: "Watch the Flowers Grow".into(),
+                album: None,
                 mbid: Some("45f17c9f-41d0-42b7-82d4-f2be545aadbb".into()),
             }
         );
@@ -934,7 +940,7 @@ mod tests {
             ("POST", "/1/metadata/recording/")
         );
         assert!(cache.ttls().contains(&(
-            format!("kc1:lb:top-tracks:radio:{WONDER_WHO}"),
+            format!("kc2:lb:top-tracks:radio:{WONDER_WHO}"),
             Duration::from_secs(14 * 86_400)
         )));
     }
@@ -1100,7 +1106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tag_tracks_take_names_and_years_from_recording_metadata() {
+    async fn tag_tracks_take_names_albums_and_years_from_recording_metadata() {
         let (api, seen) = serve(vec![
             ok(include_str!(
                 "../listenbrainz/fixtures/tag_radio_desert_blues.json"
@@ -1112,6 +1118,8 @@ mod tests {
         let (k, cache) = knowledge(&api, UNUSED, FakeMusicBrainz::default(), None);
         let tracks = k.tag_tracks("desert blues", 4).await.unwrap();
         assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0].album.as_deref(), Some("Elwan"));
+        assert_eq!(tracks[1].album, None);
         assert_eq!(
             (tracks[0].artist.name.as_str(), tracks[0].title.as_str()),
             ("Tinariwen", "Sastanàqqàm")
@@ -1124,7 +1132,7 @@ mod tests {
             }
         );
         assert!(cache.ttls().contains(&(
-            "kc1:lb:tag-tracks:desert blues:4".to_string(),
+            "kc2:lb:tag-tracks:desert blues:4".to_string(),
             Duration::from_secs(14 * 86_400)
         )));
 
@@ -1135,6 +1143,8 @@ mod tests {
         .map(String::from)
         .into();
         let facts = k.recordings(&ids).await.unwrap();
+        assert_eq!(facts[&ids[0]].album.as_deref(), Some("Elwan"));
+        assert_eq!(facts[&ids[1]].album, None);
         assert_eq!(facts[&ids[0]].first_release_year, Some(2017));
         assert_eq!(facts[&ids[1]].first_release_year, None);
         assert_eq!(seen.lock().unwrap().len(), 2);

@@ -299,6 +299,7 @@ pub fn diversify(
         popularity_penalized,
         artist_cap_skipped,
         album_cap_skipped,
+        selected_without_album: selected.iter().filter(|c| album_key(c).is_none()).count(),
         genre_quota_skipped,
         exploration_backfilled: backfill_count,
         effective_exploration_budget,

@@ -720,6 +720,7 @@ where
             played_track_list.push(PlayedTrack {
                 track: TrackRef {
                     title: track.title.to_string(),
+                    album: Some(track.album.to_string()),
                     artist: ArtistRef {
                         name: track.artist.to_string(),
                         mbid: None,

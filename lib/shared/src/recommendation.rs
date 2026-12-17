@@ -303,6 +303,10 @@ pub struct ArtistRef {
 pub struct TrackRef {
     pub artist: ArtistRef,
     pub title: String,
+    /// The release the source listed, when known. Track matching remains
+    /// independent of the release so reissues do not bypass exclusions.
+    #[serde(default)]
+    pub album: Option<String>,
     pub mbid: Option<String>,
 }
 
@@ -399,6 +403,8 @@ impl KnownMusic {
 pub struct RecordingFacts {
     pub title: String,
     pub artist: ArtistRef,
+    #[serde(default)]
+    pub album: Option<String>,
     pub first_release_year: Option<u16>,
 }
 
@@ -493,7 +499,9 @@ impl CandidateSet {
     }
 
     /// Insert or update a candidate, merging signals and accumulating score
-    pub fn insert(&mut self, candidate: Candidate) {
+    pub fn insert(&mut self, mut candidate: Candidate) {
+        candidate.album = candidate.album.filter(|a| canonical_album_name(a).is_some());
+        candidate.mbid = candidate.mbid.filter(|id| !id.trim().is_empty());
         let key = Self::key(&candidate.artist, &candidate.track);
         if let Some(existing) = self.candidates.get_mut(&key) {
             existing.score += candidate.score;
@@ -502,15 +510,22 @@ impl CandidateSet {
                     existing.signals.push(signal);
                 }
             }
-            // Preserve first non-None metadata values
+            // A name match can cover distinct recordings. Do not mix release
+            // metadata when both sources identify different recordings.
+            let same_recording = match (&existing.mbid, &candidate.mbid) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => true,
+            };
+            if same_recording {
+                existing.mbid = existing.mbid.take().or(candidate.mbid);
+                existing.album = existing.album.take().or(candidate.album);
+                existing.release_year = existing.release_year.or(candidate.release_year);
+            }
             if existing.artist_listener_count.is_none() {
                 existing.artist_listener_count = candidate.artist_listener_count;
             }
             if existing.primary_genre.is_none() {
                 existing.primary_genre = candidate.primary_genre;
-            }
-            if existing.release_year.is_none() {
-                existing.release_year = candidate.release_year;
             }
             if existing.artist_mbid.is_none() {
                 existing.artist_mbid = candidate.artist_mbid;
@@ -618,6 +633,9 @@ pub struct DiversifierSummary {
     pub artist_cap_skipped: usize,
     #[serde(default)]
     pub album_cap_skipped: usize,
+    /// Selected tracks for which the album cap could not be applied.
+    #[serde(default)]
+    pub selected_without_album: usize,
     pub genre_quota_skipped: usize,
     pub exploration_backfilled: usize,
     pub effective_exploration_budget: f64,
@@ -2666,6 +2684,7 @@ mod tests {
                 mbid: Some("D0F25F16-7782-42E8-8047-C16A1CB2B450".into()),
             },
             title: "ナイトクルージング".into(),
+            album: Some("Original release".into()),
             mbid: Some("r1".into()),
         });
         assert!(k.knows_artist(&ArtistRef {
@@ -2682,6 +2701,7 @@ mod tests {
                 mbid: None
             },
             title: "y".into(),
+            album: None,
             mbid: Some("R1".into())
         }));
         assert!(k.knows_track(&TrackRef {
@@ -2690,6 +2710,7 @@ mod tests {
                 mbid: None
             },
             title: "ナイトクルージング".into(),
+            album: None,
             mbid: None
         }));
     }
@@ -2744,6 +2765,7 @@ mod tests {
                 mbid: None,
             },
             title: "Ódinn".into(),
+            album: None,
             mbid: None,
         });
         let unaccented = TrackRef {
@@ -2752,6 +2774,7 @@ mod tests {
                 mbid: None,
             },
             title: "Odinn".into(),
+            album: None,
             mbid: None,
         };
         assert!(known.knows_artist(&unaccented.artist));

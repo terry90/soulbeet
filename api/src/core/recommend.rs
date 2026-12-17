@@ -1907,6 +1907,7 @@ mod tests {
                 mbid: None,
             },
             title: "Unlisted Staged".into(),
+            album: None,
             mbid: None,
         }));
     }

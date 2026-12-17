@@ -530,6 +530,39 @@ impl NavidromeClient {
             .map(Some)
     }
 
+    fn playlist_tracks_url(&self, id: &str) -> Result<reqwest::Url> {
+        if !is_safe_path_segment(id) {
+            return Err(NavidromeError::Parse("No playlist id given".into()));
+        }
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|()| NavidromeError::Config("base URL cannot hold a path".into()))?
+            .pop_if_empty()
+            .extend(["api", "playlist", id, "tracks"]);
+        Ok(url)
+    }
+
+    fn playlist_row(index: usize) -> Result<String> {
+        index
+            .checked_add(1)
+            .map(|n| n.to_string())
+            .ok_or_else(|| NavidromeError::Parse("Invalid playlist position".into()))
+    }
+
+    /// Native reorderItem uses one-based row ids, including missing files.
+    pub async fn move_playlist_entry(&self, id: &str, from: usize, to: usize) -> Result<()> {
+        let mut url = self.playlist_tracks_url(id)?;
+        url.path_segments_mut()
+            .map_err(|()| NavidromeError::Config("base URL cannot hold a path".into()))?
+            .push(&Self::playlist_row(from)?);
+        let body = serde_json::json!({ "insert_before": Self::playlist_row(to)? });
+        let resp = self.native_request(self.client.put(url).json(&body)).await?;
+        if !resp.status().is_success() {
+            return Err(native_failure("Move playlist entry", resp).await);
+        }
+        Ok(())
+    }
+
     /// setRating as a form post. Navidrome then recomputes the song's average
     /// (persistence/sql_annotations.go:141-158). An unknown id is Subsonic error 70
     /// "data not found" (server/subsonic/api.go:304-305).
@@ -574,16 +607,31 @@ impl NavidromeClient {
         written(self.post_form("createPlaylist", &params).await)
     }
 
-    /// updatePlaylist with one `songIndexToRemove` per index. Navidrome turns index i into the
-    /// native row id i+1 and deletes those rows, then renumbers 1..n (core/playlists/playlists.go
-    /// Update, persistence/playlist_track_repository.go), so `indexes` are `PlaylistTrack.position`
-    /// less one (the native row id, which counts every row), not indexes into the entries
-    /// getPlaylist lists, which leaves out missing files and other libraries. Ok(false) on 70.
+    /// Native deleteFromPlaylist removes the named rows in one transaction
+    /// before renumbering. Subsonic updatePlaylist would instead apply the
+    /// positions to a filtered list that excludes missing files.
     pub async fn remove_playlist_tracks(&self, id: &str, indexes: &[usize]) -> Result<bool> {
-        let indexes: Vec<String> = indexes.iter().map(usize::to_string).collect();
-        let mut params = vec![("playlistId", id)];
-        params.extend(indexes.iter().map(|i| ("songIndexToRemove", i.as_str())));
-        written(self.post_form("updatePlaylist", &params).await)
+        let url = self.playlist_tracks_url(id)?;
+        if indexes.is_empty() {
+            return Err(NavidromeError::Parse("No playlist positions given".into()));
+        }
+        let params = indexes
+            .iter()
+            .map(|&i| Self::playlist_row(i).map(|row| ("id", row)))
+            .collect::<Result<Vec<_>>>()?;
+        let resp = self.native_request(self.client.delete(url).query(&params)).await?;
+        if !resp.status().is_success() {
+            let error = native_failure("Remove playlist entries", resp).await;
+            return match &error {
+                NavidromeError::Http {
+                    status: 404,
+                    raw: Some(raw),
+                    ..
+                } if raw == "not found\n" => Ok(false),
+                _ => Err(error),
+            };
+        }
+        Ok(true)
     }
 
     /// updatePlaylist with one `songIdToAdd` per id, appended after the playlist's highest row id
@@ -1706,20 +1754,25 @@ pub struct SmartPlaylistChange<'a> {
     pub rules: Option<&'a serde_json::Value>,
 }
 
-/// The rules create_smart_playlist sends: the songs of library `library_id` whose path below the
-/// library's root starts with `path_prefix`, newest first. Navidrome matches `filepath` against
-/// media_file.path, which is relative to the library's root (model/criteria/fields.go:37), and
-/// `startsWith` is `LIKE 'prefix%'` (model/criteria/operators.go:166-180). Navidrome writes the
-/// rules back in this form (model/criteria/criteria.go MarshalJSON), so they compare equal to a
-/// playlist's `rules` until the library or the path changes.
+/// Songs below one folder relative to the library root, newest first. An empty prefix
+/// selects the whole library. Both discovery and seasonal playlists reconcile these rules
+/// in place, keeping their existing folders and playlist IDs.
 pub fn filepath_rules(library_id: i64, path_prefix: &str) -> serde_json::Value {
+    let mut all = vec![serde_json::json!({ "is": { "library_id": library_id } })];
+    let folder = path_prefix.trim_end_matches('/');
+    if !folder.is_empty() {
+        // Navidrome's startsWith uses LIKE, so '_' and '%' in any folder are wildcards.
+        // gt and lt compare media_file.path literally (model/criteria/operators.go).
+        // In SQLite binary order '0' immediately follows '/', so only descendants of
+        // "folder/" lie strictly between "folder/" and "folder0".
+        all.push(serde_json::json!({ "gt": { "filepath": format!("{folder}/") } }));
+        all.push(serde_json::json!({ "lt": { "filepath": format!("{folder}0") } }));
+    }
+    // Criteria.OrderBy reverses each sort field when order is desc. A leading '-' would
+    // reverse dateAdded twice.
     serde_json::json!({
-        "all": [
-            // Two libraries can hold the same relative path.
-            { "is": { "library_id": library_id } },
-            { "startsWith": { "filepath": path_prefix } }
-        ],
-        "sort": "-dateAdded",
+        "all": all,
+        "sort": "dateAdded",
         "order": "desc"
     })
 }
@@ -2769,7 +2822,7 @@ mod tests {
     /// model.Playlist as 0.64.2 marshals it (model/playlist.go:18-41).
     const NATIVE_PLAYLIST: &str = r#"{"id":"6vN2bQ8rT4yH1kL9mX3zPa","name":"Advent","comment":"","duration":263,"size":28734112,"songCount":1,"ownerName":"alice","ownerId":"8uY3tR6eW9qA2sD5fG8hJ1","public":false,"path":"","sync":false,"uploadedImage":"","createdAt":"2026-11-15T09:00:00.123456Z","updatedAt":"2026-11-15T09:00:04.5Z","rules":null,"evaluatedAt":null}"#;
     /// The rules create_smart_playlist sends, as Navidrome writes them back.
-    const SMART_RULES: &str = r#"{"all":[{"is":{"library_id":1}},{"startsWith":{"filepath":"alice/Discovery/Explore/"}}],"sort":"-dateAdded","order":"desc"}"#;
+    const SMART_RULES: &str = r#"{"all":[{"is":{"library_id":1}},{"gt":{"filepath":"alice/Discovery/Explore/"}},{"lt":{"filepath":"alice/Discovery/Explore0"}}],"sort":"dateAdded","order":"desc"}"#;
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -2847,13 +2900,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn entries_are_removed_by_index_and_appended_with_update_playlist() {
+    async fn entries_are_removed_by_native_position_and_appended_with_update_playlist() {
         let (url, seen) = serve(vec![
+            reply(LOGIN),
+            reply(r#"["1","3"]"#),
             reply(OK),
-            reply(OK),
-            reply(failed(70, "data not found")),
+            Reply { status: 404, body: "not found\n".into() },
         ]);
         let c = client(&url);
+        assert!(c.remove_playlist_tracks(ADVENT, &[]).await.is_err());
+        assert!(c.remove_playlist_tracks(ADVENT, &[usize::MAX]).await.is_err());
         assert!(c.remove_playlist_tracks(ADVENT, &[0, 2]).await.unwrap());
         assert!(c
             .append_playlist_tracks(ADVENT, &ids(&["0bF4hJ7kL2zX9cV5nM1qWe"]))
@@ -2861,15 +2917,10 @@ mod tests {
             .unwrap());
         assert!(!c.remove_playlist_tracks("gone", &[0]).await.unwrap());
         let seen = seen.lock().unwrap();
+        assert_eq!(seen[1].method, "DELETE");
+        assert_eq!(seen[1].target, format!("/api/playlist/{ADVENT}/tracks?id=1&id=3"));
         assert_eq!(
-            (
-                seen[0].target.as_str(),
-                form_values(&seen[0].body, "songIndexToRemove")
-            ),
-            ("/rest/updatePlaylist", vec!["0", "2"])
-        );
-        assert_eq!(
-            form_values(&seen[1].body, "songIdToAdd"),
+            form_values(&seen[2].body, "songIdToAdd"),
             vec!["0bF4hJ7kL2zX9cV5nM1qWe"]
         );
     }
@@ -2946,6 +2997,55 @@ mod tests {
         );
         assert!(!err.is_not_found());
         assert!(!c.delete_playlist("gone").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn seasonal_rules_match_literal_folders_and_list_new_songs_first() {
+        use sqlx::Connection;
+
+        let rules = filepath_rules(7, "A_100%/Discovery/Seasonal/winter_holiday/");
+        let all = &rules["all"];
+        // Mirror Navidrome's Criteria.OrderBy and the comparisons it gives SQLite.
+        let sort = rules["sort"].as_str().unwrap();
+        assert_eq!(sort.trim_start_matches('-'), "dateAdded");
+        let descending = sort.starts_with('-') ^ (rules["order"] == "desc");
+        let direction = if descending { "DESC" } else { "ASC" };
+        let query = format!(
+            "WITH media_file(library_id, path, created_at) AS (VALUES
+              (7, 'A_100%/Discovery/Seasonal/winter_holiday/old.mp3', '2025-01-01'),
+              (7, 'A_100%/Discovery/Seasonal/winter_holiday/雪/new.mp3', '2026-01-01'),
+              (7, 'A_100%/Discovery/Seasonal/winter-holiday/other.mp3', '2026-01-02'),
+              (7, 'A_100%/Discovery/Seasonal/winter_holiday0/other.mp3', '2026-01-02'),
+              (7, 'A_1000/Discovery/Seasonal/winter_holiday/other.mp3', '2026-01-02'),
+              (7, 'a_100%/Discovery/Seasonal/winter_holiday/other.mp3', '2026-01-02'),
+              (8, 'A_100%/Discovery/Seasonal/winter_holiday/other.mp3', '2026-01-02')
+            ) SELECT path FROM media_file
+              WHERE library_id = ? AND path > ? AND path < ?
+              ORDER BY created_at {direction}"
+        );
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        let paths = sqlx::query_scalar::<_, String>(&query)
+            .bind(all[0]["is"]["library_id"].as_i64().unwrap())
+            .bind(all[1]["gt"]["filepath"].as_str().unwrap())
+            .bind(all[2]["lt"]["filepath"].as_str().unwrap())
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(
+            paths,
+            [
+                "A_100%/Discovery/Seasonal/winter_holiday/雪/new.mp3",
+                "A_100%/Discovery/Seasonal/winter_holiday/old.mp3",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_library_root_rule_only_restricts_the_library() {
+        assert_eq!(
+            filepath_rules(7, "")["all"],
+            serde_json::json!([{ "is": { "library_id": 7 } }])
+        );
     }
 
     #[tokio::test]

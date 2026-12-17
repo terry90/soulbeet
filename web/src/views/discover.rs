@@ -21,8 +21,8 @@ use super::discover_cards::{
 use super::discover_vibe::{WebLivingMixesView, WebPlayAMoodView, WebYourSoundView};
 use crate::auth::use_auth;
 use crate::web_player::{
-    fetch_browser_coarse_coords, fetch_contextual_mixes_with_context, local_browser_hour,
-    local_browser_weekday, use_studio,
+    fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
+    use_studio,
 };
 use crate::Route;
 
@@ -505,20 +505,12 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
         toggling_live_loc.set(true);
         spawn(async move {
             let gen = studio.next_contextual_mixes_gen();
-            let local_hour = local_browser_hour();
-            let local_weekday = local_browser_weekday();
             if want_enabled {
                 match fetch_browser_coarse_coords(true).await {
                     crate::web_player::BrowserGeoResult::Coords(lat, lon) => {
                         studio.set_live_weather_location(true);
-                        if let Ok(refreshed) = auth
-                            .call(api::list_active_contextual_mixes(
-                                local_hour,
-                                local_weekday,
-                                Some(lat),
-                                Some(lon),
-                            ))
-                            .await
+                        if let Ok(refreshed) =
+                            fetch_contextual_mixes_at(&auth, Some((lat, lon))).await
                         {
                             studio.apply_contextual_mixes_if_current(gen, refreshed);
                         }
@@ -534,15 +526,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                 }
             } else {
                 studio.set_live_weather_location(false);
-                if let Ok(refreshed) = auth
-                    .call(api::list_active_contextual_mixes(
-                        local_hour,
-                        local_weekday,
-                        None,
-                        None,
-                    ))
-                    .await
-                {
+                if let Ok(refreshed) = fetch_contextual_mixes_at(&auth, None).await {
                     studio.apply_contextual_mixes_if_current(gen, refreshed);
                 }
             }

@@ -900,13 +900,18 @@ async fn run_automation() {
                 user.username
             ),
             (Some(folder), Some(expirable)) => {
-                let expired = crate::core::discovery::expire_in(
+                let guard = crate::core::delete_guard::Guard::live();
+                let expired = crate::core::discovery::expire_checked_in(
                     &crate::db::DB,
                     &crate::import_queue::IMPORT_QUEUE,
                     folder,
                     &lifetime_map,
                     now,
                     expirable,
+                    settings.external_rating_sync_enabled.then_some((
+                        &guard,
+                        settings.discovery_promote_threshold,
+                    )),
                 )
                 .await;
                 match expired {

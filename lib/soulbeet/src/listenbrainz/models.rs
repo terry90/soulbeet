@@ -107,6 +107,7 @@ pub struct LbArtist {
 pub struct LbRecording {
     pub track_name: String,
     pub artist_name: String,
+    pub release_name: Option<String>,
     pub recording_mbid: Option<String>,
     pub artist_mbids: Vec<String>,
     pub listen_count: u64,
@@ -137,6 +138,7 @@ pub struct FeedbackTrack {
     pub artist_name: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub track_name: String,
+    pub release_name: Option<String>,
     pub mbid_mapping: Option<MbidMapping>,
 }
 
@@ -168,6 +170,7 @@ pub struct PlaylistSummary {
 pub struct PlaylistTrack {
     pub title: String,
     pub creator: String,
+    pub album: Option<String>,
     pub recording_mbid: Option<String>,
     pub artist_mbid: Option<String>,
 }
@@ -369,6 +372,12 @@ pub struct ArtistTagEntry {
 pub struct RecordingMetadata {
     pub artist: RecordingArtist,
     pub recording: RecordingFields,
+    pub release: Option<RecordingRelease>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecordingRelease {
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

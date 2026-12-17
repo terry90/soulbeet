@@ -110,6 +110,28 @@ mod tests {
     }
 
     #[test]
+    fn a_later_source_can_fill_an_album_only_for_a_matching_recording() {
+        let mut first = set("catalog", &[("A", 1.0, "hop1"), ("B", 1.0, "hop1")]);
+        let mut later = set("account", &[("A", 1.0, "troi"), ("B", 1.0, "troi")]);
+        for c in first.candidates.values_mut() {
+            c.mbid = Some("r1".into());
+        }
+        for c in later.candidates.values_mut() {
+            c.album = Some("Release".into());
+            c.mbid = Some(if c.artist == "A" { "r1" } else { "r2" }.into());
+        }
+        let (got, _) = blend(
+            vec![("catalog", 0.4, first), ("account", 0.2, later)],
+            &balanced(),
+        );
+        let a = &got.candidates[&CandidateSet::key("A", "t")];
+        let b = &got.candidates[&CandidateSet::key("B", "t")];
+        assert_eq!(a.album.as_deref(), Some("Release"));
+        assert_eq!(b.album, None);
+        assert_eq!(b.mbid.as_deref(), Some("r1"));
+    }
+
+    #[test]
     fn weights_renormalise_over_the_sources_that_produced_candidates() {
         let (both, summary) = blend(
             vec![

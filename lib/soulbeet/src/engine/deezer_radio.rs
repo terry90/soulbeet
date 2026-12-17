@@ -55,6 +55,7 @@ impl DeezerGenerator {
                         mbid: None,
                     },
                     title: t.title,
+                    album: t.album,
                     mbid: None,
                 };
                 if fold_name(&track.artist.name) == seed
@@ -163,17 +164,92 @@ fn radio_seeds(profile: &UserMusicProfile) -> Vec<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::test_support::{known_of, played};
+    use crate::engine::catalog::CatalogGenerator;
+    use crate::engine::test_support::{artist, known_of, played, track, FakeKnowledge};
+    use crate::engine::{recommend, ProfileBuild};
     use crate::knowledge::MemoryCache;
     use crate::polite::Pace;
     use crate::test_http::{serve, Reply};
-    use shared::recommendation::DiscoveryProfile;
+    use shared::recommendation::{DiscoveryProfile, Neighbour, RecordingFacts};
 
     fn ok(body: &str) -> Reply {
         Reply {
             status: 200,
             body: body.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn recommendations_cap_a_shared_album_after_blending_and_keep_untagged_tracks() {
+        let (base, _) = serve(vec![ok(r#"{"data":[
+            {"artist":{"name":"Air"},"title":"La femme d'argent","album":{"title":"Moon Safari"}},
+            {"artist":{"name":"Air"},"title":"All I Need"},
+            {"artist":{"name":"Bicep"},"title":"Lido","album":{"title":"Unknown Album"}},
+            {"artist":{"name":"Bicep"},"title":"Apricots"}
+        ]}"#)]);
+        let cache = Arc::new(MemoryCache::default());
+        cache.put_now("kc1:deezer:artist:fishmans", "13628349");
+        let deezer = DeezerGenerator::new(Arc::new(
+            DeezerClient::new(&base, Pace::immediate(), cache).unwrap(),
+        ));
+        let build = ProfileBuild {
+            profile: UserMusicProfile {
+                seed_artists: vec![played("Fishmans", Some("seed"), 10)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let air = artist("Air", Some("air"));
+        let facts = |title: &str, album: &str| RecordingFacts {
+            title: title.into(),
+            artist: air.clone(),
+            album: Some(album.into()),
+            first_release_year: None,
+        };
+        let knowledge = Arc::new(FakeKnowledge {
+            neighbours: [(
+                "seed",
+                vec![Neighbour {
+                    artist: air.clone(),
+                    score: 1.0,
+                }],
+            )]
+            .into(),
+            top_tracks: [(
+                "air",
+                vec![
+                    track("Air", Some("air"), "La femme d'argent", Some("r1")),
+                    track("Air", Some("air"), "All I Need", Some("r2")),
+                ],
+            )]
+            .into(),
+            // The first track has a specific release from Deezer. Only the
+            // second needs its album filled from the catalog recording.
+            recordings: [
+                ("r1", facts("La femme d'argent", "Compilation")),
+                ("r2", facts("All I Need", "Moon Safari (Deluxe Edition)")),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let catalog = CatalogGenerator::new(knowledge.clone());
+        let (got, report) = recommend(
+            &build,
+            &[Arc::new(deezer), Arc::new(catalog)],
+            knowledge.as_ref(),
+            &ProfileConfig::from_profile(DiscoveryProfile::Balanced),
+            4,
+        )
+        .await;
+        assert!(report.source_errors.is_empty());
+        assert_eq!(report.blend_summary.cross_source_matches, 2);
+        assert_eq!(report.diversifier_summary.album_cap_skipped, 1);
+        assert_eq!(report.diversifier_summary.selected_without_album, 2);
+        assert_eq!(got.len(), 3);
+        let first = got.iter().find(|c| c.artist == "Air").unwrap();
+        assert_eq!(first.mbid.as_deref(), Some("r1"));
+        assert_eq!(first.album.as_deref(), Some("Moon Safari"));
+        assert_eq!(got.iter().filter(|c| c.artist == "Bicep").count(), 2);
     }
 
     #[tokio::test]

@@ -317,6 +317,7 @@ pub(crate) async fn update_in_detailed(
 
     let discovery_changed = update.discovery_enabled.is_some()
         || update.discovery_profiles.is_some()
+        || update.discovery_playlist_name.is_some()
         || update.discovery_track_count.is_some()
         || update.discovery_seasonal_enabled.is_some()
         || update.discovery_lifetime_days.is_some()
@@ -344,8 +345,7 @@ pub(crate) async fn update_in_detailed(
 ///   request queued behind a reconcile can never delete playlists newly re-enabled by a later ON
 ///   request.
 /// - Deletes rolling discovery playlists when discovery is off or profiles were dropped.
-/// - Reconciles rolling smart playlists immediately when profiles are re-enabled and already have
-///   pending rolling tracks on disk.
+/// - Reconciles renamed rolling playlists and re-enabled profiles with pending tracks on disk.
 /// - Returns any newly enabled rolling profiles that have 0 pending rolling tracks so the caller
 ///   can kick off targeted rolling generation.
 /// - Deletes seasonal smart playlists (never Moment playlists) when seasonal mixes are off.
@@ -366,9 +366,15 @@ async fn cleanup_stale_discovery_playlists(
     let discovery_enabled_now = update.discovery_enabled == Some(true) && !old.discovery_enabled;
     let profiles_changed = update.discovery_profiles.is_some()
         && update.discovery_profiles.as_deref() != Some(&old.discovery_profiles);
+    let names_changed = update
+        .discovery_playlist_name
+        .as_ref()
+        .is_some_and(|names| names != &old.discovery_playlist_name);
     let seasonal_toggled = update.discovery_seasonal_enabled.is_some();
 
-    if !discovery_disabled && !discovery_enabled_now && !profiles_changed && !seasonal_toggled {
+    let sync_profiles =
+        discovery_disabled || discovery_enabled_now || profiles_changed || seasonal_toggled;
+    if !sync_profiles && !names_changed {
         return Vec::new();
     }
 
@@ -386,11 +392,13 @@ async fn cleanup_stale_discovery_playlists(
     };
 
     let enabled_profiles = parse_profiles(&current.discovery_profiles);
-    crate::server_fns::discovery::prune_pending_generation_profiles(
-        &ctx.user_id,
-        current.discovery_enabled,
-        &enabled_profiles,
-    );
+    if sync_profiles {
+        crate::server_fns::discovery::prune_pending_generation_profiles(
+            &ctx.user_id,
+            current.discovery_enabled,
+            &enabled_profiles,
+        );
+    }
 
     let old_ids: std::collections::HashMap<String, String> = current
         .discovery_navidrome_playlist_id
@@ -398,7 +406,7 @@ async fn cleanup_stale_discovery_playlists(
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
 
-    let profiles_to_delete: Vec<String> = if old_ids.is_empty() {
+    let profiles_to_delete: Vec<String> = if !sync_profiles || old_ids.is_empty() {
         Vec::new()
     } else if !current.discovery_enabled {
         old_ids.keys().cloned().collect()
@@ -417,8 +425,27 @@ async fn cleanup_stale_discovery_playlists(
         Vec::new()
     };
 
+    // A rename applies even to an empty playlist. Only touch existing IDs whose
+    // effective names changed, and never start generation just for a rename.
+    let mut renames = Vec::new();
+    if names_changed && current.discovery_enabled {
+        for &profile in &enabled_profiles {
+            let key = profile.name();
+            let Some(id) = old_ids.get(key) else {
+                continue;
+            };
+            let name =
+                UserSettings::get_playlist_name_for_profile(&current.discovery_playlist_name, key);
+            let prior =
+                UserSettings::get_playlist_name_for_profile(&old.discovery_playlist_name, key);
+            if name != prior {
+                renames.push((id, name));
+            }
+        }
+    }
+
     let newly_enabled_profiles: Vec<DiscoveryProfile> =
-        if current.discovery_enabled && !old.discovery_enabled {
+        if sync_profiles && current.discovery_enabled && !old.discovery_enabled {
             enabled_profiles
         } else if current.discovery_enabled && profiles_changed {
             let old_profiles = parse_profiles(&old.discovery_profiles);
@@ -460,7 +487,8 @@ async fn cleanup_stale_discovery_playlists(
         }
     }
 
-    let should_cleanup_seasonal = !current.discovery_seasonal_enabled
+    let should_cleanup_seasonal = sync_profiles
+        && !current.discovery_seasonal_enabled
         && crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, user_id)
             .await
             .unwrap_or(false);
@@ -474,6 +502,7 @@ async fn cleanup_stale_discovery_playlists(
 
     if profiles_to_delete.is_empty()
         && profiles_with_tracks.is_empty()
+        && renames.is_empty()
         && !should_cleanup_seasonal
         && !should_reconcile_seasonal
     {
@@ -484,6 +513,17 @@ async fn cleanup_stale_discovery_playlists(
         Ok(c) => c,
         Err(_) => return empty_profiles,
     };
+
+    // A name-only PUT preserves all other fields and needs no library path.
+    for (id, name) in renames {
+        let change = soulbeet::navidrome::SmartPlaylistChange {
+            name: Some(&name),
+            rules: None,
+        };
+        if let Err(e) = navi.update_smart_playlist(id, &change).await {
+            warn!("Could not rename discovery playlist {id} for user {user_id}: {e}");
+        }
+    }
 
     if !profiles_to_delete.is_empty() {
         // An id is forgotten only once its playlist is gone, so a failed delete is tried again on
@@ -1096,6 +1136,55 @@ mod tests {
         .await
         .unwrap();
         assert!(!cleared.listenbrainz_publish_feedback);
+    }
+
+    #[tokio::test]
+    async fn a_name_only_save_renames_only_the_changed_playlist_and_notifies_listeners() {
+        let db = test_db::migrated().await;
+        let user = test_ctx("playlist-rename");
+        folder_of(&db, &user.user_id).await;
+        UserSettings::upsert_in(
+            &db,
+            &user.user_id,
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let ids = format!(r#"{{"Balanced":"{ADVENT}","Adventurous":"unchanged"}}"#);
+        sqlx::query("UPDATE user_settings SET discovery_navidrome_playlist_id = ?")
+            .bind(&ids)
+            .execute(&db)
+            .await
+            .unwrap();
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+        let before = crate::events::current_revisions(&user.id());
+        let rename = UpdateUserSettings {
+            discovery_playlist_name: Some(
+                r#"{"Conservative":"Comfort Zone","Balanced":"Sunday Songs","Adventurous":"Deep Cuts"}"#.into(),
+            ),
+            ..Default::default()
+        };
+        let saved = update_in_detailed(&db, &of, None, &user, rename.clone())
+            .await
+            .unwrap();
+
+        assert!(saved.empty_profiles_to_generate.is_empty());
+        assert_eq!(saved.settings.discovery_navidrome_playlist_id, Some(ids));
+        let path = format!("/api/playlist/{ADVENT}");
+        assert_eq!(navi.asked(), ["/auth/login", path.as_str()]);
+        assert_eq!(navi.posted(&path), [r#"{"name":"Sunday Songs"}"#]);
+        let after = crate::events::current_revisions(&user.id());
+        assert!(after.playlists > before.playlists);
+        assert!(after.discovery > before.discovery);
+
+        update_in_detailed(&db, &of, None, &user, rename)
+            .await
+            .unwrap();
+        assert_eq!(navi.asked(), ["/auth/login", path.as_str()]);
     }
 
     #[tokio::test]

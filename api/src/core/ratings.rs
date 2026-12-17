@@ -358,19 +358,40 @@ pub(crate) struct PendingSongs<'p> {
     pub untold: HashSet<String>,
 }
 
-/// The pending track of `pending` each song of `songs` is, for the songs whose rating the sync
-/// acts on (at `promote_threshold` or above, or 1): told as the guard tells it
-/// (pending_track_of), by the track's song id, else by `actor`'s native record of the song naming
-/// the track's staged file. A song whose size no staged file has cannot be one, so its record is
-/// not read. A song whose record or file cannot be read is none: the sync leaves it, and at the
-/// promote threshold or above the tracks it may be are `untold`.
+/// Native catalog IDs are usable only after checking every pending file against the
+/// complete snapshot. A stale but still live ID can belong to a different library.
+/// Subsonic-only results lack library identity and require individual file lookups.
 pub(crate) async fn pending_songs<'p>(
     guard: &Guard<'_>,
     actor: &UserId,
     songs: &[SubsonicSong],
-    pending: &'p [DiscoveryTrack],
+    pending: &'p mut [DiscoveryTrack],
     promote_threshold: u8,
-) -> PendingSongs<'p> {
+) -> Result<PendingSongs<'p>, Failure> {
+    if songs.is_empty() || songs.iter().any(|song| song.native_library.is_some()) {
+        let matches = crate::core::contextual::reconcile_native_discovery_song_ids_in(
+            guard.db,
+            songs,
+            guard.music_path,
+            pending,
+        )
+        .await?;
+        if matches.ambiguous {
+            return Err(crate::core::delete_guard::path_unresolved(
+                "A discovery file matches more than one song or track",
+            ));
+        }
+        let found = pending
+            .iter()
+            .filter_map(|t| t.song_id.as_ref().map(|sid| (sid.clone(), t)))
+            .collect();
+        return Ok(PendingSongs {
+            found,
+            untold: HashSet::new(),
+        });
+    }
+
+    let pending = &*pending;
     let mut staged_sizes = HashMap::new();
     for track in pending {
         if let Ok(meta) = tokio::fs::metadata(&track.path).await {
@@ -430,7 +451,7 @@ pub(crate) async fn pending_songs<'p>(
             }
         }
     }
-    told
+    Ok(told)
 }
 
 /// What the rating sync does with a pending discovery track the user rated.
@@ -459,6 +480,82 @@ pub(crate) fn pending_action<'a>(
     } else {
         None
     }
+}
+
+/// Serialize a pending track's rating writes with sync and expiry. The keyed
+/// mutex registry prunes idle entries, and unrelated tracks stay independent.
+pub(crate) async fn lock_rating(track_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::core::playlists::lock(&format!("discovery-rating:{track_id}")).await
+}
+
+/// Called under lock_rating before acting on a snapshot. A changed marker,
+/// moved song or unconfirmed write defers action until a later sync. This
+/// reads the native record directly, never the listing used to plan the sync.
+pub(crate) async fn confirmed_rating(
+    guard: &Guard<'_>,
+    actor: &UserId,
+    track: &DiscoveryTrack,
+    song_id: &str,
+) -> Result<Option<u8>, Failure> {
+    let identity = sqlx::query_as::<_, (Option<i64>, bool, Option<String>, String)>(
+        "SELECT rating, rating_unconfirmed, song_id, path FROM discovery_tracks \
+         WHERE id = ? AND folder_id = ? AND status = 'Pending' \
+         AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
+    )
+    .bind(&track.id)
+    .bind(&track.folder_id)
+    .bind(actor.as_str())
+    .fetch_optional(guard.db)
+    .await
+    .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    let (marker, unconfirmed, stored_id, path) =
+        identity.ok_or_else(crate::core::discovery::track_not_pending)?;
+    if marker != track.rating.map(i64::from)
+        || path != track.path
+        || stored_id != track.song_id
+        || stored_id.as_deref().is_some_and(|id| id != song_id)
+    {
+        return Ok(None);
+    }
+    let Some(native) = guard.read_song(actor, song_id).await? else {
+        return Ok(None);
+    };
+    if native.id != song_id || native.missing || native.rating > 5 {
+        return Ok(None);
+    }
+    if pending_track_of(
+        guard.db,
+        guard.music_path,
+        actor,
+        &native,
+        std::slice::from_ref(track),
+    )
+    .await?
+    .is_none()
+    {
+        return Ok(None);
+    }
+    if unconfirmed {
+        // Keep the attempted quality rating, even if a timed-out request
+        // has not landed yet. Copying a different high rating here would
+        // disguise an external favorite as local and allow expiry. A live
+        // one-star value of uncertain origin must never authorize removal.
+        let protected = if native.rating == 1 {
+            Some(1)
+        } else {
+            track.rating
+        };
+        crate::core::curation::record_discovery_rating(
+            guard.db,
+            actor.as_str(),
+            &track.id,
+            protected,
+            false,
+        )
+        .await?;
+        return Ok(None);
+    }
+    Ok(Some(native.rating))
 }
 
 /// What the rating sync did, or tried to do, with a track.
@@ -642,14 +739,12 @@ pub(crate) async fn sync_in(
     let settings = (UserSettings::get_in(deps.db, &ctx.user_id).await).map_err(unreadable)?;
     let threshold = settings.discovery_promote_threshold;
     let external_rating_sync = settings.external_rating_sync_enabled;
-    let tracks_of_folder = match Folder::get_for_user_in(deps.db, &ctx.user_id)
+    let mut tracks_of_folder = match Folder::get_for_user_in(deps.db, &ctx.user_id)
         .await
         .map_err(unreadable)?
     {
-        Some(folder) => {
-            (DiscoveryTrackRow::get_pending_by_folder_in(deps.db, &folder.id).await)
-                .map_err(unreadable)?
-        }
+        Some(folder) => (DiscoveryTrackRow::get_pending_by_folder_in(deps.db, &folder.id).await)
+            .map_err(unreadable)?,
         None => vec![],
     };
 
@@ -661,30 +756,80 @@ pub(crate) async fn sync_in(
         AutoDeletePermit::NotForThisApp => None,
     };
 
-    let (pending, expirable, mut tracks, mut not_pending) = if external_rating_sync {
-        let PendingSongs {
-            found: pending,
-            untold,
-        } = pending_songs(deps.guard, &user, &songs, &tracks_of_folder, threshold).await;
-        let mut expirable: HashSet<String> = (tracks_of_folder.iter())
-            .map(|t| t.id.clone())
-            .filter(|id| !untold.contains(id))
-            .collect();
+    let mut expirable: HashSet<String> = tracks_of_folder.iter().map(|t| t.id.clone()).collect();
+    let PendingSongs {
+        found: pending,
+        untold,
+    } = pending_songs(deps.guard, &user, &songs, &mut tracks_of_folder, threshold).await?;
+    let (mut tracks, mut not_pending) = if external_rating_sync {
+        expirable.retain(|id| !untold.contains(id));
 
-        let mut tracks =
-            remove_disliked_pending_in(deps.db, deps.queue, &songs, &pending, threshold).await;
+        // A crash can leave the pending marker equal to the remote rating,
+        // in which case pending_action will never run. Settle these writes
+        // now so a *later* change is recognized as an external rating.
+        let interrupted: HashSet<String> = sqlx::query_scalar(
+            "SELECT id FROM discovery_tracks WHERE rating_unconfirmed = 1 \
+             AND status = 'Pending' AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
+        )
+        .bind(&ctx.user_id)
+        .fetch_all(deps.db)
+        .await
+        .map_err(|e| database_failure(Stage::LibraryCheck, e))?
+        .into_iter()
+        .collect();
+        if !interrupted.is_empty() {
+            for song in &songs {
+                let Some(track) = pending.get(&song.id) else {
+                    continue;
+                };
+                if !interrupted.contains(&track.id) {
+                    continue;
+                }
+                expirable.remove(&track.id);
+                // Promotion and removal already call confirmed_rating under
+                // lock and defer the action. Never confirm twice in one pass.
+                if pending_action(song, &pending, threshold).is_none() {
+                    let _rating = lock_rating(&track.id).await;
+                    let _ = confirmed_rating(deps.guard, &user, track, &song.id).await?;
+                }
+            }
+        }
+
+        let mut tracks = remove_disliked_pending_in(
+            deps.guard,
+            &user,
+            deps.queue,
+            &songs,
+            &pending,
+            threshold,
+            &mut expirable,
+        )
+        .await;
         let replace = origin.clone().map_or(Replace::Never, Replace::Guarded);
         for song in &songs {
             if let Some(PendingAction::Promote(track)) = pending_action(song, &pending, threshold) {
-                let promoted = promote(
-                    deps.db,
-                    deps.discovery,
-                    deps.queue,
-                    &user,
-                    &track.id,
-                    replace.clone(),
-                );
-                let result = promoted.await.map_err(NotDone::into_failure);
+                let _rating = lock_rating(&track.id).await;
+                let result = if matches!(tokio::fs::try_exists(&track.path).await, Ok(false)) {
+                    Err(promote_file_gone())
+                } else {
+                    match confirmed_rating(deps.guard, &user, track, &song.id).await {
+                        Ok(Some(live)) if Some(live) == song.user_rating => promote(
+                            deps.db,
+                            deps.discovery,
+                            deps.queue,
+                            &user,
+                            &track.id,
+                            replace.clone(),
+                        )
+                        .await
+                        .map_err(NotDone::into_failure),
+                        Ok(_) => {
+                            expirable.remove(&track.id);
+                            continue;
+                        }
+                        Err(f) => Err(f),
+                    }
+                };
                 match &result {
                     Err(e) if is_not_pending(e) => {
                         info!("Skipped promoting track {}: {}", track.title, e.message)
@@ -717,15 +862,10 @@ pub(crate) async fn sync_in(
         let listed = tracks.len();
         tracks.retain(|t| !t.not_pending());
         let not_pending = (listed - tracks.len()) as u32;
-        (pending, expirable, tracks, not_pending)
+        (tracks, not_pending)
     } else {
         info!("External rating sync for discovery is disabled for this user");
-        let pending: HashMap<String, &DiscoveryTrack> = tracks_of_folder
-            .iter()
-            .filter_map(|t| t.song_id.as_ref().map(|sid| (sid.clone(), t)))
-            .collect();
-        let expirable: HashSet<String> = tracks_of_folder.iter().map(|t| t.id.clone()).collect();
-        (pending, expirable, Vec::new(), 0)
+        (Vec::new(), 0)
     };
 
     let (mut kept, mut kept_not_stored) = (0, None);
@@ -898,22 +1038,37 @@ pub(crate) async fn sync(ctx: &UserCtx, permit: AutoDeletePermit) -> Result<Sync
 }
 
 /// Discovery's own cleanup (D12): removes the pending track of each song of `songs` that
-/// pending_action removes, through remove_staged_in with its folder, with no Navidrome call.
+/// pending_action removes, after confirming the rating and staged file under the track lock.
 /// An entry for each removal, done or failed; one of a track no longer pending carries
 /// track_not_pending, which sync_in counts as skipped.
-pub(crate) async fn remove_disliked_pending_in(
-    db: &SqlitePool,
+async fn remove_disliked_pending_in(
+    guard: &Guard<'_>,
+    actor: &UserId,
     queue: &ImportQueue,
     songs: &[SubsonicSong],
     pending: &HashMap<String, &DiscoveryTrack>,
     promote_threshold: u8,
+    expirable: &mut HashSet<String>,
 ) -> Vec<SyncedTrack> {
+    let db = guard.db;
     let mut removed = Vec::new();
     for song in songs {
         let Some(PendingAction::Remove(track)) = pending_action(song, pending, promote_threshold)
         else {
             continue;
         };
+        // A deferred or failed removal must not be retried as expiry.
+        expirable.remove(&track.id);
+        let _rating = lock_rating(&track.id).await;
+        match confirmed_rating(guard, actor, track, &song.id).await {
+            Ok(Some(1)) => {}
+            Ok(_) => continue,
+            Err(failure) => {
+                let entry = SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(track));
+                removed.push(entry.with_failure(Some(failure)));
+                continue;
+            }
+        }
         let mbid = listenbrainz_feedback::normalize_recording_mbid(song.music_brainz_id.as_deref());
         let (folder_user_id, result) = match Folder::get_by_id_in(db, &track.folder_id).await {
             Ok(Some(folder)) => {
@@ -1061,6 +1216,15 @@ async fn auto_delete_songs_with_options(
                 } else {
                     let remove =
                         SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(&track));
+                    let _rating = lock_rating(&track.id).await;
+                    match confirmed_rating(guard, actor, &track, &song.id).await {
+                        Ok(Some(1)) => {}
+                        Ok(_) => continue,
+                        Err(failure) => {
+                            run.push(remove.with_failure(Some(failure)));
+                            continue;
+                        }
+                    }
                     let mbid = listenbrainz_feedback::normalize_recording_mbid(
                         song.music_brainz_id.as_deref(),
                     );
@@ -1526,12 +1690,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_discovery_ratings_follow_the_library_and_file_in_either_listing_order() {
+        use crate::core::catalog::CatalogSong;
+        use crate::core::contextual::{hydrate_discovery_ratings, reconcile_discovery_song_ids_in};
+        use crate::models::navidrome_library::NavidromeLibraryRow;
+        use soulbeet::navidrome::models::NativeBrowseSong;
+
+        for reversed in [false, true] {
+            let lib = Library::new().await;
+            let rel = "Discovery/Balanced/01.flac";
+            let mut songs = Vec::new();
+            let mut tracks = Vec::new();
+            for (library_id, id, stale, rating) in [(1, "a", "b", 1), (2, "b", "a", 5)] {
+                let root = lib.root.join("music/alice").join(id);
+                let native = NativeSong {
+                    id: id.into(),
+                    library_id,
+                    library_path: format!("/nav/{id}"),
+                    path: rel.into(),
+                    rating,
+                    ..lib.record("s1")
+                };
+                NavidromeLibraryRow::upsert_in(
+                    &lib.db,
+                    &NavidromeLibraryRow {
+                        library_id,
+                        navidrome_path: native.library_path.clone(),
+                        local_path: root.to_string_lossy().into_owned(),
+                    },
+                )
+                .await
+                .unwrap();
+                lib.write(&format!("alice/{id}/{rel}"), b"audio");
+                lib.fake.file(native.clone(), "al1");
+                lib.fake.sees("alice", id);
+                lib.fake.rates("alice", id, rating);
+                songs.push(
+                    CatalogSong::from_native_browse(NativeBrowseSong {
+                        song: native,
+                        genre: String::new(),
+                        genres: vec![],
+                        created_at: None,
+                    })
+                    .to_subsonic_song(),
+                );
+                tracks.push(
+                    lib.pending_track(
+                        &format!("staged-{id}"),
+                        "alice-music",
+                        "Balanced",
+                        &root.join(rel),
+                        Some(stale),
+                    )
+                    .await,
+                );
+            }
+            if reversed {
+                songs.reverse();
+            }
+            let matched = pending_songs(&lib.guard(), &lib.alice(), &songs, &mut tracks, 4)
+                .await
+                .unwrap();
+            for song in &songs {
+                let id = &song.id;
+                let found = matched.found[id];
+                assert_eq!(found.id, format!("staged-{id}"));
+                assert_eq!(
+                    confirmed_rating(&lib.guard(), &lib.alice(), found, id)
+                        .await
+                        .unwrap(),
+                    song.user_rating,
+                );
+                match pending_action(song, &matched.found, 4) {
+                    Some(PendingAction::Remove(track)) => assert_eq!(track.id, "staged-a"),
+                    Some(PendingAction::Promote(track)) => assert_eq!(track.id, "staged-b"),
+                    None => panic!("missing pending action for {id}"),
+                }
+            }
+            hydrate_discovery_ratings(&songs, &mut tracks);
+            assert_eq!((tracks[0].rating, tracks[1].rating), (Some(1), Some(5)));
+
+            // A live ID for the other library is not a match, even with identical tags.
+            let a = songs.iter().find(|s| s.id == "a").unwrap().clone();
+            let only_a = std::slice::from_ref(&a);
+            reconcile_discovery_song_ids_in(&lib.db, only_a, None, &mut tracks).await;
+            assert_eq!(tracks[0].song_id.as_deref(), Some("a"));
+            assert_eq!(tracks[1].song_id, None);
+
+            // Two records for one local file must clear the old ID and stop sync.
+            let duplicate = SubsonicSong {
+                id: "c".into(),
+                ..a.clone()
+            };
+            let result =
+                pending_songs(&lib.guard(), &lib.alice(), &[a, duplicate], &mut tracks, 4).await;
+            assert!(matches!(result, Err(e) if e.code == FailureCode::DeletePathUnresolved));
+            let persisted = DiscoveryTrackRow::pending_for_user_in(&lib.db, "alice")
+                .await
+                .unwrap();
+            assert!(persisted.iter().all(|track| track.song_id.is_none()));
+        }
+    }
+
+    #[tokio::test]
     async fn pending_songs_tells_tracks_by_their_file_as_the_guard_does() {
         let lib = Library::new().await;
         lib.song("s5", "alice/Discovery/Explore/03.flac", b"audio");
         lib.song("s6", "alice/A/03.flac", b"audio");
         let staged = lib.root.join("music/alice/Discovery/Explore/03.flac");
-        let track = lib
+        let mut track = lib
             .pending_track("t1", "alice-music", "Explore", &staged, None)
             .await;
         let rated = |id: &str, rating: u8, size: u64| SubsonicSong {
@@ -1547,9 +1814,10 @@ mod tests {
             // Below the threshold and above 1: the sync does nothing with it.
             rated("s8", 3, 5),
         ];
-        let pending = std::slice::from_ref(&track);
+        let pending = std::slice::from_mut(&mut track);
         let found = pending_songs(&lib.guard(), &lib.alice(), &songs, pending, 4)
             .await
+            .unwrap()
             .found;
         assert_eq!(
             found
@@ -1559,17 +1827,23 @@ mod tests {
             vec![("s5", "t1")]
         );
         assert_eq!(lib.fake.reads_by("alice"), 2);
-        // A track with a song id is that song's, read from nothing.
+        // A Subsonic-only suggestion still needs a native file check before any action.
+        DiscoveryTrackRow::update_song_id_in(&lib.db, &track.id, "s6").await.unwrap();
         let by_id = DiscoveryTrack {
             song_id: Some("s6".into()),
             ..track.clone()
         };
-        let tracks = [by_id];
-        let found = pending_songs(&lib.guard(), &lib.alice(), &songs[1..2], &tracks, 4)
+        let mut tracks = [by_id];
+        let found = pending_songs(&lib.guard(), &lib.alice(), &songs[1..2], &mut tracks, 4)
             .await
+            .unwrap()
             .found;
         assert_eq!(found.keys().collect::<Vec<_>>(), ["s6"]);
-        assert_eq!(lib.fake.reads_by("alice"), 2);
+        let error = confirmed_rating(&lib.guard(), &lib.alice(), found["s6"], "s6")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, FailureCode::DeletePathUnresolved);
+        assert!(staged.exists());
     }
 
     /// Each entry's song, action and failure code.
@@ -1833,11 +2107,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queued_removal_rechecks_the_marker_and_the_live_rating() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/held.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("held-song", rel, b"audio");
+        lib.fake.rates("alice", "held-song", 1);
+        let mut track = lib
+            .pending_track(
+                "held-track",
+                "alice-music",
+                "Explore",
+                &staged,
+                Some("held-song"),
+            )
+            .await;
+        let songs = [subsonic_song("held-song", "Held", Some(1))];
+        let (guard, user, queue) = (lib.guard(), lib.alice(), queue());
+        let mut expirable = HashSet::from([track.id.clone()]);
+        {
+            let pending = HashMap::from([("held-song".to_string(), &track)]);
+            let write = lock_rating(&track.id).await;
+            let removal = remove_disliked_pending_in(
+                &guard,
+                &user,
+                &queue,
+                &songs,
+                &pending,
+                4,
+                &mut expirable,
+            );
+            tokio::pin!(removal);
+            tokio::select! {
+                biased;
+                _ = &mut removal => panic!("sync must wait for the in-flight write"),
+                _ = tokio::task::yield_now() => {}
+            }
+            crate::core::curation::record_discovery_rating(
+                &lib.db,
+                "alice",
+                &track.id,
+                Some(5),
+                false,
+            )
+            .await
+            .unwrap();
+            lib.fake.rates("alice", "held-song", 5);
+            drop(write);
+            assert!(removal.await.is_empty());
+        }
+        assert!(!expirable.contains(&track.id));
+
+        // Sync can also have read the new marker *after* reading the old one-star catalog.
+        track.rating = Some(5);
+        let pending = HashMap::from([("held-song".to_string(), &track)]);
+        assert!(remove_disliked_pending_in(
+            &guard,
+            &user,
+            &queue,
+            &songs,
+            &pending,
+            4,
+            &mut expirable,
+        )
+        .await
+        .is_empty());
+
+        // A crash before receiving the rating response leaves the baseline
+        // uncertain. Reconcile it once without deleting the pending file.
+        lib.fake.rates("alice", "held-song", 1);
+        crate::core::curation::record_discovery_rating(&lib.db, "alice", &track.id, Some(5), true)
+            .await
+            .unwrap();
+        assert!(remove_disliked_pending_in(
+            &guard,
+            &user,
+            &queue,
+            &songs,
+            &pending,
+            4,
+            &mut expirable,
+        )
+        .await
+        .is_empty());
+        let state: (i64, bool) = sqlx::query_as(
+            "SELECT rating, rating_unconfirmed FROM discovery_tracks WHERE id = 'held-track'",
+        )
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(state, (1, false));
+        assert!(staged.exists());
+        assert_eq!(lib.track_status(&track.id).await, "Pending");
+    }
+
+    #[tokio::test]
     async fn a_one_star_discovery_track_told_by_its_file_is_removed_as_a_staged_track() {
         // The track has no song id yet: the song's native record names its staged file.
         let lib = Library::new().await;
         let rel = "alice/Discovery/Explore/Marrow Choir/03 - O Holy Night.flac";
         lib.song("s9", rel, b"audio");
+        lib.fake.rates("alice", "s9", 1);
         let staged = lib.root.join("music").join(rel);
         let track = lib
             .pending_track("t1", "alice-music", "Explore", &staged, None)
@@ -1847,16 +2217,26 @@ mod tests {
             ..subsonic_song("s9", "O Holy Night", Some(1))
         };
         let songs = std::slice::from_ref(&song);
-        let tracks = vec![track];
-        let pending = pending_songs(&lib.guard(), &lib.alice(), songs, &tracks, 3)
+        let mut tracks = vec![track];
+        let pending = pending_songs(&lib.guard(), &lib.alice(), songs, &mut tracks, 3)
             .await
+            .unwrap()
             .found;
         assert!(
             matches!(pending_action(&song, &pending, 1), Some(PendingAction::Promote(t)) if t.id == "t1")
         );
         let (queue, stub) = stub_queue();
         assert_eq!(
-            remove_disliked_pending_in(&lib.db, &queue, songs, &pending, 1).await,
+            remove_disliked_pending_in(
+                &lib.guard(),
+                &lib.alice(),
+                &queue,
+                songs,
+                &pending,
+                1,
+                &mut HashSet::new()
+            )
+            .await,
             vec![]
         );
         assert!(staged.exists());
@@ -1873,7 +2253,16 @@ mod tests {
         let profile =
             std::fs::canonicalize(lib.root.join("music/alice/Discovery/Explore")).unwrap();
         let canonical = std::fs::canonicalize(&staged).unwrap();
-        let removed = remove_disliked_pending_in(&lib.db, &queue, songs, &pending, 3).await;
+        let removed = remove_disliked_pending_in(
+            &lib.guard(),
+            &lib.alice(),
+            &queue,
+            songs,
+            &pending,
+            3,
+            &mut HashSet::new(),
+        )
+        .await;
         assert_eq!(
             (acts(&removed), removed[0].discovery_track_id.as_deref()),
             (
@@ -1889,7 +2278,11 @@ mod tests {
             ),
             ("Removed".into(), "removed".into())
         );
-        assert_eq!(lib.fake.ratings_set(), vec![], "the guard never checked it");
+        assert_eq!(
+            lib.fake.ratings_set(),
+            vec![],
+            "verification must not write a rating"
+        );
         assert_eq!(stub.forgets_once(1).await, vec![(profile, canonical)]);
     }
 
@@ -2249,6 +2642,10 @@ mod tests {
             staged
         };
         let (first, second, third) = (staged("03.flac"), staged("04.flac"), staged("05.flac"));
+        for (id, name) in [("s5", "03.flac"), ("s6", "04.flac"), ("s7", "05.flac")] {
+            lib.song(id, &format!("alice/Discovery/Explore/{name}"), b"audio");
+            lib.fake.rates("alice", id, 5);
+        }
         lib.pending_track("t1", "alice-music", "Explore", &first, Some("s5"))
             .await;
         let navi = NavidromeStub::start();
@@ -2321,6 +2718,7 @@ mod tests {
             let rel = format!("alice/Discovery/Explore/{name}");
             for song in songs {
                 lib.song(song, &rel, b"audio");
+                lib.fake.rates("alice", song, if track == "t1" { 5 } else { 1 });
             }
             let staged = lib.root.join("music").join(&rel);
             lib.pending_track(track, "alice-music", "Explore", &staged, None)
@@ -2414,6 +2812,248 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_confirms_a_lost_ack_even_when_the_local_rating_matches() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/interrupted.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("interrupted", rel, b"audio");
+        lib.fake.rates("alice", "interrupted", 1);
+        lib.pending_track(
+            "interrupted",
+            "alice-music",
+            "Explore",
+            &staged,
+            Some("interrupted"),
+        )
+        .await;
+        crate::core::curation::record_discovery_rating(
+            &lib.db,
+            "alice",
+            "interrupted",
+            Some(1),
+            true,
+        )
+        .await
+        .unwrap();
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&search3_body(&[("interrupted", "Song", 1)])],
+        );
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(stub.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+            .await
+            .unwrap();
+        assert!(report.tracks.is_empty());
+        assert!(!report.expirable.contains("interrupted"));
+        let state: (i64, bool) = sqlx::query_as(
+            "SELECT rating, rating_unconfirmed FROM discovery_tracks WHERE id = 'interrupted'",
+        )
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(state, (1, false));
+        assert!(staged.exists());
+    }
+
+    #[tokio::test]
+    async fn a_favorite_after_a_lost_one_star_write_survives_two_syncs_and_expiry() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/favorite.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("favorite", rel, b"audio");
+        lib.pending_track(
+            "favorite",
+            "alice-music",
+            "Explore",
+            &staged,
+            Some("favorite"),
+        )
+        .await;
+        crate::core::curation::record_discovery_rating(&lib.db, "alice", "favorite", Some(1), true)
+            .await
+            .unwrap();
+        lib.fake.rates("alice", "favorite", 5);
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                discovery_promote_threshold: Some(4),
+                ..Default::default()
+            },
+        )
+        .await;
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&search3_body(&[("favorite", "Favorite", 5)])],
+        );
+        let test = Arc::new(TestDiscovery::default());
+        test.fail_imports(Failure::new(
+            FailureCode::ImportBeetsFailed,
+            Stage::Import,
+            RetryAdvice::SameSourceLater,
+            "import unavailable",
+        ));
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(stub.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            test.clone() as Arc<dyn DiscoveryEffects>,
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music")
+            .await
+            .unwrap()
+            .unwrap();
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        for pass in 0..2 {
+            let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+                .await
+                .unwrap();
+            assert!(!report.expirable.contains("favorite"));
+            assert_eq!(
+                test.imports().len(),
+                pass,
+                "only a fresh catalog may promote"
+            );
+            let state: (i64, bool) = sqlx::query_as(
+                "SELECT rating, rating_unconfirmed FROM discovery_tracks WHERE id = 'favorite'",
+            )
+            .fetch_one(&lib.db)
+            .await
+            .unwrap();
+            assert_eq!(state, (1, false));
+            // Even a stale expiry list from before the external change is harmless.
+            let expired = crate::core::discovery::expire_checked_in(
+                &lib.db,
+                &queue,
+                &folder,
+                &HashMap::new(),
+                later,
+                &HashSet::from(["favorite".to_owned()]),
+                Some((&guard, 4)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(expired, 0);
+            assert!(staged.exists());
+            assert_eq!(lib.track_status("favorite").await, "Pending");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shifted_native_page_aborts_sync_before_expiry_can_be_authorized() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/omitted.flac";
+        let staged = lib.root.join("music").join(rel);
+        lib.song("omitted", rel, b"audio");
+        lib.fake.rates("alice", "omitted", 5);
+        lib.pending_track(
+            "omitted",
+            "alice-music",
+            "Explore",
+            &staged,
+            Some("omitted"),
+        )
+        .await;
+        let rows: Vec<_> = (0..1000)
+            .map(|id| {
+                crate::test_navidrome::native_song(
+                    &format!("row-{id}"),
+                    "Artist",
+                    "Song",
+                    180.,
+                    None,
+                )
+            })
+            .collect();
+        let stub = NavidromeStub::start();
+        stub.header("/api/song", "X-Total-Count", "1001");
+        stub.answer(
+            "/api/song",
+            &[
+                &format!("[{}]", rows.join(",")),
+                &format!("[{}]", rows[999]),
+            ],
+        );
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(stub.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        assert!(
+            sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+                .await
+                .is_err()
+        );
+        assert_eq!(crate::test_navidrome::song_requests(&stub).len(), 2);
+        assert!(staged.exists());
+        assert_eq!(lib.track_status("omitted").await, "Pending");
+    }
+
+    #[tokio::test]
+    async fn expiry_waits_for_unresolved_songs_and_rechecks_late_favorites() {
+        let lib = Library::new().await;
+        let (guard, queue) = (lib.guard(), queue());
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut expirable = HashSet::new();
+        for (id, song, rating) in [
+            ("new-favorite", Some("new-favorite"), 5),
+            ("unindexed", None, 0),
+            ("not-found", Some("not-found"), 0),
+            ("unrated", Some("unrated"), 0),
+        ] {
+            let rel = format!("alice/Discovery/Explore/{id}.flac");
+            let path = lib.root.join("music").join(&rel);
+            lib.song(id, &rel, b"audio");
+            lib.fake.rates("alice", id, rating);
+            lib.pending_track(id, "alice-music", "Explore", &path, song)
+                .await;
+            expirable.insert(id.to_string());
+        }
+        lib.fake.unsee("alice", "not-found");
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        let expired = crate::core::discovery::expire_checked_in(
+            &lib.db,
+            &queue,
+            &folder,
+            &HashMap::new(),
+            later,
+            &expirable,
+            Some((&guard, 4)),
+        )
+        .await;
+        assert_eq!(expired, Ok(1));
+        for id in ["new-favorite", "unindexed", "not-found"] {
+            assert_eq!(lib.track_status(id).await, "Pending");
+        }
+        assert_eq!(lib.track_status("unrated").await, "Removed");
+    }
+
+    #[tokio::test]
     async fn expiry_after_a_sync_takes_no_track_the_owner_rated_to_keep() {
         let lib = Library::new().await;
         set(
@@ -2433,9 +3073,10 @@ mod tests {
         );
         // Sizes other than the unreadable song's, so only t4 may be that song.
         std::fs::write(&kept, b"kept audio").unwrap();
-        std::fs::write(&low, b"other audio").unwrap();
+        lib.song("s7", "alice/Discovery/Explore/05.flac", b"other audio");
+        lib.fake.rates("alice", "s7", 2);
         std::fs::write(&untold, b"audio").unwrap();
-        // t1 rated 5, its import fails; t2 rated 5, its file is gone; t3 rated 2; t4 has no
+        // t1 rated 5, its rating recheck fails; t2 rated 5, its file is gone; t3 rated 2; t4 has no
         // song id, and the 5-star song of its size cannot be read.
         for (id, path, song) in [
             ("t1", &kept, Some("s5")),
@@ -2487,13 +3128,15 @@ mod tests {
             .unwrap()
             .unwrap();
         let later = chrono::Utc::now() + chrono::Duration::days(8);
-        let expired = crate::core::discovery::expire_in(
+        lib.fake.readable("alice");
+        let expired = crate::core::discovery::expire_checked_in(
             &lib.db,
             &queue,
             &folder,
             &HashMap::new(),
             later,
             &report.expirable,
+            Some((&guard, 4)),
         )
         .await;
         assert_eq!(expired, Ok(2));
@@ -2600,6 +3243,14 @@ mod tests {
             make("04.flac"),
             make("05.flac"),
         );
+        for (id, name, rating) in [
+            ("s7", "03.flac", 5),
+            ("s8", "04.flac", 1),
+            ("s9", "05.flac", 5),
+        ] {
+            lib.song(id, &format!("alice/Discovery/Explore/{name}"), b"audio");
+            lib.fake.rates("alice", id, rating);
+        }
         // t1: rated 5 in Soulbeet -> skip promote.
         // t2: rated 1 in Soulbeet -> skip drop AND skip auto-delete.
         // t3: rating NULL (rated 5 externally) -> promote.
@@ -2808,7 +3459,12 @@ mod tests {
             .root
             .join("music/alice/Discovery/Explore/sync-drop.flac");
         std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-        std::fs::write(&staged, b"audio-disc").unwrap();
+        lib.song(
+            &disc_song_id,
+            "alice/Discovery/Explore/sync-drop.flac",
+            b"audio-disc",
+        );
+        lib.fake.rates("alice", &disc_song_id, 1);
         lib.pending_track(
             "t-sync-drop",
             "alice-music",

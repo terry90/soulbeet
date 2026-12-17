@@ -253,6 +253,7 @@ impl NavidromeHistory {
         TrackRef {
             artist: self.artist_of(song),
             title: song.title.clone(),
+            album: Some(song.album.clone()),
             mbid: song.mbz_recording_id.clone(),
         }
     }
@@ -780,6 +781,7 @@ mod tests {
                 mbid: None,
             },
             title: "Undertow".into(),
+            album: None,
             mbid: None,
         };
         assert!(known.knows_track(&undertow));
@@ -840,6 +842,7 @@ mod tests {
                 mbid: None
             },
             title: "Northern Line".into(),
+            album: None,
             mbid: None
         }));
         for mbid in [SH, VN, MC] {
@@ -1198,6 +1201,7 @@ mod tests {
                 mbid: None,
             },
             title: "Staged Song".into(),
+            album: None,
             mbid: None,
         }));
     }

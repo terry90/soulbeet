@@ -21,9 +21,9 @@ use tracing::{info, warn};
 use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
-    fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport, EngineState,
-    PipelineReport, ProfileConfig, ProfileSummary, SignalReport, SourceErrors, TrackRef,
-    UserMusicProfile,
+    canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
+    EngineState, PipelineReport, ProfileConfig, ProfileSummary, SignalReport, SourceErrors,
+    TrackRef, UserMusicProfile,
 };
 
 pub use taste::{build_profile, ProfileBuild};
@@ -96,7 +96,7 @@ pub(crate) fn track_candidate(
     Candidate {
         artist: track.artist.name,
         track: track.title,
-        album: None,
+        album: track.album,
         mbid: track.mbid,
         score,
         signals: vec![signal.to_string()],
@@ -114,7 +114,7 @@ pub(crate) fn track_candidate(
 ///
 /// 1. Each generator runs; one that fails or times out is reported and the others go on.
 /// 2. The generators' candidates are blended by their weights.
-/// 3. The best candidates get their release year, popularity and genre from the knowledge.
+/// 3. The best candidates get their album, release year, popularity and genre from the knowledge.
 /// 4. New releases are boosted.
 /// 5. The diversifier picks the final list.
 ///
@@ -231,7 +231,7 @@ fn profile_summary(profile: &UserMusicProfile) -> ProfileSummary {
     }
 }
 
-/// Fills the release year, artist MBID, listener count and genre of the
+/// Fills the album, release year, artist MBID, listener count and genre of the
 /// `count` best candidates from the knowledge. A failed read is recorded and
 /// leaves the candidates as they are. The release year needs a recording MBID,
 /// so a candidate whose source names the artist only (Deezer) gets none.
@@ -263,6 +263,15 @@ async fn enrich(
                     let Some(f) = c.mbid.as_ref().and_then(|m| facts.get(m)) else {
                         continue;
                     };
+                    // A recording may appear on several releases. Keep the
+                    // specific one chosen by the source whenever it has one.
+                    if c.album.is_none() {
+                        c.album = f
+                            .album
+                            .as_ref()
+                            .filter(|a| canonical_album_name(a).is_some())
+                            .cloned();
+                    }
                     c.release_year = c.release_year.or(f.first_release_year);
                     if c.artist_mbid.is_none() {
                         c.artist_mbid.clone_from(&f.artist.mbid);
@@ -598,6 +607,7 @@ mod tests {
                 RecordingFacts {
                     title: "b1".into(),
                     artist: artist("B", Some("b")),
+                    album: Some("First album".into()),
                     first_release_year: Some(2026),
                 },
             )]
@@ -608,6 +618,7 @@ mod tests {
         };
         let (got, report) = recommend(&seeded(), &[catalog], &knowledge, &balanced(), 50).await;
         let c = &got[0];
+        assert_eq!(c.album.as_deref(), Some("First album"));
         assert_eq!(
             (
                 c.release_year,

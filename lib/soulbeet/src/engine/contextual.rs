@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use shared::recommendation::{
-    discovery_name, ArtistRef, Candidate, CandidateReason, CandidateSet, ContextualMixDefinition,
-    ContextualMixKind, CultureBucket, CultureSteering, ProfileConfig, SourceErrors, TrackRef,
-    UserCultureProfile, UserMusicProfile,
+    canonical_album_name, discovery_name, ArtistRef, Candidate, CandidateReason, CandidateSet,
+    ContextualMixDefinition, ContextualMixKind, CultureBucket, CultureSteering, ProfileConfig,
+    SourceErrors, TrackRef, UserCultureProfile, UserMusicProfile,
 };
 
 use crate::knowledge::KnowledgeError;
@@ -110,6 +110,7 @@ impl SeasonalPlaylistPool for ListenBrainzPlaylistPool {
                     mbid: t.artist_mbid,
                 },
                 title: t.title,
+                album: t.album,
                 mbid: t.recording_mbid,
             })
             .collect())
@@ -795,37 +796,23 @@ impl ContextualCandidateGenerator {
                 mbid: None,
             },
             title: track.to_string(),
+            album: None,
             mbid: mbid.map(str::to_string),
         };
         profile.known.knows_track(&tr)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn make_candidate(
-        artist: String,
-        track: String,
-        mbid: Option<String>,
-        artist_mbid: Option<String>,
+        track: TrackRef,
         score: f64,
         signal: &str,
-        source: &str,
         reason: CandidateReason,
         bucket: CultureBucket,
     ) -> Candidate {
         Candidate {
-            artist,
-            track,
-            album: None,
-            mbid,
-            score,
-            signals: vec![signal.to_string()],
-            source: source.to_string(),
-            artist_listener_count: None,
-            primary_genre: None,
-            release_year: None,
-            artist_mbid,
             reason: Some(reason),
             culture_bucket: Some(bucket),
+            ..super::track_candidate(track, score, signal, "contextual")
         }
     }
 
@@ -913,6 +900,15 @@ impl ContextualCandidateGenerator {
                             e.from_regional_query |= is_regional;
                             if e.track.mbid.is_none() && tr.mbid.is_some() {
                                 e.track.mbid = tr.mbid.clone();
+                            }
+                            if (tr.mbid.is_none() || tr.mbid == e.track.mbid)
+                                && e.track
+                                    .album
+                                    .as_deref()
+                                    .and_then(canonical_album_name)
+                                    .is_none()
+                            {
+                                e.track.album.clone_from(&tr.album);
                             }
                             if e.track.artist.mbid.is_none() && tr.artist.mbid.is_some() {
                                 e.track.artist.mbid = tr.artist.mbid.clone();
@@ -1091,13 +1087,9 @@ impl ContextualCandidateGenerator {
 
             if matches_user_country && used_keys.insert(key.clone()) {
                 local_pool.push(Self::make_candidate(
-                    entry.track.artist.name.clone(),
-                    entry.track.title.clone(),
-                    entry.track.mbid.clone(),
-                    entry.track.artist.mbid.clone(),
+                    entry.track.clone(),
                     norm_score,
                     "seasonal_lb_consensus_local",
-                    "contextual",
                     local_reason.clone(),
                     CultureBucket::Local,
                 ));
@@ -1119,13 +1111,9 @@ impl ContextualCandidateGenerator {
                         .entry(genre.clone())
                         .or_default()
                         .push(Self::make_candidate(
-                            entry.track.artist.name.clone(),
-                            entry.track.title.clone(),
-                            entry.track.mbid.clone(),
-                            entry.track.artist.mbid.clone(),
+                            entry.track.clone(),
                             norm_score,
                             "seasonal_lb_consensus_wildcard",
-                            "contextual",
                             CandidateReason::TasteWildcard {
                                 mix_slug: def.slug.clone(),
                                 genre,
@@ -1138,13 +1126,9 @@ impl ContextualCandidateGenerator {
 
             if used_keys.insert(key) {
                 intl_pool.push(Self::make_candidate(
-                    entry.track.artist.name.clone(),
-                    entry.track.title.clone(),
-                    entry.track.mbid.clone(),
-                    entry.track.artist.mbid.clone(),
+                    entry.track.clone(),
                     norm_score,
                     "seasonal_lb_consensus_intl",
-                    "contextual",
                     intl_reason.clone(),
                     CultureBucket::International,
                 ));
@@ -1182,13 +1166,9 @@ impl ContextualCandidateGenerator {
                             let key = CandidateSet::key(&tr.artist.name, &tr.title);
                             if used_keys.insert(key) {
                                 intl_pool.push(Self::make_candidate(
-                                    tr.artist.name,
-                                    tr.title,
-                                    tr.mbid,
-                                    tr.artist.mbid,
+                                    tr,
                                     0.7 / (1.0 + idx as f64 * 0.08),
                                     "seasonal_lb_tag_fallback",
-                                    "contextual",
                                     intl_reason.clone(),
                                     CultureBucket::International,
                                 ));
@@ -1216,13 +1196,9 @@ impl ContextualCandidateGenerator {
                                 let key = CandidateSet::key(&tr.artist.name, &tr.title);
                                 if used_keys.insert(key) {
                                     intl_pool.push(Self::make_candidate(
-                                        tr.artist.name,
-                                        tr.title,
-                                        tr.mbid,
-                                        tr.artist.mbid,
+                                        tr,
                                         0.62 / (1.0 + idx as f64 * 0.08),
                                         "seasonal_lb_tag_broad_fallback",
-                                        "contextual",
                                         intl_reason.clone(),
                                         CultureBucket::International,
                                     ));
@@ -1258,13 +1234,9 @@ impl ContextualCandidateGenerator {
                                 let key = CandidateSet::key(&tr.artist.name, &tr.title);
                                 if used_keys.insert(key) {
                                     wildcard_pool.push(Self::make_candidate(
-                                        tr.artist.name,
-                                        tr.title,
-                                        tr.mbid,
-                                        tr.artist.mbid,
+                                        tr,
                                         0.65 / (1.0 + idx as f64 * 0.1),
                                         "seasonal_lb_wildcard_fallback",
-                                        "contextual",
                                         CandidateReason::TasteWildcard {
                                             mix_slug: def.slug.clone(),
                                             genre: genre.clone(),
@@ -1320,19 +1292,21 @@ impl ContextualCandidateGenerator {
                                     }
                                     let key = CandidateSet::key(&tr.artist, &tr.title);
                                     if used_keys.insert(key) {
-                                        let mut cand = Self::make_candidate(
-                                            tr.artist,
-                                            tr.title,
-                                            tr.mbid,
-                                            None,
+                                        intl_pool.push(Self::make_candidate(
+                                            TrackRef {
+                                                artist: ArtistRef {
+                                                    name: tr.artist,
+                                                    mbid: None,
+                                                },
+                                                title: tr.title,
+                                                album: tr.album_title,
+                                                mbid: tr.mbid,
+                                            },
                                             0.55 / (1.0 + idx as f64 * 0.08),
                                             "seasonal_metadata_fallback",
-                                            "contextual",
                                             intl_reason.clone(),
                                             CultureBucket::International,
-                                        );
-                                        cand.album = tr.album_title;
-                                        intl_pool.push(cand);
+                                        ));
                                     }
                                 }
                             }
@@ -1433,13 +1407,9 @@ impl ContextualCandidateGenerator {
                         if seen_keys.insert(key) {
                             let score = 1.0 / (1.0 + idx as f64 * 0.08);
                             stream.push(Self::make_candidate(
-                                tr.artist.name,
-                                tr.title,
-                                tr.mbid,
-                                tr.artist.mbid,
+                                tr,
                                 score,
                                 "moment_mood_tags",
-                                "contextual",
                                 reason.clone(),
                                 CultureBucket::TasteWildcard,
                             ));
@@ -1655,8 +1625,14 @@ mod tests {
             kb.areas.insert(ambid, Some("US".into()));
             let rmbid = format!("rec-intl-{i}");
             popularity.insert(rmbid.clone(), 30_000 + i as u64 * 1000);
-            let tr = track(&format!("Classic Singer {i}"), Some(ambid), &format!("Holiday Hit {i}"), Some(&rmbid));
+            let mut tr = track(
+                &format!("Classic Singer {i}"),
+                Some(ambid),
+                &format!("Holiday Hit {i}"),
+                Some(&rmbid),
+            );
             pl1_tracks.push(tr.clone());
+            tr.album = Some("Holiday collection".into());
             pl2_tracks.push(tr);
         }
         pl1_tracks.push(track("[no artist]", None, "Halloween Sounds", Some("rec-junk")));
@@ -1738,6 +1714,9 @@ mod tests {
         let out = gen.generate(&profile, &balanced()).await;
         let items = out.candidates.into_vec();
         assert_eq!(items.len(), 15);
+        assert!(items
+            .iter()
+            .any(|c| c.album.as_deref() == Some("Holiday collection")));
         assert!(
             !items.iter().any(|c| c.culture_bucket == Some(CultureBucket::Local)),
             "no Local candidates when country is None"
@@ -1851,13 +1830,9 @@ mod tests {
         let same_artist: Vec<Candidate> = (1..=5)
             .map(|i| {
                 ContextualCandidateGenerator::make_candidate(
-                    "Same Artist".into(),
-                    format!("Track {i}"),
-                    None,
-                    None,
+                    track("Same Artist", None, &format!("Track {i}"), None),
                     1.0,
                     "test",
-                    "contextual",
                     CandidateReason::InternationalContextual {
                         mix_slug: "winter_holiday".into(),
                     },

@@ -42,6 +42,10 @@ pub enum KnowledgeError {
     TokenRequired,
     #[error("Deezer refused the request ({code}): {message}")]
     Deezer { code: u32, message: String },
+    #[error("{}", incomplete_album_message(*.received, *.total))]
+    IncompleteDeezerAlbum { received: usize, total: Option<u32> },
+    #[error("This Deezer album has at least {count} tracks. The limit is {limit}.")]
+    DeezerAlbumTooLarge { count: usize, limit: usize },
     #[error(transparent)]
     MusicBrainz(MetadataError),
     #[error(transparent)]
@@ -55,10 +59,21 @@ impl KnowledgeError {
             Self::Remote(e) => e.service(),
             Self::AlgorithmRetired { .. } => "ListenBrainz Labs",
             Self::TokenRefused | Self::TokenRequired => "ListenBrainz",
-            Self::Deezer { .. } => "Deezer",
+            Self::Deezer { .. }
+            | Self::IncompleteDeezerAlbum { .. }
+            | Self::DeezerAlbumTooLarge { .. } => "Deezer",
             Self::MusicBrainz(_) => "MusicBrainz",
             Self::Cache(_) => "Soulbeet cache",
         }
+    }
+}
+
+fn incomplete_album_message(received: usize, total: Option<u32>) -> String {
+    match total {
+        Some(n) if received < n as usize => {
+            format!("Deezer returned only {received} of {n} tracks. Please try the album again later.")
+        }
+        _ => "Deezer didn’t send the full album. Please try again later.".into(),
     }
 }
 

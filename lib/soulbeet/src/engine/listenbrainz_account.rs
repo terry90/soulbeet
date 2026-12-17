@@ -71,6 +71,7 @@ impl ListenBrainzAccountGenerator {
                         mbid: rec.artist_mbids.into_iter().next(),
                     },
                     title: rec.track_name,
+                    album: rec.release_name,
                     mbid: rec.recording_mbid,
                 };
                 if is_new(known, &track) {
@@ -109,6 +110,7 @@ impl ListenBrainzAccountGenerator {
                         mbid: t.artist_mbid,
                     },
                     title: t.title,
+                    album: t.album,
                     mbid: t.recording_mbid,
                 };
                 if is_new(known, &track) {
@@ -262,6 +264,10 @@ mod tests {
         let expected = (0.5391550135659047 + 0.3320996942266951) * 227f64.ln_1p();
         assert!((moving.score - expected).abs() < 1e-9, "{}", moving.score);
         assert_eq!(moving.signals, ["lb_collab_filter"]);
+        assert_eq!(
+            moving.album.as_deref(),
+            Some("Taking Up Your Precious Time")
+        );
         assert_eq!(moving.source, "listenbrainz_account");
         assert_eq!(
             moving.mbid.as_deref(),
@@ -325,6 +331,9 @@ mod tests {
                 "/1/playlist/b0a1c836-9635-4080-a676-a48a9b74b853",
             ]
         );
+        let fauna =
+            &out.candidates.candidates[&CandidateSet::key("Carbon Based Lifeforms", "Fauna")];
+        assert_eq!(fauna.album.as_deref(), Some("Seeker"));
         let mut got: Vec<_> = out
             .candidates
             .into_vec()

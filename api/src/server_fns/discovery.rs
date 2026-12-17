@@ -1151,10 +1151,11 @@ pub async fn update_culture_profile(
         .map_err(failure_error)
 }
 
-#[get("/api/discovery/contextual-mixes?local_hour&local_weekday&lat&lon", auth: AuthSession, headers: axum::http::HeaderMap)]
+#[get("/api/discovery/contextual-mixes?local_hour&local_weekday&utc_offset_minutes&lat&lon", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn list_active_contextual_mixes(
     local_hour: Option<u8>,
     local_weekday: Option<u8>,
+    utc_offset_minutes: Option<i16>,
     lat: Option<f64>,
     lon: Option<f64>,
 ) -> Result<Vec<shared::recommendation::ContextualMixSummary>, ServerFnError> {
@@ -1179,6 +1180,7 @@ pub async fn list_active_contextual_mixes(
         chrono::Utc::now(),
         local_hour,
         local_weekday,
+        utc_offset_minutes,
         weather,
         weather_expiry_ms,
     )
@@ -1973,6 +1975,39 @@ fn should_regenerate_stale_batch(
     skipped_seen * 10 > candidates_len * 6 || (queued_len == 0 && skipped_seen > 0)
 }
 
+/// Each queued singleton reserves one slot until this batch finishes. A failed
+/// transfer or import leaves that slot open for the next batch.
+#[cfg(feature = "server")]
+struct RollingBatch {
+    slots: usize,
+    misses_at_start: u32,
+}
+
+#[cfg(feature = "server")]
+impl RollingBatch {
+    fn next(stats: &shared::navidrome::ProfileGenerationStats) -> Option<Self> {
+        let slots = stats.target.saturating_sub(stats.imports_succeeded) as usize;
+        (slots > 0 && stats.attempts < 3).then_some(Self {
+            slots,
+            misses_at_start: stats.search_misses,
+        })
+    }
+
+    fn fetch_count(&self) -> u32 {
+        (self.slots as u32).saturating_mul(3)
+    }
+
+    fn can_queue(&self, queued: usize) -> bool {
+        queued < self.slots
+    }
+
+    // Both seen rows and genuine misses have been marked used. A page of
+    // service errors alone shouldn't lead to more searches during an outage.
+    fn retry_empty(&self, skipped_seen: usize, search_misses: u32) -> bool {
+        skipped_seen > 0 || search_misses > self.misses_at_start
+    }
+}
+
 #[cfg(feature = "server")]
 pub async fn generate_discovery_playlist_internal(
     user_id: &str,
@@ -2102,8 +2137,8 @@ pub async fn generate_discovery_playlist_for_profiles(
         let existing =
             DiscoveryTrackRow::get_pending_by_folder_and_profile(folder_id, &profile_name)
                 .await
-                .map(|v| v.len())
-                .unwrap_or(0);
+                .map_err(|e| run_database_failure(Stage::Input, e))?
+                .len();
         let tracks_per_profile = target.saturating_sub(existing);
         if tracks_per_profile == 0 {
             update_progress(
@@ -2133,7 +2168,6 @@ pub async fn generate_discovery_playlist_for_profiles(
             profile_name, tracks_per_profile, existing, target
         );
 
-        let mut profile_downloads = 0u32;
         let mut stats = ProfileGenerationStats {
             profile: profile_name.clone(),
             target: tracks_per_profile as u32,
@@ -2144,15 +2178,8 @@ pub async fn generate_discovery_playlist_for_profiles(
         // Each attempt searches Soulseek, downloads, and imports. Tracks that fail
         // at any stage are added to `seen` so the next attempt skips them.
         let mut regenerated = false;
-        let mut attempt = 0u32;
-        while attempt < 3 {
-            let remaining = tracks_per_profile.saturating_sub(profile_downloads as usize);
-            if remaining == 0 {
-                break;
-            }
-
-            // Over-fetch candidates (3x) to survive search/download/import attrition
-            let fetch_count = (remaining as f64 * 3.0).ceil() as u32;
+        while let Some(batch) = RollingBatch::next(&stats) {
+            let fetch_count = batch.fetch_count();
             let mut candidates =
                 DiscoveryCandidateRow::get_unused(user_id, &profile_name, fetch_count)
                     .await
@@ -2205,11 +2232,9 @@ pub async fn generate_discovery_playlist_for_profiles(
             let mut queued = QueuedTracksGuard::new(Arc::clone(&backend));
             let mut batch_skipped_seen: usize = 0;
 
-            // Over-queue by 50% to absorb import failures without another retry round
-            let queue_target = remaining + remaining.div_ceil(2);
-
-            for candidate in &candidates {
-                if queued.len() >= queue_target {
+            // Stop before claiming any surplus transfers or consuming their candidates.
+            for (index, candidate) in candidates.iter().enumerate() {
+                if !batch.can_queue(queued.len()) {
                     break;
                 }
 
@@ -2233,7 +2258,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                     user_id,
                     &profile_name,
                     shared::navidrome::ProfilePhase::SearchingSoulseek,
-                    stats.candidates_tried,
+                    index as u32 + 1,
                     candidates.len() as u32,
                 )
                 .await;
@@ -2409,7 +2434,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                 candidates.len(),
                 batch_skipped_seen,
                 queued.len(),
-                remaining,
+                batch.slots,
                 regenerated,
             ) && engine_issue.is_none()
             {
@@ -2428,7 +2453,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                     batch_skipped_seen,
                     candidates.len(),
                     queued.len(),
-                    remaining
+                    batch.slots
                 );
                 match generate_recommendations_for_user(user_id, *profile).await {
                     Ok(count) => {
@@ -2452,23 +2477,20 @@ pub async fn generate_discovery_playlist_for_profiles(
                 }
             }
 
+            stats.attempts += 1;
             if queued.is_empty() {
-                stats.attempts += 1;
-                if batch_skipped_seen > 0 {
-                    attempt += 1;
+                if batch.retry_empty(batch_skipped_seen, stats.search_misses) {
                     continue;
                 }
                 break;
             }
-            stats.attempts += 1;
-            attempt += 1;
 
             // Phase 2: Wait for downloads to complete, then move to Discovery/
             info!(
                 "{}: {} downloads queued, waiting for completion (attempt {})...",
                 profile_name,
                 queued.len(),
-                attempt,
+                stats.attempts,
             );
             let download_base = crate::config::CONFIG.download_path().clone();
 
@@ -2716,24 +2738,22 @@ pub async fn generate_discovery_playlist_for_profiles(
                     .await
                     .map_err(|e| run_database_failure(Stage::Import, e))?;
                 stats.imports_succeeded += 1;
-                profile_downloads += 1;
             }
 
-            if (profile_downloads as usize) >= tracks_per_profile {
-                break;
+            if RollingBatch::next(&stats).is_some() {
+                info!(
+                    "{}: {}/{} tracks after attempt {}, retrying with more candidates...",
+                    profile_name,
+                    stats.imports_succeeded,
+                    stats.target,
+                    stats.attempts
+                );
             }
-            info!(
-                "{}: {}/{} tracks after attempt {}, retrying with more candidates...",
-                profile_name,
-                profile_downloads,
-                tracks_per_profile,
-                attempt
-            );
         } // end retry loop
 
         info!(
             "{}: {} tracks imported to Discovery/",
-            profile_name, profile_downloads
+            profile_name, stats.imports_succeeded
         );
 
         if importer_issue.is_none() {
@@ -2741,13 +2761,13 @@ pub async fn generate_discovery_playlist_for_profiles(
                 user_id,
                 &profile_name,
                 shared::navidrome::ProfilePhase::Done,
-                profile_downloads,
-                tracks_per_profile as u32,
+                stats.imports_succeeded,
+                stats.target,
             )
             .await;
         }
 
-        total_downloads += profile_downloads;
+        total_downloads += stats.imports_succeeded;
         all_profile_stats.push(stats);
     }
 
@@ -2890,28 +2910,14 @@ async fn scan_reconcile_after_imports(user_id: &str, imported: u32) {
                 Ok(mut pending) if !pending.is_empty() => {
                     match crate::core::catalog::fetch_all_songs_native(&navi).await {
                         Ok(library) => {
-                            let cleared =
-                                crate::core::contextual::clear_stale_discovery_song_ids_in(
-                                    &crate::db::DB,
-                                    &library,
-                                    &mut pending,
-                                )
-                                .await;
-                            let reconciled = if cleared > 0
-                                || pending
-                                    .iter()
-                                    .any(crate::core::contextual::needs_song_id_reconciliation)
-                            {
+                            let reconciled =
                                 crate::core::contextual::reconcile_discovery_song_ids_in(
                                     &crate::db::DB,
                                     &library,
                                     crate::config::CONFIG.navidrome_music_path(),
                                     &mut pending,
                                 )
-                                .await
-                            } else {
-                                0
-                            };
+                                .await;
                             if reconciled > 0 {
                                 info!(
                                     "Reconciled {} discovery track song_ids after scan for user {}",
@@ -3254,6 +3260,7 @@ async fn generate_seasonal_packs_with_work(
                     mbid: None,
                 },
                 title: dt.title,
+                album: Some(dt.album),
                 mbid: None,
             });
         }
@@ -5591,6 +5598,26 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn old_prefix_and_sort_rules_are_repaired_once_without_replacing_the_playlist() {
+            let old = r#"{"all":[{"is":{"library_id":1}},{"startsWith":{"filepath":"alice/Discovery/Balanced/"}}],"sort":"-dateAdded","order":"desc"}"#;
+            let db = discovering(&format!(r#"{{"Balanced":"{ADVENT}"}}"#)).await;
+            let navi = NavidromeStub::start();
+            let path = format!("/api/playlist/{ADVENT}");
+            let before = native_playlist(ADVENT, "Fresh Picks", 2, false, Some(old));
+            let after = native_playlist(ADVENT, "Fresh Picks", 2, false, Some(DISCOVERY_RULES));
+            navi.answer(&path, &[&before, &after, &after]);
+            let of = NavidromeFor(Ok(navi.client()));
+            reconcile(&db, &of).await.unwrap();
+            reconcile(&db, &of).await.unwrap();
+            let rules: Value = serde_json::from_str(DISCOVERY_RULES).unwrap();
+            assert_eq!(
+                sent(&navi, &path),
+                [Value::Null, json!({ "rules": rules }), Value::Null]
+            );
+            assert_eq!(stored_ids(&db).await, only_advent());
+        }
+
+        #[tokio::test]
         async fn a_discovery_playlist_with_another_name_or_rule_is_changed_in_place() {
             // The unscoped rule is the one every playlist made before had, so it is brought
             // to the scoped one in place.
@@ -6572,6 +6599,63 @@ mod tests {
         )
         .await;
         assert!(disabled.is_empty());
+    }
+
+    #[test]
+    fn rolling_batches_stop_at_ten_and_move_past_an_empty_search_page() {
+        use super::RollingBatch;
+        use shared::navidrome::ProfileGenerationStats;
+
+        for (pending, misses, attempts) in [(0, 0, 1), (9, 0, 1), (0, 3, 1), (9, 3, 2)] {
+            let mut stats = ProfileGenerationStats {
+                target: 10 - pending,
+                ..Default::default()
+            };
+            // After the initial misses every candidate can be downloaded and imported.
+            while let Some(batch) = RollingBatch::next(&stats) {
+                let mut queued = 0;
+                for _ in 0..batch.fetch_count() {
+                    if !batch.can_queue(queued) {
+                        break;
+                    }
+                    stats.candidates_tried += 1;
+                    if stats.candidates_tried <= misses {
+                        stats.search_misses += 1;
+                    } else {
+                        queued += 1;
+                    }
+                }
+                stats.attempts += 1;
+                if queued == 0 && !batch.retry_empty(0, stats.search_misses) {
+                    break;
+                }
+                stats.imports_succeeded += queued as u32;
+            }
+            assert_eq!(pending + stats.imports_succeeded, 10);
+            assert_eq!(stats.candidates_tried, stats.target + misses);
+            assert_eq!(stats.attempts, attempts);
+        }
+    }
+
+    #[test]
+    fn rolling_retries_only_fill_open_slots_and_stop_on_service_errors_or_attempt_limit() {
+        use super::RollingBatch;
+        use shared::navidrome::ProfileGenerationStats;
+
+        let mut stats = ProfileGenerationStats {
+            target: 10,
+            imports_succeeded: 9,
+            search_misses: 3,
+            attempts: 1,
+            ..Default::default()
+        };
+        let batch = RollingBatch::next(&stats).unwrap();
+        assert!(batch.can_queue(0));
+        assert!(!batch.can_queue(1));
+        assert!(!batch.retry_empty(0, stats.search_misses));
+        assert!(batch.retry_empty(1, stats.search_misses));
+        stats.attempts = 3;
+        assert!(RollingBatch::next(&stats).is_none());
     }
 
     #[test]

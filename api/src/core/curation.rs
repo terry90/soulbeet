@@ -178,22 +178,28 @@ async fn find_user_discovery_by_id(
 
 /// Persists the pure quality rating written directly inside Soulbeet on `discovery_tracks.rating`
 /// so rating sync does not treat it as an external-client promote/drop trigger.
-async fn record_discovery_rating(
+pub(crate) async fn record_discovery_rating(
     db: &sqlx::SqlitePool,
     user_id: &str,
     track_id: &str,
-    rating: Option<i64>,
+    rating: Option<u8>,
+    unconfirmed: bool,
 ) -> Result<(), Failure> {
-    sqlx::query(
-        "UPDATE discovery_tracks SET rating = ? \
-         WHERE id = ? AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
+    let written = sqlx::query(
+        "UPDATE discovery_tracks SET rating = ?, rating_unconfirmed = ? \
+         WHERE id = ? AND status = 'Pending' \
+         AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
     )
-    .bind(rating)
+    .bind(rating.map(i64::from))
+    .bind(unconfirmed)
     .bind(track_id)
     .bind(user_id)
     .execute(db)
     .await
     .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    if written.rows_affected() != 1 {
+        return Err(track_not_pending());
+    }
     Ok(())
 }
 
@@ -209,75 +215,76 @@ async fn lookup_discovery(
         .await
         .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
 
-    if let Some(track_id) = explicit_discovery_id.filter(|s| !s.is_empty()) {
-        if let Some(track) = pending.into_iter().find(|t| t.id == track_id) {
-            return Ok(DiscoveryLookup::Pending(track));
-        }
-        if let Some(existing) = find_user_discovery_by_id(guard.db, &ctx.user_id, track_id).await? {
+    let explicit = if let Some(track_id) = explicit_discovery_id.filter(|s| !s.is_empty()) {
+        let Some(track) = pending.iter().find(|t| t.id == track_id) else {
+            let existing = find_user_discovery_by_id(guard.db, &ctx.user_id, track_id)
+                .await?
+                .ok_or_else(track_not_pending)?;
+            if !song_id.is_empty() && existing.song_id.as_deref().is_some_and(|id| id != song_id) {
+                return Err(track_not_pending());
+            }
             return Ok(DiscoveryLookup::Already(existing));
+        };
+        if !song_id.is_empty()
+            && track
+                .song_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && id != song_id)
+        {
+            return Err(track_not_pending());
         }
-        return Err(track_not_pending());
-    }
-
-    if pending.is_empty() || song_id.is_empty() {
-        return Ok(DiscoveryLookup::NotDiscovery);
-    }
-
-    if let Some(track) = pending
-        .iter()
-        .find(|t| t.song_id.as_deref() == Some(song_id))
-    {
-        return Ok(DiscoveryLookup::Pending(track.clone()));
-    }
-
-    let user = ctx.id();
-    let Some(native) = guard.read_song(&user, song_id).await? else {
-        return Ok(DiscoveryLookup::NotDiscovery);
+        Some(track)
+    } else {
+        None
     };
-    Ok(
-        match pending_track_of(guard.db, guard.music_path, &user, &native, &pending).await? {
+
+    // An unindexed staged track can be selected by its own ID alone. Once we have a
+    // Navidrome ID (including one remembered from a previous scan), verify its file.
+    let target = if song_id.trim().is_empty() {
+        explicit
+            .and_then(|t| t.song_id.as_deref())
+            .unwrap_or_default()
+    } else {
+        song_id
+    };
+    if pending.is_empty() || target.is_empty() {
+        return Ok(match explicit {
             Some(track) => DiscoveryLookup::Pending(track.clone()),
             None => DiscoveryLookup::NotDiscovery,
-        },
-    )
+        });
+    }
+    let user = ctx.id();
+    let Some(native) = guard.read_song(&user, target).await? else {
+        if explicit.is_some() || pending.iter().any(|t| t.song_id.as_deref() == Some(target)) {
+            return Err(song_not_found());
+        }
+        return Ok(DiscoveryLookup::NotDiscovery);
+    };
+    if native.id != target {
+        return Err(song_not_found());
+    }
+    let matched = pending_track_of(guard.db, guard.music_path, &user, &native, &pending).await?;
+    if explicit.is_some_and(|t| matched.is_none_or(|m| m.id != t.id)) {
+        return Err(track_not_pending());
+    }
+    Ok(match matched {
+        Some(track) => DiscoveryLookup::Pending(track.clone()),
+        None => DiscoveryLookup::NotDiscovery,
+    })
 }
 
-/// Finds a Pending discovery track matching `song_id` (or `explicit_discovery_id`) for recording
-/// a pure quality rating. Returns `Ok(None)` if the track is not pending.
+/// Use the same verified file identity for a rating as for a keep or drop.
 async fn find_pending_for_rating(
     guard: &Guard<'_>,
     ctx: &UserCtx,
     song_id: &str,
     explicit_discovery_id: Option<&str>,
 ) -> Result<Option<DiscoveryTrack>, Failure> {
-    let pending = DiscoveryTrackRow::pending_for_user_in(guard.db, &ctx.user_id)
-        .await
-        .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
-
-    if let Some(track_id) = explicit_discovery_id.filter(|s| !s.is_empty()) {
-        return Ok(pending.into_iter().find(|t| t.id == track_id));
+    match lookup_discovery(guard, ctx, song_id, explicit_discovery_id).await? {
+        DiscoveryLookup::Pending(track) => Ok(Some(track)),
+        DiscoveryLookup::Already(_) => Err(track_not_pending()),
+        DiscoveryLookup::NotDiscovery => Ok(None),
     }
-
-    if pending.is_empty() || song_id.is_empty() {
-        return Ok(None);
-    }
-
-    if let Some(track) = pending
-        .iter()
-        .find(|t| t.song_id.as_deref() == Some(song_id))
-    {
-        return Ok(Some(track.clone()));
-    }
-
-    let user = ctx.id();
-    let Some(native) = guard.read_song(&user, song_id).await? else {
-        return Ok(None);
-    };
-    Ok(
-        pending_track_of(guard.db, guard.music_path, &user, &native, &pending)
-            .await?
-            .cloned(),
-    )
 }
 
 async fn maybe_enqueue_archival_for_library_song(
@@ -570,6 +577,9 @@ pub(crate) async fn star_track_in(
         }
         Some(lookup)
     } else {
+        if let Some(id) = req.discovery_track_id.as_deref().filter(|id| !id.is_empty()) {
+            lookup_discovery(guard, ctx, &req.song_id, Some(id)).await?;
+        }
         None
     };
 
@@ -742,47 +752,54 @@ pub(crate) async fn rate_track_in(
     if req.rating > 5 {
         return Err(invalid_rating());
     }
-    let pending_track = find_pending_for_rating(
-        guard,
-        ctx,
-        &req.song_id,
-        req.discovery_track_id.as_deref(),
-    )
-    .await?;
+    let pending_track =
+        find_pending_for_rating(guard, ctx, &req.song_id, req.discovery_track_id.as_deref())
+            .await?;
 
+    // The first lookup identifies the lock. Another write or sync could have
+    // finished while we waited, so read the marker and identity again under it.
+    let _rating = match &pending_track {
+        Some(track) => Some(crate::core::ratings::lock_rating(&track.id).await),
+        None => None,
+    };
+    let pending_track = match pending_track {
+        Some(track) => {
+            let current = find_pending_for_rating(guard, ctx, &req.song_id, Some(&track.id))
+                .await?
+                .ok_or_else(track_not_pending)?;
+            if current.song_id != track.song_id || current.path != track.path {
+                return Err(track_not_pending());
+            }
+            Some(current)
+        }
+        None => None,
+    };
     let effective_id = match &pending_track {
         Some(track) => effective_song_id(&req.song_id, track),
         None => req.song_id.clone(),
     };
-
     let song = navi
         .get_song(ctx, &effective_id)
         .await?
         .ok_or_else(song_not_found)?;
 
-    let prior_rating = pending_track
-        .as_ref()
-        .and_then(|track| track.rating.map(i64::from));
-    let is_pending_discovery = if let Some(ref track) = pending_track {
-        let stored_rating = (req.rating > 0).then_some(req.rating as i64);
-        record_discovery_rating(guard.db, &ctx.user_id, &track.id, stored_rating).await?;
-        true
-    } else {
-        false
-    };
-
-    if let Err(err) = navi.set_rating(ctx, &effective_id, req.rating).await {
-        if let Some(ref track) = pending_track {
-            if let Err(rollback_err) =
-                record_discovery_rating(guard.db, &ctx.user_id, &track.id, prior_rating).await
-            {
-                warn!(
-                    "Could not restore discovery rating for track '{}' after set_rating failure: {}",
-                    track.id, rollback_err.message
-                );
+    let is_pending_discovery = pending_track.is_some();
+    let requested = (req.rating > 0).then_some(req.rating);
+    if let Some(track) = &pending_track {
+        // Keep the intent durable until Navidrome acknowledges it. A timeout
+        // does not tell us whether the server already applied the write.
+        record_discovery_rating(guard.db, &ctx.user_id, &track.id, requested, true).await?;
+        if let Err(err) = navi.set_rating(ctx, &effective_id, req.rating).await {
+            match navi.get_song(ctx, &effective_id).await {
+                Ok(Some(observed)) if observed.user_rating.unwrap_or(0) == req.rating => {}
+                // Even a read showing the old value can precede a delayed
+                // commit. Keep the attempted marker unconfirmed until sync.
+                _ => return Err(err),
             }
         }
-        return Err(err);
+        record_discovery_rating(guard.db, &ctx.user_id, &track.id, requested, false).await?;
+    } else {
+        navi.set_rating(ctx, &effective_id, req.rating).await?;
     }
 
     listenbrainz_feedback::spawn_publish_transition(
@@ -1628,6 +1645,7 @@ mod tests {
         stars_written: Mutex<Vec<(String, String, bool)>>,
         ratings_written: Mutex<Vec<(String, String, u8)>>,
         fail_set_rating: bool,
+        lose_rating_reply: bool,
         inspect_db: Option<(sqlx::SqlitePool, String)>,
         observed_db_rating_on_set: Mutex<Option<Option<u8>>>,
     }
@@ -1639,6 +1657,7 @@ mod tests {
                 stars_written: Mutex::new(Vec::new()),
                 ratings_written: Mutex::new(Vec::new()),
                 fail_set_rating: false,
+                lose_rating_reply: false,
                 inspect_db: None,
                 observed_db_rating_on_set: Mutex::new(None),
             }
@@ -1698,7 +1717,10 @@ mod tests {
                     .unwrap();
                 *self.observed_db_rating_on_set.lock().unwrap() = Some(row.rating);
             }
-            if self.fail_set_rating {
+            if self.lose_rating_reply {
+                self.fake.rates(&ctx.user_id, song_id, rating);
+            }
+            if self.fail_set_rating || self.lose_rating_reply {
                 return Err(Failure::new(
                     FailureCode::NavidromeUnreachable,
                     Stage::LibraryCheck,
@@ -1761,9 +1783,9 @@ mod tests {
         song_id: &str,
         rel_path: &str,
     ) -> std::path::PathBuf {
-        let full = lib.root.join("music/alice/Discovery/Balanced").join(rel_path);
-        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-        std::fs::write(&full, b"audio").unwrap();
+        let rel = format!("alice/Discovery/Balanced/{rel_path}");
+        lib.song(song_id, &rel, b"audio");
+        let full = lib.root.join("music").join(&rel);
 
         sqlx::query(
             "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
@@ -1933,6 +1955,35 @@ mod tests {
                 .iter()
                 .any(|(u, s, r)| u == "alice" && s == "s1" && *r == 1)
         );
+    }
+
+    #[tokio::test]
+    async fn stale_or_mismatched_discovery_ids_never_drop_another_file() {
+        let lib = Library::new().await;
+        let staged = insert_pending_discovery(&lib, "dt", "s2", "Way Home.flac").await;
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let other = lib.root.join("music/alice/A/x.flac");
+        for (stored, explicit) in [("s2", Some("dt")), ("s1", Some("dt")), ("s1", None)] {
+            DiscoveryTrackRow::update_song_id_in(&lib.db, "dt", stored)
+                .await
+                .unwrap();
+            let req = DropTrackRequest {
+                song_id: "s1".into(),
+                discovery_track_id: explicit.map(str::to_owned),
+                confirm_delete: true,
+                reason: None,
+            };
+            let error = drop_track_in(&lib.guard(), &navi, &queue, &test_ctx("alice"), &req)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error.code,
+                FailureCode::ExpiredHandle | FailureCode::DeletePathUnresolved
+            ));
+            assert!(staged.exists() && other.exists());
+            assert!(navi.stars_written.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
@@ -2289,7 +2340,7 @@ mod tests {
         let lib = Library::new().await;
         let _staged = insert_pending_discovery(&lib, "dt-dup", "s1", "Marrow Choir/dup.flac").await;
         let _staged_drop =
-            insert_pending_discovery(&lib, "dt-dup-drop", "s1", "Marrow Choir/dup2.flac").await;
+            insert_pending_discovery(&lib, "dt-dup-drop", "s2", "Marrow Choir/dup2.flac").await;
         let music_root = lib.root.join("music");
         let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
         let navi = FakeCurationNavi::new(lib.fake.clone());
@@ -2401,7 +2452,7 @@ mod tests {
             &queue,
             &alice,
             &DropTrackRequest {
-                song_id: "s1".into(),
+                song_id: "s2".into(),
                 discovery_track_id: Some("dt-dup-drop".into()),
                 confirm_delete: false,
                 reason: None,
@@ -2416,7 +2467,7 @@ mod tests {
             &queue,
             &alice,
             &DropTrackRequest {
-                song_id: "s1".into(),
+                song_id: "s2".into(),
                 discovery_track_id: Some("dt-dup-drop".into()),
                 confirm_delete: false,
                 reason: None,
@@ -2434,7 +2485,7 @@ mod tests {
             &queue,
             &alice,
             &KeepTrackRequest {
-                song_id: "s1".into(),
+                song_id: "s2".into(),
                 discovery_track_id: Some("dt-dup-drop".into()),
                 target_folder_id: None,
             },
@@ -2445,15 +2496,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rate_track_writes_db_before_navidrome_and_rolls_back_on_error() {
+    async fn a_lost_rating_reply_keeps_the_marker_when_navidrome_committed_the_write() {
         let lib = Library::new().await;
-        let _staged =
+        let staged =
+            insert_pending_discovery(&lib, "lost-reply", "s1", "Marrow Choir/lost.flac").await;
+        lib.fake.rates("alice", "s1", 4);
+        let mut navi = FakeCurationNavi::new(lib.fake.clone());
+        navi.lose_rating_reply = true;
+        let effects: Arc<dyn DiscoveryEffects> = Arc::new(StubDiscoveryEffects::default());
+        let result = rate_track_in(
+            &lib.guard(),
+            &navi,
+            &effects,
+            &test_queue(),
+            &test_ctx("alice"),
+            &RateTrackRequest {
+                song_id: "s1".into(),
+                rating: 1,
+                discovery_track_id: Some("lost-reply".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.rating, Some(1));
+        let state: (i64, bool) = sqlx::query_as(
+            "SELECT rating, rating_unconfirmed FROM discovery_tracks WHERE id = 'lost-reply'",
+        )
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(state, (1, false));
+        assert!(staged.exists());
+    }
+
+    #[tokio::test]
+    async fn a_timeout_retains_the_attempted_marker_even_if_the_old_rating_is_still_visible() {
+        let lib = Library::new().await;
+        let staged =
             insert_pending_discovery(&lib, "dt-order", "s1", "Marrow Choir/order.flac").await;
         sqlx::query("UPDATE discovery_tracks SET rating = 4 WHERE id = 'dt-order'")
             .execute(&lib.db)
             .await
             .unwrap();
 
+        lib.fake.rates("alice", "s1", 4);
         let music_root = lib.root.join("music");
         let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
         let mut navi = FakeCurationNavi::new(lib.fake.clone());
@@ -2471,24 +2557,51 @@ mod tests {
             &alice,
             &RateTrackRequest {
                 song_id: "s1".into(),
-                rating: 5,
+                rating: 1,
                 discovery_track_id: Some("dt-order".into()),
             },
         )
         .await
         .unwrap_err();
         assert_eq!(err.code, FailureCode::NavidromeUnreachable);
-        // SQLite must have already held the new rating (5) when set_rating was called.
         assert_eq!(
             *navi.observed_db_rating_on_set.lock().unwrap(),
-            Some(Some(5))
+            Some(Some(1))
         );
-        // After set_rating failed, SQLite must have restored the prior rating (4).
-        let row = DiscoveryTrackRow::get_by_id_in(&lib.db, "dt-order")
+        let state: (i64, bool) = sqlx::query_as(
+            "SELECT rating, rating_unconfirmed FROM discovery_tracks WHERE id = 'dt-order'",
+        )
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(state, (1, true));
+
+        // Sync still sees the old value. The delayed completion must remain
+        // identifiable as our own rating after this reconciliation.
+        let track = DiscoveryTrackRow::get_by_id_in(&lib.db, "dt-order")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.rating, Some(4));
+        let _lock = crate::core::ratings::lock_rating(&track.id).await;
+        assert_eq!(
+            crate::core::ratings::confirmed_rating(&guard, &alice.id(), &track, "s1")
+                .await
+                .unwrap(),
+            None
+        );
+        lib.fake.rates("alice", "s1", 1);
+        let track = DiscoveryTrackRow::get_by_id_in(&lib.db, "dt-order")
+            .await
+            .unwrap()
+            .unwrap();
+        let song = navi.get_song(&alice, "s1").await.unwrap().unwrap();
+        assert!(crate::core::ratings::pending_action(
+            &song,
+            &std::collections::HashMap::from([("s1".into(), &track)]),
+            4,
+        )
+        .is_none());
+        assert!(staged.exists());
     }
 
     #[tokio::test]
@@ -2513,7 +2626,8 @@ mod tests {
         let queue = test_queue();
         let alice = test_ctx("alice");
 
-        // old-gone-song-id does not exist in FakeNavidrome (simulates Navidrome rescan after move).
+        // The old record is gone after Navidrome rescanned the promoted file.
+        lib.fake.unsee("alice", "old-gone-song-id");
         let res = star_track_in(
             &guard,
             &navi,
@@ -2687,11 +2801,9 @@ mod tests {
         let queue = test_queue();
         let alice = test_ctx("alice");
 
-        let seasonal_file = lib
-            .root
-            .join("music/alice/Discovery/Seasonal/winter_holiday/01.flac");
-        std::fs::create_dir_all(seasonal_file.parent().unwrap()).unwrap();
-        std::fs::write(&seasonal_file, b"audio").unwrap();
+        let rel = "alice/Discovery/Seasonal/winter_holiday/01.flac";
+        lib.song("song-seas-1", rel, b"audio");
+        let seasonal_file = music_root.join(rel);
         sqlx::query(
             "INSERT INTO discovery_tracks \
                 (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
@@ -2718,7 +2830,9 @@ mod tests {
             Some("winter_holiday")
         );
 
-        // Idempotent retry on already-removed track must NOT re-emit pack_slug.
+        assert!(!seasonal_file.exists());
+        lib.fake.unsee("alice", "song-seas-1");
+        // An idempotent retry after Navidrome rescans must not re-emit the pack slug.
         let second = drop_track_with_outcome_in(&guard, &navi, &queue, &alice, &req)
             .await
             .unwrap();
