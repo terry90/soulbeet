@@ -82,6 +82,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.InlineMixPreviewUi
+import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixDefinitionUi
@@ -110,8 +113,6 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.decadeDisplayLabel
-import org.soulbeet.app.data.formatDiscoverUpdatedLabel
-import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
 import org.soulbeet.app.data.partitionDiscoverMixes
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -125,15 +126,20 @@ import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
-import org.soulbeet.app.ui.components.formatMixSleeveTag
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
+import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
+import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.core.FfiTrack
 import java.time.Instant
+import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class DailyMixTab {
+internal enum class DailyMixTab {
     CORE,
     SPECIALTY,
 }
@@ -214,7 +220,7 @@ fun DiscoverScreen(
             onToggleLiveWeatherLocation(true)
         } else {
             onToggleLiveWeatherLocation(false)
-            onShowMessage("Location permission denied. Using saved city or IP for weather mixes.")
+            onShowMessage(context.getString(R.string.android_discover_location_denied))
         }
     }
 
@@ -246,28 +252,23 @@ fun DiscoverScreen(
         } ?: unskippedDeck.firstOrNull()
     }
 
-    val updatedLabel = remember(
-        state.lastDiscoveryUpdatedMs,
-        state.isRefreshingDiscovery,
-        state.config.offlineOnly,
-    ) {
-        formatDiscoverUpdatedLabel(
-            updatedAtMs = state.lastDiscoveryUpdatedMs,
-            isRefreshing = state.isRefreshingDiscovery,
-            isOfflineOnly = state.config.offlineOnly,
-        )
-    }
+    val updatedLabel = localizedDiscoverUpdatedLabel(
+        updatedAtMs = state.lastDiscoveryUpdatedMs,
+        isRefreshing = state.isRefreshingDiscovery,
+        isOfflineOnly = state.config.offlineOnly,
+    )
 
-    val tastePillText = remember(state.cultureProfile) {
+    val localShort = stringResource(R.string.android_discover_local_short)
+    val tastePillText = run {
         val profile = state.cultureProfile
         if (profile != null) {
-            val country = profile.homeCountry?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
-                ?: profile.inferredAreaWeights.maxByOrNull { it.second }?.first?.trim()?.uppercase()
-                ?: "LOCAL"
+            val country = profile.homeCountry?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.ROOT)
+                ?: profile.inferredAreaWeights.maxByOrNull { it.second }?.first?.trim()?.uppercase(Locale.ROOT)
+                ?: localShort
             val ratioPct = (profile.localCultureRatio * 100f).roundToInt().coerceIn(0, 100)
-            "Taste & Weather · $country $ratioPct%"
+            stringResource(R.string.android_discover_taste_weather_pill, country, ratioPct.toString())
         } else {
-            "Taste & Weather"
+            stringResource(R.string.android_discover_taste_weather)
         }
     }
 
@@ -297,7 +298,7 @@ fun DiscoverScreen(
                         .align(Alignment.CenterVertically),
                 ) {
                     Text(
-                        text = "Discover",
+                        text = stringResource(R.string.android_nav_discover),
                         style = type.titleLg,
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -364,7 +365,7 @@ fun DiscoverScreen(
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Refresh Discover",
+                                    contentDescription = stringResource(R.string.android_discover_refresh_cd),
                                     tint = colors.textPrimary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -400,7 +401,7 @@ fun DiscoverScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = mode.label,
+                                text = mode.localizedLabel(),
                                 style = type.bodySm.copy(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
@@ -481,7 +482,7 @@ fun DiscoverScreen(
                     ) {
                         DiscoverZoneHeading(
                             eyebrow = "01",
-                            title = "Right Now",
+                            title = stringResource(R.string.android_home_right_now),
                             modifier = Modifier.weight(1f),
                         )
                         if (sections.allActiveMoments.isNotEmpty()) {
@@ -498,7 +499,10 @@ fun DiscoverScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "All Moments (${sections.allActiveMoments.size})",
+                                        text = stringResource(
+                                            R.string.android_discover_all_moments_count,
+                                            sections.allActiveMoments.size,
+                                        ),
                                         style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                                         color = colors.textSecondary,
                                         maxLines = 1,
@@ -554,7 +558,7 @@ fun DiscoverScreen(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                DiscoverZoneHeading(eyebrow = "02", title = "Your Sound")
+                DiscoverZoneHeading(eyebrow = "02", title = stringResource(R.string.android_discover_mode_your_sound))
 
                 // 2a. Daily Mixes (silently omitted when empty)
                 if (sections.hasDailyMixes) {
@@ -564,7 +568,7 @@ fun DiscoverScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Daily Mixes",
+                            text = stringResource(R.string.android_home_daily_mixes),
                             style = type.body.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -605,7 +609,7 @@ fun DiscoverScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Fresh Discovery",
+                        text = stringResource(R.string.android_discover_fresh_discovery),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -619,9 +623,12 @@ fun DiscoverScreen(
                     ) {
                         Text(
                             text = when {
-                                showPendingCount -> "${state.triageDeck.size} PENDING"
-                                state.isCompletingInitialSync -> "SYNCING..."
-                                else -> "LOADING..."
+                                showPendingCount -> stringResource(
+                                    R.string.android_discover_pending_upper,
+                                    state.triageDeck.size,
+                                )
+                                state.isCompletingInitialSync -> stringResource(R.string.android_discover_syncing_upper)
+                                else -> stringResource(R.string.android_discover_loading_upper)
                             },
                             style = type.monoXs,
                             color = colors.textMuted,
@@ -652,9 +659,9 @@ fun DiscoverScreen(
                             )
                             Text(
                                 text = if (state.isCompletingInitialSync) {
-                                    "Syncing discovery tracks..."
+                                    stringResource(R.string.android_discover_syncing_tracks)
                                 } else {
-                                    "Loading discovery tracks..."
+                                    stringResource(R.string.android_discover_loading_tracks)
                                 },
                                 style = type.bodySm,
                                 color = colors.textSecondary,
@@ -674,12 +681,12 @@ fun DiscoverScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "All caught up",
+                                text = stringResource(R.string.android_common_all_caught_up),
                                 style = type.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "Every pending discovery track has been reviewed.",
+                                text = stringResource(R.string.android_discover_all_reviewed),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -747,7 +754,7 @@ fun DiscoverScreen(
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DiscoverZoneHeading(eyebrow = "03", title = "From Your Vault")
+                    DiscoverZoneHeading(eyebrow = "03", title = stringResource(R.string.android_discover_from_vault))
 
                     val topVaultMixes = listOfNotNull(sections.forgottenGems, sections.freshArrivals)
                     if (topVaultMixes.isNotEmpty()) {
@@ -757,9 +764,9 @@ fun DiscoverScreen(
                         ) {
                             topVaultMixes.forEach { mix ->
                                 val shortDesc = if (normalizeMixSlug(mix.slug) == "forgotten_gems") {
-                                    "Old favorites to revisit"
+                                    stringResource(R.string.android_discover_vault_forgotten)
                                 } else {
-                                    "Recently added tracks"
+                                    stringResource(R.string.android_discover_vault_fresh)
                                 }
                                 VaultSleeveCard(
                                     mix = mix,
@@ -892,7 +899,7 @@ private fun DiscoverZoneHeading(
 }
 
 @Composable
-private fun DailyMixSegmentedSwitch(
+internal fun DailyMixSegmentedSwitch(
     selected: DailyMixTab,
     specialtyCount: Int,
     onSelect: (DailyMixTab) -> Unit,
@@ -917,16 +924,14 @@ private fun DailyMixSegmentedSwitch(
                 color = if (coreSelected) colors.surfaceHighest else Color.Transparent,
                 shape = SoulbeetShapes.full,
                 border = if (coreSelected) BorderStroke(1.dp, colors.borderStrong) else null,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .widthIn(max = 136.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Core",
+                        text = stringResource(R.string.android_discover_daily_core),
                         style = type.bodySm.copy(
                             fontWeight = if (coreSelected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
@@ -944,16 +949,14 @@ private fun DailyMixSegmentedSwitch(
                 color = if (specSelected) colors.surfaceHighest else Color.Transparent,
                 shape = SoulbeetShapes.full,
                 border = if (specSelected) BorderStroke(1.dp, colors.borderStrong) else null,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .widthIn(max = 164.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Specialty ($specialtyCount)",
+                        text = stringResource(R.string.android_discover_daily_specialty, specialtyCount),
                         style = type.bodySm.copy(
                             fontWeight = if (specSelected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
@@ -991,9 +994,7 @@ private fun CompactTriageStrip(
         val diffMs = instant.toEpochMilli() - System.currentTimeMillis()
         diffMs <= 24L * 60L * 60L * 1_000L
     }
-    val profileLabel = remember(item.discovery.profileSlug, item.discovery.mixSlug) {
-        friendlyDiscoveryProfileLabel(item.discovery.profileSlug, item.discovery.mixSlug)
-    }
+    val profileLabel = localizedDiscoveryProfileLabel(item.discovery.profileSlug, item.discovery.mixSlug)
     val subtitleLine = remember(item.discovery.artist, item.discovery.album, item.discovery.title) {
         val album = item.discovery.album?.trim()
             ?.takeIf { it.isNotEmpty() && !it.equals(item.discovery.title.trim(), ignoreCase = true) }
@@ -1037,7 +1038,9 @@ private fun CompactTriageStrip(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                                contentDescription = stringResource(
+                                    if (isPlaying) R.string.android_discover_pause_preview_cd else R.string.android_discover_play_preview_cd,
+                                ),
                                 tint = if (isPlaying) colors.leafGlow else colors.textPrimary,
                                 modifier = Modifier.size(22.dp),
                             )
@@ -1058,7 +1061,9 @@ private fun CompactTriageStrip(
                             shape = SoulbeetShapes.full,
                         ) {
                             Text(
-                                text = if (isExpiringSoon) "EXPIRING < 24H" else "PICKED FOR YOU",
+                                text = stringResource(
+                                    if (isExpiringSoon) R.string.android_discover_expiring_24h else R.string.android_discover_picked_for_you,
+                                ),
                                 style = type.monoXs.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
                                 color = if (isExpiringSoon) colors.crimsonText else colors.leafText,
                                 maxLines = 1,
@@ -1133,7 +1138,7 @@ private fun CompactTriageStrip(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Drop",
+                            text = stringResource(R.string.android_curation_drop),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.crimsonText,
                             maxLines = 1,
@@ -1167,7 +1172,7 @@ private fun CompactTriageStrip(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "Keep",
+                        text = stringResource(R.string.android_curation_keep),
                         style = type.bodySm.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1201,7 +1206,7 @@ private fun CompactTriageStrip(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Skip",
+                            text = stringResource(R.string.android_common_skip),
                             style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -1235,9 +1240,9 @@ private fun RollingMiniSleeveRow(
     }
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
     val countLabel = if (isPreparingEmpty) {
-        mix.preparationStatusLabel() ?: "Preparing"
+        mix.localizedPreparationStatusLabel() ?: stringResource(R.string.android_common_preparing)
     } else {
-        if (mix.trackCount == 1) "1 track" else "${mix.trackCount} tracks"
+        pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount)
     }
 
     Surface(
@@ -1332,7 +1337,7 @@ private fun RollingMiniSleeveRow(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = "Play ${mix.title}",
+                                contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
                                 tint = colors.leafInk,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -1363,7 +1368,7 @@ private fun VaultSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
+    val trackCountText = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount)
 
     Surface(
         onClick = onOpenDetail,
@@ -1407,7 +1412,7 @@ private fun VaultSleeveCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${mix.trackCount} $trackWord",
+                        text = trackCountText,
                         style = type.monoXs.copy(fontSize = 10.sp),
                         color = spec.pillForeground,
                         maxLines = 1,
@@ -1429,7 +1434,7 @@ private fun VaultSleeveCard(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = "Play ${mix.title}",
+                                    contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
                                     tint = colors.leafInk,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -1471,8 +1476,17 @@ private fun TimeCapsulesHubCard(
     val decadeLabels = remember(decades) {
         decades.map { decadeDisplayLabel(it.slug) }
     }
-    val decadeCountText = if (decades.size == 1) "1 DECADE" else "${decades.size} DECADES"
+    val decadeCountText = pluralStringResource(
+        R.plurals.android_plural_decades_upper,
+        decades.size,
+        decades.size,
+    )
     val summaryLine = decadeLabels.joinToString(" · ")
+    val cardContentDesc = stringResource(
+        R.string.android_discover_time_capsules_cd,
+        decadeCountText,
+        summaryLine,
+    )
 
     Surface(
         onClick = onClick,
@@ -1484,7 +1498,7 @@ private fun TimeCapsulesHubCard(
             .heightIn(min = 122.dp)
             .clearAndSetSemantics {
                 role = Role.Button
-                contentDescription = "Time Capsules, $decadeCountText, $summaryLine. Open Time Capsules."
+                contentDescription = cardContentDesc
             },
     ) {
         Box(
@@ -1610,7 +1624,7 @@ private fun TimeCapsulesHubCard(
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Time Capsules",
+                        text = stringResource(R.string.android_discover_time_capsules),
                         style = type.titleMd.copy(fontWeight = FontWeight.Bold),
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -1697,12 +1711,12 @@ private fun AllMomentsSheet(
                 item(key = "moments_sheet_head") {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "All Moments (${allMoments.size})",
+                            text = stringResource(R.string.android_discover_all_moments_count, allMoments.size),
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "Tap any moment to preview tracks below, or press Play.",
+                            text = stringResource(R.string.android_discover_all_moments_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -1720,7 +1734,11 @@ private fun AllMomentsSheet(
                             val isSelected = mix.slug == selectedMix.slug
                             val isFeatured = normalizeMixSlug(mix.slug) in featuredSlugs
                             val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-                            val tag = if (isFeatured) "ACTIVE NOW" else formatMixSleeveTag(mix)
+                            val tag = if (isFeatured) {
+                                stringResource(R.string.android_discover_active_now_upper)
+                            } else {
+                                localizedMixSleeveTag(mix)
+                            }
                             Surface(
                                 onClick = { selectedSlug = mix.slug },
                                 shape = RoundedCornerShape(12.dp),
@@ -1794,7 +1812,7 @@ private fun AllMomentsSheet(
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
                                                             imageVector = Icons.Filled.PlayArrow,
-                                                            contentDescription = "Play ${mix.title}",
+                                                            contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
                                                             tint = colors.leafInk,
                                                             modifier = Modifier.size(18.dp),
                                                         )
@@ -1812,7 +1830,7 @@ private fun AllMomentsSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = "${mix.trackCount} tracks",
+                                                text = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount),
                                                 style = type.monoXs.copy(fontSize = 10.sp),
                                                 color = Color(0xCCEBE4F6),
                                                 maxLines = 1,
@@ -1831,10 +1849,15 @@ private fun AllMomentsSheet(
 
                 // Track preview panel right below inside the same sheet
                 item(key = "moments_preview_header") {
+                    val selectedTrackCountText = pluralStringResource(
+                        R.plurals.android_plural_tracks,
+                        selectedMix.trackCount,
+                        selectedMix.trackCount,
+                    )
                     SheetPreviewPanelHeader(
                         title = selectedMix.title,
-                        subtitle = "${selectedMix.subtitle} · ${selectedMix.trackCount} tracks",
-                        playLabel = "Play",
+                        subtitle = "${selectedMix.subtitle} · $selectedTrackCountText",
+                        playLabel = stringResource(R.string.android_common_play),
                         onPlay = {
                             val loadedTracks = preview?.takeIf { it.slug == selectedMix.slug }?.tracks.orEmpty()
                             if (loadedTracks.isNotEmpty()) {
@@ -1864,7 +1887,7 @@ private fun AllMomentsSheet(
                     activePreview.tracks.isEmpty() -> {
                         item(key = "moments_preview_empty") {
                             Text(
-                                text = "No tracks available in this mix yet.",
+                                text = stringResource(R.string.android_discover_no_tracks_mix),
                                 style = type.bodySm,
                                 color = colors.textMuted,
                                 modifier = Modifier.padding(vertical = 12.dp),
@@ -1961,12 +1984,12 @@ private fun TimeCapsulesSheet(
                 item(key = "capsules_sheet_head") {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "Time Capsules",
+                            text = stringResource(R.string.android_discover_time_capsules),
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "Your strongest eras from your library. Tap a sleeve to preview tracks below.",
+                            text = stringResource(R.string.android_discover_time_capsules_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -2029,7 +2052,7 @@ private fun TimeCapsulesSheet(
                                                 modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
-                                                    text = "${mix.trackCount} tracks",
+                                                    text = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount),
                                                     style = type.monoXs.copy(fontSize = 9.5.sp),
                                                     color = if (isSelected) colors.leafText else spec.pillForeground,
                                                     maxLines = 1,
@@ -2053,7 +2076,7 @@ private fun TimeCapsulesSheet(
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
                                                             imageVector = Icons.Filled.PlayArrow,
-                                                            contentDescription = "Play $eraLabel Time Capsule",
+                                                            contentDescription = stringResource(R.string.android_discover_play_era_capsule_cd, eraLabel),
                                                             tint = colors.leafInk,
                                                             modifier = Modifier.size(18.dp),
                                                         )
@@ -2089,9 +2112,13 @@ private fun TimeCapsulesSheet(
                 val selectedEraLabel = decadeDisplayLabel(selectedDecade.slug)
                 item(key = "capsules_preview_header") {
                     SheetPreviewPanelHeader(
-                        title = "$selectedEraLabel Time Capsule",
-                        subtitle = "${selectedDecade.trackCount} library tracks",
-                        playLabel = "Play $selectedEraLabel",
+                        title = stringResource(R.string.android_discover_era_capsule_title, selectedEraLabel),
+                        subtitle = pluralStringResource(
+                            R.plurals.android_plural_library_tracks,
+                            selectedDecade.trackCount,
+                            selectedDecade.trackCount,
+                        ),
+                        playLabel = stringResource(R.string.android_discover_play_era, selectedEraLabel),
                         onPlay = {
                             val loadedTracks = preview?.takeIf { it.slug == selectedDecade.slug }?.tracks.orEmpty()
                             if (loadedTracks.isNotEmpty()) {
@@ -2121,7 +2148,7 @@ private fun TimeCapsulesSheet(
                     activePreview.tracks.isEmpty() -> {
                         item(key = "capsules_preview_empty") {
                             Text(
-                                text = "No tracks available for this era yet.",
+                                text = stringResource(R.string.android_discover_no_tracks_era),
                                 style = type.bodySm,
                                 color = colors.textMuted,
                                 modifier = Modifier.padding(vertical = 12.dp),
@@ -2245,7 +2272,7 @@ private fun PreviewTracksLoadingRow() {
         )
         Spacer(Modifier.width(10.dp))
         Text(
-            text = "Loading tracks...",
+            text = stringResource(R.string.android_common_loading_tracks),
             style = type.bodySm,
             color = colors.textSecondary,
         )
@@ -2283,7 +2310,7 @@ private fun PreviewTracksErrorCard(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
-                    text = "Try Again",
+                    text = stringResource(R.string.android_common_try_again),
                     style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -2311,7 +2338,7 @@ private fun TasteAndWeatherDialog(
             onDismissRequest = onDismiss,
             containerColor = colors.surfaceHigh,
             title = {
-                Text(text = "Taste & Weather", style = type.titleMd, color = colors.textPrimary)
+                Text(text = stringResource(R.string.android_discover_taste_weather), style = type.titleMd, color = colors.textPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2327,7 +2354,7 @@ private fun TasteAndWeatherDialog(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = "Loading your music origins and weather preferences...",
+                                    text = stringResource(R.string.android_discover_taste_loading),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -2335,14 +2362,14 @@ private fun TasteAndWeatherDialog(
                         }
                         isOfflineOnly -> {
                             Text(
-                                text = "Taste & Weather settings are unavailable in Offline Only mode.",
+                                text = stringResource(R.string.android_discover_taste_offline),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
                         }
                         else -> {
                             Text(
-                                text = "Could not load your Taste & Weather settings right now.",
+                                text = stringResource(R.string.android_discover_taste_error),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -2352,7 +2379,7 @@ private fun TasteAndWeatherDialog(
                                 border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text("Retry", style = type.bodySm, color = colors.leafText)
+                                Text(stringResource(R.string.android_common_retry), style = type.bodySm, color = colors.leafText)
                             }
                         }
                     }
@@ -2360,7 +2387,7 @@ private fun TasteAndWeatherDialog(
             },
             confirmButton = {
                 TextButton(onClick = onDismiss) {
-                    Text("Close", color = colors.textSecondary)
+                    Text(stringResource(R.string.android_common_close), color = colors.textSecondary)
                 }
             },
         )
@@ -2373,14 +2400,14 @@ private fun TasteAndWeatherDialog(
         mutableFloatStateOf(profile.localCultureRatio)
     }
     val weights = profile.inferredAreaWeights
-    val originsSummary = remember(weights, profile, ratio) {
-        if (weights.isNotEmpty()) {
-            FormattingUtils.formatTasteDnaSummary(weights)
-        } else {
-            val pct = (ratio * 100f).roundToInt()
-            val code = country.trim().ifEmpty { profile.homeCountry ?: "LOCAL" }
-            "$code $pct% · INTL ${100 - pct}%"
-        }
+    val localShort = stringResource(R.string.android_discover_local_short)
+    val intlShort = stringResource(R.string.android_discover_intl_short)
+    val originsSummary = if (weights.isNotEmpty()) {
+        FormattingUtils.formatTasteDnaSummary(weights)
+    } else {
+        val pct = (ratio * 100f).roundToInt()
+        val code = country.trim().ifEmpty { profile.homeCountry ?: localShort }
+        stringResource(R.string.android_discover_taste_split, code, pct.toString(), intlShort, (100 - pct).toString())
     }
 
     AlertDialog(
@@ -2388,9 +2415,9 @@ private fun TasteAndWeatherDialog(
         containerColor = colors.surfaceHigh,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = "Taste & Weather", style = type.titleMd, color = colors.textPrimary)
+                Text(text = stringResource(R.string.android_discover_taste_weather), style = type.titleMd, color = colors.textPrimary)
                 Text(
-                    text = "Tune your music origins and live weather mood",
+                    text = stringResource(R.string.android_discover_taste_subtitle),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -2404,7 +2431,7 @@ private fun TasteAndWeatherDialog(
                 // Music Origins bar (moved here from removed Discover feed card)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Your Music Origins",
+                        text = stringResource(R.string.android_discover_music_origins),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
                     )
@@ -2477,16 +2504,16 @@ private fun TasteAndWeatherDialog(
 
                 OutlinedTextField(
                     value = country,
-                    onValueChange = { country = it.take(2).uppercase() },
-                    label = { Text("Home Country (ISO-2, e.g. FR, US, JP)") },
+                    onValueChange = { country = it.take(2).uppercase(Locale.ROOT) },
+                    label = { Text(stringResource(R.string.android_discover_home_country_label)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = weatherCity,
                     onValueChange = { weatherCity = it.take(100) },
-                    label = { Text("Weather City (blank = auto by IP)") },
-                    placeholder = { Text("e.g. Lyon") },
+                    label = { Text(stringResource(R.string.android_discover_weather_city_label)) },
+                    placeholder = { Text(stringResource(R.string.android_discover_weather_city_placeholder)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2504,12 +2531,12 @@ private fun TasteAndWeatherDialog(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "Live Approximate Location",
+                            text = stringResource(R.string.android_discover_live_location),
                             style = type.body,
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "Updates Rainy, Snow, Storm, and Sunny mixes as you move",
+                            text = stringResource(R.string.android_discover_live_location_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -2528,7 +2555,7 @@ private fun TasteAndWeatherDialog(
                 Column {
                     val pct = (ratio * 100f).roundToInt()
                     Text(
-                        text = "Local Music Balance: $pct% Local · ${100 - pct}% Intl",
+                        text = stringResource(R.string.android_discover_local_balance, pct.toString(), (100 - pct).toString()),
                         style = type.monoSm,
                         color = colors.leafText,
                     )
@@ -2556,12 +2583,12 @@ private fun TasteAndWeatherDialog(
                     )
                 },
             ) {
-                Text("Save", color = colors.leafText)
+                Text(stringResource(R.string.android_common_save), color = colors.leafText)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textSecondary)
+                Text(stringResource(R.string.android_common_cancel), color = colors.textSecondary)
             }
         },
     )

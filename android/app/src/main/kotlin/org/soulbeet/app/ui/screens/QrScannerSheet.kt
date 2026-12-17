@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -84,6 +85,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import org.soulbeet.app.R
 import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -173,12 +175,12 @@ fun QrScannerSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Link This Phone",
+                    text = stringResource(R.string.android_qr_title),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "Open Settings > Account & Apps on your computer and choose Link a Device.",
+                    text = stringResource(R.string.android_onboarding_link_instructions),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -190,6 +192,8 @@ fun QrScannerSheet(
                 shape = SoulbeetShapes.full,
                 border = BorderStroke(1.dp, colors.borderSubtle),
             ) {
+                val scanTabLabel = stringResource(R.string.android_qr_tab_scan)
+                val codeTabLabel = stringResource(R.string.android_qr_tab_code)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -197,8 +201,8 @@ fun QrScannerSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     listOf(
-                        Triple(0, "Scan QR", Icons.Filled.QrCodeScanner),
-                        Triple(1, "Enter Code", Icons.Filled.Keyboard),
+                        Triple(0, scanTabLabel, Icons.Filled.QrCodeScanner),
+                        Triple(1, codeTabLabel, Icons.Filled.Keyboard),
                     ).forEach { (idx, label, icon) ->
                         val selected = activeTab == idx
                         Row(
@@ -232,14 +236,14 @@ fun QrScannerSheet(
             if (activeTab == 0) {
                 if (!hasCameraFeature) {
                     CameraFallbackNotice(
-                        message = "No camera detected on this device. Switch to Enter Code to type the 8-character pairing code.",
-                        actionLabel = "Enter Code Instead",
+                        message = stringResource(R.string.android_qr_no_camera),
+                        actionLabel = stringResource(R.string.android_qr_enter_code_instead),
                         onAction = { activeTab = 1 },
                     )
                 } else if (!hasCameraPermission) {
                     CameraFallbackNotice(
-                        message = "Camera access is needed to scan your Soulbeet QR code. You can also enter the 8-character code manually.",
-                        actionLabel = "Allow Camera",
+                        message = stringResource(R.string.android_qr_camera_permission),
+                        actionLabel = stringResource(R.string.android_qr_allow_camera),
                         onAction = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
                     )
                 } else {
@@ -282,7 +286,7 @@ fun QrScannerSheet(
                                         modifier = Modifier.size(32.dp),
                                     )
                                     Text(
-                                        text = "Connecting your phone...",
+                                        text = stringResource(R.string.android_qr_connecting),
                                         style = type.bodySm,
                                         color = colors.textPrimary,
                                     )
@@ -291,7 +295,7 @@ fun QrScannerSheet(
                         }
                     }
                     Text(
-                        text = "Point your camera at the QR code on screen.",
+                        text = stringResource(R.string.android_qr_point_camera),
                         style = type.bodySm,
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center,
@@ -303,7 +307,7 @@ fun QrScannerSheet(
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
-                        label = { Text("Soulbeet Server Address") },
+                        label = { Text(stringResource(R.string.android_qr_server_label)) },
                         placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                         singleLine = true,
                         colors = fieldColors,
@@ -337,7 +341,7 @@ fun QrScannerSheet(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "Unencrypted HTTP address outside your local network. Prefer HTTPS when connecting remotely.",
+                                    text = stringResource(R.string.android_onboarding_http_warning),
                                     style = type.bodySm,
                                     color = colors.gold,
                                 )
@@ -353,7 +357,7 @@ fun QrScannerSheet(
                                 manualCode = clean
                             }
                         },
-                        label = { Text("Pairing Code") },
+                        label = { Text(stringResource(R.string.android_qr_code_label)) },
                         placeholder = { Text("K7P4-M9X2", color = colors.textDisabled) },
                         singleLine = true,
                         colors = fieldColors,
@@ -388,7 +392,7 @@ fun QrScannerSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                         } else {
-                            Text("Link Device", style = type.body)
+                            Text(stringResource(R.string.android_qr_link_device), style = type.body)
                         }
                     }
                 }
@@ -419,26 +423,26 @@ fun QrScannerSheet(
             containerColor = colors.surfaceHigh,
             title = {
                 Text(
-                    text = "Unencrypted Server Address",
+                    text = stringResource(R.string.android_qr_http_dialog_title),
                     style = type.titleMd,
                     color = colors.gold,
                 )
             },
             text = {
                 Text(
-                    text = "This QR code connects over plain HTTP (${cleartextPending.serverUrl}) outside a private local network. Continue only if you trust this connection.",
+                    text = stringResource(R.string.android_qr_http_dialog_body, cleartextPending.serverUrl),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
             },
             confirmButton = {
                 TextButton(onClick = onConfirmCleartextQr) {
-                    Text("Continue Anyway", color = colors.gold)
+                    Text(stringResource(R.string.android_qr_continue_anyway), color = colors.gold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismissCleartextQr) {
-                    Text("Cancel", color = colors.textSecondary)
+                    Text(stringResource(R.string.android_common_cancel), color = colors.textSecondary)
                 }
             },
         )

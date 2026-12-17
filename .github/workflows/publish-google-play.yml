@@ -87,57 +87,8 @@ jobs:
           echo "aab_path=$EXPECTED_AAB" >> "$GITHUB_OUTPUT"
           echo "release_name=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
-          mkdir -p play-whatsnew
-          python3 - <<'PY' > play-whatsnew/whatsnew-en-US
-          import os, re
-
-          tag = os.environ.get("RELEASE_TAG", "")
-          core = tag.lstrip("v").split("+")[0].split("-")[0]
-
-          def extract_lines(section_body):
-              out = []
-              for raw in section_body:
-                  s = raw.strip()
-                  if not s or s.startswith("["):
-                      continue
-                  s = re.sub(r"^###\s+", "", s)
-                  s = s.replace("**", "").replace("`", "")
-                  out.append(s)
-              return out
-
-          chosen = []
-          try:
-              with open("CHANGELOG.md", encoding="utf-8") as f:
-                  text = f.read()
-              sections = re.split(r"(?m)^## ", text)[1:]
-              parsed = []
-              for sec in sections:
-                  sec_lines = sec.splitlines()
-                  heading = sec_lines[0].strip() if sec_lines else ""
-                  items = extract_lines(sec_lines[1:])
-                  parsed.append((heading, items))
-              for heading, items in parsed:
-                  if core and heading.startswith(f"{core} ") and items:
-                      chosen = items
-                      break
-              if not chosen:
-                  for _heading, items in parsed:
-                      if items:
-                          chosen = items
-                          break
-          except OSError:
-              pass
-
-          notes = "\n".join(chosen).strip() or f"Soulbeet {tag}"
-          if len(notes) > 495:
-              cut = notes[:492]
-              if " " in cut:
-                  cut = cut.rsplit(" ", 1)[0]
-              notes = cut.rstrip(" ,;:-") + "..."
-          print(notes)
-          PY
+          python3 scripts/prepare_play_whatsnew.py --tag "$RELEASE_TAG" --out-dir play-whatsnew
           echo "Uploading $EXPECTED_AAB to Google Play track=$PLAY_TRACK status=$PLAY_STATUS"
-          cat play-whatsnew/whatsnew-en-US
 
       - name: Upload AAB to Google Play
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5

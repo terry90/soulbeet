@@ -42,15 +42,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
@@ -105,14 +109,14 @@ fun LivingMixesView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "Living Mixes Studio",
+                    text = stringResource(R.string.android_living_title),
                     style = type.titleMd,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Mixes that refresh automatically by time, weather, and mood.",
+                    text = stringResource(R.string.android_living_subtitle),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -137,7 +141,7 @@ fun LivingMixesView(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "New Mix",
+                    text = stringResource(R.string.android_living_new_mix),
                     style = type.bodySm.copy(fontWeight = FontWeight.Bold),
                     maxLines = 1,
                     softWrap = false,
@@ -151,19 +155,19 @@ fun LivingMixesView(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioFilterChip(
-                label = LivingMixFilterTab.ALL.label,
+                label = LivingMixFilterTab.ALL.localizedLabel(),
                 countText = vibeState.mixDefinitions.size.toString(),
                 selected = vibeState.mixFilterTab == LivingMixFilterTab.ALL,
                 onClick = { onSelectFilterTab(LivingMixFilterTab.ALL) },
             )
             StudioFilterChip(
-                label = LivingMixFilterTab.CUSTOM.label,
+                label = LivingMixFilterTab.CUSTOM.localizedLabel(),
                 countText = customMixes.size.toString(),
                 selected = vibeState.mixFilterTab == LivingMixFilterTab.CUSTOM,
                 onClick = { onSelectFilterTab(LivingMixFilterTab.CUSTOM) },
             )
             StudioFilterChip(
-                label = LivingMixFilterTab.BUILTIN.label,
+                label = LivingMixFilterTab.BUILTIN.localizedLabel(),
                 countText = globalMixes.size.toString(),
                 selected = vibeState.mixFilterTab == LivingMixFilterTab.BUILTIN,
                 onClick = { onSelectFilterTab(LivingMixFilterTab.BUILTIN) },
@@ -178,7 +182,7 @@ fun LivingMixesView(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Offline mode is on. Connect to your server to edit or toggle Living Mixes.",
+                    text = stringResource(R.string.android_living_offline),
                     style = type.bodySm,
                     color = colors.textSecondary,
                     modifier = Modifier.padding(12.dp),
@@ -206,7 +210,7 @@ fun LivingMixesView(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "Loading your Living Mixes...",
+                        text = stringResource(R.string.android_living_loading),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -234,7 +238,7 @@ fun LivingMixesView(
                     )
                     if (!isOfflineOnly) {
                         OutlinedButton(onClick = onRetryLoad) {
-                            Text("Retry", style = type.bodySm, color = colors.leafText)
+                            Text(stringResource(R.string.android_common_retry), style = type.bodySm, color = colors.leafText)
                         }
                     }
                 }
@@ -242,8 +246,12 @@ fun LivingMixesView(
         } else {
             if (showCustom) {
                 MixGroupHeader(
-                    title = "Your Personal Mixes",
-                    countSummary = "${customMixes.count { it.enabled }} of ${customMixes.size} active",
+                    title = stringResource(R.string.android_living_personal_heading),
+                    countSummary = stringResource(
+                        R.string.android_living_active_summary,
+                        customMixes.count { it.enabled }.toString(),
+                        customMixes.size.toString(),
+                    ),
                 )
                 if (customMixes.isEmpty()) {
                     Surface(
@@ -260,12 +268,12 @@ fun LivingMixesView(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "No personal mixes yet",
+                                text = stringResource(R.string.android_living_empty_title),
                                 style = type.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "Save a session from Play a Mood or duplicate any built-in mix below.",
+                                text = stringResource(R.string.android_living_empty_body),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -275,7 +283,7 @@ fun LivingMixesView(
                                 shape = SoulbeetShapes.full,
                             ) {
                                 Text(
-                                    text = "Open Play a Mood",
+                                    text = stringResource(R.string.android_living_open_mood),
                                     style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.leafText,
                                 )
@@ -304,8 +312,16 @@ fun LivingMixesView(
 
             if (showBuiltIn && globalMixes.isNotEmpty()) {
                 MixGroupHeader(
-                    title = if (hasSharedCustomGlobal) "Built-in & Shared Mixes" else "Built-in Mixes",
-                    countSummary = "${globalMixes.count { it.enabled }} of ${globalMixes.size} active",
+                    title = if (hasSharedCustomGlobal) {
+                        stringResource(R.string.android_living_builtin_shared_heading)
+                    } else {
+                        stringResource(R.string.android_living_builtin_heading)
+                    },
+                    countSummary = stringResource(
+                        R.string.android_living_active_summary,
+                        globalMixes.count { it.enabled }.toString(),
+                        globalMixes.size.toString(),
+                    ),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     globalMixes.forEach { mix ->
@@ -335,13 +351,13 @@ fun LivingMixesView(
             textContentColor = colors.textSecondary,
             title = {
                 Text(
-                    text = "Delete Living Mix?",
+                    text = stringResource(R.string.android_living_delete_q),
                     style = type.titleMd,
                 )
             },
             text = {
                 Text(
-                    text = "Remove \"${mix.displayTitle}\" from your Living Mixes Studio? Your library songs will never be deleted.",
+                    text = stringResource(R.string.android_living_delete_body, mix.displayTitle),
                     style = type.bodySm,
                 )
             },
@@ -353,7 +369,7 @@ fun LivingMixesView(
                     },
                 ) {
                     Text(
-                        text = "Delete Mix",
+                        text = stringResource(R.string.android_living_delete_btn),
                         style = type.bodySm.copy(fontWeight = FontWeight.Bold),
                         color = colors.crimsonText,
                     )
@@ -362,7 +378,7 @@ fun LivingMixesView(
             dismissButton = {
                 TextButton(onClick = { pendingDeleteMix = null }) {
                     Text(
-                        text = "Cancel",
+                        text = stringResource(R.string.android_common_cancel),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -505,14 +521,22 @@ private fun LivingMixCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (mix.enabled) "ACTIVE" else "MUTED",
+                            text = if (mix.enabled) {
+                                stringResource(R.string.android_living_status_active)
+                            } else {
+                                stringResource(R.string.android_living_status_muted)
+                            },
                             style = type.monoXs,
                             color = if (mix.enabled) colors.leafText else colors.textMuted,
                             maxLines = 1,
                             softWrap = false,
                         )
                         Text(
-                            text = "${mix.targetTracks} target songs",
+                            text = pluralStringResource(
+                                R.plurals.android_plural_target_songs,
+                                mix.targetTracks,
+                                mix.targetTracks,
+                            ),
                             style = type.monoXs,
                             color = colors.textMuted,
                             maxLines = 1,
@@ -560,7 +584,7 @@ private fun LivingMixCard(
                         border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
                     ) {
                         Text(
-                            text = weather.label,
+                            text = weather.localizedLabel(),
                             style = type.monoXs,
                             color = colors.accentText,
                             maxLines = 1,
@@ -614,7 +638,7 @@ private fun LivingMixCard(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Play",
+                        text = stringResource(R.string.android_common_play),
                         style = type.bodySm.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         softWrap = false,
@@ -638,7 +662,7 @@ private fun LivingMixCard(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Duplicate & Customize",
+                            text = stringResource(R.string.android_living_duplicate),
                             style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -662,7 +686,7 @@ private fun LivingMixCard(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Edit",
+                            text = stringResource(R.string.android_common_edit),
                             style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -684,7 +708,7 @@ private fun LivingMixCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Tune",
+                            text = stringResource(R.string.android_common_tune),
                             style = type.bodySm,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -707,7 +731,7 @@ private fun LivingMixCard(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Duplicate & Customize",
+                                text = stringResource(R.string.android_living_duplicate),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                                 maxLines = 1,
@@ -731,7 +755,7 @@ private fun LivingMixCard(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Delete",
+                                text = stringResource(R.string.android_common_delete),
                                 style = type.bodySm,
                                 color = colors.crimsonText,
                                 maxLines = 1,

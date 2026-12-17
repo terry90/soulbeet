@@ -214,7 +214,7 @@ fun SoulbeetApp(
                             modifier = Modifier.size(28.dp),
                         )
                         Text(
-                            text = "Syncing your library...",
+                            text = stringResource(R.string.android_home_syncing_library),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -254,6 +254,7 @@ private fun MainStudioShell(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val context = LocalContext.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         state.activeSourcePicker != null ||
@@ -621,7 +622,7 @@ private fun MainStudioShell(
                 if (track != null) {
                     viewModel.openAddToPlaylist(track)
                 } else {
-                    viewModel.showMessage("Track metadata is still loading")
+                    viewModel.showMessage(context.getString(R.string.android_app_metadata_loading))
                 }
             },
             onShareTrack = {
@@ -631,7 +632,7 @@ private fun MainStudioShell(
                 if (track != null) {
                     viewModel.openShareTrack(track)
                 } else {
-                    viewModel.showMessage("Track metadata is still loading")
+                    viewModel.showMessage(context.getString(R.string.android_app_metadata_loading))
                 }
             },
             onStartRadio = viewModel::startTrackRadio,
@@ -1261,11 +1262,21 @@ private fun SoulbeetTopAppBar(
                 }
                 val transferDescription = when {
                     hasAttention && hasActive ->
-                        "Server transfers: $activeTransfers active, $needsAttentionTransfers needing attention"
+                        stringResource(
+                            R.string.android_app_transfers_both_cd,
+                            activeTransfers.toString(),
+                            needsAttentionTransfers.toString(),
+                        )
                     hasAttention ->
-                        "Server transfers: $needsAttentionTransfers needing attention"
+                        stringResource(
+                            R.string.android_app_transfers_attention_cd,
+                            needsAttentionTransfers.toString(),
+                        )
                     hasActive ->
-                        "Server transfers: $activeTransfers active"
+                        stringResource(
+                            R.string.android_app_transfers_active_cd,
+                            activeTransfers.toString(),
+                        )
                     else ->
                         stringResource(R.string.android_topbar_transfers_cd)
                 }
@@ -1544,7 +1555,7 @@ private fun FloatingMiniPlayer(
                         Text(
                             text = pb.artist.ifBlank {
                                 if (controlledDevice != null) {
-                                    "Tap any track to play on ${controlledDevice.name}"
+                                    stringResource(R.string.android_app_tap_play_remote, controlledDevice.name)
                                 } else {
                                     ""
                                 }

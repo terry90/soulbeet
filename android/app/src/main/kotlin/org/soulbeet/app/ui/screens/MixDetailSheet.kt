@@ -53,11 +53,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
+import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
+import org.soulbeet.app.ui.localizedMixSleeveMeta
+import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
+import org.soulbeet.app.ui.localizedShortLabel
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -113,9 +121,9 @@ internal fun MixDetailSheet(
     }
     val hasTracks = detail.tracks.isNotEmpty()
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val tag = remember(mix.slug, mix.kind, mix.offlinePriority) { formatMixSleeveTag(mix) }
-    val metaLine = remember(mix) { formatMixSleeveMeta(mix, compact = false) }
-    val country = mix.countryCode ?: "LOCAL"
+    val tag = localizedMixSleeveTag(mix)
+    val metaLine = localizedMixSleeveMeta(mix, compact = false)
+    val country = mix.countryCode ?: stringResource(R.string.android_discover_local_short)
     val localPct = mix.localPct
     val pinTarget = remember(mix.navidromePlaylistId, mix.slug) {
         if (!mix.navidromePlaylistId.isNullOrBlank()) {
@@ -202,9 +210,11 @@ internal fun MixDetailSheet(
                             if (mix.isPreparing) {
                                 PreparingStatusChip(
                                     label = if (mix.trackCount > 0) {
-                                        mix.compactPreparationPillLabel() ?: "Preparing"
+                                        mix.localizedCompactPreparationPillLabel()
+                                            ?: stringResource(R.string.android_mix_prep_preparing)
                                     } else {
-                                        mix.preparationStatusLabel() ?: "Preparing"
+                                        mix.localizedPreparationStatusLabel()
+                                            ?: stringResource(R.string.android_mix_prep_preparing)
                                     },
                                     isActive = mix.isActivelyPreparing,
                                     isQueued = mix.isQueued,
@@ -267,7 +277,7 @@ internal fun MixDetailSheet(
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Play", style = type.body, maxLines = 1, softWrap = false)
+                    Text(stringResource(R.string.android_common_play), style = type.body, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
@@ -292,7 +302,7 @@ internal fun MixDetailSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Shuffle", style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
+                    Text(stringResource(R.string.android_common_shuffle), style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
                 }
 
                 OfflineDownloadActionButton(
@@ -300,8 +310,8 @@ internal fun MixDetailSheet(
                     downloadProgress = downloadProgress,
                     onClick = { onTogglePin(pinTarget, mix.title) },
                     enabled = hasTracks || isPinned || downloadProgress != null,
-                    downloadedLabel = "Downloaded",
-                    idleLabel = "Download",
+                    downloadedLabel = stringResource(R.string.android_common_downloaded),
+                    idleLabel = stringResource(R.string.android_common_download),
                 )
             }
 
@@ -316,11 +326,7 @@ internal fun MixDetailSheet(
                 ) {
                     CultureSteeringOption.entries.forEach { option ->
                         val selected = mix.steering == option
-                        val label = when (option) {
-                            CultureSteeringOption.MORE_LOCAL -> "More $country"
-                            CultureSteeringOption.BALANCED -> "Balanced"
-                            CultureSteeringOption.MORE_INTERNATIONAL -> "More Intl"
-                        }
+                        val label = option.localizedShortLabel(country)
                         Surface(
                             onClick = { onSteer(option) },
                             enabled = !state.steeringInFlight,
@@ -367,7 +373,7 @@ internal fun MixDetailSheet(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Loading mix tracks...",
+                            text = stringResource(R.string.android_mix_loading_tracks),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -397,7 +403,7 @@ internal fun MixDetailSheet(
 
                 detail.tracks.isEmpty() -> {
                     Text(
-                        text = "No playable tracks in this mix yet.",
+                        text = stringResource(R.string.android_mix_empty_tracks),
                         style = type.bodySm,
                         color = colors.textMuted,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -464,14 +470,15 @@ private fun MixPreparingStatusCard(
     val tot = mix.preparationTotal
     val hasDeterminate = isActive && cur != null && tot != null && tot > 0
     val titleLabel = when {
-        isActive -> mix.compactPreparationPillLabel() ?: "Preparing mix"
-        isQueued -> "Queued to prepare"
-        else -> "Awaiting first fill"
+        isActive -> mix.localizedCompactPreparationPillLabel()
+            ?: stringResource(R.string.android_mix_preparing_title)
+        isQueued -> stringResource(R.string.android_mix_queued_title)
+        else -> stringResource(R.string.android_mix_awaiting_title)
     }
     val helperText = when {
-        isActive -> "Tracks will appear automatically once imported."
-        isQueued -> "Waiting for the current discovery run to finish."
-        else -> "Tracks will be fetched on the next Discovery refresh."
+        isActive -> stringResource(R.string.android_mix_preparing_body)
+        isQueued -> stringResource(R.string.android_mix_queued_body)
+        else -> stringResource(R.string.android_mix_awaiting_body)
     }
     val dotColor = if (isActive || isQueued) colors.accentText else colors.textMuted
     val cardBorderColor = if (isActive || isQueued) {
@@ -602,7 +609,7 @@ internal fun AddToPlaylistSheet(
             ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Add to Playlist",
+                    text = stringResource(R.string.android_common_add_to_playlist),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
@@ -639,7 +646,7 @@ internal fun AddToPlaylistSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "New Playlist",
+                        text = stringResource(R.string.android_common_new_playlist),
                         style = type.body,
                         color = colors.leafText,
                     )
@@ -648,7 +655,7 @@ internal fun AddToPlaylistSheet(
 
             if (playlists.isEmpty()) {
                 Text(
-                    text = "No custom playlists yet. Create one above to add this track.",
+                    text = stringResource(R.string.android_mix_no_custom_playlists),
                     style = type.bodySm,
                     color = colors.textMuted,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -695,8 +702,9 @@ internal fun AddToPlaylistSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val countInt = pl.songCount.toInt()
                                     Text(
-                                        text = if (pl.songCount == 1L) "1 track" else "${pl.songCount} tracks",
+                                        text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
                                         style = type.monoXs,
                                         color = colors.textMuted,
                                     )
@@ -718,8 +726,8 @@ internal fun AddToPlaylistSheet(
 
     if (showCreateDialog) {
         PlaylistFormDialog(
-            title = "New Playlist",
-            confirmLabel = "Create",
+            title = stringResource(R.string.android_common_new_playlist),
+            confirmLabel = stringResource(R.string.android_common_create),
             initialName = "",
             initialComment = "",
             isBusy = isBusy,
@@ -774,7 +782,7 @@ internal fun PlaylistFormDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(120) },
-                    label = { Text("Playlist Name") },
+                    label = { Text(stringResource(R.string.android_common_playlist_name)) },
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
@@ -782,7 +790,7 @@ internal fun PlaylistFormDialog(
                 OutlinedTextField(
                     value = comment,
                     onValueChange = { comment = it.take(300) },
-                    label = { Text("Description (optional)") },
+                    label = { Text(stringResource(R.string.android_common_description_optional)) },
                     maxLines = 3,
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
@@ -802,7 +810,7 @@ internal fun PlaylistFormDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textSecondary)
+                Text(stringResource(R.string.android_common_cancel), color = colors.textSecondary)
             }
         },
     )

@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import org.soulbeet.app.R
 import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.data.NativeOidcUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -144,12 +146,12 @@ fun OnboardingScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SoulbeetPixelLogo(size = 64.dp)
             Text(
-                text = "Welcome to Soulbeet",
+                text = stringResource(R.string.android_onboarding_welcome),
                 style = type.display,
                 color = colors.textPrimary,
             )
             Text(
-                text = "Connect to your home music server to play your songs and save favorites for offline listening.",
+                text = stringResource(R.string.android_onboarding_subtitle),
                 style = type.bodySm,
                 color = colors.textSecondary,
             )
@@ -162,7 +164,7 @@ fun OnboardingScreen(
                 border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
             ) {
                 Text(
-                    text = "Sign in to open the music link you just shared.",
+                    text = stringResource(R.string.android_onboarding_share_pending),
                     style = type.bodySm,
                     color = colors.accentText,
                     modifier = Modifier
@@ -185,12 +187,12 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Link from Your Computer",
+                    text = stringResource(R.string.android_onboarding_link_computer),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "Open Settings > Account & Apps on your computer and choose Link a Device.",
+                    text = stringResource(R.string.android_onboarding_link_instructions),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -216,7 +218,7 @@ fun OnboardingScreen(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(text = "Scan QR Code", style = type.body)
+                    Text(text = stringResource(R.string.android_onboarding_scan_qr), style = type.body)
                 }
 
                 OutlinedButton(
@@ -239,7 +241,7 @@ fun OnboardingScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Enter Pairing Code",
+                        text = stringResource(R.string.android_onboarding_enter_code),
                         style = type.bodySm,
                         color = colors.textPrimary,
                     )
@@ -260,7 +262,7 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Sign in with Server Address",
+                    text = stringResource(R.string.android_onboarding_sign_in_address),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
@@ -268,7 +270,7 @@ fun OnboardingScreen(
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("Server Address") },
+                    label = { Text(stringResource(R.string.android_onboarding_server_address)) },
                     placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                     singleLine = true,
                     colors = fieldColors,
@@ -302,7 +304,7 @@ fun OnboardingScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Unencrypted HTTP address outside your local network. Prefer HTTPS when connecting remotely.",
+                                text = stringResource(R.string.android_onboarding_http_warning),
                                 style = type.bodySm,
                                 color = colors.gold,
                             )
@@ -335,7 +337,11 @@ fun OnboardingScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (oidcState.isExchanging) "Finishing sign-in..." else "Waiting for browser...",
+                                text = if (oidcState.isExchanging) {
+                                    stringResource(R.string.android_onboarding_finishing_signin)
+                                } else {
+                                    stringResource(R.string.android_onboarding_waiting_browser)
+                                },
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                             )
@@ -349,9 +355,9 @@ fun OnboardingScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (!ssoProvider.isNullOrBlank()) {
-                                    "Continue with $ssoProvider"
+                                    stringResource(R.string.android_onboarding_continue_sso, ssoProvider)
                                 } else {
-                                    "Sign in with Browser"
+                                    stringResource(R.string.android_onboarding_signin_browser)
                                 },
                                 style = type.body,
                                 color = if (!ssoProvider.isNullOrBlank()) colors.leafText else colors.textPrimary,
@@ -376,13 +382,18 @@ fun OnboardingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Sign in with password",
+                        text = stringResource(R.string.android_onboarding_signin_password),
                         style = type.bodySm,
                         color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
                     )
                     Icon(
                         imageVector = if (passwordSectionExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = if (passwordSectionExpanded) "Collapse password sign-in" else "Expand password sign-in",
+                        contentDescription = if (passwordSectionExpanded) {
+                            stringResource(R.string.android_onboarding_collapse_pw_cd)
+                        } else {
+                            stringResource(R.string.android_onboarding_expand_pw_cd)
+                        },
                         tint = colors.textMuted,
                     )
                 }
@@ -392,7 +403,7 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
-                            label = { Text("Username") },
+                            label = { Text(stringResource(R.string.android_onboarding_username)) },
                             singleLine = true,
                             colors = fieldColors,
                             shape = SoulbeetShapes.sm,
@@ -406,7 +417,7 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("Password") },
+                            label = { Text(stringResource(R.string.android_onboarding_password)) },
                             singleLine = true,
                             visualTransformation = if (showPassword) {
                                 VisualTransformation.None
@@ -422,9 +433,9 @@ fun OnboardingScreen(
                                             Icons.Filled.Visibility
                                         },
                                         contentDescription = if (showPassword) {
-                                            "Hide password"
+                                            stringResource(R.string.android_onboarding_hide_pw_cd)
                                         } else {
-                                            "Show password"
+                                            stringResource(R.string.android_onboarding_show_pw_cd)
                                         },
                                         tint = colors.textMuted,
                                     )
@@ -463,7 +474,7 @@ fun OnboardingScreen(
                                     color = colors.leafInk,
                                 )
                             } else {
-                                Text(text = "Sign In", style = type.body)
+                                Text(text = stringResource(R.string.android_onboarding_sign_in), style = type.body)
                             }
                         }
 
@@ -472,19 +483,25 @@ fun OnboardingScreen(
                             modifier = Modifier.align(Alignment.End),
                         ) {
                             Text(
-                                text = if (advancedTokenExpanded) "Hide manual access key" else "Use manual access key",
+                                text = if (advancedTokenExpanded) {
+                                    stringResource(R.string.android_onboarding_hide_key)
+                                } else {
+                                    stringResource(R.string.android_onboarding_use_key)
+                                },
                                 style = type.bodySm,
                                 color = colors.textMuted,
                             )
                         }
 
                         AnimatedVisibility(visible = advancedTokenExpanded) {
+                            val accessKeyLabel = stringResource(R.string.android_onboarding_access_key)
+                            val sessionCookieLabel = stringResource(R.string.android_onboarding_session_cookie)
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    listOf(true to "Access Key", false to "Session Cookie").forEach { (isBearerOpt, label) ->
+                                    listOf(true to accessKeyLabel, false to sessionCookieLabel).forEach { (isBearerOpt, label) ->
                                         val selected = tokenIsBearer == isBearerOpt
                                         Surface(
                                             onClick = { tokenIsBearer = isBearerOpt },
@@ -515,7 +532,7 @@ fun OnboardingScreen(
                                 OutlinedTextField(
                                     value = token,
                                     onValueChange = { token = it },
-                                    label = { Text(if (tokenIsBearer) "Access Key" else "Session Cookie") },
+                                    label = { Text(if (tokenIsBearer) accessKeyLabel else sessionCookieLabel) },
                                     singleLine = true,
                                     colors = fieldColors,
                                     shape = SoulbeetShapes.sm,
@@ -539,7 +556,7 @@ fun OnboardingScreen(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp),
                                 ) {
-                                    Text("Connect with Key", style = type.bodySm, color = colors.textPrimary)
+                                    Text(stringResource(R.string.android_onboarding_connect_with_key), style = type.bodySm, color = colors.textPrimary)
                                 }
                             }
                         }

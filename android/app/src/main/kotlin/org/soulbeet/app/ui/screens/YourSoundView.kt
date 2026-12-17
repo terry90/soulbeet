@@ -30,9 +30,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.R
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.RhythmStatUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
@@ -78,14 +80,14 @@ fun YourSoundView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "Your Sound",
+                    text = stringResource(R.string.android_discover_mode_your_sound),
                     style = type.titleMd,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "What you return to, what is rising, and the eras that anchor your library.",
+                    text = stringResource(R.string.android_sound_subtitle),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -110,7 +112,7 @@ fun YourSoundView(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = "Mix",
+                            text = stringResource(R.string.android_sound_mix_btn),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -143,12 +145,12 @@ fun YourSoundView(
                             modifier = Modifier.size(28.dp),
                         )
                         Text(
-                            text = "Offline mode is active",
+                            text = stringResource(R.string.android_sound_offline_title),
                             style = type.body.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "Connect to your server to view your listening portrait, rising artists, and favorite eras.",
+                            text = stringResource(R.string.android_sound_offline_body),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -176,7 +178,7 @@ fun YourSoundView(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "Building your listening portrait...",
+                            text = stringResource(R.string.android_sound_loading),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -205,7 +207,7 @@ fun YourSoundView(
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(onClick = onRetryLoad) {
-                            Text("Retry", style = type.bodySm, color = colors.leafText)
+                            Text(stringResource(R.string.android_common_retry), style = type.bodySm, color = colors.leafText)
                         }
                     }
                 }
@@ -256,7 +258,7 @@ private fun YourSoundPortraitBody(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Listening Style",
+                    text = stringResource(R.string.android_sound_listening_style),
                     style = type.body.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
@@ -313,17 +315,18 @@ private fun YourSoundPortraitBody(
                             .background(colors.accentText),
                     )
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "$comfortPct% Comfort",
+                        text = stringResource(R.string.android_sound_comfort_pct, comfortPct.toString()),
                         style = type.monoXs,
                         color = colors.leafText,
                     )
                     Text(
-                        text = "$explorePct% Exploration",
+                        text = stringResource(R.string.android_sound_exploration_pct, explorePct.toString()),
                         style = type.monoXs,
                         color = colors.accentText,
                     )
@@ -335,10 +338,10 @@ private fun YourSoundPortraitBody(
     // 4 Rhythm Stats in a 2x2 grid
     val stats = portrait.rhythmStats.take(4).ifEmpty {
         listOf(
-            RhythmStatUi("Songs in Library", numberFmt.format(portrait.totalTracks)),
-            RhythmStatUi("Total Plays", numberFmt.format(portrait.totalPlays)),
-            RhythmStatUi("Starred Favorites", numberFmt.format(portrait.favoritesCount)),
-            RhythmStatUi("Library Explored", "${portrait.exploredPct}%"),
+            RhythmStatUi(stringResource(R.string.android_sound_stat_songs), numberFmt.format(portrait.totalTracks)),
+            RhythmStatUi(stringResource(R.string.android_sound_stat_plays), numberFmt.format(portrait.totalPlays)),
+            RhythmStatUi(stringResource(R.string.android_sound_stat_favorites), numberFmt.format(portrait.favoritesCount)),
+            RhythmStatUi(stringResource(R.string.android_sound_stat_explored), "${portrait.exploredPct}%"),
         )
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -409,12 +412,12 @@ private fun YourSoundPortraitBody(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Rising Artists",
+                        text = stringResource(R.string.android_sound_rising_artists),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "Climbing fastest in your recent rotation",
+                        text = stringResource(R.string.android_sound_rising_sub),
                         style = type.bodySm,
                         color = colors.textMuted,
                     )
@@ -455,7 +458,11 @@ private fun YourSoundPortraitBody(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${artist.recentPlays} recent plays · ${artist.totalPlays} total",
+                                    text = stringResource(
+                                        R.string.android_sound_artist_plays,
+                                        artist.recentPlays.toString(),
+                                        artist.totalPlays.toString(),
+                                    ),
                                     style = type.monoXs,
                                     color = colors.textMuted,
                                     maxLines = 1,
@@ -509,22 +516,26 @@ private fun YourSoundPortraitBody(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Favorite Eras",
+                        text = stringResource(R.string.android_sound_favorite_eras),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .padding(end = 8.dp),
                     )
                     Text(
-                        text = "Tap any era to mix",
+                        text = stringResource(R.string.android_sound_tap_era_hint),
                         style = type.monoXs,
                         color = colors.leafText,
                         maxLines = 1,
                         softWrap = false,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
 
@@ -593,12 +604,12 @@ private fun YourSoundPortraitBody(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Signature Sounds",
+                        text = stringResource(R.string.android_sound_signature_sounds),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "Tap any style to open a mood session around it",
+                        text = stringResource(R.string.android_sound_signature_sub),
                         style = type.bodySm,
                         color = colors.textMuted,
                     )

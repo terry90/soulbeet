@@ -84,6 +84,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +94,7 @@ import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.ContextualMixUi
@@ -99,7 +102,8 @@ import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
-import org.soulbeet.app.trackSortLabel
+import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
@@ -245,16 +249,18 @@ fun LibraryScreen(
                             )
                             Column {
                                 Text(
-                                    text = "Offline Only Mode",
+                                    text = stringResource(R.string.android_common_offline_only_mode),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = if (state.config.offlineOnly) {
-                                        "Playing locally cached audio only"
-                                    } else {
-                                        "Streaming + local offline cache"
-                                    },
+                                    text = stringResource(
+                                        if (state.config.offlineOnly) {
+                                            R.string.android_library_playing_cached_only
+                                        } else {
+                                            R.string.android_library_streaming_plus_cache
+                                        },
+                                    ),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -278,8 +284,14 @@ fun LibraryScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            val cachedCount = (cacheStats?.cachedTrackCount ?: 0UL).toInt()
+                            val cachedTracksUpper = pluralStringResource(
+                                R.plurals.android_plural_tracks_upper,
+                                cachedCount,
+                                cachedCount,
+                            )
                             Text(
-                                text = "OFFLINE CACHE · ${cacheStats?.cachedTrackCount ?: 0} TRACKS",
+                                text = stringResource(R.string.android_library_offline_cache_header, cachedTracksUpper),
                                 style = type.monoXs,
                                 color = colors.textMuted,
                             )
@@ -328,7 +340,7 @@ fun LibraryScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = cat.label,
+                                text = cat.localizedLabel(),
                                 style = type.bodySm,
                                 color = if (selected) colors.leafText else colors.textSecondary,
                             )
@@ -349,9 +361,9 @@ fun LibraryScreen(
                     PlaylistSectionHeader(
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
                         iconTint = colors.leafText,
-                        title = "Your Playlists",
+                        title = stringResource(R.string.android_home_your_playlists),
                         count = if (isLibraryReady || userPlaylists.isNotEmpty()) userPlaylists.size else null,
-                        actionLabel = "New Playlist",
+                        actionLabel = stringResource(R.string.android_common_new_playlist),
                         actionEnabled = !state.config.offlineOnly && !state.playlistMutationInFlight,
                         onActionClick = { showCreatePlaylistDialog = true },
                     )
@@ -359,12 +371,18 @@ fun LibraryScreen(
                 if (!isLibraryReady && userPlaylists.isEmpty()) {
                     item(key = "loading_user_playlists") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing playlists..." else "Loading playlists...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_playlists
+                                } else {
+                                    R.string.android_library_loading_playlists
+                                },
+                            ),
                         )
                     }
                 } else if (userPlaylists.isEmpty()) {
                     item(key = "empty_user_playlists") {
-                        EmptyLibraryNotice("No custom playlists yet. Tap + New Playlist to create one.")
+                        EmptyLibraryNotice(stringResource(R.string.android_library_empty_playlists))
                     }
                 } else {
                     items(userPlaylists, key = { "user_${it.id}" }) { pl ->
@@ -377,7 +395,11 @@ fun LibraryScreen(
                             )
                         PinnableContainerRow(
                             title = pl.name,
-                            subtitle = "${pl.songCount} tracks",
+                            subtitle = pluralStringResource(
+                                R.plurals.android_plural_tracks,
+                                pl.songCount.toInt(),
+                                pl.songCount.toInt(),
+                            ),
                             coverArtId = pl.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
@@ -396,7 +418,7 @@ fun LibraryScreen(
                         PlaylistSectionHeader(
                             icon = Icons.Filled.AutoAwesome,
                             iconTint = colors.accentText,
-                            title = "Discovery & Mixes",
+                            title = stringResource(R.string.android_home_discovery_mixes),
                             count = totalDiscoveryAndMixCount,
                         )
                     }
@@ -417,25 +439,25 @@ fun LibraryScreen(
                             val isPinned = state.pinnedTargets.any { it.target == target }
                             val (tagLabel, tagIcon, tagTint, tagBg) = when (pl.kind) {
                                 "seasonal" -> Quad(
-                                    "SEASONAL",
+                                    stringResource(R.string.android_mix_badge_seasonal),
                                     Icons.Filled.CalendarMonth,
                                     colors.gold,
                                     colors.goldSurface,
                                 )
                                 "moment" -> Quad(
-                                    "MOMENT",
+                                    stringResource(R.string.android_mix_badge_moment),
                                     Icons.Filled.Schedule,
                                     colors.leafText,
                                     colors.leafSurface,
                                 )
                                 "discovery" -> Quad(
-                                    "ROLLING",
+                                    stringResource(R.string.android_mix_badge_rolling),
                                     Icons.Filled.AutoAwesome,
                                     colors.accentText,
                                     colors.accentSurface,
                                 )
                                 else -> Quad(
-                                    "SMART",
+                                    stringResource(R.string.android_mix_badge_smart),
                                     Icons.Filled.AutoAwesome,
                                     colors.accentText,
                                     colors.accentSurface,
@@ -446,10 +468,17 @@ fun LibraryScreen(
                                     state.activePlayingMixSlug,
                                     resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
                                 )
+                            val trackCountStr = pluralStringResource(
+                                R.plurals.android_plural_tracks,
+                                pl.songCount.toInt(),
+                                pl.songCount.toInt(),
+                            )
                             val subtitleText = if (preparingMix != null) {
-                                "${pl.songCount} tracks · ${preparingMix.preparationStatusLabel() ?: "Filling"}"
+                                val prepStatus = preparingMix.localizedPreparationStatusLabel()
+                                    ?: stringResource(R.string.android_mix_prep_filling)
+                                "$trackCountStr · $prepStatus"
                             } else {
-                                "${pl.songCount} tracks"
+                                trackCountStr
                             }
                             PinnableContainerRow(
                                 title = pl.name,
@@ -492,7 +521,7 @@ fun LibraryScreen(
                         onValueChange = onLibraryTrackQueryChange,
                         placeholder = {
                             Text(
-                                text = "Filter tracks by title, artist, or album...",
+                                text = stringResource(R.string.android_library_filter_tracks_hint),
                                 style = type.body,
                                 color = colors.textMuted,
                             )
@@ -512,7 +541,7 @@ fun LibraryScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
-                                        contentDescription = "Clear filter",
+                                        contentDescription = stringResource(R.string.android_library_clear_filter_cd),
                                         tint = colors.textSecondary,
                                     )
                                 }
@@ -561,16 +590,24 @@ fun LibraryScreen(
                                     } else {
                                         Icons.Filled.ArrowDownward
                                     },
-                                    contentDescription = if (state.libraryTrackSortAsc) {
-                                        "Sort ascending"
-                                    } else {
-                                        "Sort descending"
-                                    },
+                                    contentDescription = stringResource(
+                                        if (state.libraryTrackSortAsc) {
+                                            R.string.android_library_sort_asc_cd
+                                        } else {
+                                            R.string.android_library_sort_desc_cd
+                                        },
+                                    ),
                                     tint = colors.leafText,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = if (state.libraryTrackSortAsc) "ASC" else "DESC",
+                                    text = stringResource(
+                                        if (state.libraryTrackSortAsc) {
+                                            R.string.android_library_asc_short
+                                        } else {
+                                            R.string.android_library_desc_short
+                                        },
+                                    ),
                                     style = type.monoXs,
                                     color = colors.textSecondary,
                                 )
@@ -598,7 +635,7 @@ fun LibraryScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = trackSortLabel(sortOption),
+                                            text = sortOption.localizedLabel(),
                                             style = type.bodySm,
                                             color = if (selected) colors.leafText else colors.textSecondary,
                                             maxLines = 1,
@@ -615,14 +652,27 @@ fun LibraryScreen(
                     val formattedTotal = remember(state.libraryTracksTotal) {
                         NumberFormat.getIntegerInstance().format(state.libraryTracksTotal)
                     }
+                    val totalInt = state.libraryTracksTotal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     val trimmedQuery = state.libraryTrackQuery.trim()
                     val countText = when {
                         (!isLibraryReady || state.libraryTracksLoading) && state.libraryTracks.isEmpty() ->
-                            if (state.isCompletingInitialSync) "Syncing tracks..." else "Loading tracks..."
-                        trimmedQuery.isNotEmpty() && state.libraryTracksTotal == 1L -> "$formattedTotal matching track"
-                        trimmedQuery.isNotEmpty() -> "$formattedTotal matching tracks"
-                        state.libraryTracksTotal == 1L -> "$formattedTotal track"
-                        else -> "$formattedTotal tracks"
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_tracks
+                                } else {
+                                    R.string.android_common_loading_tracks
+                                },
+                            )
+                        trimmedQuery.isNotEmpty() -> pluralStringResource(
+                            R.plurals.android_plural_matching_tracks,
+                            totalInt,
+                            formattedTotal,
+                        )
+                        else -> pluralStringResource(
+                            R.plurals.android_plural_formatted_tracks,
+                            totalInt,
+                            formattedTotal,
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -651,7 +701,7 @@ fun LibraryScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(text = "Play All", style = type.bodySm)
+                                Text(text = stringResource(R.string.android_common_play_all), style = type.bodySm)
                             }
                             OutlinedButton(
                                 onClick = onPlayShuffledLibraryTracks,
@@ -667,7 +717,7 @@ fun LibraryScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(text = "Shuffle", style = type.bodySm, color = colors.textPrimary)
+                                Text(text = stringResource(R.string.android_common_shuffle), style = type.bodySm, color = colors.textPrimary)
                             }
                         }
                     }
@@ -696,7 +746,7 @@ fun LibraryScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 TextButton(onClick = onRetryLibraryTracks) {
                                     Text(
-                                        text = "Retry",
+                                        text = stringResource(R.string.android_common_retry),
                                         style = type.bodySm,
                                         color = colors.textPrimary,
                                     )
@@ -726,9 +776,9 @@ fun LibraryScreen(
                         item(key = "empty_tracks") {
                             val trimmed = state.libraryTrackQuery.trim()
                             val msg = when {
-                                trimmed.isNotEmpty() -> "No tracks match \"$trimmed\"."
-                                state.config.offlineOnly -> "No downloads yet. When you’re online, download an album or playlist to listen here."
-                                else -> "No tracks synced yet."
+                                trimmed.isNotEmpty() -> stringResource(R.string.android_library_no_tracks_match, trimmed)
+                                state.config.offlineOnly -> stringResource(R.string.android_library_no_downloads_offline)
+                                else -> stringResource(R.string.android_library_no_tracks_synced)
                             }
                             EmptyLibraryNotice(msg)
                         }
@@ -736,6 +786,7 @@ fun LibraryScreen(
                 } else {
                     itemsIndexed(state.libraryTracks, key = { _, t -> "trk_${t.id}" }) { index, track ->
                         val isCached = state.offlineTrackIds.contains(track.id)
+                        val tracksSourceLabel = stringResource(R.string.android_library_cat_tracks)
                         TrackRow(
                             title = track.title,
                             artist = track.artistName,
@@ -747,7 +798,7 @@ fun LibraryScreen(
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
                             isStarred = track.starred,
                             userRating = track.userRating.toInt(),
-                            onClick = { onPlayQueue(state.libraryTracks, index, "Tracks") },
+                            onClick = { onPlayQueue(state.libraryTracks, index, tracksSourceLabel) },
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
@@ -777,9 +828,13 @@ fun LibraryScreen(
                                 ) {
                                     Text(
                                         text = if (state.libraryTracksLoading) {
-                                            "Loading..."
+                                            stringResource(R.string.android_common_loading)
                                         } else {
-                                            "Load more tracks (${state.libraryTracks.size} / ${state.libraryTracksTotal})"
+                                            stringResource(
+                                                R.string.android_library_load_more_tracks,
+                                                state.libraryTracks.size.toString(),
+                                                state.libraryTracksTotal.toString(),
+                                            )
                                         },
                                         style = type.bodySm,
                                         color = colors.textPrimary,
@@ -795,18 +850,28 @@ fun LibraryScreen(
                 if (!isLibraryReady && state.artists.isEmpty()) {
                     item(key = "loading_artists") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing artists..." else "Loading artists...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_artists
+                                } else {
+                                    R.string.android_library_loading_artists
+                                },
+                            ),
                         )
                     }
                 } else if (state.artists.isEmpty()) {
-                    item(key = "empty_artists") { EmptyLibraryNotice("No artists synced yet.") }
+                    item(key = "empty_artists") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_artists)) }
                 } else {
                     items(state.artists, key = { it.id }) { artist ->
                         val target = FfiPinTarget.Artist(artist.id)
                         val isPinned = state.pinnedTargets.any { it.target == target }
                         PinnableContainerRow(
                             title = artist.name,
-                            subtitle = "${artist.albumCount} albums",
+                            subtitle = pluralStringResource(
+                                R.plurals.android_plural_albums,
+                                artist.albumCount.toInt(),
+                                artist.albumCount.toInt(),
+                            ),
                             coverArtId = artist.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
@@ -824,11 +889,17 @@ fun LibraryScreen(
                 if (!isLibraryReady && state.albums.isEmpty()) {
                     item(key = "loading_albums") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing albums..." else "Loading albums...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_albums
+                                } else {
+                                    R.string.android_library_loading_albums
+                                },
+                            ),
                         )
                     }
                 } else if (state.albums.isEmpty()) {
-                    item(key = "empty_albums") { EmptyLibraryNotice("No albums synced yet.") }
+                    item(key = "empty_albums") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_albums)) }
                 } else {
                     items(state.albums, key = { it.id }) { album ->
                         val target = FfiPinTarget.Album(album.id)
@@ -855,14 +926,21 @@ fun LibraryScreen(
                 if (!isLibraryReady && state.starredTracks.isEmpty()) {
                     item(key = "loading_starred") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing starred tracks..." else "Loading starred tracks...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_starred
+                                } else {
+                                    R.string.android_library_loading_starred
+                                },
+                            ),
                         )
                     }
                 } else if (state.starredTracks.isEmpty()) {
-                    item(key = "empty_starred") { EmptyLibraryNotice("No starred tracks yet.") }
+                    item(key = "empty_starred") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_starred)) }
                 } else {
                     itemsIndexed(state.starredTracks, key = { _, t -> "star_${t.id}" }) { index, track ->
                         val isCached = state.offlineTrackIds.contains(track.id)
+                        val starredSourceLabel = stringResource(R.string.android_library_cat_starred)
                         TrackRow(
                             title = track.title,
                             artist = track.artistName,
@@ -874,7 +952,7 @@ fun LibraryScreen(
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
                             isStarred = true,
                             userRating = track.userRating.toInt(),
-                            onClick = { onPlayQueue(state.starredTracks, index, "Starred") },
+                            onClick = { onPlayQueue(state.starredTracks, index, starredSourceLabel) },
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
@@ -894,11 +972,17 @@ fun LibraryScreen(
                 if (!isLibraryReady && state.triageDeck.isEmpty()) {
                     item(key = "loading_discovery") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing discovery tracks..." else "Loading discovery tracks...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_discover_syncing_tracks
+                                } else {
+                                    R.string.android_discover_loading_tracks
+                                },
+                            ),
                         )
                     }
                 } else if (state.triageDeck.isEmpty()) {
-                    item(key = "empty_discovery") { EmptyLibraryNotice("No pending discovery tracks.") }
+                    item(key = "empty_discovery") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_discovery)) }
                 } else {
                     items(state.triageDeck, key = { "disc_${it.discovery.id}" }) { card ->
                         val disc = card.discovery
@@ -930,15 +1014,22 @@ fun LibraryScreen(
                 if (!isLibraryReady && state.offlineTracks.isEmpty()) {
                     item(key = "loading_offline") {
                         LoadingLibraryNotice(
-                            if (state.isCompletingInitialSync) "Syncing cached tracks..." else "Loading cached tracks...",
+                            stringResource(
+                                if (state.isCompletingInitialSync) {
+                                    R.string.android_library_syncing_cached
+                                } else {
+                                    R.string.android_library_loading_cached
+                                },
+                            ),
                         )
                     }
                 } else if (state.offlineTracks.isEmpty()) {
                     item(key = "empty_offline") {
-                        EmptyLibraryNotice("Pin any playlist or album to download tracks for offline listening.")
+                        EmptyLibraryNotice(stringResource(R.string.android_library_empty_cached))
                     }
                 } else {
                     itemsIndexed(state.offlineTracks, key = { _, t -> "off_${t.id}" }) { index, track ->
+                        val cachedSourceLabel = stringResource(R.string.android_library_cat_cached)
                         TrackRow(
                             title = track.title,
                             artist = track.artistName,
@@ -949,7 +1040,7 @@ fun LibraryScreen(
                             isOfflineCached = true,
                             isStarred = track.starred,
                             userRating = track.userRating.toInt(),
-                            onClick = { onPlayQueue(state.offlineTracks, index, "Cached") },
+                            onClick = { onPlayQueue(state.offlineTracks, index, cachedSourceLabel) },
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
@@ -970,8 +1061,8 @@ fun LibraryScreen(
 
     if (showCreatePlaylistDialog) {
         PlaylistFormDialog(
-            title = "New Playlist",
-            confirmLabel = "Create",
+            title = stringResource(R.string.android_common_new_playlist),
+            confirmLabel = stringResource(R.string.android_common_create),
             initialName = "",
             initialComment = "",
             isBusy = state.playlistMutationInFlight,
@@ -1192,29 +1283,29 @@ private fun PreparingMixPlaylistRow(
     val type = LocalSoulbeetTypography.current
     val isActive = mix.isActivelyPreparing
     val isQueued = mix.isQueued
-    val statusLabel = mix.preparationStatusLabel() ?: "Preparing"
+    val statusLabel = mix.localizedPreparationStatusLabel() ?: stringResource(R.string.android_mix_prep_preparing)
     val normalizedKind = (playlistKind ?: mix.kind).lowercase(java.util.Locale.ROOT)
     val (categoryLabel, categoryIcon, categoryTint, categoryBg) = when (normalizedKind) {
         "seasonal" -> Quad(
-            "SEASONAL",
+            stringResource(R.string.android_mix_badge_seasonal),
             Icons.Filled.CalendarMonth,
             colors.gold,
             colors.goldSurface,
         )
         "moment" -> Quad(
-            "MOMENT",
+            stringResource(R.string.android_mix_badge_moment),
             Icons.Filled.Schedule,
             colors.leafText,
             colors.leafSurface,
         )
         "discovery", "rolling" -> Quad(
-            "ROLLING",
+            stringResource(R.string.android_mix_badge_rolling),
             Icons.Filled.AutoAwesome,
             colors.accentText,
             colors.accentSurface,
         )
         else -> Quad(
-            "SMART",
+            stringResource(R.string.android_mix_badge_smart),
             Icons.Filled.AutoAwesome,
             colors.accentText,
             colors.accentSurface,
@@ -1519,7 +1610,7 @@ internal fun ContainerDetailSheet(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "Playlist actions",
+                                    contentDescription = stringResource(R.string.android_library_playlist_actions_cd),
                                     tint = colors.textSecondary,
                                 )
                             }
@@ -1532,7 +1623,7 @@ internal fun ContainerDetailSheet(
                                     enabled = !playlistMutationInFlight,
                                     text = {
                                         Text(
-                                            text = "Rename / Edit",
+                                            text = stringResource(R.string.android_library_rename_edit),
                                             style = type.bodySm,
                                             color = colors.textPrimary,
                                         )
@@ -1553,7 +1644,7 @@ internal fun ContainerDetailSheet(
                                     enabled = !playlistMutationInFlight,
                                     text = {
                                         Text(
-                                            text = "Delete Playlist",
+                                            text = stringResource(R.string.android_library_delete_playlist),
                                             style = type.bodySm,
                                             color = colors.crimsonText,
                                         )
@@ -1582,7 +1673,7 @@ internal fun ContainerDetailSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "Album actions",
+                                contentDescription = stringResource(R.string.android_library_album_actions_cd),
                                 tint = colors.textSecondary,
                             )
                         }
@@ -1595,7 +1686,7 @@ internal fun ContainerDetailSheet(
                                 enabled = !state.config.offlineOnly && !state.albumDeleteInFlight,
                                 text = {
                                     Text(
-                                        text = "Delete Album",
+                                        text = stringResource(R.string.android_library_delete_album),
                                         style = type.bodySm,
                                         color = colors.crimsonText,
                                     )
@@ -1637,7 +1728,7 @@ internal fun ContainerDetailSheet(
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Play All",
+                        text = stringResource(R.string.android_common_play_all),
                         style = type.body,
                         maxLines = 1,
                         softWrap = false,
@@ -1659,7 +1750,7 @@ internal fun ContainerDetailSheet(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Shuffle",
+                        text = stringResource(R.string.android_common_shuffle),
                         style = type.bodySm,
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -1672,8 +1763,8 @@ internal fun ContainerDetailSheet(
                         isPinned = detail.isPinned,
                         downloadProgress = downloadProgress,
                         onClick = onTogglePin,
-                        downloadedLabel = "Downloaded",
-                        idleLabel = "Download",
+                        downloadedLabel = stringResource(R.string.android_common_downloaded),
+                        idleLabel = stringResource(R.string.android_common_download),
                     )
                 }
 
@@ -1692,7 +1783,7 @@ internal fun ContainerDetailSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Share",
+                            text = stringResource(R.string.android_common_share),
                             style = type.bodySm,
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -1716,16 +1807,17 @@ internal fun ContainerDetailSheet(
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
-                        text = "Loading tracks...",
+                        text = stringResource(R.string.android_common_loading_tracks),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
                 }
             } else if (detail.tracks.isEmpty()) {
                 val emptyText = when (detail.kind) {
-                    ContainerKind.USER_PLAYLIST, ContainerKind.SMART_PLAYLIST -> "No tracks in this playlist."
-                    ContainerKind.ALBUM -> "No tracks in this album."
-                    ContainerKind.ARTIST -> "No tracks for this artist."
+                    ContainerKind.USER_PLAYLIST, ContainerKind.SMART_PLAYLIST ->
+                        stringResource(R.string.android_library_empty_playlist_tracks)
+                    ContainerKind.ALBUM -> stringResource(R.string.android_library_empty_album_tracks)
+                    ContainerKind.ARTIST -> stringResource(R.string.android_library_empty_artist_tracks)
                 }
                 EmptyLibraryNotice(emptyText)
             } else {
@@ -1746,7 +1838,10 @@ internal fun ContainerDetailSheet(
                         item(key = "artist_albums_section") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "ALBUMS (${detail.artistAlbums.size})",
+                                    text = stringResource(
+                                        R.string.android_library_albums_count_upper,
+                                        detail.artistAlbums.size,
+                                    ),
                                     style = type.monoXs,
                                     color = colors.textMuted,
                                 )
@@ -1780,11 +1875,15 @@ internal fun ContainerDetailSheet(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                val albumTrackCount = pluralStringResource(
+                                                    R.plurals.android_plural_tracks,
+                                                    album.songCount.toInt(),
+                                                    album.songCount.toInt(),
+                                                )
                                                 Text(
                                                     text = buildString {
                                                         album.year?.let { append("$it · ") }
-                                                        val unit = if (album.songCount == 1L) "track" else "tracks"
-                                                        append("${album.songCount} $unit")
+                                                        append(albumTrackCount)
                                                     },
                                                     style = type.monoXs,
                                                     color = colors.textMuted,
@@ -1803,9 +1902,9 @@ internal fun ContainerDetailSheet(
                         item(key = "artist_tracks_heading") {
                             Text(
                                 text = if (showAllArtistTracks) {
-                                    "ALL TRACKS (${detail.tracks.size})"
+                                    stringResource(R.string.android_library_all_tracks_count_upper, detail.tracks.size)
                                 } else {
-                                    "TOP TRACKS"
+                                    stringResource(R.string.android_library_top_tracks_upper)
                                 },
                                 style = type.monoXs,
                                 color = colors.textMuted,
@@ -1823,11 +1922,13 @@ internal fun ContainerDetailSheet(
                             detail.isSmartOrSystemPlaylist -> null
                             else -> ({ onRemoveFromLibrary(track) })
                         }
-                        val removeLabel = if (detail.isStaticUserPlaylist) {
-                            "Remove from playlist"
-                        } else {
-                            "Remove from library"
-                        }
+                        val removeLabel = stringResource(
+                            if (detail.isStaticUserPlaylist) {
+                                R.string.android_library_remove_from_playlist
+                            } else {
+                                R.string.android_player_remove_library_cd
+                            },
+                        )
                         val removeIcon = if (detail.isStaticUserPlaylist) {
                             Icons.Rounded.RemoveCircleOutline
                         } else {
@@ -1891,9 +1992,9 @@ internal fun ContainerDetailSheet(
                                 ) {
                                     Text(
                                         text = if (showAllArtistTracks) {
-                                            "Show top tracks"
+                                            stringResource(R.string.android_library_show_top_tracks)
                                         } else {
-                                            "Show all ${detail.tracks.size} tracks"
+                                            stringResource(R.string.android_library_show_all_tracks, detail.tracks.size)
                                         },
                                         style = type.bodySm,
                                         color = colors.leafText,
@@ -1916,8 +2017,8 @@ internal fun ContainerDetailSheet(
 
     if (showRenameDialog && detail.isStaticUserPlaylist) {
         PlaylistFormDialog(
-            title = "Edit Playlist",
-            confirmLabel = "Save",
+            title = stringResource(R.string.android_library_edit_playlist),
+            confirmLabel = stringResource(R.string.android_common_save),
             initialName = detail.title,
             initialComment = detail.comment.orEmpty(),
             isBusy = playlistMutationInFlight,
@@ -1942,14 +2043,14 @@ internal fun ContainerDetailSheet(
             containerColor = colors.surfaceHigh,
             title = {
                 Text(
-                    text = "Delete Playlist?",
+                    text = stringResource(R.string.android_library_delete_playlist_q),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
             },
             text = {
                 Text(
-                    text = "Delete \"${detail.title}\"? Your audio files stay safe in your library.",
+                    text = stringResource(R.string.android_library_delete_playlist_body, detail.title),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1978,10 +2079,10 @@ internal fun ContainerDetailSheet(
                                 strokeWidth = 2.dp,
                                 color = colors.crimsonText,
                             )
-                            Text("Deleting...", color = colors.crimsonText)
+                            Text(stringResource(R.string.android_common_deleting), color = colors.crimsonText)
                         }
                     } else {
-                        Text("Delete", color = colors.crimsonText)
+                        Text(stringResource(R.string.android_common_delete), color = colors.crimsonText)
                     }
                 }
             },
@@ -1995,7 +2096,7 @@ internal fun ContainerDetailSheet(
                     enabled = !deleting,
                 ) {
                     Text(
-                        text = "Cancel",
+                        text = stringResource(R.string.android_common_cancel),
                         color = if (deleting) colors.textDisabled else colors.textSecondary,
                     )
                 }

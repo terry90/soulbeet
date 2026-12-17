@@ -2,9 +2,13 @@ package org.soulbeet.app.ui
 
 import android.app.Application
 import android.app.NotificationManager
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -22,6 +26,16 @@ import org.soulbeet.media.SoulbeetMediaRepository
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LocaleManagerTest {
+
+    @After
+    fun tearDown() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        runBlocking {
+            AppPreferencesStore(context).setLocalePreference(null)
+        }
+        LocalizedContext.writeSavedLocaleTag(context, null)
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
+    }
 
     @Test
     fun appPreferencesStoreMirrorsLocalePreferenceToUiSyncPrefs() = runTest {

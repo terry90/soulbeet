@@ -16,34 +16,38 @@ object FormattingUtils {
         return formatDurationSecs(safeSecs)
     }
 
-    fun formatDurationSecs(totalSecs: Long): String {
+    fun formatDurationSecs(totalSecs: Long, locale: Locale = Locale.US): String {
         val clamped = totalSecs.coerceAtLeast(0L)
         val hours = clamped / 3600L
         val minutes = (clamped % 3600L) / 60L
         val seconds = clamped % 60L
         return if (hours > 0L) {
-            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            String.format(locale, "%d:%02d:%02d", hours, minutes, seconds)
         } else {
-            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+            String.format(locale, "%02d:%02d", minutes, seconds)
         }
     }
 
-    fun formatBytes(bytes: Long): String {
+    fun formatBytes(bytes: Long, locale: Locale = Locale.getDefault()): String {
         val safe = bytes.coerceAtLeast(0L)
         val kb = 1_024.0
         val mb = kb * 1_024.0
         val gb = mb * 1_024.0
         return when {
-            safe >= gb -> String.format(Locale.US, "%.1f GB", safe / gb)
-            safe >= mb -> String.format(Locale.US, "%.0f MB", safe / mb)
-            safe >= kb -> String.format(Locale.US, "%.0f KB", safe / kb)
+            safe >= gb -> String.format(locale, "%.1f GB", safe / gb)
+            safe >= mb -> String.format(locale, "%.0f MB", safe / mb)
+            safe >= kb -> String.format(locale, "%.0f KB", safe / kb)
             else -> "$safe B"
         }
     }
 
-    fun formatCacheBudget(usedBytes: Long, maxBytes: Long): String {
-        val usedStr = formatBytes(usedBytes)
-        val maxStr = if (maxBytes > 0L) formatBytes(maxBytes) else "∞"
+    fun formatCacheBudget(
+        usedBytes: Long,
+        maxBytes: Long,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val usedStr = formatBytes(usedBytes, locale)
+        val maxStr = if (maxBytes > 0L) formatBytes(maxBytes, locale) else "∞"
         return "$usedStr / $maxStr"
     }
 
@@ -54,17 +58,21 @@ object FormattingUtils {
             .coerceIn(0f, 1f)
     }
 
-    fun formatTasteDnaSummary(weights: List<Pair<String, Float>>, maxItems: Int = 4): String {
+    fun formatTasteDnaSummary(
+        weights: List<Pair<String, Float>>,
+        maxItems: Int = 4,
+        emptyLabel: String = "No locale signal yet",
+    ): String {
         val valid = weights
             .filter { (code, w) -> code.isNotBlank() && w.isFinite() && w > 0f }
             .sortedByDescending { it.second }
             .take(maxItems.coerceAtLeast(1))
-        if (valid.isEmpty()) return "No locale signal yet"
+        if (valid.isEmpty()) return emptyLabel
 
         val total = valid.sumOf { it.second.toDouble() }.coerceAtLeast(1e-6)
         return valid.joinToString(" · ") { (code, weight) ->
             val pct = ((weight.toDouble() / total) * 100.0).roundToInt().coerceIn(1, 100)
-            "${code.trim().uppercase(Locale.US)} $pct%"
+            "${code.trim().uppercase(Locale.ROOT)} $pct%"
         }
     }
 
@@ -73,7 +81,7 @@ object FormattingUtils {
         bitRateKbps: Long?,
         profile: FfiAudioQualityProfile,
     ): String {
-        val cleanSuffix = suffix?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+        val cleanSuffix = suffix?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         return when (profile) {
             is FfiAudioQualityProfile.LosslessFlac -> {
                 if (cleanSuffix != null && cleanSuffix != "FLAC") {
@@ -84,7 +92,7 @@ object FormattingUtils {
             }
             is FfiAudioQualityProfile.CellularOpus160 -> "OPUS 160"
             is FfiAudioQualityProfile.CustomTranscode -> {
-                val fmt = profile.format.trim().uppercase(Locale.US).ifEmpty { cleanSuffix ?: "STREAM" }
+                val fmt = profile.format.trim().uppercase(Locale.ROOT).ifEmpty { cleanSuffix ?: "STREAM" }
                 if (profile.maxBitRate > 0u) "$fmt ${profile.maxBitRate}" else fmt
             }
         }

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +59,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
+import org.soulbeet.app.ui.localizedMixSleeveMeta
+import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import org.soulbeet.app.data.ContextualMixUi
@@ -924,24 +929,13 @@ fun MixSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val tag = remember(mix.slug, mix.kind, mix.offlinePriority) { formatMixSleeveTag(mix) }
-    val preparingLabel = remember(
-        mix.preparationState,
-        mix.preparationPhase,
-        mix.preparationCurrent,
-        mix.preparationTotal,
-    ) {
-        mix.preparationStatusLabel()
-    }
-    val compactPillLabel = remember(mix.preparationState, mix.preparationPhase) {
-        mix.compactPreparationPillLabel()
-    }
+    val tag = localizedMixSleeveTag(mix)
+    val preparingLabel = mix.localizedPreparationStatusLabel()
+    val compactPillLabel = mix.localizedCompactPreparationPillLabel()
     val isActivelyPreparing = mix.isActivelyPreparing
     val isQueued = mix.isQueued
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
-    val metaLine = remember(mix, layout) {
-        formatMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
-    }
+    val metaLine = localizedMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
     val scrimBrush = remember(layout) {
         if (layout == MixSleeveLayout.WIDE) {
             Brush.horizontalGradient(
@@ -1104,7 +1098,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = "Play ${mix.title}",
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(20.dp),
                                             )
@@ -1237,7 +1231,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = "Play ${mix.title}",
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -1447,7 +1441,7 @@ fun DailyMixSleeveCard(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play ${mix.title}",
+                                        contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                         tint = colors.leafInk,
                                         modifier = Modifier.size(20.dp),
                                     )

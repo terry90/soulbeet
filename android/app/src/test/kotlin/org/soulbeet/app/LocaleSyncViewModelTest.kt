@@ -1,9 +1,12 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -45,6 +48,12 @@ class LocaleSyncViewModelTest {
 
     @After
     fun tearDown() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        runBlocking {
+            AppPreferencesStore(app).setLocalePreference(null)
+        }
+        LocalizedContext.writeSavedLocaleTag(app, null)
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
         SoulbeetCoreProvider.clear()
         Locale.setDefault(originalDefaultLocale)
         Dispatchers.resetMain()

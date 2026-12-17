@@ -96,6 +96,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -120,6 +121,9 @@ import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
+import org.soulbeet.app.ui.localizedShortLabel
 import org.soulbeet.media.CoverArtContentProvider
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -558,12 +562,13 @@ fun TrackArtwork(
 @Composable
 fun OfflineDot(modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
+    val availableOfflineCd = stringResource(R.string.android_comp_available_offline_cd)
     Box(
         modifier = modifier
             .size(6.dp)
             .clip(CircleShape)
             .background(colors.leafGlow)
-            .semantics { contentDescription = "Available offline" },
+            .semantics { contentDescription = availableOfflineCd },
     )
 }
 
@@ -578,9 +583,10 @@ fun CompactStarBadge(
     if (rating <= 0) return
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val ratedStarsCd = stringResource(R.string.android_comp_rated_stars_cd, rating.toString())
     Row(
         modifier = modifier
-            .semantics { contentDescription = "Rated $rating out of 5 stars" },
+            .semantics { contentDescription = ratedStarsCd },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -652,7 +658,7 @@ fun TrackRow(
     onKeepClick: (() -> Unit)? = null,
     onDropClick: (() -> Unit)? = null,
     onRemoveClick: (() -> Unit)? = null,
-    removeLabel: String = "Remove from library",
+    removeLabel: String? = null,
     removeIcon: ImageVector = Icons.Rounded.DeleteOutline,
     onAddToPlaylistClick: (() -> Unit)? = null,
     onShareClick: (() -> Unit)? = null,
@@ -666,6 +672,7 @@ fun TrackRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
+    val resolvedRemoveLabel = removeLabel ?: stringResource(R.string.android_player_remove_library_cd)
     var dragOffsetX by remember(title, artist) { mutableFloatStateOf(0f) }
     val currentKeepClick by rememberUpdatedState(onKeepClick)
     val currentDropClick by rememberUpdatedState(onDropClick)
@@ -717,7 +724,9 @@ fun TrackRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isKeepHint) "KEEP" else "DROP",
+                        text = stringResource(
+                            if (isKeepHint) R.string.android_comp_keep_upper else R.string.android_comp_drop_upper,
+                        ),
                         style = type.monoXs,
                         color = if (isKeepHint) colors.leafText else colors.crimsonText,
                     )
@@ -773,7 +782,11 @@ fun TrackRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (isUnavailableOffline) "$artist · Not cached" else artist,
+                            text = if (isUnavailableOffline) {
+                                stringResource(R.string.android_comp_not_cached, artist)
+                            } else {
+                                artist
+                            },
                             style = type.bodySm,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -824,7 +837,11 @@ fun TrackRow(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = if (isAcquiring) (acquiringLabel ?: "ACQUIRING…") else "ACQUIRE",
+                                    text = if (isAcquiring) {
+                                        acquiringLabel ?: stringResource(R.string.android_comp_acquiring_upper)
+                                    } else {
+                                        stringResource(R.string.android_comp_acquire_upper)
+                                    },
                                     style = type.monoXs,
                                     color = if (isAcquiring) colors.accentText else colors.textPrimary,
                                     maxLines = 1,
@@ -846,7 +863,7 @@ fun TrackRow(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ThumbDown,
-                                contentDescription = "Drop Discovery track",
+                                contentDescription = stringResource(R.string.android_comp_drop_discovery_cd),
                                 tint = colors.crimsonText,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -861,7 +878,7 @@ fun TrackRow(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Check,
-                                contentDescription = "Keep Discovery track",
+                                contentDescription = stringResource(R.string.android_comp_keep_discovery_cd),
                                 tint = colors.leafText,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -886,7 +903,9 @@ fun TrackRow(
                             ) {
                                 Icon(
                                     imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = if (isStarred) "Remove from favorites" else "Favorite track",
+                                    contentDescription = stringResource(
+                                        if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
+                                    ),
                                     tint = if (isStarred) colors.accentText else colors.textMuted,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -911,7 +930,7 @@ fun TrackRow(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = "Track options",
+                                        contentDescription = stringResource(R.string.android_comp_track_options_cd),
                                         tint = colors.textMuted,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -925,7 +944,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Play Next",
+                                                    text = stringResource(R.string.android_common_play_next),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -947,7 +966,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Add to Queue",
+                                                    text = stringResource(R.string.android_common_add_to_queue),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -969,7 +988,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Start Radio",
+                                                    text = stringResource(R.string.android_comp_start_radio),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -991,7 +1010,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Sound Profile & Similar",
+                                                    text = stringResource(R.string.android_track_sound_title),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -1013,7 +1032,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Add to Playlist",
+                                                    text = stringResource(R.string.android_common_add_to_playlist),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -1035,7 +1054,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Go to Album",
+                                                    text = stringResource(R.string.android_comp_go_to_album),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -1057,7 +1076,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Go to Artist",
+                                                    text = stringResource(R.string.android_comp_go_to_artist),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -1079,7 +1098,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Share with Household",
+                                                    text = stringResource(R.string.android_comp_share_household),
                                                     style = type.bodySm,
                                                     color = colors.textPrimary,
                                                 )
@@ -1104,7 +1123,7 @@ fun TrackRow(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = removeLabel,
+                                                    text = resolvedRemoveLabel,
                                                     style = type.bodySm,
                                                     color = colors.crimsonText,
                                                 )
@@ -1131,7 +1150,7 @@ fun TrackRow(
                             ) {
                                 Icon(
                                     imageVector = removeIcon,
-                                    contentDescription = removeLabel,
+                                    contentDescription = resolvedRemoveLabel,
                                     tint = colors.textMuted,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -1293,7 +1312,7 @@ fun StarStrip(
             ) {
                 Icon(
                     imageVector = if (filled) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                    contentDescription = "Rate $star stars",
+                    contentDescription = stringResource(R.string.android_comp_rate_stars_cd, star.toString()),
                     tint = if (filled) colors.gold else colors.textMuted,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1346,11 +1365,17 @@ fun UndoDropSnackbar(
                 Column(modifier = Modifier.weight(1f)) {
                     val headline = when (pending.mode) {
                         PendingDropMode.DropDiscovery -> {
-                            val origin = pending.sourceLabel?.let { " from $it" }.orEmpty()
-                            "Dropped \"${pending.title}\"$origin"
+                            val src = pending.sourceLabel
+                            if (!src.isNullOrBlank()) {
+                                stringResource(R.string.android_comp_dropped_track_from, pending.title, src)
+                            } else {
+                                stringResource(R.string.android_comp_dropped_track, pending.title)
+                            }
                         }
-                        PendingDropMode.DeleteFromLibrary -> "Deleting \"${pending.title}\" from Library"
-                        PendingDropMode.UnstarAndHide -> "Hiding \"${pending.title}\" from your mixes"
+                        PendingDropMode.DeleteFromLibrary ->
+                            stringResource(R.string.android_comp_deleting_track, pending.title)
+                        PendingDropMode.UnstarAndHide ->
+                            stringResource(R.string.android_comp_hiding_track, pending.title)
                     }
                     Text(
                         text = headline,
@@ -1372,7 +1397,7 @@ fun UndoDropSnackbar(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = "UNDO",
+                        text = stringResource(R.string.android_comp_undo_upper),
                         style = type.monoSm,
                         color = colors.leafText,
                     )
@@ -1451,15 +1476,21 @@ fun OfflineDownloadIconButton(
                 val queued = downloadProgress.phase == PinDownloadPhase.QUEUED
                 Icon(
                     imageVector = if (queued) Icons.Rounded.Schedule else Icons.Filled.ErrorOutline,
-                    contentDescription = if (queued) "Cancel queued download for $contentDescriptionTarget"
-                    else "Remove incomplete download for $contentDescriptionTarget",
+                    contentDescription = stringResource(
+                        if (queued) {
+                            R.string.android_comp_cancel_queued_dl_cd
+                        } else {
+                            R.string.android_comp_remove_incomplete_dl_cd
+                        },
+                        contentDescriptionTarget,
+                    ),
                     tint = if (queued) colors.leafText else colors.crimsonText,
                     modifier = Modifier.size(22.dp),
                 )
             }
 
             downloadProgress != null -> {
-                val cd = "Cancel offline download for $contentDescriptionTarget"
+                val cd = stringResource(R.string.android_comp_cancel_dl_target_cd, contentDescriptionTarget)
                 val progressFraction = downloadProgress.fraction
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1487,7 +1518,7 @@ fun OfflineDownloadIconButton(
             isPinned -> {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Remove offline download for $contentDescriptionTarget",
+                    contentDescription = stringResource(R.string.android_comp_remove_dl_target_cd, contentDescriptionTarget),
                     tint = colors.leafText,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1496,7 +1527,7 @@ fun OfflineDownloadIconButton(
             else -> {
                 Icon(
                     imageVector = Icons.Outlined.ArrowCircleDown,
-                    contentDescription = "Download $contentDescriptionTarget for offline",
+                    contentDescription = stringResource(R.string.android_comp_download_target_cd, contentDescriptionTarget),
                     tint = colors.textMuted,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1515,11 +1546,13 @@ fun OfflineDownloadActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    downloadedLabel: String = "Downloaded",
-    idleLabel: String = "Download",
+    downloadedLabel: String? = null,
+    idleLabel: String? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val resolvedDownloadedLabel = downloadedLabel ?: stringResource(R.string.android_common_downloaded)
+    val resolvedIdleLabel = idleLabel ?: stringResource(R.string.android_common_download)
     val isIncomplete = downloadProgress?.phase == PinDownloadPhase.INCOMPLETE
     val isActive = downloadProgress != null || isPinned
     OutlinedButton(
@@ -1562,13 +1595,17 @@ fun OfflineDownloadActionButton(
                 }
                 Icon(
                     imageVector = if (queued) Icons.Rounded.Schedule else Icons.Filled.ErrorOutline,
-                    contentDescription = if (queued) "Cancel download" else "Remove download",
+                    contentDescription = stringResource(
+                        if (queued) R.string.android_comp_cancel_dl_cd else R.string.android_comp_remove_dl_cd,
+                    ),
                     tint = tint,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (queued) "Queued" else "Incomplete",
+                    text = stringResource(
+                        if (queued) R.string.android_common_queued else R.string.android_common_incomplete,
+                    ),
                     style = type.bodySm,
                     color = tint,
                     maxLines = 1,
@@ -1599,9 +1636,13 @@ fun OfflineDownloadActionButton(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (downloadProgress.total > 0) {
-                        "Downloading ${downloadProgress.completed}/${downloadProgress.total}"
+                        stringResource(
+                            R.string.android_comp_downloading_progress,
+                            downloadProgress.completed.toString(),
+                            downloadProgress.total.toString(),
+                        )
                     } else {
-                        "Downloading..."
+                        stringResource(R.string.android_comp_downloading)
                     },
                     style = type.bodySm,
                     color = progressTint,
@@ -1620,7 +1661,7 @@ fun OfflineDownloadActionButton(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = downloadedLabel,
+                    text = resolvedDownloadedLabel,
                     style = type.bodySm,
                     color = if (enabled) colors.leafText else colors.textDisabled,
                     maxLines = 1,
@@ -1639,7 +1680,7 @@ fun OfflineDownloadActionButton(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = idleLabel,
+                    text = resolvedIdleLabel,
                     style = type.bodySm,
                     color = idleTint,
                     maxLines = 1,
@@ -1713,11 +1754,12 @@ fun SlimSeasonalHeroStrip(
         )
     }
     val canPlayHero = !(mix.isPreparing && mix.trackCount == 0)
-    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
     val compactSub = if (!canPlayHero) {
-        mix.preparationStatusLabel() ?: "Preparing seasonal spotlight"
+        mix.localizedPreparationStatusLabel() ?: stringResource(R.string.android_comp_seasonal_preparing)
     } else {
-        "${mix.trackCount} $trackWord · ${mix.steering.shortLabel} blend · Tap to steer"
+        val tracksPart = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount)
+        val blendPart = mix.steering.localizedShortLabel(mix.countryCode)
+        stringResource(R.string.android_comp_seasonal_blend_sub, tracksPart, blendPart)
     }
 
     val heroBorder = if (isActive) {
@@ -1768,7 +1810,7 @@ fun SlimSeasonalHeroStrip(
                             border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.35f)),
                         ) {
                             Text(
-                                text = "SEASONAL SPOTLIGHT",
+                                text = stringResource(R.string.android_comp_seasonal_spotlight),
                                 style = type.monoXs.copy(fontSize = 10.sp, lineHeight = 12.sp),
                                 color = colors.gold,
                                 maxLines = 1,
@@ -1778,7 +1820,8 @@ fun SlimSeasonalHeroStrip(
                         }
                         if (mix.isPreparing) {
                             PreparingStatusChip(
-                                label = mix.compactPreparationPillLabel() ?: "Preparing",
+                                label = mix.localizedCompactPreparationPillLabel()
+                                    ?: stringResource(R.string.android_mix_prep_preparing),
                                 isActive = mix.isActivelyPreparing,
                                 isQueued = mix.isQueued,
                                 compact = true,
@@ -1814,7 +1857,7 @@ fun SlimSeasonalHeroStrip(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = "Play ${mix.title}",
+                                contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
                                 tint = colors.leafInk,
                                 modifier = Modifier.size(24.dp),
                             )
@@ -1912,12 +1955,14 @@ fun MultiListenerGuardSheet(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    val sheetTitle = when {
-                        isDiscoveryDrop -> "Drop Discovery Track?"
-                        isHardDelete -> "Remove from Library?"
-                        householdListeners.isNotEmpty() -> "Shared Household Track"
-                        else -> "Protected Library Track"
-                    }
+                    val sheetTitle = stringResource(
+                        when {
+                            isDiscoveryDrop -> R.string.android_guard_drop_title
+                            isHardDelete -> R.string.android_guard_remove_title
+                            householdListeners.isNotEmpty() -> R.string.android_guard_shared_title
+                            else -> R.string.android_guard_protected_title
+                        },
+                    )
                     Text(
                         text = sheetTitle,
                         style = type.titleMd,
@@ -1936,7 +1981,7 @@ fun MultiListenerGuardSheet(
             when {
                 isDiscoveryDrop -> {
                     Text(
-                        text = "This track is still staged in Discovery. Dropping removes it from your triage queue after a 5-second Undo window.",
+                        text = stringResource(R.string.android_guard_drop_body),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -1944,13 +1989,16 @@ fun MultiListenerGuardSheet(
 
                 isHardDelete -> {
                     Text(
-                        text = "Confirming will permanently delete this track from disk and your Beets library after a 5-second Undo window.",
+                        text = stringResource(R.string.android_guard_hard_delete_body),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
                     if (preview.ownPlaylists.isNotEmpty()) {
                         Text(
-                            text = "Also in your playlists: ${preview.ownPlaylists.joinToString(", ")}",
+                            text = stringResource(
+                                R.string.android_guard_in_playlists,
+                                preview.ownPlaylists.joinToString(", "),
+                            ),
                             style = type.monoSm,
                             color = colors.textMuted,
                         )
@@ -1970,7 +2018,7 @@ fun MultiListenerGuardSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "PROTECTED BY OTHER LISTENERS",
+                                text = stringResource(R.string.android_guard_protected_listeners_upper),
                                 style = type.monoXs,
                                 color = colors.leafText,
                             )
@@ -2002,7 +2050,7 @@ fun MultiListenerGuardSheet(
                         }
                     }
                     Text(
-                        text = "File kept on disk for other household listeners: confirming will unstar and rate 1★ to hide it from your mixes.",
+                        text = stringResource(R.string.android_guard_protected_listeners_body),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -2022,7 +2070,7 @@ fun MultiListenerGuardSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "DELETION GUARD ACTIVE",
+                                    text = stringResource(R.string.android_guard_active_upper),
                                     style = type.monoXs,
                                     color = colors.leafText,
                                 )
@@ -2038,7 +2086,7 @@ fun MultiListenerGuardSheet(
                     }
                     Text(
                         text = preview.blockReason
-                            ?: "File is kept safe on disk: confirming will unstar and rate 1★ to hide it from your mixes.",
+                            ?: stringResource(R.string.android_guard_active_body),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -2059,14 +2107,16 @@ fun MultiListenerGuardSheet(
                         .weight(1f)
                         .heightIn(min = 48.dp),
                 ) {
-                    Text(text = "Cancel", style = type.body, color = colors.textPrimary)
+                    Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
                 }
 
-                val confirmLabel = when (dropMode) {
-                    PendingDropMode.DropDiscovery -> "Drop Track"
-                    PendingDropMode.DeleteFromLibrary -> "Delete Track"
-                    PendingDropMode.UnstarAndHide -> "Hide from My Mixes"
-                }
+                val confirmLabel = stringResource(
+                    when (dropMode) {
+                        PendingDropMode.DropDiscovery -> R.string.android_guard_drop_track_btn
+                        PendingDropMode.DeleteFromLibrary -> R.string.android_guard_delete_track_btn
+                        PendingDropMode.UnstarAndHide -> R.string.android_guard_hide_mixes_btn
+                    },
+                )
                 Button(
                     onClick = onConfirm,
                     shape = SoulbeetShapes.full,
@@ -2097,10 +2147,11 @@ private fun formatAlbumBytes(bytes: Long): String {
     val mb = kb * 1024.0
     val gb = mb * 1024.0
     val b = bytes.toDouble()
+    val locale = Locale.getDefault()
     return when {
-        b >= gb -> String.format(Locale.US, "%.2f GB", b / gb)
-        b >= mb -> String.format(Locale.US, "%.1f MB", b / mb)
-        b >= kb -> String.format(Locale.US, "%.0f KB", b / kb)
+        b >= gb -> String.format(locale, "%.2f GB", b / gb)
+        b >= mb -> String.format(locale, "%.1f MB", b / mb)
+        b >= kb -> String.format(locale, "%.0f KB", b / kb)
         else -> "$bytes B"
     }
 }
@@ -2164,12 +2215,14 @@ fun AlbumDeleteGuardSheet(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    val sheetTitle = when {
-                        preview.isDeleteAll -> "Delete album permanently?"
-                        preview.isPartialDelete -> "Delete album tracks?"
-                        preview.isProtectAll -> "Shared Library Album"
-                        else -> "Deletion Unavailable"
-                    }
+                    val sheetTitle = stringResource(
+                        when {
+                            preview.isDeleteAll -> R.string.android_guard_album_delete_all_title
+                            preview.isPartialDelete -> R.string.android_guard_album_delete_partial_title
+                            preview.isProtectAll -> R.string.android_guard_album_shared_title
+                            else -> R.string.android_guard_album_unavailable_title
+                        },
+                    )
                     Text(
                         text = sheetTitle,
                         style = type.titleMd,
@@ -2191,14 +2244,23 @@ fun AlbumDeleteGuardSheet(
             }
 
             val bodyCopy = when {
-                preview.isDeleteAll ->
-                    "Confirming will permanently delete ${preview.removableTracks} of ${preview.totalTracks} track(s)$sizeSuffix from disk and your Beets library. This cannot be undone."
-                preview.isPartialDelete ->
-                    "Confirming will permanently delete ${preview.removableTracks} of ${preview.totalTracks} track(s)$sizeSuffix from disk and Beets. Shared or unavailable tracks will remain untouched on disk."
-                preview.isProtectAll ->
-                    "Every track on this album is used by other listeners and will remain on disk. Confirming will unstar and hide all ${preview.protectedTracks} track(s) from your mixes."
-                else ->
-                    "This album cannot be deleted right now. All files remain untouched on disk."
+                preview.isDeleteAll -> stringResource(
+                    R.string.android_guard_album_delete_all_body,
+                    preview.removableTracks.toString(),
+                    preview.totalTracks.toString(),
+                    sizeSuffix,
+                )
+                preview.isPartialDelete -> stringResource(
+                    R.string.android_guard_album_delete_partial_body,
+                    preview.removableTracks.toString(),
+                    preview.totalTracks.toString(),
+                    sizeSuffix,
+                )
+                preview.isProtectAll -> stringResource(
+                    R.string.android_guard_album_protect_body,
+                    preview.protectedTracks.toString(),
+                )
+                else -> stringResource(R.string.android_guard_album_blocked_body)
             }
             Text(
                 text = bodyCopy,
@@ -2222,7 +2284,7 @@ fun AlbumDeleteGuardSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Permanent delete from disk & Beets", style = type.bodySm, color = colors.crimsonText)
+                            Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
                             Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
                         }
                     }
@@ -2231,7 +2293,7 @@ fun AlbumDeleteGuardSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Drop from Discovery staging", style = type.bodySm, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
                             Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
                         }
                     }
@@ -2240,7 +2302,7 @@ fun AlbumDeleteGuardSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Kept on disk · unstar & hide", style = type.bodySm, color = colors.leafText)
+                            Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
                             Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
                         }
                     }
@@ -2249,7 +2311,7 @@ fun AlbumDeleteGuardSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Unavailable (skipped)", style = type.bodySm, color = colors.textMuted)
+                            Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
                             Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
                         }
                     }
@@ -2258,7 +2320,10 @@ fun AlbumDeleteGuardSheet(
 
             if (preview.ownPlaylists.isNotEmpty()) {
                 Text(
-                    text = "Also in your playlists: ${preview.ownPlaylists.joinToString(", ")}",
+                    text = stringResource(
+                        R.string.android_guard_in_playlists,
+                        preview.ownPlaylists.joinToString(", "),
+                    ),
                     style = type.monoSm,
                     color = colors.textMuted,
                 )
@@ -2277,7 +2342,7 @@ fun AlbumDeleteGuardSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "PROTECTED BY OTHER LISTENERS",
+                            text = stringResource(R.string.android_guard_protected_listeners_upper),
                             style = type.monoXs,
                             color = colors.leafText,
                         )
@@ -2331,7 +2396,7 @@ fun AlbumDeleteGuardSheet(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text(text = "Close", style = type.body, color = colors.textPrimary)
+                        Text(text = stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
                     }
                 } else {
                     OutlinedButton(
@@ -2343,17 +2408,18 @@ fun AlbumDeleteGuardSheet(
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Text(text = "Cancel", style = type.body, color = colors.textPrimary)
+                        Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
                     }
 
                     val confirmLabel = when {
-                        busy -> "Deleting…"
-                        preview.isDeleteAll -> "Delete Album"
-                        preview.isPartialDelete -> {
-                            val noun = if (preview.removableTracks == 1) "Track" else "Tracks"
-                            "Delete ${preview.removableTracks} $noun"
-                        }
-                        else -> "Hide from My Mixes"
+                        busy -> stringResource(R.string.android_common_deleting)
+                        preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
+                        preview.isPartialDelete -> pluralStringResource(
+                            R.plurals.android_plural_delete_tracks,
+                            preview.removableTracks,
+                            preview.removableTracks,
+                        )
+                        else -> stringResource(R.string.android_guard_hide_mixes_btn)
                     }
                     Button(
                         onClick = onConfirm,

@@ -42,9 +42,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.R
 import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.TrackSoundProfileUi
 import org.soulbeet.app.data.TrackSoundSeedUi
@@ -110,7 +112,7 @@ fun TrackSoundSheet(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "Sound Profile & Similar",
+                    text = stringResource(R.string.android_track_sound_title),
                     style = type.titleMd,
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -123,7 +125,7 @@ fun TrackSoundSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
-                        contentDescription = "Close sound profile",
+                        contentDescription = stringResource(R.string.android_track_sound_close_cd),
                         tint = colors.textSecondary,
                     )
                 }
@@ -216,7 +218,7 @@ fun TrackSoundSheet(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Offline mode: showing saved matches from your local library.",
+                            text = stringResource(R.string.android_track_sound_offline),
                             style = type.bodySm,
                             color = colors.textSecondary,
                             modifier = Modifier.weight(1f),
@@ -240,7 +242,7 @@ fun TrackSoundSheet(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Reading track feel & similar songs...",
+                        text = stringResource(R.string.android_track_sound_loading),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -274,15 +276,15 @@ fun TrackSoundSheet(
                                     profile.energyLevel?.let { level ->
                                         EnergyFiveBarMetric(
                                             level = level,
-                                            label = profile.energyLabel ?: "Warm",
+                                            label = profile.energyLabel ?: stringResource(R.string.android_mood_energy_warm),
                                         )
                                     }
 
                                     profile.paceBpm?.let { bpm ->
                                         SoundMetricBadge(
                                             icon = Icons.Filled.Speed,
-                                            title = "$bpm BPM",
-                                            subtitle = profile.paceLabel ?: "Tempo",
+                                            title = stringResource(R.string.android_mood_bpm_single, bpm.toString()),
+                                            subtitle = profile.paceLabel ?: stringResource(R.string.android_track_sound_tempo),
                                         )
                                     }
 
@@ -290,7 +292,7 @@ fun TrackSoundSheet(
                                         SoundMetricBadge(
                                             icon = Icons.Filled.MusicNote,
                                             title = key,
-                                            subtitle = "Key",
+                                            subtitle = stringResource(R.string.android_track_sound_key),
                                         )
                                     }
                                 }
@@ -379,7 +381,7 @@ fun TrackSoundSheet(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Drift From Here",
+                        text = stringResource(R.string.android_track_sound_drift),
                         style = type.body.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         softWrap = false,
@@ -394,12 +396,15 @@ fun TrackSoundSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Sounds Like This",
+                            text = stringResource(R.string.android_track_sound_similar_heading),
                             style = type.body.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "${visibleSimilar.size} in your library",
+                            text = stringResource(
+                                R.string.android_track_sound_in_library_count,
+                                visibleSimilar.size,
+                            ),
                             style = type.monoXs,
                             color = colors.textMuted,
                             maxLines = 1,
@@ -416,9 +421,9 @@ fun TrackSoundSheet(
                         ) {
                             Text(
                                 text = if (isOfflineOnly) {
-                                    "No cached tracks match this song while offline. Download more tracks or reconnect to browse similar music."
+                                    stringResource(R.string.android_track_sound_no_similar_offline)
                                 } else {
-                                    "No close library matches found yet for this song."
+                                    stringResource(R.string.android_track_sound_no_similar)
                                 },
                                 style = type.bodySm,
                                 color = colors.textSecondary,
@@ -507,7 +512,7 @@ private fun EnergyFiveBarMetric(
                 )
             }
             Text(
-                text = "ENERGY",
+                text = stringResource(R.string.android_track_sound_energy_upper),
                 style = type.monoXs,
                 color = colors.textMuted,
                 maxLines = 1,
@@ -642,7 +647,7 @@ private fun SimilarTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.QueuePlayNext,
-                        contentDescription = "Play ${track.title} next",
+                        contentDescription = stringResource(R.string.android_common_play_next_item_cd, track.title),
                         tint = colors.leafText,
                         modifier = Modifier.size(20.dp),
                     )
@@ -654,7 +659,7 @@ private fun SimilarTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Radio,
-                        contentDescription = "Drift from ${track.title}",
+                        contentDescription = stringResource(R.string.android_track_sound_drift_cd, track.title),
                         tint = colors.accentText,
                         modifier = Modifier.size(19.dp),
                     )
