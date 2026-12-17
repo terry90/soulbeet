@@ -11,8 +11,8 @@ use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
 use shared::library_care::{
     AuditedFolderSummary, BackfillItemStatus, BackfillJobState, BackfillJobStatus,
     BackfillPreviewReport, BackfillRequest, BatchDeleteConfirmation, BatchDeletePreview,
-    CareTrackSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery, LowBitrateReport,
-    LowBitrateTrackItem, DEFAULT_BACKFILL_LIMIT, MAX_DUPLICATE_DELETE_BATCH,
+    CareTrackSelection, DuplicateSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery,
+    LowBitrateReport, LowBitrateTrackItem, DEFAULT_BACKFILL_LIMIT, MAX_DUPLICATE_DELETE_BATCH,
 };
 use shared::system::{ReadinessSeverity, SystemReadiness};
 
@@ -134,7 +134,8 @@ pub fn LibraryCareStudio(
     let mut local_backfill = use_signal(|| None::<BackfillJobStatus>);
 
     // Duplicates selection & Batch Delete Guard modal
-    let mut selected_duplicates = use_signal(HashSet::<String>::new);
+    // Each automatic selection remembers the specific copy to keep. Manual choices have none.
+    let mut selected_duplicates = use_signal(HashMap::<String, Option<String>>::new);
     let mut delete_preview = use_signal(|| None::<BatchDeletePreview>);
     let mut delete_preview_loading = use_signal(|| false);
     let mut delete_executing = use_signal(|| false);
@@ -344,20 +345,23 @@ pub fn LibraryCareStudio(
             return;
         }
         let scan = dups_req_id();
-        let ids: Vec<String> = selected_duplicates
+        let selections: Vec<_> = selected_duplicates
             .read()
             .iter()
             .take(MAX_DUPLICATE_DELETE_BATCH)
-            .cloned()
+            .map(|(song_id, keep_song_id)| DuplicateSelection {
+                song_id: song_id.clone(),
+                keep_song_id: keep_song_id.clone(),
+            })
             .collect();
-        if ids.is_empty() {
+        if selections.is_empty() {
             return;
         }
         delete_error.set(None);
         delete_preview_loading.set(true);
         spawn(async move {
             let result = auth
-                .call(api::library_care_duplicates_preview_delete(ids))
+                .call(api::library_care_duplicates_preview_delete(selections))
                 .await;
             if dups_req_id() == scan {
                 match result {
@@ -482,13 +486,13 @@ pub fn LibraryCareStudio(
     let duplicate_selection_busy =
         duplicates_loading() || delete_preview_loading() || delete_executing();
     let scope = selected_folder_id();
-    let lower_quality_ids: HashSet<_> = duplicates
+    let lower_quality_ids: HashMap<_, _> = duplicates
         .iter()
         .flat_map(|report| &report.groups)
-        .flat_map(|group| group.lower_quality_copies())
-        .filter(|copy| scope.is_none() || copy.folder_id == scope)
+        .flat_map(|group| group.lower_quality_copies().map(move |copy| (copy, group)))
+        .filter(|(copy, _)| scope.is_none() || copy.folder_id == scope)
         .take(MAX_DUPLICATE_DELETE_BATCH)
-        .map(|copy| copy.song_id.clone())
+        .map(|(copy, group)| (copy.song_id.clone(), group.recommended_keep_song_id.clone()))
         .collect();
 
     rsx! {
@@ -966,7 +970,7 @@ pub fn LibraryCareStudio(
                                                             && copy.is_own_folder
                                                             && group.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str());
                                                         let outside_scope = scope.is_some() && copy.folder_id != scope;
-                                                        let is_checked = selected_duplicates.read().contains(&copy.song_id);
+                                                        let is_checked = selected_duplicates.read().contains_key(&copy.song_id);
                                                         let sid = copy.song_id.clone();
                                                         let fmt_text = match (copy.format.as_deref(), copy.bitrate_kbps) {
                                                             (Some(f), Some(br)) if br > 0 => format!("{} · {br} kbps", f.to_ascii_uppercase()),
@@ -996,7 +1000,9 @@ pub fn LibraryCareStudio(
                                                                                 let mut set = selected_duplicates.write();
                                                                                 if e.checked() {
                                                                                     if set.len() < MAX_DUPLICATE_DELETE_BATCH {
-                                                                                        set.insert(sid.clone());
+                                                                                        // Selecting the keeper cancels suggestions that relied on it.
+                                                                                        set.retain(|_, keep| keep.as_ref() != Some(&sid));
+                                                                                        set.insert(sid.clone(), None);
                                                                                     }
                                                                                 } else {
                                                                                     set.remove(&sid);

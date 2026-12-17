@@ -661,13 +661,17 @@ async fn preserve_album_membership(
 }
 
 /// A size and relative path can match across Navidrome libraries. Only a
-/// unique song naming the actual final file can inherit the old song's data.
+/// unique song naming the actual final file and recording can inherit the old song's data.
 async fn verified_upgrade_song(
     db: &SqlitePool,
     row: &ArchivalUpgradeRow,
     navi: &soulbeet::navidrome::NavidromeClient,
     path: &Path,
 ) -> Option<(String, String)> {
+    let recording = row.recording_mbid.as_deref()?.trim();
+    if recording.is_empty() {
+        return None;
+    }
     let folder = Folder::get_by_id_in(db, &row.folder_id).await.ok()??;
     let root = canonical_folder_path(Path::new(&folder.path)).ok()?;
     let expected = root.join(path);
@@ -693,7 +697,16 @@ async fn verified_upgrade_song(
         {
             continue;
         }
-        if verified.is_some() {
+        // library_songs also searches by artist and title when the recording
+        // lookup has no matches. A different recording can now occupy this path.
+        if verified.is_some()
+            || song.id.trim().is_empty()
+            || !song
+                .mbz_recording_id
+                .as_deref()?
+                .trim()
+                .eq_ignore_ascii_case(recording)
+        {
             return None;
         }
         verified = Some((song.id, song.suffix));
@@ -4054,7 +4067,7 @@ mod tests {
             ],
         );
         let moved_song_json = format!(
-            r#"[{{"id":"song-new-flac-moved","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:03:00Z"}}]"#
+            r#"[{{"id":"song-new-flac-moved","libraryId":1,"mbzRecordingID":"mbid-wake-up","libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:03:00Z"}}]"#
         );
         navi.answer("/api/song", &[&moved_song_json]);
         navi.answer(
@@ -4646,8 +4659,24 @@ mod tests {
             ],
         );
         let moved_song_json = format!(
-            r#"[{{"id":"song-confirmed-post-move","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:04:00Z"}}]"#
+            r#"[{{"id":"song-confirmed-post-move","libraryId":1,"mbzRecordingID":"mbid-wake-up","libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:04:00Z"}}]"#
         );
+        // A name search may find a different recording at exactly this path.
+        // Even a single result cannot inherit the original's annotations.
+        for recording in [Some("studio-version"), None] {
+            let namesake = NavidromeStub::start();
+            let mut rows: serde_json::Value = serde_json::from_str(&moved_song_json).unwrap();
+            rows[0]["mbzRecordingID"] = serde_json::json!(recording);
+            namesake.answer("/api/song", &["[]", &rows.to_string()]);
+            let id = verified_upgrade_song(
+                &db,
+                &up,
+                &namesake.client(),
+                &canon_album_dir.join("05 Wake Up.flac"),
+            )
+            .await;
+            assert!(id.is_none(), "accepted a namesake with ID {recording:?}");
+        }
         // A second library reports the same size and relative path, sorted first by ID.
         let other_root = tempfile::tempdir().unwrap();
         let other_album = other_root.path().join("Kowloon/Come Over");

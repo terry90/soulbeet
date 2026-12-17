@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use shared::library_care::{
     BackfillJobStatus, BackfillPreviewReport, BackfillRequest, BatchDeleteConfirmation,
-    BatchDeletePreview, BatchDeleteResult, DuplicatesReport, LibraryAuditReport, LowBitrateQuery,
-    LowBitrateReport, TrackInspectView, TrackRetagRequest, TrackRetagResponse,
+    BatchDeletePreview, BatchDeleteResult, DuplicateSelection, DuplicatesReport, LibraryAuditReport,
+    LowBitrateQuery, LowBitrateReport, TrackInspectView, TrackRetagRequest, TrackRetagResponse,
 };
 
 #[cfg(feature = "server")]
@@ -120,10 +120,10 @@ pub async fn library_care_duplicates(
 /// copies without mutating disk or library state.
 #[post("/api/library-care/duplicates/preview-delete", auth: AuthSession)]
 pub async fn library_care_duplicates_preview_delete(
-    song_ids: Vec<String>,
+    selections: Vec<DuplicateSelection>,
 ) -> Result<BatchDeletePreview, ServerFnError> {
     let guard = Guard::live();
-    library_care::preview_duplicate_delete_in(&guard, &auth.0, &song_ids)
+    library_care::preview_duplicate_delete_in(&guard, &auth.0, &selections)
         .await
         .map_err(failure_error)
 }

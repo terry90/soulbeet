@@ -1077,39 +1077,55 @@ pub(crate) async fn duplicates_with_folders(
     navi: &NavidromeClient,
     folders: Option<&FolderResolver>,
 ) -> Result<Vec<SongGroup>, Failure> {
+    Ok(duplicate_songs(navi)
+        .await?
+        .into_iter()
+        .map(|songs| duplicate_group(&songs, folders))
+        .collect())
+}
+
+/// Keep native library identity available to callers that need to verify the files.
+pub(crate) async fn duplicate_songs(
+    navi: &NavidromeClient,
+) -> Result<Vec<Vec<NativeSong>>, Failure> {
     let failure = |e: NavidromeError| navidrome_failure(Stage::LibraryCheck, &e);
-    let mut by_key: BTreeMap<(String, String), Vec<SongFacts>> = BTreeMap::new();
+    let mut by_key: BTreeMap<(String, String), Vec<NativeSong>> = BTreeMap::new();
     let page = navi.all_songs().await.map_err(failure)?;
-    for song in &page.songs {
-        let facts = match folders {
-            Some(resolver) => resolver.facts(song),
-            None => SongFacts::from(song),
-        };
+    if (page.songs.len() as u64) < page.total {
+        return Err(songs_missed(page.songs.len(), page.total));
+    }
+    for song in page.songs {
         by_key
             .entry((match_key(&song.artist), match_key(&song.title)))
             .or_default()
-            .push(facts);
-    }
-    if (page.songs.len() as u64) < page.total {
-        return Err(songs_missed(page.songs.len(), page.total));
+            .push(song);
     }
     Ok(by_key
         .into_values()
         .filter(|songs| songs.len() > 1)
-        .map(|mut songs| {
-            songs.sort_by(|a, b| a.song_id.cmp(&b.song_id));
-            let mbids: Option<Vec<&str>> =
-                songs.iter().map(|s| s.recording_mbid.as_deref()).collect();
-            let same_recording =
-                mbids.map(|ids| ids.iter().all(|id| id.eq_ignore_ascii_case(ids[0])));
-            SongGroup {
-                artist: songs[0].artist.clone().unwrap_or_default(),
-                title: songs[0].title.clone(),
-                same_recording,
-                songs,
-            }
-        })
         .collect())
+}
+
+pub(crate) fn duplicate_group(
+    native: &[NativeSong],
+    folders: Option<&FolderResolver>,
+) -> SongGroup {
+    let mut songs: Vec<_> = native
+        .iter()
+        .map(|song| match folders {
+            Some(resolver) => resolver.facts(song),
+            None => SongFacts::from(song),
+        })
+        .collect();
+    songs.sort_by(|a, b| a.song_id.cmp(&b.song_id));
+    let mbids: Option<Vec<&str>> = songs.iter().map(|s| s.recording_mbid.as_deref()).collect();
+    let same_recording = mbids.map(|ids| ids.iter().all(|id| id.eq_ignore_ascii_case(ids[0])));
+    SongGroup {
+        artist: songs[0].artist.clone().unwrap_or_default(),
+        title: songs[0].title.clone(),
+        same_recording,
+        songs,
+    }
 }
 
 #[cfg(test)]

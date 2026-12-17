@@ -277,6 +277,19 @@ pub struct DuplicateGroupView {
     pub copies: Vec<DuplicateCopyView>,
 }
 
+/// A clear quality difference, shared by automatic selection and its live review.
+/// A missing bitrate is represented by zero.
+pub fn clearly_lower_quality(
+    format: &str,
+    rate: u32,
+    better_format: &str,
+    better_rate: u32,
+) -> bool {
+    crate::download::is_lossy_format(format)
+        && (crate::download::is_lossless_format(better_format)
+            || (format.eq_ignore_ascii_case(better_format) && rate > 0 && rate < better_rate))
+}
+
 impl DuplicateGroupView {
     /// Only automate clear quality differences. File size, stars and play count
     /// can break ranking ties, but do not make a recording lower quality.
@@ -288,16 +301,24 @@ impl DuplicateGroupView {
         });
         self.copies.iter().filter(move |copy| {
             let Some(best) = keeper else { return false };
-            let Some(format) = copy.format.as_deref() else { return false };
             copy.is_own_folder
                 && copy.song_id != best.song_id
-                && crate::download::is_lossy_format(format)
-                && (best.is_lossless
-                    || (best.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(format))
-                        && matches!((copy.bitrate_kbps, best.bitrate_kbps),
-                            (Some(rate), Some(top)) if rate > 0 && rate < top)))
+                && clearly_lower_quality(
+                    copy.format.as_deref().unwrap_or_default(),
+                    copy.bitrate_kbps.unwrap_or_default(),
+                    best.format.as_deref().unwrap_or_default(),
+                    best.bitrate_kbps.unwrap_or_default(),
+                )
         })
     }
+}
+
+/// Automatic selections depend on a specific higher-quality copy. A listener
+/// checking an individual box makes an independent selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateSelection {
+    pub song_id: String,
+    pub keep_song_id: Option<String>,
 }
 
 /// Duplicate scan report returned by `GET /api/library-care/duplicates`.
