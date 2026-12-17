@@ -1,14 +1,19 @@
 package org.soulbeet.media
 
 import android.content.Context
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.util.concurrent.MoreExecutors
+import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -29,6 +34,125 @@ class TransportIntentTest {
     private fun song(id: String) = MediaItem.Builder().setMediaId(id).setUri("file:///example/$id.mp3").build()
 
     private fun player() = ExoPlayer.Builder(ApplicationProvider.getApplicationContext<Context>()).build()
+
+    private fun controller(name: String, version: Int = 1) =
+        MediaSession.ControllerInfo.createTestOnlyControllerInfo(name, 1, 1, version, 1, true, Bundle.EMPTY)
+
+    @Test
+    fun naturalTransitionsRetireTheSeedButPreserveAnExplicitSelection() = runTest {
+        val source = player()
+        try {
+            source.setMediaItem(song("seed"))
+            for (reason in listOf(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO, Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
+                val intent = TransportIntent()
+                val request = intent.advance()
+                val result = intent.resolveSelection(request, clear = false, onRejected = { error("Lost selection") }) {
+                    intent.advance(transitionReason = reason)
+                    // Even a repeat of the same recording is a different occurrence.
+                    assertFalse(intent.canCommitRadio(request, source, "seed"))
+                    HydratedQueueResult(listOf(song("requested")), 0, 0)
+                }
+                assertEquals("requested", result.items.single().mediaId)
+            }
+        } finally {
+            source.release()
+        }
+    }
+
+    @Test
+    fun idlePauseAndExplicitSkipStillCancelPendingPlayFromSearch() = runTest {
+        val source = player()
+        val intent = TransportIntent()
+        val session = SessionTransportPlayer(source, { null }, { intent.advance() })
+        try {
+            for (action in listOf<() -> Unit>(
+                { session.pause() },
+                { session.playWhenReady = false },
+                { intent.advance(transitionReason = Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) },
+            )) {
+                val result = runCatching {
+                    intent.resolveSelection(intent.advance(), clear = false, onRejected = { assertEquals(null, it) }) {
+                        action()
+                        HydratedQueueResult(listOf(song("requested")), 0, 0)
+                    }
+                }
+                assertTrue(result.exceptionOrNull() is UnsupportedOperationException)
+                assertFalse(source.playWhenReady)
+            }
+        } finally {
+            source.release()
+        }
+    }
+
+    @Test
+    fun failedSetIgnoresOnlyPlaybackCommandsInThatControllersInteraction() {
+        val source = player()
+        val phone = controller("phone")
+        val car = controller("car")
+        var caller = phone
+        val session = SessionTransportPlayer(source, { caller }, { error("Unexpected idle pause") })
+        try {
+            source.setMediaItems(listOf(song("a"), song("b")), 1, 42_000L)
+            session.rejectSelection(phone)
+            session.prepare()
+            Util.handlePlayButtonAction(session)
+            session.seekToDefaultPosition()
+            assertEquals(Player.STATE_IDLE, source.playbackState)
+            assertFalse(source.playWhenReady)
+            assertEquals("b", source.currentMediaItem?.mediaId)
+            assertEquals(42_000L, source.currentPosition)
+
+            caller = car
+            session.play()
+            assertTrue(source.playWhenReady)
+            caller = phone
+            session.pause()
+            assertTrue(source.playWhenReady)
+            session.finishInteraction(phone)
+            session.pause()
+            assertFalse(source.playWhenReady)
+            session.play()
+            assertTrue(source.playWhenReady)
+        } finally {
+            source.release()
+        }
+    }
+
+    @Test
+    fun legacyRejectionCannotSwallowTheNextStandalonePlay() {
+        val source = player()
+        val car = controller("car", MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION)
+        val session = SessionTransportPlayer(source, { car }, {})
+        try {
+            source.setMediaItem(song("a"))
+            session.rejectSelection(car)
+            session.play()
+            assertTrue(source.playWhenReady)
+        } finally {
+            source.release()
+        }
+    }
+
+    @Test
+    fun cancelledResumptionCannotPlayTheNewPausedSelection() {
+        val source = player()
+        val session = SessionTransportPlayer(source, { null }, {})
+        try {
+            val pending = SettableFuture.create<Unit>()
+            val guarded = session.guardResumption(pending)
+            // MediaSessionImpl invokes this helper even in its resumption failure callback.
+            guarded.addListener({ Util.handlePlayButtonAction(session) }, MoreExecutors.directExecutor())
+            source.setMediaItem(song("replacement"), 7_000L)
+            pending.setException(UnsupportedOperationException("Superseded"))
+            assertEquals(Player.STATE_IDLE, source.playbackState)
+            assertFalse(source.playWhenReady)
+            assertEquals(7_000L, source.currentPosition)
+            session.play()
+            assertTrue(source.playWhenReady)
+        } finally {
+            source.release()
+        }
+    }
 
     @Test
     fun missedVoiceSelectionReportsOnceAndPreservesQueuePositionAndPlaybackIntent() = runTest {

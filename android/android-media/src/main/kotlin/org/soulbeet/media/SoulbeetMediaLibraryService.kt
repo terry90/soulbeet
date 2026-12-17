@@ -1299,6 +1299,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val replayGainAudioProcessor = ReplayGainAudioProcessor()
 
     private var player: ExoPlayer? = null
+    private lateinit var sessionPlayer: SessionTransportPlayer
     private var dataSourceFactory: SoulbeetDataSourceFactory? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var progressPollingJob: Job? = null
@@ -1475,7 +1476,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
         }
 
-        val sessionBuilder = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
+        sessionPlayer = SessionTransportPlayer(
+            exoPlayer,
+            currentController = { mediaLibrarySession?.controllerForCurrentRequest },
+            onIdlePause = { supersedePlayback() },
+        )
+        val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val sessionActivityPendingIntent = PendingIntent.getActivity(
@@ -1698,6 +1704,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
             offlineBrowsers.remove(controller)
+            sessionPlayer.finishInteraction(controller)
+        }
+
+        override fun onPlayerInteractionFinished(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommands: Player.Commands,
+        ) {
+            sessionPlayer.finishInteraction(controller)
         }
 
         override fun onGetLibraryRoot(
@@ -1854,6 +1869,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             serviceScope.future(Dispatchers.Main.immediate) {
                 val request = supersedePlayback()
+                sessionPlayer.finishInteraction(controller)
                 val offline = isOfflineBrowser(controller)
                 val preparedPin = pendingPinnedShuffleStart?.takeIf { it.generation == queueGeneration.get() }
                 pendingPinnedShuffleStart = null
@@ -1861,6 +1877,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     request = request,
                     clear = mediaItems.isEmpty(),
                     onRejected = { error ->
+                        // Media3 can identify a legacy System UI request as the notification controller.
+                        if (!mediaSession.isMediaNotificationController(controller)) {
+                            sessionPlayer.rejectSelection(controller)
+                        }
                         if (error != null) mediaSession.sendError(controller, error)
                         // Media3 controllers optimistically show the requested queue. Reapplying
                         // the current commands republishes PlayerInfo after the failed request
@@ -1959,7 +1979,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
-            serviceScope.future(Dispatchers.Main.immediate) {
+            sessionPlayer.guardResumption(serviceScope.future(Dispatchers.Main.immediate) {
+                if (sessionPlayer.isRejected(controller)) {
+                    throw UnsupportedOperationException("Selection rejected")
+                }
                 val request = transportIntent.generation
                 val localOnly = isOfflineBrowser(controller) || repository.playbackState.value.offlineOnly
                 val restored = withContext(Dispatchers.IO) {
@@ -1979,7 +2002,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     restored.startIndex,
                     restored.startPositionMs,
                 )
-            }
+            })
 
         override fun onCustomCommand(
             session: MediaSession,
@@ -2169,7 +2192,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val currentPlayer = player ?: return
-            supersedePlayback()
+            supersedePlayback(transitionReason = reason)
             sleepTimerController?.onMediaItemTransition(reason)
             handleTrackTransition(currentPlayer, mediaItem, reason)
         }
@@ -3829,10 +3852,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private fun supersedePlayback(): Long {
+    private fun supersedePlayback(transitionReason: Int? = null): Long {
         resetTransientRetryState()
         pendingAutoResumeOnEndlessAppend = false
-        return transportIntent.advance()
+        return transportIntent.advance(transitionReason)
     }
 
     private fun resetTransientRetryState() {

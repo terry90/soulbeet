@@ -2,11 +2,16 @@ package org.soulbeet.media
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executor
 
 /** Owned by the player thread. A pause, stop, focus loss or new selection supersedes pending work. */
 @OptIn(UnstableApi::class)
@@ -16,7 +21,17 @@ internal class TransportIntent {
     var generation: Long = 0
         private set
 
-    fun advance(): Long = ++generation
+    // A natural transition retires work tied to the previous occurrence (including
+    // seed radio and retries), but the listener's pending queue choice still stands.
+    private var selectionGeneration = 0L
+
+    fun advance(transitionReason: Int? = null): Long {
+        generation++
+        if (transitionReason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            transitionReason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        ) selectionGeneration = generation
+        return generation
+    }
 
     fun isCurrent(request: Long): Boolean = request == generation
 
@@ -51,7 +66,7 @@ internal class TransportIntent {
         resolve: suspend () -> HydratedQueueResult?,
     ): HydratedQueueResult {
         fun requireCurrent() {
-            if (!isCurrent(request)) {
+            if (request != selectionGeneration) {
                 onRejected(null)
                 throw UnsupportedOperationException("Selection superseded")
             }
@@ -78,4 +93,78 @@ internal class TransportIntent {
         onRejected(error)
         throw UnsupportedOperationException(error.message)
     }
+}
+
+/**
+ * Media3 executes a modern controller's set, prepare and play as separate commands in
+ * one interaction. A failed set leaves the old queue installed. Ignore its trailing
+ * playback commands only until that controller's interaction finishes.
+ */
+@OptIn(UnstableApi::class)
+internal class SessionTransportPlayer(
+    player: Player,
+    private val currentController: () -> MediaSession.ControllerInfo?,
+    private val onIdlePause: () -> Unit,
+) : ForwardingPlayer(player) {
+    private val rejected = mutableSetOf<MediaSession.ControllerInfo>()
+    private var handlingFailedResumption = false
+
+    fun rejectSelection(controller: MediaSession.ControllerInfo) {
+        // Legacy playFrom* calls play only on success, and has no interaction-finished
+        // callback on failure. Its next command is always a separate user action.
+        if (controller.controllerVersion != MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION) {
+            rejected.add(controller)
+        }
+    }
+
+    fun finishInteraction(controller: MediaSession.ControllerInfo) {
+        rejected.remove(controller)
+    }
+
+    fun isRejected(controller: MediaSession.ControllerInfo): Boolean = controller in rejected
+
+    private fun blocked() = handlingFailedResumption || currentController()?.let(::isRejected) == true
+
+    override fun prepare() {
+        if (!blocked()) super.prepare()
+    }
+
+    override fun seekToDefaultPosition() {
+        if (!blocked()) super.seekToDefaultPosition()
+    }
+
+    override fun play() {
+        if (!blocked()) super.play()
+    }
+
+    override fun pause() {
+        if (blocked()) return
+        // ExoPlayer emits no playWhenReady event for a pause while already paused.
+        if (!playWhenReady) onIdlePause()
+        super.pause()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (blocked()) return
+        if (!playWhenReady && !this.playWhenReady) onIdlePause()
+        super.setPlayWhenReady(playWhenReady)
+    }
+
+    // Media3 1.5.1 calls handlePlayButtonAction even from onPlaybackResumption's
+    // failure listener, without setting controllerForCurrentRequest. Scope the guard
+    // to that callback, so a later Play can immediately resume the current queue.
+    fun <T> guardResumption(result: ListenableFuture<T>): ListenableFuture<T> =
+        object : ListenableFuture<T> by result {
+            override fun addListener(listener: Runnable, executor: Executor) {
+                result.addListener({
+                    val previous = handlingFailedResumption
+                    try {
+                        handlingFailedResumption = runCatching { Futures.getDone(result) }.isFailure
+                        listener.run()
+                    } finally {
+                        handlingFailedResumption = previous
+                    }
+                }, executor)
+            }
+        }
 }
