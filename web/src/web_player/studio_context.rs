@@ -134,8 +134,7 @@ pub struct WebStudioContext {
     pub connect_hydration_gen: Signal<Option<u64>>,
     /// Full incoming queue while the audio engine already plays just its active song.
     pub(super) pending_connect_transfer: Signal<Option<super::connect::PendingConnectTransfer>>,
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub remote_enqueue_gen_bumps: Signal<u64>,
+    pub connect_queue_edits: Signal<ui::ConnectQueueEdits>,
     pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
@@ -278,24 +277,6 @@ impl WebStudioContext {
         }
         if *self.unread_notifications.peek() != merged_unread {
             self.unread_notifications.set(merged_unread);
-        }
-    }
-
-    /// Current generation of destructive queue transitions (excluding non-destructive
-    /// remote `EnqueueNext` / `EnqueueLast` completions so concurrent enqueues never
-    /// cancel one another while still advancing `transfer_gen` for Connect snapshots).
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn destructive_transfer_gen(&self) -> u64 {
-        self.transfer_gen
-            .peek()
-            .wrapping_sub(*self.remote_enqueue_gen_bumps.peek())
-    }
-
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn record_remote_enqueue_delta(&mut self, delta: u64) {
-        if delta > 0 {
-            let next = self.remote_enqueue_gen_bumps.peek().wrapping_add(delta);
-            self.remote_enqueue_gen_bumps.set(next);
         }
     }
 

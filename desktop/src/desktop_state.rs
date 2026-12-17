@@ -2449,6 +2449,7 @@ pub struct DesktopStudio {
     pin_downloads: Signal<Arc<PinDownloads>>,
     pub connect_gen: Signal<Arc<AtomicU64>>,
     pub connect_cmd_gen: Signal<Arc<AtomicU64>>,
+    connect_queue_edits: Signal<ui::ConnectQueueEdits>,
     pub transfers_gen: Signal<Arc<AtomicU64>>,
     pub transfers_supervisor_running: Signal<Arc<AtomicBool>>,
     pub volume_debounce_gen: Signal<Arc<AtomicU64>>,
@@ -3815,6 +3816,14 @@ impl DesktopStudio {
     /// Applies a `PlayerCommand` strictly to Desktop's local `libmpv` audio engine and local
     /// `PlayerState` (used both in local mode and when executing incoming Connect commands).
     pub fn apply_local_player_command(&mut self, mut player: PlayerContext, cmd: PlayerCommand) {
+        let generation = self.connect_cmd_gen.peek().load(Ordering::SeqCst);
+        if self
+            .connect_queue_edits
+            .write()
+            .defer_local(generation, &cmd)
+        {
+            return;
+        }
         if supersedes_connect_hydration(&cmd) {
             self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
         }
@@ -4586,6 +4595,8 @@ impl DesktopStudio {
     /// built-in exponential-backoff reconnect loop.
     pub fn start_supervised_connect(&mut self, core: Arc<SoulbeetCore>, player: PlayerContext) {
         let my_gen = self.connect_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
+        // The previous supervisor may have owned an unfinished edit slot.
+        self.connect_queue_edits.write().cancel();
         let gen_arc = self.connect_gen.peek().clone();
         self.connect_status.set(ui::ConnectHubStatus::Connecting);
         let mut studio = *self;
@@ -8858,6 +8869,31 @@ fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
     )
 }
 
+fn dispatch_connect_edits(
+    studio: &mut DesktopStudio,
+    player: PlayerContext,
+    edits: Vec<PlayerCommand>,
+) {
+    if edits.is_empty() {
+        return;
+    }
+    if studio.controlled_device_id.peek().is_some() {
+        studio.auto_control_dismissed_for.set(None);
+        studio.exit_remote_control_mode(player, true);
+    }
+    for cmd in edits {
+        studio.apply_local_player_command(player, cmd);
+    }
+}
+
+fn finish_connect_load(studio: &mut DesktopStudio, player: PlayerContext, generation: u64) {
+    let edits = studio
+        .connect_queue_edits
+        .write()
+        .finish_load(generation, generation);
+    dispatch_connect_edits(studio, player, edits);
+}
+
 fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -8909,18 +8945,21 @@ fn apply_connect_command(
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
     // Crucially, `saved_local_player` and `remote_device_id` are NOT dropped until hydration
     // succeeds with non-empty tracks and passes the staleness/remote-mode guard.
+    let enqueue_next = matches!(&cmd, ConnectCommandDto::EnqueueNext { .. });
     match cmd {
-        ConnectCommandDto::EnqueueNext { song_ids } => {
+        ConnectCommandDto::EnqueueNext { song_ids }
+        | ConnectCommandDto::EnqueueLast { song_ids } => {
+            if song_ids.is_empty() {
+                return;
+            }
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
             let initial_controlled = studio.controlled_device_id.peek().clone();
+            let ticket = studio.connect_queue_edits.write().reserve(my_cmd_gen);
             spawn(async move {
                 let (tracks, _) =
                     hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
-                if tracks.is_empty() {
-                    return;
-                }
                 let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
                     || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
                     || core.is_offline_only();
@@ -8928,54 +8967,33 @@ fn apply_connect_command(
                 if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
                     return;
                 }
-                if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
-                    studio.exit_remote_control_mode(player, true);
-                }
-                studio.apply_local_player_command(player, PlayerCommand::EnqueueNextBatch(tracks));
-            });
-        }
-        ConnectCommandDto::EnqueueLast { song_ids } => {
-            let connect_gen_arc = studio.connect_gen.peek().clone();
-            let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
-            let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
-            let initial_controlled = studio.controlled_device_id.peek().clone();
-            spawn(async move {
-                let (tracks, _) =
-                    hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
-                if tracks.is_empty() {
-                    return;
-                }
-                let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
-                    || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
-                    || core.is_offline_only();
-                let cur_controlled = studio.controlled_device_id.peek().clone();
-                if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
-                    return;
-                }
-                if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
-                    studio.exit_remote_control_mode(player, true);
-                }
-                studio.apply_local_player_command(player, PlayerCommand::EnqueueLastBatch(tracks));
+                let edits = studio.connect_queue_edits.write().complete(
+                    my_cmd_gen,
+                    ticket,
+                    enqueue_next,
+                    tracks,
+                );
+                dispatch_connect_edits(&mut studio, player, edits);
             });
         }
         ConnectCommandDto::ReplaceUpcoming { song_ids } => {
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+            studio.connect_queue_edits.write().begin_load(my_cmd_gen);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let (tracks, _) =
                     hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
-                if tracks.is_empty() {
-                    return;
-                }
                 let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
                     || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
                     || core.is_offline_only();
                 let cur_controlled = studio.controlled_device_id.peek().clone();
                 if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
+                    return;
+                }
+                if tracks.is_empty() {
+                    finish_connect_load(&mut studio, player, my_cmd_gen);
                     return;
                 }
                 if cur_controlled.is_some() {
@@ -8983,6 +9001,7 @@ fn apply_connect_command(
                     studio.exit_remote_control_mode(player, true);
                 }
                 studio.apply_local_player_command(player, PlayerCommand::ReplaceUpcoming { tracks });
+                finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
         ConnectCommandDto::LoadQueue {
@@ -8994,6 +9013,7 @@ fn apply_connect_command(
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+            studio.connect_queue_edits.write().begin_load(my_cmd_gen);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let target_song_id = song_ids.get(start_index).cloned();
@@ -9006,14 +9026,15 @@ fn apply_connect_command(
                     target_song_id.as_deref(),
                 )
                 .await;
-                if queue.is_empty() {
-                    return;
-                }
                 let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
                     || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
                     || core.is_offline_only();
                 let cur_controlled = studio.controlled_device_id.peek().clone();
                 if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
+                    return;
+                }
+                if queue.is_empty() {
+                    finish_connect_load(&mut studio, player, my_cmd_gen);
                     return;
                 }
                 if cur_controlled.is_some() {
@@ -9061,12 +9082,14 @@ fn apply_connect_command(
                 if !autoplay {
                     studio.publish_connect_snapshot(player);
                 }
+                finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
         ConnectCommandDto::TransferPlayback { snapshot, .. } => {
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+            studio.connect_queue_edits.write().begin_load(my_cmd_gen);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let source_ids: Vec<String> = if !snapshot.queue_song_ids.is_empty() {
@@ -9089,14 +9112,15 @@ fn apply_connect_command(
                     target_song_id.as_deref(),
                 )
                 .await;
-                if queue.is_empty() {
-                    return;
-                }
                 let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
                     || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
                     || core.is_offline_only();
                 let cur_controlled = studio.controlled_device_id.peek().clone();
                 if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
+                    return;
+                }
+                if queue.is_empty() {
+                    finish_connect_load(&mut studio, player, my_cmd_gen);
                     return;
                 }
                 if cur_controlled.is_some() {
@@ -9172,6 +9196,7 @@ fn apply_connect_command(
                 if !snapshot.is_playing {
                     studio.publish_connect_snapshot(player);
                 }
+                finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
         other_sync_cmd => {
@@ -9348,6 +9373,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let pin_downloads = use_signal(|| Arc::new(PinDownloads::default()));
     let connect_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_cmd_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let connect_queue_edits = use_signal(ui::ConnectQueueEdits::default);
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_supervisor_running = use_signal(|| Arc::new(AtomicBool::new(false)));
     let volume_debounce_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9508,6 +9534,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         pin_downloads,
         connect_gen,
         connect_cmd_gen,
+        connect_queue_edits,
         transfers_gen,
         transfers_supervisor_running,
         volume_debounce_gen,

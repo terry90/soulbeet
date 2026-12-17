@@ -714,6 +714,13 @@ pub(super) fn route_hydrating_command(mut studio: WebStudioContext, cmd: &Player
     {
         return transfer.defer(cmd);
     }
+    if studio
+        .connect_queue_edits
+        .write()
+        .defer_local(generation, cmd)
+    {
+        return true;
+    }
     if matches!(
         cmd,
         PlayerCommand::TogglePlayPause
@@ -2051,6 +2058,10 @@ fn enter_remote_control_state(
             studio.send_connect(local_update(studio, paused_snap));
         }
 
+        // Outstanding local enqueues cannot be replayed against the device
+        // we are about to control, or block the next local command.
+        let mut edits = studio.connect_queue_edits;
+        edits.write().cancel();
         local_backup.set(Some(LocalPlaybackBackup {
             state: local_st,
             position_secs: local_pos,
@@ -2324,25 +2335,32 @@ async fn resolve_song_ids_with_cache(
     cache: HashMap<String, PlayerTrack>,
     requested_index: usize,
     queue_endless: Vec<bool>,
+    ticket: Option<u64>,
 ) -> (Vec<PlayerTrack>, usize) {
-    let generation = studio.destructive_transfer_gen();
-    let (mut tracks, index) = hydrate_connect_queue(
-        song_ids,
-        cache,
-        queue_endless,
-        requested_index,
-        |sid| {
+    let generation = *studio.transfer_gen.peek();
+    let (mut tracks, index) =
+        hydrate_connect_queue(song_ids, cache, queue_endless, requested_index, |sid| {
             let nav = nav.clone();
             async move {
-                if studio.destructive_transfer_gen() != generation {
+                let current = *studio.transfer_gen.peek();
+                let valid = match ticket {
+                    Some(ticket) => studio
+                        .connect_queue_edits
+                        .peek()
+                        .is_pending(current, ticket),
+                    None => current == generation,
+                };
+                if !valid {
                     return None;
                 }
                 let nav = nav?;
-                crate::navidrome_web::fetch_song(&nav, &sid).await.ok().flatten()
+                crate::navidrome_web::fetch_song(&nav, &sid)
+                    .await
+                    .ok()
+                    .flatten()
             }
-        },
-    )
-    .await;
+        })
+        .await;
     for track in &mut tracks {
         studio.normalize_pending_discovery_track(track);
         studio.apply_curation_overrides(track);
@@ -2358,6 +2376,51 @@ fn finish_connect_hydration(studio: &mut WebStudioContext, generation: u64) -> b
     }
     studio.connect_hydration_gen.set(None);
     *studio.transfer_gen.peek() == generation
+}
+
+#[cfg(feature = "web")]
+fn complete_connect_edit(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    ticket: u64,
+    next: bool,
+    tracks: Vec<PlayerTrack>,
+) {
+    let generation = *studio.transfer_gen.peek();
+    let edits = studio
+        .connect_queue_edits
+        .write()
+        .complete(generation, ticket, next, tracks);
+    for cmd in edits {
+        player.dispatch(cmd);
+    }
+}
+
+/// A failed load leaves the prior queue in place. In both cases subsequent
+/// edits belong to the surviving queue, unless a newer command won.
+#[cfg(feature = "web")]
+fn finish_connect_load(
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    generation: u64,
+    controlled_id: Signal<Option<String>>,
+    install: impl FnOnce(),
+) {
+    if !finish_connect_hydration(&mut studio, generation)
+        || controlled_id.peek().is_some()
+        || player.state_signal().peek().remote_device_id.is_some()
+    {
+        return;
+    }
+    install();
+    let current = *studio.transfer_gen.peek();
+    let edits = studio
+        .connect_queue_edits
+        .write()
+        .finish_load(generation, current);
+    for cmd in edits {
+        player.dispatch(cmd);
+    }
 }
 
 #[cfg(feature = "web")]
@@ -2422,6 +2485,7 @@ fn apply_remote_connect_command(
         return;
     }
 
+    let enqueue_next = matches!(&command, ConnectCommand::EnqueueNext { .. });
     match command {
         ConnectCommand::Play => {
             if !player.is_playing() {
@@ -2486,93 +2550,57 @@ fn apply_remote_connect_command(
                 studio.transfer_gen.set(my_gen);
                 let controlled_id = *controlled_device_id;
                 studio.connect_hydration_gen.set(Some(my_gen));
+                studio.connect_queue_edits.write().begin_load(my_gen);
                 spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
-                    if !finish_connect_hydration(&mut studio, my_gen)
-                        || tracks.is_empty()
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    player.replace_upcoming(tracks);
+                    let (tracks, _) = resolve_song_ids_with_cache(
+                        studio,
+                        nav,
+                        song_ids,
+                        cache,
+                        0,
+                        Vec::new(),
+                        None,
+                    )
+                    .await;
+                    finish_connect_load(studio, player, my_gen, controlled_id, || {
+                        if !tracks.is_empty() {
+                            player.replace_upcoming(tracks);
+                        }
+                    });
                 });
             }
         }
-        ConnectCommand::EnqueueNext { song_ids } => {
+        ConnectCommand::EnqueueNext { song_ids } | ConnectCommand::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
             }
+            let generation = *studio.transfer_gen.peek();
+            let ticket = studio.connect_queue_edits.write().reserve(generation);
             let cache = build_connect_metadata_cache(&studio, player, &[]);
-            let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
-            if all_cached {
+            if song_ids.iter().all(|id| cache.contains_key(id)) {
                 let (tracks, _) =
                     ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
-                if !tracks.is_empty() {
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_next_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                }
+                complete_connect_edit(studio, player, ticket, enqueue_next, tracks);
             } else {
                 let nav = studio.navidrome_info();
-                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
-                // remote enqueues never cancel one another while destructive queue changes still do.
-                let my_gen = studio.destructive_transfer_gen();
                 let controlled_id = *controlled_device_id;
                 spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
-                    if tracks.is_empty()
-                        || studio.destructive_transfer_gen() != my_gen
-                        || controlled_id.peek().is_some()
+                    let (tracks, _) = resolve_song_ids_with_cache(
+                        studio,
+                        nav,
+                        song_ids,
+                        cache,
+                        0,
+                        Vec::new(),
+                        Some(ticket),
+                    )
+                    .await;
+                    if controlled_id.peek().is_some()
                         || player.state_signal().peek().remote_device_id.is_some()
                     {
                         return;
                     }
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_next_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                });
-            }
-        }
-        ConnectCommand::EnqueueLast { song_ids } => {
-            if song_ids.is_empty() {
-                return;
-            }
-            let cache = build_connect_metadata_cache(&studio, player, &[]);
-            let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
-            if all_cached {
-                let (tracks, _) =
-                    ui::assemble_connect_queue(&song_ids, &[], 0, |id| cache.get(id).cloned());
-                if !tracks.is_empty() {
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_last_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
-                }
-            } else {
-                let nav = studio.navidrome_info();
-                // Do not increment `transfer_gen` for non-destructive enqueues so back-to-back
-                // remote enqueues never cancel one another while destructive queue changes still do.
-                let my_gen = studio.destructive_transfer_gen();
-                let controlled_id = *controlled_device_id;
-                spawn(async move {
-                    let (tracks, _) =
-                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, Vec::new()).await;
-                    if tracks.is_empty()
-                        || studio.destructive_transfer_gen() != my_gen
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    let before = *studio.transfer_gen.peek();
-                    player.enqueue_last_batch(tracks);
-                    let delta = studio.transfer_gen.peek().wrapping_sub(before);
-                    studio.record_remote_enqueue_delta(delta);
+                    complete_connect_edit(studio, player, ticket, enqueue_next, tracks);
                 });
             }
         }
@@ -2716,6 +2744,7 @@ fn apply_remote_connect_command(
                             cache,
                             requested_index,
                             origins,
+                            None,
                         )
                         .await;
                         let pending = studio
@@ -2760,6 +2789,8 @@ fn apply_remote_connect_command(
                                     }
                                 }
                             }
+                            let current = *studio.transfer_gen.peek();
+                            studio.connect_queue_edits.write().rebase(my_gen, current);
                         }
                     });
                 }
@@ -2771,6 +2802,7 @@ fn apply_remote_connect_command(
                 let controlled_id = *controlled_device_id;
                 let target_song_id = queue_ids.get(requested_index).cloned();
                 studio.connect_hydration_gen.set(Some(my_gen));
+                studio.connect_queue_edits.write().begin_load(my_gen);
                 spawn(async move {
                     let (tracks, cursor) = resolve_song_ids_with_cache(
                         studio,
@@ -2779,30 +2811,28 @@ fn apply_remote_connect_command(
                         cache,
                         requested_index,
                         snapshot.queue_endless,
+                        None,
                     )
                     .await;
-                    if !finish_connect_hydration(&mut studio, my_gen)
-                        || tracks.is_empty()
-                        || controlled_id.peek().is_some()
-                        || player.state_signal().peek().remote_device_id.is_some()
-                    {
-                        return;
-                    }
-                    let Some(idx) = resolve_hydrated_queue_index(
-                        &tracks,
-                        cursor,
-                        target_song_id.as_deref(),
-                    ) else {
-                        return;
-                    };
-                    if let Some(eng) = engine_for_spawn.as_ref() {
-                        eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
-                    }
-                    player.play_queue_with_autoplay(tracks, idx, should_play);
-                    player.set_playback_source(None, None);
-                    if target_secs > 0.0 {
-                        player.seek(target_secs);
-                    }
+                    finish_connect_load(studio, player, my_gen, controlled_id, || {
+                        let Some(idx) = resolve_hydrated_queue_index(
+                            &tracks,
+                            cursor,
+                            target_song_id.as_deref(),
+                        ) else {
+                            return;
+                        };
+                        if let Some(eng) = engine_for_spawn.as_ref() {
+                            eng.set_pending_transfer_seek(
+                                (target_secs > 0.0).then_some(target_secs),
+                            );
+                        }
+                        player.play_queue_with_autoplay(tracks, idx, should_play);
+                        player.set_playback_source(None, None);
+                        if target_secs > 0.0 {
+                            player.seek(target_secs);
+                        }
+                    });
                 });
             }
         }
@@ -2843,6 +2873,7 @@ fn apply_remote_connect_command(
             let engine_for_spawn = Rc::clone(&engine);
             let controlled_id = *controlled_device_id;
             studio.connect_hydration_gen.set(Some(my_gen));
+            studio.connect_queue_edits.write().begin_load(my_gen);
             spawn(async move {
                 let (tracks, cursor) = resolve_song_ids_with_cache(
                     studio,
@@ -2851,30 +2882,24 @@ fn apply_remote_connect_command(
                     cache,
                     start_index,
                     Vec::new(),
+                    None,
                 )
                 .await;
-                if !finish_connect_hydration(&mut studio, my_gen)
-                    || tracks.is_empty()
-                    || controlled_id.peek().is_some()
-                    || player.state_signal().peek().remote_device_id.is_some()
-                {
-                    return;
-                }
-                let Some(idx) = resolve_hydrated_queue_index(
-                    &tracks,
-                    cursor,
-                    target_song_id.as_deref(),
-                ) else {
-                    return;
-                };
-                if let Some(eng) = engine_for_spawn.as_ref() {
-                    eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
-                }
-                player.play_queue_with_autoplay(tracks, idx, autoplay);
-                player.set_playback_source(None, None);
-                if target_secs > 0.0 {
-                    player.seek(target_secs);
-                }
+                finish_connect_load(studio, player, my_gen, controlled_id, || {
+                    let Some(idx) =
+                        resolve_hydrated_queue_index(&tracks, cursor, target_song_id.as_deref())
+                    else {
+                        return;
+                    };
+                    if let Some(eng) = engine_for_spawn.as_ref() {
+                        eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
+                    }
+                    player.play_queue_with_autoplay(tracks, idx, autoplay);
+                    player.set_playback_source(None, None);
+                    if target_secs > 0.0 {
+                        player.seek(target_secs);
+                    }
+                });
             });
         }
     }

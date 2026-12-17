@@ -222,7 +222,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let transfer_gen = use_signal(|| 0u64);
     let connect_hydration_gen = use_signal(|| None::<u64>);
     let pending_connect_transfer = use_signal(|| None);
-    let remote_enqueue_gen_bumps = use_signal(|| 0u64);
+    let connect_queue_edits = use_signal(ui::ConnectQueueEdits::default);
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
     let archival_upgrades = use_signal(Vec::<ArchivalUpgradeJob>::new);
@@ -342,7 +342,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         transfer_gen,
         connect_hydration_gen,
         pending_connect_transfer,
-        remote_enqueue_gen_bumps,
+        connect_queue_edits,
         radio_req_gen,
         search_query_override,
         archival_upgrades,

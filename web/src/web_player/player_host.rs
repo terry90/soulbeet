@@ -1196,7 +1196,20 @@ pub(super) fn dispatch_local_player_command(
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
     ) {
-        let next = transfer_gen.peek().wrapping_add(1);
+        let previous = *transfer_gen.peek();
+        let next = previous.wrapping_add(1);
+        if matches!(
+            cmd,
+            PlayerCommand::EnqueueNext(_)
+                | PlayerCommand::EnqueueLast(_)
+                | PlayerCommand::EnqueueNextBatch(_)
+                | PlayerCommand::EnqueueLastBatch(_)
+        ) {
+            // An additive edit changes the snapshot, but must not invalidate
+            // other enqueues still resolving their metadata.
+            let mut edits = studio.connect_queue_edits;
+            edits.write().rebase(previous, next);
+        }
         transfer_gen.set(next);
     }
 
