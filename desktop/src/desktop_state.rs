@@ -2242,6 +2242,27 @@ fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlayback
     }
 }
 
+async fn load_session_tracks(
+    core: &SoulbeetCore,
+    ids: &[String],
+) -> Result<HashMap<String, PlayerTrack>, CoreError> {
+    let tracks = core.get_tracks_by_ids(ids).await?;
+    let disc = load_pending_discovery_map(core).await;
+    let cached = core
+        .auto_browse()
+        .offline_track_set_for(ids.iter().map(String::as_str))
+        .await?;
+    let offline = core.is_offline_only();
+    Ok(tracks
+        .into_iter()
+        .filter(|t| !offline || cached.contains(&t.id))
+        .map(|t| {
+            let track = local_track_to_player_track(&t, &cached, &disc);
+            (t.id, track)
+        })
+        .collect())
+}
+
 /// Remap by queue slot, including repeated songs. If the current song disappeared,
 /// start its neighbour at the beginning instead of seeking into a different song.
 fn restore_desktop_session(
@@ -2261,25 +2282,34 @@ fn restore_desktop_session(
             queue.push(track);
         }
     }
-    let saved = slots.get(session.current_index).copied().flatten();
-    let idx = slots
+    // Choose the next playable occurrence in listening order, then the nearest
+    // predecessor. A removed raw slot need not be adjacent to either in shuffle.
+    let mut order: Vec<_> = session.shuffle_order.iter().map(|&i| i as usize).collect();
+    let mut seen = HashSet::new();
+    let shuffled = !order.is_empty()
+        && order.len() == slots.len()
+        && order.iter().all(|&i| i < slots.len() && seen.insert(i));
+    if !shuffled {
+        order = (0..slots.len()).collect();
+    }
+    let cursor = order
         .iter()
-        .skip(session.current_index)
-        .flatten()
-        .next()
-        .copied()
-        .unwrap_or(queue.len().checked_sub(1)?);
-    let position = if saved.is_some() {
+        .position(|&i| i == session.current_index)
+        .unwrap_or(order.len());
+    let idx = order[cursor..]
+        .iter()
+        .chain(order[..cursor].iter().rev())
+        .find_map(|&i| slots[i])?;
+    let position = if slots
+        .get(session.current_index)
+        .is_some_and(Option::is_some)
+    {
         session.position_ms as f64 / 1000.0
     } else {
         0.0
     };
-    let order: Vec<_> = session
-        .shuffle_order
-        .iter()
-        .filter_map(|&idx| slots.get(idx as usize).copied().flatten())
-        .collect();
-    state.shuffle = !order.is_empty();
+    let order: Vec<_> = order.into_iter().filter_map(|i| slots[i]).collect();
+    state.shuffle = shuffled;
     state.hydrate_restored_session_with_shuffle_order(
         queue,
         idx,
@@ -2289,28 +2319,60 @@ fn restore_desktop_session(
     Some((state.current_track.clone()?, position))
 }
 
-/// The target was already recorded by `pin`. Register downloads against the
-/// active rules so removing a collection never leaves per-song pins behind.
-async fn download_pinned_tracks(
-    core: &SoulbeetCore,
-    target: &PinTarget,
-    missing: &[String],
-) -> usize {
-    let (_, source) = target.as_db_pair();
-    let mut remaining = missing.len();
-    for id in missing {
-        if core.is_offline_only() {
-            break;
-        }
-        match core
-            .download_track(id, &AudioQualityProfile::LosslessFlac, false, Some(&source))
-            .await
-        {
-            Ok(_) => remaining -= 1,
-            Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
+#[derive(Default)]
+struct PinDownloads {
+    serial: tokio::sync::Mutex<()>,
+    active: Mutex<Option<PinTarget>>,
+    cancelled: AtomicBool,
+}
+
+impl PinDownloads {
+    // The serial lock spans network I/O. Cancellation must never wait for it.
+    fn cancel(&self, target: Option<&PinTarget>) {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if target.is_none() || active.as_ref() == target {
+            self.cancelled.store(true, Ordering::Relaxed);
         }
     }
-    remaining
+
+    /// Call while holding `serial`. Register cancellation before the first
+    /// await so unpinning while SQLite checks a large collection also wins.
+    async fn download_pinned_tracks(
+        &self,
+        core: &SoulbeetCore,
+        target: &PinTarget,
+    ) -> Result<Option<(usize, usize)>, CoreError> {
+        {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            *active = Some(target.clone());
+            self.cancelled.store(false, Ordering::Relaxed);
+        }
+        let missing = core.cache().pending_manual_pin_tracks(target).await?;
+        let (_, source) = target.as_db_pair();
+        let mut completed = 0;
+        for id in &missing {
+            if self.cancelled.load(Ordering::Relaxed) || core.is_offline_only() {
+                return Ok(None);
+            }
+            // The collection owns the pin. Never create an additional song pin.
+            match core
+                .download_track_cancellable(
+                    id,
+                    &AudioQualityProfile::LosslessFlac,
+                    false,
+                    Some(&source),
+                    &self.cancelled,
+                )
+                .await
+            {
+                Ok(_) => completed += 1,
+                Err(_) if self.cancelled.load(Ordering::Relaxed) => return Ok(None),
+                Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
+            }
+        }
+        Ok((!self.cancelled.load(Ordering::Relaxed))
+            .then_some((completed, missing.len() - completed)))
+    }
 }
 
 /// Shared Dioxus context controlling the entire Desktop Studio app.
@@ -2384,7 +2446,7 @@ pub struct DesktopStudio {
     pub load_gen: Signal<Arc<AtomicU64>>,
     session_writes: Signal<Arc<SessionWrites>>,
     pending_session: Signal<Option<tokio::task::JoinHandle<()>>>,
-    pin_downloads: Signal<Arc<tokio::sync::Mutex<()>>>,
+    pin_downloads: Signal<Arc<PinDownloads>>,
     pub connect_gen: Signal<Arc<AtomicU64>>,
     pub connect_cmd_gen: Signal<Arc<AtomicU64>>,
     pub transfers_gen: Signal<Arc<AtomicU64>>,
@@ -3233,6 +3295,13 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
+                    // A pause or resume can land after the queue is installed but before
+                    // the source resolves. Loading with the original flag would undo it.
+                    let start_paused = match player.state_signal().peek().status {
+                        PlaybackStatus::Paused => true,
+                        PlaybackStatus::Playing => false,
+                        _ => start_paused,
+                    };
                     let mpv_src = playback_source_to_mpv(source);
                     if let Some(tx) = mpv_tx {
                         let _ = tx.try_send(MpvCommand::LoadTrack {
@@ -3746,6 +3815,9 @@ impl DesktopStudio {
     /// Applies a `PlayerCommand` strictly to Desktop's local `libmpv` audio engine and local
     /// `PlayerState` (used both in local mode and when executing incoming Connect commands).
     pub fn apply_local_player_command(&mut self, mut player: PlayerContext, cmd: PlayerCommand) {
+        if supersedes_connect_hydration(&cmd) {
+            self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
+        }
         let (
             prev_track_id,
             prev_queue_index,
@@ -4470,6 +4542,7 @@ impl DesktopStudio {
         self.bump_library();
 
         if enabled {
+            self.pin_downloads.peek().cancel(None);
             // Immediately sever Connect & Transfers WS and cancel reconnect supervisor loops.
             self.connect_gen.peek().fetch_add(1, Ordering::SeqCst);
             self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -6573,6 +6646,13 @@ impl DesktopStudio {
         });
     }
 
+    fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
+        self.core
+            .peek()
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, core))
+    }
+
     /// Once the library is current, repair missing or replaced audio for manual
     /// pins. Serialize with explicit downloads and never recreate a removed pin.
     fn refresh_pinned_downloads(
@@ -6595,26 +6675,20 @@ impl DesktopStudio {
             };
             let mut changed = false;
             for target in targets {
-                let _guard = downloads.lock().await;
-                if core.is_offline_only()
-                    || !studio
-                        .core
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|c| Arc::ptr_eq(c, &core))
-                {
+                let _guard = downloads.serial.lock().await;
+                if core.is_offline_only() || !studio.is_current_core(&core) {
                     return;
                 }
-                let missing = match core.cache().pending_manual_pin_tracks(&target).await {
-                    Ok(ids) if ids.is_empty() => continue,
-                    Ok(ids) => ids,
-                    Err(err) => {
-                        tracing::warn!("Failed to check offline pin: {err}");
-                        continue;
-                    }
-                };
-                let remaining = download_pinned_tracks(&core, &target, &missing).await;
-                changed |= remaining < missing.len();
+                let (completed, remaining) =
+                    match downloads.download_pinned_tracks(&core, &target).await {
+                        Ok(None) => continue,
+                        Ok(Some(result)) => result,
+                        Err(err) => {
+                            tracing::warn!("Failed to check offline pin: {err}");
+                            continue;
+                        }
+                    };
+                changed |= completed > 0;
                 if let Some((_, label)) = &requested {
                     if remaining > 0 {
                         studio.show_notice(format!(
@@ -6623,7 +6697,7 @@ impl DesktopStudio {
                     }
                 }
             }
-            if changed {
+            if changed && studio.is_current_core(&core) {
                 studio.refresh_cache_and_playlists().await;
                 studio.spawn_refresh_contextual_mixes();
                 studio.bump_library();
@@ -6637,7 +6711,11 @@ impl DesktopStudio {
         };
         let mut studio = *self;
         spawn(async move {
-            match core.pin(&target).await {
+            let result = core.pin(&target).await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            match result {
                 Ok(missing_ids) => {
                     let total = missing_ids.len();
                     studio.status_toast.set(Some(if total == 0 {
@@ -6668,10 +6746,16 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
+        self.pin_downloads.peek().cancel(Some(&target));
         let mut studio = *self;
         spawn(async move {
-            match core.unpin(&target).await {
+            let result = core.unpin(&target).await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            match result {
                 Ok(_) => {
+                    studio.pin_downloads.peek().cancel(Some(&target));
                     studio.show_notice(format!("Unpinned “{label}”"));
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
@@ -7543,14 +7627,7 @@ impl DesktopStudio {
         if session.queue_track_ids.is_empty() {
             return Ok(());
         }
-        let cached = load_cached_track_ids(core).await;
-        let disc = load_pending_discovery_map(core).await;
-        let tracks: HashMap<_, _> = core
-            .get_tracks_by_ids(&session.queue_track_ids)
-            .await?
-            .into_iter()
-            .map(|t| (t.id.clone(), t))
-            .collect();
+        let tracks = load_session_tracks(core, &session.queue_track_ids).await?;
 
         // Loading the library may race a new queue, a Clear, or a switch to another device.
         if self.session_writes.peek().revision.load(Ordering::SeqCst) != revision
@@ -7564,11 +7641,10 @@ impl DesktopStudio {
         {
             return Ok(());
         }
-        let restored = restore_desktop_session(&mut player.state_signal().write(), &session, |id| {
-            tracks
-                .get(id)
-                .map(|t| local_track_to_player_track(t, &cached, &disc))
-        });
+        let restored =
+            restore_desktop_session(&mut player.state_signal().write(), &session, |id| {
+                tracks.get(id).cloned()
+            });
         if let Some((track, position)) = restored {
             player.set_progress(position, track.duration_secs.map(f64::from).unwrap_or(0.0));
             self.load_current_track_in_mpv(
@@ -7609,6 +7685,7 @@ impl DesktopStudio {
             match SoulbeetCore::init(client_cfg).await {
                 Ok(core) => {
                     let core = Arc::new(core);
+                    studio.pin_downloads.peek().cancel(None);
                     studio.core.set(Some(core.clone()));
                     if let Ok(endless_settings) = core.get_endless_settings().await {
                         let clean = endless_settings.sanitized();
@@ -7724,6 +7801,7 @@ impl DesktopStudio {
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
         self.bootstrap.set(None);
+        self.pin_downloads.peek().cancel(None);
         self.core.set(None);
         self.playlists.set(Vec::new());
         self.selected_playlist_id.set(None);
@@ -8762,6 +8840,24 @@ async fn hydrate_connect_tracks(
     (queue, idx)
 }
 
+/// A selection or transport action on the local queue wins over a replacement
+/// still resolving song IDs. Additive edits and player callbacks may run concurrently.
+fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
+    matches!(
+        cmd,
+        PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::SelectQueueIndex(_)
+            | PlayerCommand::ClearQueue
+            | PlayerCommand::TogglePlayPause
+            | PlayerCommand::Next
+            | PlayerCommand::Previous
+            | PlayerCommand::Seek(_)
+    )
+}
+
 fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -9249,7 +9345,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let session_writes = use_signal(|| Arc::new(SessionWrites::default()));
     let pending_session = use_signal(|| None);
-    let pin_downloads = use_signal(|| Arc::new(tokio::sync::Mutex::new(())));
+    let pin_downloads = use_signal(|| Arc::new(PinDownloads::default()));
     let connect_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_cmd_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -11109,6 +11205,28 @@ mod tests {
     }
 
     #[test]
+    fn local_transport_supersedes_connect_hydration_but_enqueues_can_complete_together() {
+        for cmd in [
+            PlayerCommand::TogglePlayPause,
+            PlayerCommand::Next,
+            PlayerCommand::Previous,
+            PlayerCommand::SelectQueueIndex(2),
+            PlayerCommand::PlayTrack(PlayerTrack::default()),
+            PlayerCommand::ClearQueue,
+        ] {
+            assert!(supersedes_connect_hydration(&cmd));
+        }
+        for cmd in [
+            PlayerCommand::TrackEnded,
+            PlayerCommand::SetVolume(0.5),
+            PlayerCommand::EnqueueNextBatch(Vec::new()),
+            PlayerCommand::EnqueueLastBatch(Vec::new()),
+        ] {
+            assert!(!supersedes_connect_hydration(&cmd));
+        }
+    }
+
+    #[test]
     fn connect_snapshot_roundtrip_preserves_endless_flag() {
         let mut st = PlayerState::default();
         st.endless = false;
@@ -11272,9 +11390,84 @@ mod tests {
         assert_eq!((track.id.as_str(), pos), ("c", 0.0));
     }
 
+    #[test]
+    fn missing_song_resumes_at_the_next_shuffled_slot_or_the_previous_at_the_end() {
+        let mut state = PlayerState::default();
+        state.shuffle = true;
+        for order in [[1, 0, 2], [2, 0, 1]] {
+            state.hydrate_restored_session_with_shuffle_order(
+                vec![song("a"), song("gone"), song("c")],
+                1,
+                PlaybackStatus::Playing,
+                Some(&order),
+            );
+            let saved = desktop_session(&state, 42.0);
+            let (track, pos) =
+                restore_desktop_session(&mut state, &saved, |id| (id != "gone").then(|| song(id)))
+                    .unwrap();
+            assert_eq!((track.id.as_str(), pos), ("a", 0.0));
+            assert!(state.shuffle);
+        }
+    }
+
     #[tokio::test]
-    async fn album_download_protects_only_the_separately_pinned_song_after_unpin() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    async fn offline_desktop_resume_excludes_missing_and_truncated_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(test_client_config(tmp.path()))
+            .await
+            .unwrap();
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(
+            vec![song("uncached"), song("short"), song("gone"), song("full")],
+            0,
+            PlaybackStatus::Playing,
+        );
+        let saved = desktop_session(&state, 9.0);
+        for id in &saved.queue_track_ids {
+            sqlx::query(
+                "INSERT INTO tracks (id, title, artist_name, album_name, updated_at) \
+                 VALUES (?, 'Song', 'Band', 'LP', 1)",
+            )
+            .bind(id)
+            .execute(core.pool())
+            .await
+            .unwrap();
+            if id == "uncached" {
+                continue;
+            }
+            let path = tmp.path().join(id);
+            std::fs::write(&path, b"fLaC").unwrap();
+            core.cache()
+                .register_cached_file(id, &path, "flac", None, 4, false, None, 1)
+                .await
+                .unwrap();
+            match id.as_str() {
+                "short" => std::fs::write(&path, b"fL").unwrap(),
+                "gone" => std::fs::remove_file(&path).unwrap(),
+                _ => {}
+            }
+        }
+        let tracks = load_session_tracks(&core, &saved.queue_track_ids)
+            .await
+            .unwrap();
+        let (track, pos) =
+            restore_desktop_session(&mut state, &saved, |id| tracks.get(id).cloned()).unwrap();
+        assert_eq!((track.id.as_str(), pos), ("full", 0.0));
+        assert_eq!(state.queue.len(), 1);
+        core.set_offline_only(false);
+        let tracks = load_session_tracks(&core, &saved.queue_track_ids)
+            .await
+            .unwrap();
+        assert_eq!(tracks.len(), 4);
+        assert!(!tracks["short"].is_offline_cached);
+    }
+
+    async fn pinned_album_fixture() -> (
+        tempfile::TempDir,
+        SoulbeetCore,
+        PinTarget,
+        tokio::net::TcpListener,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = test_client_config(tmp.path());
@@ -11287,24 +11480,6 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         });
-        let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut lines = BufReader::new(&mut stream).lines();
-                while let Some(line) = lines.next_line().await.unwrap() {
-                    if line.is_empty() {
-                        break;
-                    }
-                }
-                stream
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\
-                        Content-Length: 4\r\nConnection: close\r\n\r\nfLaC",
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
         let core = SoulbeetCore::init(cfg).await.unwrap();
         sqlx::query(
             "INSERT INTO tracks (id, title, artist_name, album_id, album_name, updated_at) \
@@ -11316,7 +11491,60 @@ mod tests {
         let album = PinTarget::Album("lp".into());
         let missing = core.pin(&album).await.unwrap();
         assert_eq!(missing.len(), 2);
-        assert_eq!(download_pinned_tracks(&core, &album, &missing).await, 0);
+        (tmp, core, album, listener)
+    }
+
+    async fn serve_download(listener: &tokio::net::TcpListener, before_reply: impl FnOnce()) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut stream).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+        }
+        before_reply();
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\
+                  Content-Length: 4\r\nConnection: close\r\n\r\nfLaC",
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unpin_and_account_switch_stop_an_in_flight_collection() {
+        for account_switch in [false, true] {
+            let (_tmp, core, album, listener) = pinned_album_fixture().await;
+            let downloads = PinDownloads::default();
+            let _guard = downloads.serial.lock().await;
+            let (result, ()) = tokio::join!(
+                downloads.download_pinned_tracks(&core, &album),
+                serve_download(&listener, || {
+                    downloads.cancel((!account_switch).then_some(&album));
+                })
+            );
+            assert!(result.unwrap().is_none());
+            assert!(core.cache().list_offline_tracks().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn album_download_protects_only_the_separately_pinned_song_after_unpin() {
+        let (_tmp, core, album, listener) = pinned_album_fixture().await;
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                serve_download(&listener, || {}).await;
+            }
+        });
+        let downloads = PinDownloads::default();
+        let _guard = downloads.serial.lock().await;
+        let result = downloads
+            .download_pinned_tracks(&core, &album)
+            .await
+            .unwrap();
+        assert_eq!(result, Some((2, 0)));
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();
         core.unpin(&album).await.unwrap();
