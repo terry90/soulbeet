@@ -1136,7 +1136,10 @@ pub(crate) async fn bootstrap_slskd_from_env_in(
         return Ok(false);
     };
 
-    AppConfig::set_in(&mut *tx, keys::SLSKD_URL, url).await?;
+    // A typo on first launch must not consume the one-time setup. Validate
+    // only when seeding, so an old environment cannot break saved settings.
+    let url = crate::server_fns::settings::validate_slskd_url(url)?;
+    AppConfig::set_in(&mut *tx, keys::SLSKD_URL, &url).await?;
     if let Some(key) = api_key {
         let existing_key = AppConfig::get_in(&mut *tx, keys::SLSKD_API_KEY).await?;
         if existing_key.as_deref().is_none_or(|v| v.trim().is_empty()) {
@@ -3196,6 +3199,34 @@ mod tests {
             Ok(false)
         );
         assert_eq!(AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn invalid_slskd_environment_does_not_consume_first_setup() {
+        let db = test_db::migrated().await;
+        let secret = crate::secret_key::SecretKey::new("k".repeat(32));
+        let bad = || bootstrap_slskd_from_env_in(&db, &secret, Some("slskd"), Some("key"));
+        assert!(bad().await.is_err());
+        for field in [
+            keys::SLSKD_URL,
+            keys::SLSKD_API_KEY,
+            SLSKD_ENV_BOOTSTRAPPED_KEY,
+        ] {
+            assert_eq!(AppConfig::get_in(&db, field).await.unwrap(), None);
+        }
+        let url = "http://slskd:5030";
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, &secret, Some(url), Some("key")).await,
+            Ok(true)
+        );
+        assert_eq!(bad().await, Ok(false));
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_URL)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(url)
+        );
     }
 
     #[tokio::test]

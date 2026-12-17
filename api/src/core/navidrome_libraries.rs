@@ -1035,13 +1035,19 @@ mod tests {
 
         let stub = NavidromeStub::start();
         let navi = NavidromeFor(Ok(stub.client()));
-        stub.answer("/api/library", &[r#"[
+        stub.answer(
+            "/api/library",
+            &[r#"[
             {"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true},
             {"id":2,"name":"alice","path":"/music/alice","defaultNewUsers":false}
-        ]"#]);
-        stub.answer("/api/user", &[r#"[{"id":"nd-alice","userName":"alice","isAdmin":false,
+        ]"#],
+        );
+        stub.answer(
+            "/api/user",
+            &[r#"[{"id":"nd-alice","userName":"alice","isAdmin":false,
             "libraries":[{"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true}]
-        }]"#]);
+        }]"#],
+        );
         stub.answer("/api/user/nd-alice/library", &["[]"]);
 
         let attempt = sync_once_in(&db, &navi, Some(dir.path())).await;
