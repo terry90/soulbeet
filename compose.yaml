@@ -36,7 +36,9 @@ services:
       # Still editable in Settings > Connections & Backends.
       # - NAVIDROME_ADMIN_USER=admin
       # - NAVIDROME_ADMIN_PASSWORD=
-      # Optional (:full image only): background worker concurrency for local Sonic audio analysis
+      # Set SONIC=false in .env to skip audio analysis while keeping all full-image plugins.
+      - SONIC=${SONIC:-true}
+      # Optional (:full image only): background worker concurrency for local audio analysis
       # used by Endless playback and Start Radio (default: 1, max: 4; yields during downloads/imports).
       # - SOULBEET_SONIC_WORKERS=1
     volumes:

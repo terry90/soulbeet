@@ -142,6 +142,8 @@ pub struct SonicNeighborsResponse {
 pub enum SonicIndexerState {
     #[default]
     Unavailable,
+    /// Turned off at server startup, independent of the installed edition.
+    Disabled,
     Idle,
     Indexing,
     Yielding,

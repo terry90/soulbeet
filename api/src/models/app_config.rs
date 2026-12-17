@@ -6,6 +6,8 @@ use crate::db::DB;
 use sqlx::{Executor, Sqlite};
 
 pub mod keys {
+    /// Admin pause survives restarts independently of the SONIC startup switch.
+    pub const SONIC_PAUSED: &str = "sonic_paused";
     pub const SLSKD_API_KEY: &str = "slskd_api_key";
     pub const SLSKD_URL: &str = "slskd_url";
     /// This install's id, made on first use: what tells two installs sharing a downloads

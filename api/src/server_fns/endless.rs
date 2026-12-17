@@ -60,6 +60,7 @@ pub async fn control_sonic_indexer(
     action: SonicControlAction,
 ) -> Result<SonicIndexStatus, ServerFnError> {
     crate::core::sonic::SONIC
-        .control(action)
+        .control_in(&crate::db::DB, action)
+        .await
         .map_err(failure_error)
 }

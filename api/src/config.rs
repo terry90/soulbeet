@@ -576,6 +576,8 @@ pub struct AppConfig {
     registration_rate_limit: usize,
     /// Why `MCP` switches MCP access off; None when it is on
     mcp_off: Option<String>,
+    /// Startup permission for audio matching. An admin can pause it separately.
+    sonic_enabled: bool,
     /// HTTP server port (default: 9765)
     pub port: u16,
     /// HTTP server bind address (default: "0.0.0.0")
@@ -703,6 +705,7 @@ impl AppConfig {
                     .map(str::trim)
                     .filter(|v| !v.is_empty()),
             ),
+            sonic_enabled: parse_sonic_enabled(std::env::var("SONIC").ok().as_deref()),
             port: std::env::var("PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
@@ -717,6 +720,10 @@ impl AppConfig {
     /// What the YouTube Music backend's helper runs with.
     pub fn ytdlp_tools(&self) -> &soulbeet::ytdlp::Tools {
         &self.ytdlp
+    }
+
+    pub(crate) fn sonic_enabled(&self) -> bool {
+        self.sonic_enabled
     }
 
     /// OpenID Connect sign-in settings, when configured.
@@ -888,6 +895,16 @@ pub(crate) fn parse_trust_proxy_headers(value: Option<&str>) -> bool {
     parse_bool_setting("TRUST_PROXY_HEADERS", value, true)
 }
 
+#[cfg(feature = "server")]
+fn parse_sonic_enabled(value: Option<&str>) -> bool {
+    let value = value.map(str::trim).filter(|s| !s.is_empty());
+    match value {
+        Some(s) if s.eq_ignore_ascii_case("off") => false,
+        Some(s) if s.eq_ignore_ascii_case("on") => true,
+        _ => parse_bool_setting("SONIC", value, true),
+    }
+}
+
 /// Startup warning emitted when forwarded proxy headers are trusted without a pinned `PUBLIC_URL`.
 #[cfg(feature = "server")]
 pub(crate) fn trust_proxy_headers_warning(
@@ -921,6 +938,17 @@ pub static CONFIG: LazyLock<AppConfig> = LazyLock::new(AppConfig::from_env);
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_matching_is_enabled_by_default_and_accepts_explicit_opt_out() {
+        assert!(parse_sonic_enabled(None));
+        for value in ["", "  ", "TRUE", "1", "yes", "on", "invalid"] {
+            assert!(parse_sonic_enabled(Some(value)), "{value}");
+        }
+        for value in ["false", " FALSE ", "0", "no", "Off"] {
+            assert!(!parse_sonic_enabled(Some(value)), "{value}");
+        }
+    }
 
     #[test]
     fn the_youtube_helper_runs_from_the_full_image_unless_told_otherwise() {

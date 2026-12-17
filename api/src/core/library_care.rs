@@ -1652,9 +1652,12 @@ pub(crate) fn compose_system_readiness(
             id: "audio_analysis".into(),
             title: "Audio Analysis".into(),
             severity: ReadinessSeverity::Optional,
-            summary:
-                "Deep sound matching is an optional add-on in the full edition. Your library, mixes, and Endless Playback still work normally."
-                    .into(),
+            summary: if inputs.audio_analysis_state == shared::endless::SonicIndexerState::Disabled
+            {
+                "Audio analysis is turned off on this server. Your library, mixes, and Endless Playback still work normally.".into()
+            } else {
+                "The full edition can match songs by how they sound. Your library, mixes, and Endless Playback still work normally.".into()
+            },
             impact: None,
             fix_hint: None,
             action_label: None,
