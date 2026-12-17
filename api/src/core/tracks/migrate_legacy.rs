@@ -666,9 +666,8 @@ async fn scan_client_for_actor(
         .map(|(_, client)| client)
 }
 
-/// Restores `snapshot` (rating, star, and static playlist memberships) onto `new_song_id`,
-/// preserving exact static playlist order and propagating every API failure.
-pub(crate) async fn restore_song_annotations(
+/// Restore the listener's rating and star once, independently of any playlist retries.
+pub(crate) async fn restore_song_rating_and_star(
     navi: &NavidromeClient,
     snapshot: &NavidromeAnnotationSnapshot,
     new_song_id: &str,
@@ -687,15 +686,6 @@ pub(crate) async fn restore_song_annotations(
             errors.push(format!(
                 "Could not restore star on song '{new_song_id}': {e}"
             ));
-        }
-    }
-    if !snapshot.static_playlist_ids.is_empty() {
-        let mut subs = HashMap::new();
-        subs.insert(snapshot.source_song_id.clone(), new_song_id.to_string());
-        for pl_id in &snapshot.static_playlist_ids {
-            if let Err(errs) = replace_playlist_tracks_in_place(navi, pl_id, &subs, true).await {
-                errors.extend(errs);
-            }
         }
     }
     if errors.is_empty() {

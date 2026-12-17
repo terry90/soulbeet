@@ -757,6 +757,27 @@ pub(crate) async fn update_item_result_with_remaining_in(
     choices: Option<&MatchChoices>,
     remaining: Option<&[ManifestFile]>,
 ) -> Result<(LibraryImportBatch, LibraryImportItem), String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let updated = update_item_result_with_remaining_tx(
+        &mut tx, batch_id, item_id, status, skip_kind, failure, choices, remaining,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// A move also needs to save its pending Navidrome transfers before commit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_item_result_with_remaining_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    batch_id: &str,
+    item_id: &str,
+    status: LibraryImportItemStatus,
+    skip_kind: Option<&str>,
+    failure: Option<&Failure>,
+    choices: Option<&MatchChoices>,
+    remaining: Option<&[ManifestFile]>,
+) -> Result<(LibraryImportBatch, LibraryImportItem), String> {
     let failure_json = failure
         .map(serde_json::to_string)
         .transpose()
@@ -766,9 +787,7 @@ pub(crate) async fn update_item_result_with_remaining_in(
         .transpose()
         .map_err(|e| e.to_string())?;
 
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE library_import_items \
          SET status = ?, skip_kind = ?, failure_json = ?, choices_json = ?, \
              updated_at = datetime('now') \
@@ -780,9 +799,12 @@ pub(crate) async fn update_item_result_with_remaining_in(
     .bind(choices_json)
     .bind(item_id)
     .bind(batch_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("The import item no longer belongs to this batch.".into());
+    }
 
     if let Some(files) = remaining {
         let single_path = match files {
@@ -809,28 +831,27 @@ pub(crate) async fn update_item_result_with_remaining_in(
         .bind(files.len() > 1)
         .bind(item_id)
         .bind(batch_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
     }
 
-    recalc_batch_counters_tx(&mut tx, batch_id).await?;
+    recalc_batch_counters_tx(tx, batch_id).await?;
 
     let batch_q = format!("{BATCH_SELECT} WHERE id = ?");
     let batch_row = sqlx::query_as::<_, BatchRow>(&batch_q)
         .bind(batch_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
 
     let item_q = format!("{ITEM_SELECT} WHERE id = ?");
     let item_row = sqlx::query_as::<_, ItemRow>(&item_q)
         .bind(item_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
 
-    tx.commit().await.map_err(|e| e.to_string())?;
     Ok((
         LibraryImportBatch::try_from(batch_row)?,
         LibraryImportItem::try_from(item_row)?,

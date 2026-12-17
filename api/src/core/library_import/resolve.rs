@@ -5,9 +5,10 @@ use crate::core::database_failure;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::runner::{
     classify_import_result, emit_batch_event, get_batch_detail_in, is_source_in_place,
-    match_annotations_to_imported, remaining_files, restore_navidrome_annotations,
-    snapshot_navidrome_annotations, trigger_navidrome_scan_best_effort, LibraryImportCoordinator,
-    ANNOTATION_RESTORE_SCAN_WAIT_MAX, COORDINATOR,
+    match_annotations_to_imported, record_import_result_in, remaining_files,
+    restore_navidrome_annotations, snapshot_navidrome_annotations,
+    trigger_navidrome_scan_best_effort, LibraryImportCoordinator, ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+    COORDINATOR,
 };
 use crate::core::library_import::scan::validated_unit_files_in;
 use crate::core::library_import::tag_edits::PendingTagEdits;
@@ -425,15 +426,16 @@ pub(crate) async fn resolve_item_in(
                     &mut saved_annotations,
                 );
 
-                let (updated_batch, updated_item) = update_item_result_with_remaining_in(
+                let (updated_batch, updated_item) = record_import_result_in(
                     &db_bg,
-                    &batch_bg.id,
-                    &item_bg.id,
+                    &batch_bg,
+                    &item_bg,
                     status,
                     skip_kind.as_deref(),
                     failure.as_ref(),
                     choices.as_ref(),
                     (!manifest.is_empty()).then_some(manifest.as_slice()),
+                    &pending_restores,
                 )
                 .await
                 .map_err(|e| database_failure(Stage::Import, e))?;
@@ -1987,6 +1989,10 @@ mod tests {
         navi.answer(
             "/api/playlist",
             &[r#"[{"id":"pl-manual","name":"Manual Favs","ownerName":"alice","public":false,"rules":null}]"#],
+        );
+        navi.answer(
+            "/api/playlist/pl-manual",
+            &[r#"{"id":"pl-manual","name":"Manual Favs","ownerName":"alice","songCount":1}"#],
         );
         let pl_tracks = serde_json::json!([{
             "id": "1",

@@ -434,8 +434,13 @@ impl ArchivalUpgradeRow {
     }
 
     pub async fn count_downloading_in(db: &SqlitePool) -> Result<i64, String> {
+        // A verified import waiting on playlist edits no longer occupies a transfer slot.
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM archival_upgrade_jobs WHERE status = 'downloading'",
+            "SELECT COUNT(*) FROM archival_upgrade_jobs AS job \
+             LEFT JOIN app_config AS ctx ON ctx.key = 'archival_context:' || job.id \
+             WHERE job.status = 'downloading' \
+               AND (CASE WHEN json_valid(ctx.value) \
+                         THEN json_extract(ctx.value, '$.pending_playlists') END) IS NULL",
         )
         .fetch_one(db)
         .await

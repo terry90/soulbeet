@@ -20,8 +20,7 @@ use crate::models::library_import::{
     get_latest_batch_for_user_in, list_batches_for_user_in, list_items_for_batch_in,
     mark_items_importing_in, next_pending_items_in, pending_audio_files_in, recover_interrupted_in,
     reset_importing_items_for_batch_in, reset_items_to_pending_in, transition_batch_status_in,
-    update_item_result_in, update_item_result_with_remaining_in, NewLibraryImportBatch,
-    NewLibraryImportItem,
+    update_item_result_in, NewLibraryImportBatch, NewLibraryImportItem,
 };
 use shared::download::{DownloadEvent, MatchChoices, MatchKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -45,7 +44,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 mod annotations;
-pub(crate) use annotations::restore_navidrome_annotations;
+pub(crate) use annotations::{record_import_result_in, restore_navidrome_annotations};
 
 /// Maximum number of contiguous same-kind units batched into one `register_in_place_batch` call.
 const REGISTER_CHUNK_SIZE: usize = 20;
@@ -1152,29 +1151,29 @@ async fn run_batch_worker(
             continue;
         }
         imported_in_run |= matches!(result.outcome, ImportOutcome::Imported { .. });
-        pending_restores.extend(match_annotations_to_imported(
-            &files,
-            &target_path,
-            &result,
-            &mut saved_annotations,
-        ));
+        let moved =
+            match_annotations_to_imported(&files, &target_path, &result, &mut saved_annotations);
         let remaining = remaining_files(&result, &files, &files);
         manifest.retain(|entry| remaining.contains(&entry.path));
         let (status, skip_kind, failure, choices) =
             classify_import_result(&result, item.is_album_dir, None, remaining.len());
-        match update_item_result_with_remaining_in(
+        match record_import_result_in(
             &db,
-            &batch_id,
-            &item.id,
+            &initial_batch,
+            item,
             status,
             skip_kind.as_deref(),
             failure.as_ref(),
             choices.as_ref(),
             (!manifest.is_empty()).then_some(manifest.as_slice()),
+            &moved,
         )
         .await
         {
-            Ok((batch, updated)) => emit_batch_event(&batch, Some(updated)).await,
+            Ok((batch, updated)) => {
+                pending_restores.extend(moved);
+                emit_batch_event(&batch, Some(updated)).await;
+            }
             Err(e) => {
                 warn!("Library import batch {batch_id} could not record outcome: {e}");
                 fail_running_batch(&db, &batch_id, &e).await;
@@ -1930,6 +1929,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_move_commits_its_annotations_before_the_next_item_or_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, _) = setup_db_and_folder(&dir.path().canonicalize().unwrap()).await;
+        let source = lib.join("incoming");
+        std::fs::create_dir(&source).unwrap();
+        let items: Vec<_> = ["01.flac", "02.flac"]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, name)| {
+                let path = source.join(name);
+                std::fs::write(&path, b"one").unwrap();
+                NewLibraryImportItem {
+                    id: name.into(),
+                    seq: seq as u64,
+                    source_path: path.to_string_lossy().into_owned(),
+                    display_name: name.into(),
+                    is_album_dir: false,
+                    audio_files: vec![path],
+                }
+            })
+            .collect();
+        let batch = create_batch_with_items_in(
+            &db,
+            &NewLibraryImportBatch {
+                id: "interrupted".into(),
+                user_id: "alice".into(),
+                target_folder_id: "f-alice".into(),
+                target_path: lib.to_string_lossy().into_owned(),
+                source_path: source.to_string_lossy().into_owned(),
+                mode: LibraryImportMode::TagAndOrganize,
+                status: LibraryImportBatchStatus::Running,
+                total_units: 2,
+                total_files: 2,
+                already_indexed_files: 0,
+                origin: LibraryImportOrigin::Ui,
+            },
+            &items,
+        )
+        .await
+        .unwrap();
+        let navi = navidrome_with_starred_track(&lib, "incoming/01.flac");
+        let client = Arc::new(NavidromeFor(Ok(navi.client())));
+        let stub = Arc::new(StubImporter::new().moving_files().held());
+        let mut result = imported();
+        result.imported_source_paths = vec![source.join("01.flac")];
+        if let ImportOutcome::Imported { items, .. } = &mut result.outcome {
+            items[0].path = "01.flac".into();
+        }
+        stub.script(result);
+        stub.release(1);
+        let worker = tokio::spawn(run_batch_worker(
+            Arc::default(),
+            db.clone(),
+            ImportQueue::new(RecordingDeps::new(stub.clone())),
+            client.clone(),
+            batch.clone(),
+            Arc::default(),
+        ));
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while stub.calls() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("second import never started");
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(!navi.asked().iter().any(|url| url == "/rest/startScan"));
+        assert!(!source.join("01.flac").exists());
+        assert_eq!(recover_interrupted_in(&db).await.unwrap(), (1, 1));
+        let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(items[0].status, LibraryImportItemStatus::Imported);
+        assert_eq!(items[1].status, LibraryImportItemStatus::Pending);
+        // The resumed batch will only snapshot 02. The retry worker has to
+        // recover everything about 01 from the committed database rows.
+        navi.answer(
+            "/rest/getScanStatus",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:05:00Z"}}}"#],
+        );
+        let song = serde_json::json!({
+            "id":"new", "title":"a", "artist":"Zzqx Artist", "album":"Qzz Album", "albumArtist":"Zzqx Artist",
+            "path":"01.flac", "size":3, "libraryId":2, "libraryPath":lib,
+            "missing":false, "updatedAt":"2026-11-14T21:05:00Z"
+        });
+        navi.answer("/api/song", &[&serde_json::json!([song]).to_string()]);
+        for _ in 0..2 {
+            annotations::retry(&db, client.as_ref(), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(navi.posted("/rest/setRating").len(), 1);
+        assert_eq!(navi.posted("/rest/star").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn annotation_write_failure_rolls_back_the_item_and_its_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, lib, _) = setup_db_and_folder(&dir.path().canonicalize().unwrap()).await;
+        let track = lib.join("01.flac");
+        std::fs::write(&track, b"one").unwrap();
+        let navi = navidrome_with_starred_track(&lib, "01.flac");
+        let stub = Arc::new(StubImporter::new());
+        let mut result = imported();
+        result.imported_source_paths = vec![track.clone()];
+        if let ImportOutcome::Imported { items, .. } = &mut result.outcome {
+            items[0].path = track;
+        }
+        stub.script(result);
+        sqlx::query(
+            "CREATE TRIGGER reject_restore BEFORE INSERT ON library_import_annotation_restores
+             BEGIN SELECT RAISE(ABORT, 'annotation write failed'); END",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            ImportQueue::new(RecordingDeps::new(stub)),
+            Arc::new(NavidromeFor(Ok(navi.client()))),
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while coord.has_active_for_user("alice") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("worker did not stop after the failed transaction");
+        let saved = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+        assert_eq!(saved.status, LibraryImportBatchStatus::Failed);
+        assert!(saved.error.unwrap().contains("annotation write failed"));
+        assert_eq!((saved.completed_units, saved.imported_units), (0, 0));
+        let (items, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(items[0].status, LibraryImportItemStatus::Importing);
+    }
+
+    #[tokio::test]
     async fn startup_recovery_pauses_running_batches_and_resets_importing_items_and_resumes_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -2216,7 +2363,9 @@ mod tests {
         let (after, _) = list_items_for_batch_in(&db, &batch.id, None, 10, 0)
             .await
             .unwrap();
-        assert!(after.iter().all(|it| it.status == LibraryImportItemStatus::Pending));
+        assert!(after
+            .iter()
+            .all(|it| it.status == LibraryImportItemStatus::Pending));
     }
 
     #[cfg(unix)]
@@ -2320,6 +2469,9 @@ mod tests {
                     "/api/playlist",
                     &[r#"[{"id":"pl","name":"Favorites","ownerName":"alice"}]"#],
                 );
+                let initial = r#"{"id":"pl","name":"Favorites","ownerName":"alice","songCount":1}"#;
+                let added = r#"{"id":"pl","name":"Favorites","ownerName":"alice","songCount":2}"#;
+                navi.answer("/api/playlist/pl", &[initial, initial, added]);
                 let old = serde_json::json!({
                     "id":"1","mediaFileId":"starred-a","title":"A","artist":"Artist",
                     "album":"Album","albumArtist":"Artist","path":"track.flac",
@@ -2331,6 +2483,8 @@ mod tests {
                 new["mediaFileId"] = "new".into();
                 let before = serde_json::json!([old]).to_string();
                 let after = serde_json::json!([old, new]).to_string();
+                new["id"] = "1".into();
+                let final_rows = serde_json::json!([new]).to_string();
                 // The append succeeds. Its read-back fails, then returns
                 // stale rows before finally showing the new song.
                 navi.answer_with_status(
@@ -2341,7 +2495,14 @@ mod tests {
                         (500, "failed"),
                         (200, &before),
                         (200, &after),
+                        (200, &final_rows),
                     ],
+                );
+                navi.answer_when(
+                    "/api/playlist/pl/tracks",
+                    "id=1",
+                    200,
+                    crate::test_navidrome::OK,
                 );
             } else {
                 navi.answer(
@@ -2362,6 +2523,7 @@ mod tests {
             items[0].path = file.clone();
             let pending = match_annotations_to_imported(files, &lib, &result, &mut snapshot);
             assert_eq!(pending.len(), 1);
+            annotations::save(&db, &user, &pending).await.unwrap();
             assert_eq!(
                 restore_navidrome_annotations(
                     &db,
@@ -3110,10 +3272,34 @@ mod tests {
             song["mediaFileId"] = "new-song-id".into();
             appended.push(song);
         }
-        let appended = serde_json::to_string(&appended).unwrap();
+        let rows = |order: &[usize]| {
+            let mut rows = Vec::new();
+            for (i, &source) in order.iter().enumerate() {
+                let mut row = appended[source].clone();
+                row["id"] = (i + 1).to_string().into();
+                rows.push(row);
+            }
+            serde_json::to_string(&rows).unwrap()
+        };
+        navi.answer(
+            "/api/playlist/pl-fav",
+            &[r#"{"id":"pl-fav","name":"Favorites","ownerName":"alice","songCount":3}"#],
+        );
         navi.answer(
             "/api/playlist/pl-fav/tracks",
-            &[pl_tracks, &missing, &appended],
+            &[
+                pl_tracks,
+                &missing,
+                &rows(&[0, 1, 2, 3, 4]),
+                &rows(&[0, 4, 1, 2, 3]),
+                &rows(&[4, 1, 3]),
+            ],
+        );
+        navi.answer_when(
+            "/api/playlist/pl-fav/tracks",
+            "id=1&id=4",
+            200,
+            crate::test_navidrome::OK,
         );
 
         // Snapshot before beets moves & retags ONLY old_file (not untouched_file).
@@ -3177,6 +3363,7 @@ mod tests {
         );
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].new_path, new_file);
+        annotations::save(&db, &uid, &pending).await.unwrap();
 
         let restored = restore_navidrome_annotations(
             &db,
@@ -3203,7 +3390,7 @@ mod tests {
             "expected star on new-song-id, got {stars:?}"
         );
         let updates = navi.posted("/rest/updatePlaylist");
-        // Duplicate playlist membership (2x) must append new-song-id twice and remove both stale indexes (0 and 2).
+        // Pair each stale occurrence with a replacement before removing it.
         assert!(
             updates.iter().any(|b| {
                 b.contains("playlistId=pl-fav") && b.matches("songIdToAdd=new-song-id").count() == 2
@@ -3211,12 +3398,16 @@ mod tests {
             "expected duplicate songIdToAdd=new-song-id (x2) for pl-fav, got {updates:?}"
         );
         assert!(!updates.iter().any(|b| b.contains("songIndexToRemove")));
+        assert_eq!(
+            navi.posted("/api/playlist/pl-fav/tracks/5"),
+            [r#"{"insert_before":"2"}"#]
+        );
         let requests = navi.asked_with_queries();
         assert!(
             requests
                 .iter()
-                .any(|url| url == "/api/playlist/pl-fav/tracks?id=1&id=3"),
-            "expected removal by native playlist positions 1 and 3, got {requests:?}",
+                .any(|url| url == "/api/playlist/pl-fav/tracks?id=1&id=4"),
+            "expected removal by native playlist positions 1 and 4, got {requests:?}",
         );
     }
 
