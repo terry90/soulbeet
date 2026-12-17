@@ -221,6 +221,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let vibe_editing_mix = use_signal(|| None::<ContextualMixDefinition>);
     let transfer_gen = use_signal(|| 0u64);
     let connect_hydration_gen = use_signal(|| None::<u64>);
+    let pending_connect_transfer = use_signal(|| None);
     let remote_enqueue_gen_bumps = use_signal(|| 0u64);
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
@@ -340,6 +341,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         vibe_editing_mix,
         transfer_gen,
         connect_hydration_gen,
+        pending_connect_transfer,
         remote_enqueue_gen_bumps,
         radio_req_gen,
         search_query_override,

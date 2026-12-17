@@ -132,6 +132,8 @@ pub struct WebStudioContext {
     pub transfer_gen: Signal<u64>,
     /// A pending Connect replacement owns the queue until it finishes or a new command wins.
     pub connect_hydration_gen: Signal<Option<u64>>,
+    /// Full incoming queue while the audio engine already plays just its active song.
+    pub(super) pending_connect_transfer: Signal<Option<super::connect::PendingConnectTransfer>>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub remote_enqueue_gen_bumps: Signal<u64>,
     pub radio_req_gen: Signal<u64>,
@@ -161,6 +163,15 @@ pub struct WebStudioContext {
 
 pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
+}
+
+/// The HTTP reply supplies the ID needed to consume buffered download events.
+/// Keep it alive across route changes, but cancel it with the player provider.
+pub(super) fn spawn_acquire_request(
+    states: Signal<HashMap<String, AcquireTrackState>>,
+    request: impl std::future::Future<Output = ()> + 'static,
+) {
+    dioxus::core::Runtime::current().in_scope(states.origin_scope(), || spawn(request));
 }
 
 impl WebStudioContext {
@@ -1798,7 +1809,7 @@ impl WebStudioContext {
             &request.title,
         );
         studio.acquire_states.write().insert(key.clone(), state);
-        spawn(async move {
+        spawn_acquire_request(studio.acquire_states, async move {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await

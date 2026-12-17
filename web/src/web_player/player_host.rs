@@ -1049,6 +1049,9 @@ pub(super) fn dispatch_local_player_command(
     #[cfg(feature = "web")] audio_for_cmd: &Rc<Option<WebAudioEngine>>,
     mut cmd: PlayerCommand,
 ) {
+    if super::connect::route_hydrating_command(studio, &cmd) {
+        return;
+    }
     let mut player_state = playback.player_state;
     let mut position_secs = playback.position_secs;
     let mut duration_secs = playback.duration_secs;

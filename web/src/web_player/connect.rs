@@ -579,6 +579,187 @@ pub fn build_connect_snapshot(player: PlayerContext) -> PlaybackSnapshot {
     build_connect_snapshot_from_parts(&s, pos, dur, now_epoch_ms())
 }
 
+pub(super) struct PendingConnectTransfer {
+    pub generation: u64,
+    pub snapshot: PlaybackSnapshot,
+    pub deferred: Vec<PlayerCommand>,
+}
+
+/// Navigation depends on the full queue. Pausing takes effect immediately and
+/// cancels any queued advances that would restart audio when metadata arrives.
+impl PendingConnectTransfer {
+    pub(super) fn defer(&mut self, command: &PlayerCommand) -> bool {
+        match command {
+            PlayerCommand::Next
+            | PlayerCommand::Previous
+            | PlayerCommand::TrackEnded
+            | PlayerCommand::SetEndless(_)
+            | PlayerCommand::RefreshEndless
+            | PlayerCommand::EnqueueNext(_)
+            | PlayerCommand::EnqueueLast(_)
+            | PlayerCommand::EnqueueNextBatch(_)
+            | PlayerCommand::EnqueueLastBatch(_) => {
+                self.deferred.push(command.clone());
+                true
+            }
+            PlayerCommand::TogglePlayPause | PlayerCommand::Seek(_) => {
+                self.deferred.retain(|cmd| {
+                    !matches!(
+                        cmd,
+                        PlayerCommand::Next
+                            | PlayerCommand::Previous
+                            | PlayerCommand::TrackEnded
+                            | PlayerCommand::SelectQueueIndex(_)
+                    )
+                });
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn defer_remote_index(&mut self, command: &ConnectCommand) -> bool {
+        let cmd = match command {
+            ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
+            ConnectCommand::RemoveFromQueue { index } => PlayerCommand::RemoveFromQueue(*index),
+            _ => return false,
+        };
+        self.deferred.push(cmd);
+        true
+    }
+}
+
+/// Map each hydrated row back to its original position, including repeated songs.
+/// Rows inserted locally never acquire the identity of an existing remote row.
+#[cfg(any(feature = "web", test))]
+pub(super) struct TransferSlots(Vec<Option<usize>>);
+
+#[cfg(any(feature = "web", test))]
+impl TransferSlots {
+    pub(super) fn new(snapshot: &PlaybackSnapshot, tracks: &[PlayerTrack]) -> Self {
+        let mut source = snapshot.queue_song_ids.iter().enumerate();
+        Self(
+            tracks
+                .iter()
+                .map(|track| {
+                    source
+                        .find(|(_, id)| **id == track.id)
+                        .and_then(|(i, _)| snapshot.queue_window_start.checked_add(i))
+                })
+                .collect(),
+        )
+    }
+
+    /// Consult the player immediately before each command. A previous edit may
+    /// have moved the cursor, inserted tracks or trimmed the generated tail.
+    pub(super) fn translate(
+        &mut self,
+        state: &PlayerState,
+        mut cmd: PlayerCommand,
+    ) -> Option<PlayerCommand> {
+        let slots = &mut self.0;
+        if slots.len() != state.queue.len() {
+            // The queue was replaced outside this replay. Don't guess an index.
+            return None;
+        }
+        match &mut cmd {
+            PlayerCommand::SelectQueueIndex(index) => {
+                *index = slots.iter().position(|slot| *slot == Some(*index))?;
+            }
+            PlayerCommand::RemoveFromQueue(index) => {
+                *index = slots.iter().position(|slot| *slot == Some(*index))?;
+                slots.remove(*index);
+            }
+            PlayerCommand::EnqueueNext(_) => slots.insert(state.enqueue_next_index(), None),
+            PlayerCommand::EnqueueLast(t) => {
+                slots.insert(
+                    state.enqueue_last_index(t.origin == QueueItemOrigin::Endless),
+                    None,
+                );
+            }
+            PlayerCommand::EnqueueNextBatch(tracks) | PlayerCommand::EnqueueLastBatch(tracks) => {
+                let count = tracks.len();
+                let all_endless = tracks.iter().all(|t| t.origin == QueueItemOrigin::Endless);
+                let at = if matches!(cmd, PlayerCommand::EnqueueNextBatch(_)) {
+                    state.enqueue_next_index()
+                } else {
+                    state.enqueue_last_index(all_endless)
+                };
+                slots.splice(at..at, std::iter::repeat_n(None, count));
+            }
+            PlayerCommand::SetEndless(false) | PlayerCommand::RefreshEndless => {
+                for i in state.unplayed_endless_indices().into_iter().rev() {
+                    slots.remove(i);
+                }
+            }
+            _ => {}
+        }
+        Some(cmd)
+    }
+}
+
+/// An unapplied LoadQueue must never resume playback over a newer transport
+/// action. A transfer whose active song has already started must finish in place.
+pub(super) fn route_hydrating_command(mut studio: WebStudioContext, cmd: &PlayerCommand) -> bool {
+    let generation = *studio.transfer_gen.peek();
+    if *studio.connect_hydration_gen.peek() != Some(generation) {
+        return false;
+    }
+    if let Some(transfer) = studio
+        .pending_connect_transfer
+        .write()
+        .as_mut()
+        .filter(|transfer| transfer.generation == generation)
+    {
+        return transfer.defer(cmd);
+    }
+    if matches!(
+        cmd,
+        PlayerCommand::TogglePlayPause
+            | PlayerCommand::Next
+            | PlayerCommand::Previous
+            | PlayerCommand::Seek(_)
+    ) {
+        studio.transfer_gen.set(generation.wrapping_add(1));
+    }
+    false
+}
+
+/// Volume, position and pause updates can race queue hydration, as can a second handoff.
+/// Publish the accepted window with the live transport state until the queue is installed.
+pub(super) fn preserve_pending_transfer_queue(
+    live: &mut PlaybackSnapshot,
+    generation: u64,
+    pending: Option<&PendingConnectTransfer>,
+) {
+    let Some(transfer) = pending else { return };
+    let accepted = &transfer.snapshot;
+    if transfer.generation != generation || live.song_id != accepted.song_id {
+        return;
+    }
+    live.queue_song_ids.clone_from(&accepted.queue_song_ids);
+    live.queue_endless.clone_from(&accepted.queue_endless);
+    live.queue_index = accepted.queue_index;
+    live.queue_window_start = accepted.queue_window_start;
+    live.queue_tracks.clone_from(&accepted.queue_tracks);
+    live.queue_tracks_offset = accepted.queue_tracks_offset;
+}
+
+fn local_snapshot(studio: &WebStudioContext, mut live: PlaybackSnapshot) -> PlaybackSnapshot {
+    preserve_pending_transfer_queue(
+        &mut live,
+        *studio.transfer_gen.peek(),
+        studio.pending_connect_transfer.peek().as_ref(),
+    );
+    live
+}
+
+fn local_update(studio: &WebStudioContext, live: PlaybackSnapshot) -> ConnectClientMessage {
+    ConnectClientMessage::UpdateState {
+        snapshot: local_snapshot(studio, live),
+    }
+}
 
 /// Forwards a `PlayerCommand` to the controlled remote Connect device when in Remote Control Mode.
 pub(super) fn dispatch_remote_player_command(
@@ -1186,6 +1367,11 @@ pub(super) fn use_connect_ui_action(
                         now_ms,
                     )
                 };
+                let snapshot = if controlled_source_id.is_none() {
+                    local_snapshot(&studio, snapshot)
+                } else {
+                    snapshot
+                };
                 let has_track =
                     snapshot.song_id.is_some() || player_state.peek().current_track.is_some();
                 let target_dev = studio
@@ -1299,7 +1485,10 @@ pub(super) fn use_connect_state_push_effects(
         let queue_rev = transfer_gen();
         if controlled_device_id.peek().is_some()
             || st.remote_device_id.is_some()
-            || (studio.connect_hydration_gen)() == Some(queue_rev)
+            || ((studio.connect_hydration_gen)() == Some(queue_rev)
+                && (st.status.is_busy()
+                    || studio.pending_connect_transfer.peek().as_ref()
+                        .is_none_or(|transfer| transfer.generation != queue_rev)))
         {
             return;
         }
@@ -1318,7 +1507,7 @@ pub(super) fn use_connect_state_push_effects(
         }
         last_pushed_connect_key.set(Some(next_key));
         let snap = build_connect_snapshot(player_ctx);
-        studio.send_connect(ConnectClientMessage::UpdateState { snapshot: snap });
+        studio.send_connect(local_update(&studio, snap));
     });
 
     // Gently debounce local volume slider changes before pushing `UpdateState` to Connect.
@@ -1345,7 +1534,7 @@ pub(super) fn use_connect_state_push_effects(
                     && player_state.peek().remote_device_id.is_none()
                 {
                     let snap = build_connect_snapshot(player_ctx);
-                    studio.send_connect(ConnectClientMessage::UpdateState { snapshot: snap });
+                    studio.send_connect(local_update(&studio, snap));
                 }
             });
         }
@@ -1458,9 +1647,7 @@ pub(super) fn use_connect_ws(
                             build_connect_snapshot(player_ctx)
                         };
                         if socket
-                            .send(ConnectClientMessage::UpdateState {
-                                snapshot: initial_snap,
-                            })
+                            .send(local_update(&studio, initial_snap))
                             .await
                             .is_ok()
                         {
@@ -1489,7 +1676,7 @@ pub(super) fn use_connect_ws(
                                         {
                                             let snap = build_connect_snapshot(player_ctx);
                                             if socket
-                                                .send(ConnectClientMessage::UpdateState { snapshot: snap })
+                                                .send(local_update(&studio, snap))
                                                 .await
                                                 .is_err()
                                             {
@@ -1861,9 +2048,7 @@ fn enter_remote_control_state(
         if was_active {
             let paused_snap =
                 build_connect_snapshot_from_parts(&local_st, local_pos, local_dur, now_epoch_ms());
-            studio.send_connect(ConnectClientMessage::UpdateState {
-                snapshot: paused_snap,
-            });
+            studio.send_connect(local_update(studio, paused_snap));
         }
 
         local_backup.set(Some(LocalPlaybackBackup {
@@ -2206,6 +2391,9 @@ fn apply_remote_connect_command(
         }
         if player.status().is_active() {
             player.toggle_play_pause();
+        } else {
+            // An idle device may still be resolving an incoming autoplay request.
+            route_hydrating_command(studio, &PlayerCommand::TogglePlayPause);
         }
         return;
     }
@@ -2223,6 +2411,15 @@ fn apply_remote_connect_command(
             position_secs,
             duration_secs,
         );
+    }
+
+    // The local queue may still consist of just the playing track. Clamping a remote
+    // index against it would jump to (or remove) that track instead of the selected row.
+    if studio.pending_connect_transfer.write().as_mut()
+        .filter(|transfer| transfer.generation == *studio.transfer_gen.peek())
+        .is_some_and(|transfer| transfer.defer_remote_index(&command))
+    {
+        return;
     }
 
     match command {
@@ -2380,6 +2577,12 @@ fn apply_remote_connect_command(
             }
         }
         ConnectCommand::TransferPlayback { snapshot, .. } => {
+            // Settings on this handoff belong to the incoming queue, even if a
+            // previous handoff is still waiting for its metadata.
+            if studio.connect_hydration_gen.peek().is_some() {
+                let next = studio.transfer_gen.peek().wrapping_add(1);
+                studio.transfer_gen.set(next);
+            }
             // Sync playback settings from the transferred snapshot.
             let target_vol = sanitize_volume(snapshot.volume);
             if (player.volume() - target_vol).abs() > 0.005 {
@@ -2443,7 +2646,7 @@ fn apply_remote_connect_command(
                 }
             }
 
-            if let Some(song_id) = snapshot.song_id {
+            if let Some(song_id) = snapshot.song_id.clone() {
                 let nav_opt = studio.navidrome_info();
                 let mut pt = cache.get(&song_id).cloned().unwrap_or_else(|| {
                     let cover_id = snapshot
@@ -2495,9 +2698,16 @@ fn apply_remote_connect_command(
                 // Hydrate the rest of the accepted queue without interrupting the active track.
                 let my_gen = *studio.transfer_gen.peek();
                 if queue_ids.len() > 1 {
-                    let active_song_id = song_id.clone();
+                    let active_song_id = song_id;
                     let controlled_id = *controlled_device_id;
+                    let mut backup = *local_backup;
                     studio.connect_hydration_gen.set(Some(my_gen));
+                    let origins = snapshot.queue_endless.clone();
+                    studio.pending_connect_transfer.set(Some(PendingConnectTransfer {
+                        generation: my_gen,
+                        snapshot,
+                        deferred: Vec::new(),
+                    }));
                     spawn(async move {
                         let (tracks, cursor) = resolve_song_ids_with_cache(
                             studio,
@@ -2505,34 +2715,49 @@ fn apply_remote_connect_command(
                             queue_ids,
                             cache,
                             requested_index,
-                            snapshot.queue_endless,
+                            origins,
                         )
                         .await;
-                        if !finish_connect_hydration(&mut studio, my_gen)
-                            || controlled_id.peek().is_some()
-                            || player.state_signal().peek().remote_device_id.is_some()
-                        {
+                        let pending = studio
+                            .pending_connect_transfer
+                            .write()
+                            .take_if(|transfer| transfer.generation == my_gen);
+                        if !finish_connect_hydration(&mut studio, my_gen) || tracks.is_empty() {
                             return;
                         }
-                        if !tracks.is_empty() {
-                            let mut state_sig = player.state_signal();
-                            let mut state = state_sig.write();
-                            if state.remote_device_id.is_none() {
-                                if let Some(current_track) = state
-                                    .current_track
-                                    .as_ref()
-                                    .filter(|t| t.id == active_song_id)
-                                    .cloned()
-                                {
-                                    let (reconciled_queue, resolved_idx) =
-                                        reconcile_transfer_hydrated_queue(
-                                            tracks,
-                                            cursor,
-                                            &current_track,
-                                        );
-                                    state.reconcile_queue_in_place(reconciled_queue, resolved_idx);
-                                    drop(state);
-                                    studio.transfer_gen.set(my_gen.wrapping_add(1));
+                        let install = |state: &mut PlayerState| {
+                            let Some(current) = state.current_track.as_ref()
+                                .filter(|t| t.id == active_song_id)
+                            else {
+                                return false;
+                            };
+                            let (queue, index) =
+                                reconcile_transfer_hydrated_queue(tracks, cursor, current);
+                            state.reconcile_queue_in_place(queue, index);
+                            true
+                        };
+                        if controlled_id.peek().is_some() {
+                            // A second handoff may have parked the local queue. Never apply
+                            // its pending skips to the device we are now controlling.
+                            if let Some(saved) = backup.write().as_mut() {
+                                install(&mut saved.state);
+                            }
+                            return;
+                        }
+                        if player.state_signal().peek().remote_device_id.is_some() {
+                            return;
+                        }
+                        let installed = install(&mut player.state_signal().write());
+                        if installed {
+                            studio.transfer_gen.set(my_gen.wrapping_add(1));
+                            if let Some(transfer) = pending.filter(|p| !p.deferred.is_empty()) {
+                                let state = player.state_signal();
+                                let mut slots = TransferSlots::new(&transfer.snapshot, &state.peek().queue);
+                                for cmd in transfer.deferred {
+                                    let translated = slots.translate(&state.peek(), cmd);
+                                    if let Some(cmd) = translated {
+                                        player.dispatch(cmd);
+                                    }
                                 }
                             }
                         }

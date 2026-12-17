@@ -104,6 +104,62 @@ fn round_coord_tenth_rounds_to_nearest_tenth_degree() {
 }
 
 #[test]
+fn acquisition_consumes_buffered_ready_after_leaving_search() {
+    use super::studio_context::spawn_acquire_request;
+    use dioxus::prelude::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[component]
+    fn SearchRoute() -> Element {
+        let route = use_context::<Rc<Cell<Option<ScopeId>>>>();
+        route.set(Some(dioxus::core::current_scope_id()));
+        rsx! {}
+    }
+
+    let route = Rc::new(Cell::new(None::<ScopeId>));
+    let mut dom = VirtualDom::new(|| {
+        let searching = use_context::<Signal<bool>>();
+        rsx! {
+            if searching() {
+                SearchRoute {}
+            }
+        }
+    });
+    let mut searching = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
+    dom.provide_root_context(searching);
+    dom.provide_root_context(route.clone());
+    dom.rebuild_in_place();
+    let page = route.get().unwrap();
+    let pending = pending_acquire("catalog", true, None);
+    let request = pending.request.clone();
+    let mut states = dom.in_scope(ScopeId::APP, || {
+        Signal::new(HashMap::from([("track".to_string(), pending)]))
+    });
+    let (reply, response) = futures::channel::oneshot::channel();
+    dom.in_scope(page, || {
+        spawn_acquire_request(states, async move {
+            let result = response.await.unwrap();
+            assert_eq!(dioxus::core::current_scope_id(), states.origin_scope());
+            let effect =
+                apply_acquire_response(&mut states.write(), "track", &request, result, None);
+            assert!(
+                matches!(effect, Some(AcquireEffect::Play { song_id, .. }) if song_id == "song-a")
+            );
+        });
+    });
+    dom.process_events();
+    dom.in_scope(ScopeId::ROOT, || searching.set(false));
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    assert!(dom.get_scope(page).is_none());
+    dom.in_scope(ScopeId::APP, || {
+        assert!(apply_acquire_event(&mut states.write(), ready_event("a"), None).is_none());
+    });
+    reply.send(Ok(started_acquire("a"))).unwrap();
+    dom.process_events();
+    dom.in_scope(ScopeId::APP, || assert!(states.peek().is_empty()));
+}
+
+#[test]
 fn acquire_key_distinguishes_same_title_recordings_by_mbid() {
     let studio_rec = acquire_key(
         Some("11111111-1111-1111-1111-111111111111"),
@@ -1233,6 +1289,139 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         false,
         None,
     ));
+}
+
+#[test]
+fn connect_updates_during_hydration_keep_the_window_and_live_transport() {
+    let mut tracks: Vec<_> = (0..600)
+        .map(|i| PlayerTrack {
+            id: format!("song-{i}"),
+            ..Default::default()
+        })
+        .collect();
+    tracks[550].id = tracks[510].id.clone();
+    tracks[550].origin = QueueItemOrigin::Endless;
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks, 550, PlaybackStatus::Playing);
+    let accepted = build_connect_snapshot_from_parts(&state, 30.0, 180.0, 1_000);
+    let mut pending = PendingConnectTransfer {
+        generation: 42,
+        snapshot: accepted.clone(),
+        deferred: Vec::new(),
+    };
+    assert!(pending.defer(&ui::PlayerCommand::Next));
+    assert!(pending.defer(&ui::PlayerCommand::EnqueueLastBatch(Vec::new())));
+    assert!(!pending.defer(&ui::PlayerCommand::TogglePlayPause));
+    assert_eq!(
+        pending.deferred,
+        [ui::PlayerCommand::EnqueueLastBatch(Vec::new())]
+    );
+
+    // The local audio engine only knows the active track when a volume change, position
+    // timer, reconnect or another transfer asks for a snapshot.
+    let active = state.queue[550].clone();
+    state.hydrate_restored_session(vec![active], 0, PlaybackStatus::Paused);
+    state.volume = 0.25;
+    let partial = build_connect_snapshot_from_parts(&state, 35.0, 180.0, 6_000);
+    let mut update = partial.clone();
+    preserve_pending_transfer_queue(&mut update, 42, Some(&pending));
+    assert_eq!(update.queue_song_ids, accepted.queue_song_ids);
+    assert_eq!(update.queue_endless, accepted.queue_endless);
+    assert_eq!(update.queue_tracks, accepted.queue_tracks);
+    assert_eq!(update.queue_tracks_offset, 500);
+    assert_eq!(update.true_queue_index(), 550);
+    assert!(update.queue_endless[update.queue_index]);
+    assert_eq!(update.position_ms, 35_000);
+    assert_eq!(update.updated_at_ms, 6_000);
+    assert_eq!(update.volume, 0.25);
+    assert!(!update.is_playing);
+
+    // A newer command can select the very same song in a different queue.
+    let mut replacement = partial.clone();
+    preserve_pending_transfer_queue(&mut replacement, 43, Some(&pending));
+    assert_eq!(replacement, partial);
+}
+
+#[test]
+fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let tracks = ["missing", "a", "b", "a", "c"].map(|id| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    });
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks.to_vec(), 2, PlaybackStatus::Playing);
+    let mut snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    snapshot.queue_window_start = 100;
+    let mut transfer = PendingConnectTransfer {
+        generation: 1,
+        snapshot,
+        deferred: Vec::new(),
+    };
+    for cmd in [
+        ConnectCommand::JumpToQueueIndex { index: 103 },
+        ConnectCommand::RemoveFromQueue { index: 101 },
+        ConnectCommand::JumpToQueueIndex { index: 103 },
+        ConnectCommand::RemoveFromQueue { index: 100 }, // unavailable
+        ConnectCommand::RemoveFromQueue { index: 101 }, // already removed
+        ConnectCommand::JumpToQueueIndex { index: 99 }, // outside the transferred window
+    ] {
+        assert!(transfer.defer_remote_index(&cmd));
+    }
+    state.hydrate_restored_session(tracks[1..].to_vec(), 1, PlaybackStatus::Playing);
+    let mut slots = TransferSlots::new(&transfer.snapshot, &state.queue);
+    let mut applied = Vec::new();
+    for cmd in transfer.deferred {
+        if let Some(cmd) = slots.translate(&state, cmd) {
+            state.apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+            applied.push(cmd);
+        }
+    }
+    assert_eq!(
+        applied,
+        [
+            PlayerCommand::SelectQueueIndex(2),
+            PlayerCommand::RemoveFromQueue(0),
+            PlayerCommand::SelectQueueIndex(1),
+        ]
+    );
+}
+
+#[test]
+fn transferred_rows_survive_insertions_and_generated_song_removal() {
+    use ui::PlayerCommand::*;
+    let track = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+    let mut tracks = ["a", "b", "c", "a"].map(track);
+    tracks[2].origin = QueueItemOrigin::Endless;
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(tracks.to_vec(), 0, PlaybackStatus::Playing);
+    let snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    let mut slots = TransferSlots::new(&snapshot, &state.queue);
+    for cmd in [
+        EnqueueNextBatch(vec![track("b"), track("x")]),
+        EnqueueLast(track("y")),
+        RemoveFromQueue(1), // the original b, even though a second b now occupies row 1
+        SetEndless(false),
+        SelectQueueIndex(3),
+    ] {
+        let cmd = slots.translate(&state, cmd).unwrap();
+        state.apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+    }
+    assert_eq!(
+        state
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "x", "y", "a"]
+    );
+    assert_eq!(state.queue_index, Some(4));
+    assert_eq!(slots.translate(&state, RemoveFromQueue(2)), None);
 }
 
 #[test]
