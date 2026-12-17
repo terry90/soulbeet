@@ -96,25 +96,12 @@ impl LegacyFolder {
         Self::mark_migrated_in(&DB, id).await
     }
 
-    /// Returns distinct `user_id`s that have finished migrating/dismissing all of their
-    /// `legacy_folders` rows and still need Navidrome's default Library 1 detached once.
-    pub(crate) async fn users_pending_default_library_detachment_in(
-        db: &SqlitePool,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT lf.user_id \
-             FROM legacy_folders lf \
-             WHERE lf.migrated_at IS NOT NULL \
-               AND lf.default_library_detached_at IS NULL \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM legacy_folders lf2 \
-                   WHERE lf2.user_id = lf.user_id AND lf2.migrated_at IS NULL \
-               )",
-        )
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows.into_iter().map(|(uid,)| uid).collect())
+    /// Read migration progress, detachment state and paths in a single snapshot.
+    pub(crate) async fn for_library_sync_in(db: &SqlitePool) -> Result<Vec<Self>, String> {
+        sqlx::query_as("SELECT * FROM legacy_folders ORDER BY path")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Lists every distinct legacy folder path recorded in `legacy_folders` (migrated or not).

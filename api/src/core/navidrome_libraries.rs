@@ -375,32 +375,13 @@ async fn sync_once_in(
             }
         };
 
-    let unmigrated_legacy_users: HashSet<String> = match LegacyFolder::list_unmigrated_in(db).await
-    {
-        Ok(rows) => rows.into_iter().map(|r| r.legacy.user_id).collect(),
-        Err(e) => {
-            warn!("Could not inspect legacy_folders during library sync: {e}");
-            HashSet::new()
-        }
-    };
-    let pending_detachment_users: HashSet<String> =
-        match LegacyFolder::users_pending_default_library_detachment_in(db).await {
-            Ok(users) => users,
-            Err(e) => {
-                warn!("Could not inspect legacy detachment state during library sync: {e}");
-                HashSet::new()
-            }
-        };
-    let legacy_paths: Vec<PathBuf> = match LegacyFolder::all_paths_in(db).await {
-        Ok(paths) => paths.into_iter().map(PathBuf::from).collect(),
-        Err(e) => {
-            warn!("Could not load legacy folder paths during library sync: {e}");
-            Vec::new()
-        }
-    };
-
-    let owned_folders = match Folder::get_all_with_owners_in(db).await {
-        Ok(f) => f,
+    // Never infer that migration has finished from an unavailable table. Doing
+    // so could remove a listener's only library while their songs are still there.
+    let (legacy, owned_folders) = match tokio::try_join!(
+        LegacyFolder::for_library_sync_in(db),
+        Folder::get_all_with_owners_in(db),
+    ) {
+        Ok(rows) => rows,
         Err(e) => {
             warn!("Could not load folders for Navidrome library sync: {e}");
             return SyncAttempt {
@@ -412,6 +393,18 @@ async fn sync_once_in(
             };
         }
     };
+    let mut unmigrated_legacy_users = HashSet::new();
+    let mut pending_detachment_users = HashSet::new();
+    let mut legacy_paths = Vec::new();
+    for row in legacy {
+        if row.migrated_at.is_none() {
+            unmigrated_legacy_users.insert(row.user_id);
+        } else if row.default_library_detached_at.is_none() {
+            pending_detachment_users.insert(row.user_id);
+        }
+        legacy_paths.push(PathBuf::from(row.path));
+    }
+    legacy_paths.dedup();
 
     let default_lib = libraries.iter().find(|l| l.id == 1).cloned();
     let default_lib_path: Option<PathBuf> = default_lib.as_ref().map(|l| PathBuf::from(&l.path));
@@ -429,7 +422,7 @@ async fn sync_once_in(
         if let Ok(canon) = tokio::fs::canonicalize(&default_local).await {
             if canon.is_dir() {
                 if let Some(canon_str) = canon.to_str() {
-                    let _ = NavidromeLibraryRow::upsert_in(
+                    if let Err(e) = NavidromeLibraryRow::upsert_in(
                         db,
                         &NavidromeLibraryRow {
                             library_id: def.id,
@@ -437,7 +430,11 @@ async fn sync_once_in(
                             local_path: canon_str.to_string(),
                         },
                     )
-                    .await;
+                    .await
+                    {
+                        retry = true;
+                        warn!("Could not save the default Navidrome library mapping: {e}");
+                    }
                 }
             }
         }
@@ -563,32 +560,21 @@ async fn sync_once_in(
                 let current_ids: Vec<i64> = nd_user.libraries.iter().map(|l| l.id).collect();
                 let has_unmigrated_legacy =
                     unmigrated_legacy_users.contains(&owned.folder.user_id);
-                let detach_default = pending_detachment_users.contains(&owned.folder.user_id);
+                let detach_default = !has_unmigrated_legacy
+                    && pending_detachment_users.contains(&owned.folder.user_id);
                 let desired_ids = desired_user_library_ids(
                     &current_ids,
                     lib.id,
                     has_unmigrated_legacy,
                     detach_default,
                 );
-                if desired_ids == current_ids {
-                    if detach_default && !desired_ids.contains(&1) {
-                        let _ = LegacyFolder::mark_default_library_detached_in(
-                            db,
-                            &owned.folder.user_id,
-                        )
-                        .await;
-                    }
-                    "Synced".to_string()
+                let assignment = if desired_ids == current_ids {
+                    Ok("Synced")
                 } else {
-                    match admin.set_user_libraries(&nd_user.id, &desired_ids).await {
-                        Ok(_) => {
-                            if detach_default && !desired_ids.contains(&1) {
-                                let _ = LegacyFolder::mark_default_library_detached_in(
-                                    db,
-                                    &owned.folder.user_id,
-                                )
-                                .await;
-                            }
+                    admin
+                        .set_user_libraries(&nd_user.id, &desired_ids)
+                        .await
+                        .map(|_| {
                             crate::core::catalog::invalidate_user_catalog_cache(
                                 &owned.folder.user_id,
                             );
@@ -596,13 +582,28 @@ async fn sync_once_in(
                                 "Assigned Navidrome user '{}' to libraries {:?}",
                                 nd_user.user_name, desired_ids
                             );
-                            "Assigned to user".to_string()
+                            "Assigned to user"
+                        })
+                };
+                match assignment {
+                    Ok(status) => {
+                        if detach_default && !desired_ids.contains(&1) {
+                            if let Err(e) = LegacyFolder::mark_default_library_detached_in(
+                                db,
+                                &owned.folder.user_id,
+                            )
+                            .await
+                            {
+                                retry = true;
+                                warn!("Could not record library detachment for {}: {e}", owned.owner);
+                            }
                         }
-                        Err(e) => {
-                            retry = true;
-                            warn!("Could not assign the library to {}: {e}", owned.owner);
-                            format!("Library created, but user assignment failed: {e}")
-                        }
+                        status.to_string()
+                    }
+                    Err(e) => {
+                        retry = true;
+                        warn!("Could not assign the library to {}: {e}", owned.owner);
+                        format!("Library created, but user assignment failed: {e}")
                     }
                 }
             }
@@ -1008,6 +1009,56 @@ mod tests {
         .expect("queued account changes should interrupt backoff");
         assert_eq!(report.entries[0].navidrome_library_id, Some(2));
         assert_eq!(stub.posted("/api/library"), vec!["", ""]);
+    }
+
+    #[tokio::test]
+    async fn unavailable_migration_state_defers_assignment_without_detaching_library_one() {
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("alice");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, navidrome_token)
+             VALUES ('u', 'alice', 'x', 'cipher')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        Folder::create_in(&db, "u", "Music", folder.to_str().unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE legacy_folders RENAME TO unavailable")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let stub = NavidromeStub::start();
+        let navi = NavidromeFor(Ok(stub.client()));
+        stub.answer("/api/library", &[r#"[
+            {"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true},
+            {"id":2,"name":"alice","path":"/music/alice","defaultNewUsers":false}
+        ]"#]);
+        stub.answer("/api/user", &[r#"[{"id":"nd-alice","userName":"alice","isAdmin":false,
+            "libraries":[{"id":1,"name":"Music","path":"/music/_default","defaultNewUsers":true}]
+        }]"#]);
+        stub.answer("/api/user/nd-alice/library", &["[]"]);
+
+        let attempt = sync_once_in(&db, &navi, Some(dir.path())).await;
+        assert!(attempt.report.has_admin && attempt.retry);
+        assert!(stub.posted("/api/user/nd-alice/library").is_empty());
+        assert!(!folder.exists());
+
+        sqlx::query("ALTER TABLE unavailable RENAME TO legacy_folders")
+            .execute(&db)
+            .await
+            .unwrap();
+        let recovered = sync_once_in(&db, &navi, Some(dir.path())).await;
+        assert!(!recovered.retry);
+        assert_eq!(
+            stub.posted("/api/user/nd-alice/library"),
+            vec![r#"{"libraryIds":[2]}"#]
+        );
     }
 
     #[tokio::test]
