@@ -58,14 +58,11 @@ def promotion_commands(image, digests, names, rolling, ref, commit, remote):
             raise ValueError(f"Release tag {ref} has moved or been deleted")
         return []
 
-    # A newer Git tag can be queued, failed, or an unpromoted prerelease.
-    # Only a newer image already at :latest supersedes this promotion.
+    # Git tags can be deleted or point to unpromoted builds. Check the
+    # current :latest image under the promotion lock before moving it.
     if ref.startswith("refs/tags/") and "latest" in names:
         candidate = version_code(ref.removeprefix("refs/tags/"))
-        newest, _ = latest_version(
-            name.removeprefix("refs/tags/") for name in remote if name.startswith("refs/tags/v")
-        )
-        if newest > candidate and published_code(image) > candidate:
+        if published_code(image) > candidate:
             names = [name for name in names if name != "latest"]
             rolling = False
 

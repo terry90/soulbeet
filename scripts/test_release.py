@@ -9,10 +9,23 @@ import unittest
 from unittest.mock import patch
 
 from publish_images import ARCHES, MASTER, TIERS, promotion_commands, published_code, read_digests
-from release_version import next_code, version_code
+from release_version import check_workspace_version, next_code, version_code
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_direct_tag_must_match_every_workspace_crate(self):
+        packages = [
+            {"name": "api", "version": "1.0.0-beta-1"},
+            {"name": "web", "version": "1.0.0-beta-0"},
+        ]
+        with patch("release_version.subprocess.check_output") as metadata:
+            metadata.return_value = json.dumps({"packages": packages})
+            with self.assertRaisesRegex(ValueError, "web 1.0.0-beta-0"):
+                check_workspace_version("v1.0.0-beta-1")
+            packages[1]["version"] = "1.0.0-beta-1"
+            metadata.return_value = json.dumps({"packages": packages})
+            check_workspace_version("v1.0.0-beta-1")
+
     def test_only_tag_creations_and_manual_bumps_start_a_release(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
         release = (workflows / "release.yml").read_text()
@@ -125,6 +138,9 @@ class ImagePromotionTest(unittest.TestCase):
                 self.record("a", tier, arch)
         digests = read_digests(self.root / "a", "a")
         names = ["v1.0.0", "1.0.0", "latest"]
+        self.inspect.return_value = json.dumps({
+            "config": {"Labels": {"org.opencontainers.image.version": "0.10.0"}}
+        })
         commands = promotion_commands("app", digests, names, True, ref, "a", remote)
         light, = [cmd for cmd in commands if "app:light" in cmd]
         for tag in names:
@@ -147,10 +163,12 @@ class ImagePromotionTest(unittest.TestCase):
         self.inspect.return_value = json.dumps({
             "config": {"Labels": {"org.opencontainers.image.version": "1.1.0"}}
         })
-        commands = promotion_commands("app", digests, ["1.0.0", "latest"], True, ref, "a", remote)
-        aliases = [arg for cmd in commands for arg in cmd if arg.startswith("app:")]
-        self.assertIn("app:1.0.0", aliases)
-        self.assertTrue(all(arg.startswith("app:1.0.0") for arg in aliases))
+        for refs in (remote, {ref: "a", MASTER: "a"}):
+            with self.subTest(refs=refs):
+                commands = promotion_commands("app", digests, ["1.0.0", "latest"], True, ref, "a", refs)
+                aliases = [arg for cmd in commands for arg in cmd if arg.startswith("app:")]
+                self.assertIn("app:1.0.0", aliases)
+                self.assertTrue(all(arg.startswith("app:1.0.0") for arg in aliases))
 
     def test_queued_prerelease_does_not_block_stable_but_promoted_one_does(self):
         ref = "refs/tags/v1.0.0"

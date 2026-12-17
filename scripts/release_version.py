@@ -1,6 +1,7 @@
 """Validate release tags before publishing any artifacts."""
 
 import argparse
+import json
 import re
 import subprocess
 
@@ -55,6 +56,21 @@ def next_code(tag, previous):
     return code
 
 
+def check_workspace_version(tag):
+    """Direct tags skip bump_version.sh, so verify what Cargo will embed."""
+    manifest = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+        text=True,
+    ))
+    mismatches = [
+        f"{package['name']} {package['version']}"
+        for package in manifest["packages"]
+        if package["version"] != tag.removeprefix("v")
+    ]
+    if mismatches:
+        raise ValueError(f"{tag} does not match the tagged workspace: {', '.join(mismatches)}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
@@ -67,6 +83,9 @@ if __name__ == "__main__":
     if args.after:
         tags.add(args.after)
     try:
-        print(next_code(args.tag, tags))
+        code = next_code(args.tag, tags)
+        if args.pushed:
+            check_workspace_version(args.tag)
+        print(code)
     except ValueError as exc:
         parser.error(str(exc))
