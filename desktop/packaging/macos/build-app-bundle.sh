@@ -42,7 +42,7 @@ cp "$BIN" "$APP/Contents/MacOS/Soulbeet"
 
 # App icon: the pixel-art logo in a macOS rounded square, at every iconset size.
 python3 -I "$ROOT/desktop/packaging/macos/make-icon-png.py" \
-  "$ROOT/desktop/packaging/org.soulbeet.Desktop.svg" "$WORK/icon-1024.png"
+  "$ROOT/ui/assets/logo.svg" "$WORK/icon-1024.png"
 ICONSET="$WORK/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for size in 16 32 128 256 512; do

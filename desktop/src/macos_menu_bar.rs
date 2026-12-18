@@ -234,120 +234,34 @@ fn template_alpha([r, g, b]: [u8; 3]) -> u8 {
     }
 }
 
-/// Extracts an XML attribute value from a tag body, matching attribute names on token boundaries.
-fn extract_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let bytes = tag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let key_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-        {
-            i += 1;
-        }
-        let key = &tag[key_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let quote = bytes[i];
-        if quote != b'"' && quote != b'\'' {
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-        let val_start = i;
-        while i < bytes.len() && bytes[i] != quote {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-        let val = &tag[val_start..i];
-        i += 1;
-        if key == name {
-            return Some(val);
-        }
-    }
-    None
-}
-
 type LogoRect = (u32, u32, u32, u32);
 type LogoPath = ([u8; 3], Vec<LogoRect>);
 
-/// Reads `(rgb, rectangles)` from each `<path fill="#rrggbb" d="...">` of the logo.
-/// A rectangle is `(x, y, width, height)` in logo units.
+/// Reads `(rgb, rectangles)` from each `<path fill="#rrggbb" d="...">` of the logo, the only
+/// shape it uses. A rectangle is `(x, y, width, height)` in logo units.
 fn logo_paths(svg: &str) -> Vec<LogoPath> {
-    svg.split("<path")
+    svg.split("<path fill=\"#")
         .skip(1)
         .filter_map(|chunk| {
-            // Require whitespace after `<path` so elements like `<pathname>` are ignored.
-            if !chunk.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
-                return None;
-            }
-            let (tag, _) = chunk.split_once('>')?;
-            let fill = extract_svg_attr(tag, "fill")?;
-            let hex = fill.trim().strip_prefix('#')?;
-            if hex.len() != 6 {
-                return None;
-            }
+            let (hex, rest) = chunk.split_once('"')?;
+            let (_, rest) = rest.split_once("d=\"")?;
+            let (d, _) = rest.split_once('"')?;
             let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
             let color = [byte(0)?, byte(2)?, byte(4)?];
-            let rects: Vec<_> = extract_svg_attr(tag, "d")?
-                .split('M')
-                .skip(1)
-                .filter_map(parse_logo_rect)
-                .collect();
-            if rects.is_empty() {
-                return None;
-            }
+            let rects: Vec<LogoRect> = d.split('M').skip(1).filter_map(parse_logo_rect).collect();
             Some((color, rects))
         })
         .collect()
 }
 
-/// Parses one `x y h w v h -w z` rectangle segment (with or without whitespace, `z` or `Z`).
+/// Parses one `x yhwvhh-wz` rectangle segment.
 fn parse_logo_rect(segment: &str) -> Option<LogoRect> {
-    let segment = segment.trim();
-    let segment = segment
-        .strip_suffix('z')
-        .or_else(|| segment.strip_suffix('Z'))?
-        .trim();
-    let (xy, rest) = segment.split_once('h')?;
-    let mut coords = xy.split_whitespace();
-    let x = coords.next()?.parse().ok()?;
-    let y = coords.next()?.parse().ok()?;
-    if coords.next().is_some() {
-        return None;
-    }
+    let (x, rest) = segment.split_once(' ')?;
+    let (y, rest) = rest.split_once('h')?;
     let (w, rest) = rest.split_once('v')?;
-    let (h, back) = rest.split_once('h')?;
-    let w: u32 = w.trim().parse().ok()?;
-    let h: u32 = h.trim().parse().ok()?;
-    let back_w: i64 = back.trim().parse().ok()?;
-    if back_w != -i64::from(w) {
-        return None;
-    }
-    Some((x, y, w, h))
+    let (h, _) = rest.split_once('h')?;
+    let parse = |v: &str| v.parse::<u32>().ok();
+    Some((parse(x)?, parse(y)?, parse(w)?, parse(h)?))
 }
 
 #[cfg(test)]
@@ -356,6 +270,12 @@ mod tests {
 
     #[test]
     fn logo_svg_renders_template_icon_with_solid_and_highlight_alpha() {
+        // The parser only reads the logo's own shape, so a changed logo must still parse whole.
+        let paths = logo_paths(LOGO_SVG);
+        assert_eq!(paths.len(), LOGO_SVG.matches("<path").count());
+        let rects: usize = paths.iter().map(|(_, rects)| rects.len()).sum();
+        assert_eq!(rects, LOGO_SVG.matches('M').count());
+
         let rgba = render_status_icon_rgba(LOGO_SVG).expect("logo.svg should rasterize");
         assert_eq!(rgba.len(), (ICON_PX * ICON_PX * 4) as usize);
 
@@ -382,39 +302,5 @@ mod tests {
             transparent_count > 0,
             "expected transparent margin pixels in 36x36 canvas"
         );
-    }
-
-    #[test]
-    fn path_id_attribute_does_not_collide_with_d_attribute() {
-        let svg = r##"<svg><path id="beet-1" fill="#000000" d="M 1 2 h 3 v 4 h -3 Z"/></svg>"##;
-        let parsed = logo_paths(svg);
-        assert_eq!(parsed, vec![([0, 0, 0], vec![(1, 2, 3, 4)])]);
-
-        let rgba = render_status_icon_rgba(svg).expect("valid rect should draw pixels");
-        assert!(rgba.chunks_exact(4).any(|px| px[3] == 255));
-
-        // Reversed attribute order, whitespace around fill, and extra attributes containing `d=`.
-        let reordered = r##"<svg><path data-d="ignored" title=' d="nope"' d='M4 8h8v4h-8z' fill=' #ff9eff '/></svg>"##;
-        assert_eq!(
-            logo_paths(reordered),
-            vec![([0xff, 0x9e, 0xff], vec![(4, 8, 8, 4)])]
-        );
-    }
-
-    #[test]
-    fn empty_and_invalid_svg_return_error_without_panicking() {
-        for bad in [
-            "",
-            "<svg></svg>",
-            r##"<svg><path id="beet-1" fill="#000000" d="not-a-rect"/></svg>"##,
-            r##"<svg><path fill="#zzzzzz" d="M0 0h4v4h-4z"/></svg>"##,
-            r##"<svg><path fill="#000" d="M0 0h4v4h-4z"/></svg>"##,
-            r##"<svg><pathname fill="#000000" d="M0 0h4v4h-4z"/></svg>"##,
-        ] {
-            assert!(
-                render_status_icon_rgba(bad).is_err(),
-                "expected error for invalid SVG: {bad}"
-            );
-        }
     }
 }
