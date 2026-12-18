@@ -984,15 +984,9 @@ pub fn SearchView() -> Element {
                                                                     key: "sa-{album.id}",
                                                                     r#type: "button",
                                                                     class: "group rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 cursor-pointer transition-colors",
-                                                                    onclick: move |_| {
-                                                                        let id = aid.clone();
-                                                                        let label = aname.clone();
-                                                                        if let Some(core) = studio.core.peek().clone() {
-                                                                            spawn(async move {
-                                                                                let tracks = load_tracks_for_album(&core, &id).await;
-                                                                                studio.play_collection(player, tracks, 0, &label);
-                                                                            });
-                                                                        }
+                                                                    onclick: {
+                                                                        let aid = aid.clone();
+                                                                        move |_| studio.open_album_detail(aid.clone())
                                                                     },
                                                                     div { class: "relative aspect-square w-full rounded-[6px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
                                                                         RemoteCoverImage {
@@ -1000,7 +994,20 @@ pub fn SearchView() -> Element {
                                                                             alt: album.name.clone(),
                                                                             icon_size: 22,
                                                                         }
-                                                                        span { class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity",
+                                                                        span {
+                                                                            class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity",
+                                                                            // The card opens the album; this button plays it.
+                                                                            onclick: move |evt: MouseEvent| {
+                                                                                evt.stop_propagation();
+                                                                                let id = aid.clone();
+                                                                                let label = aname.clone();
+                                                                                if let Some(core) = studio.core.peek().clone() {
+                                                                                    spawn(async move {
+                                                                                        let tracks = load_tracks_for_album(&core, &id).await;
+                                                                                        studio.play_collection(player, tracks, 0, &label);
+                                                                                    });
+                                                                                }
+                                                                            },
                                                                             IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                                                         }
                                                                     }
