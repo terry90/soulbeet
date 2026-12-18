@@ -22,8 +22,8 @@ use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
     canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
-    EngineState, KnownMusic, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts, SignalReport,
-    SourceErrors, TrackRef, UserMusicProfile,
+    EngineState, KnownMusic, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts,
+    SignalReport, SourceErrors, TrackRef, UserMusicProfile,
 };
 
 pub use taste::{build_profile, weekly_rotation_seed, ProfileBuild};
@@ -57,8 +57,8 @@ pub(crate) fn apply_artist_drops(
     }
     let mut lowered = 0usize;
     let before = candidates.len();
-    candidates.candidates.retain(|_, c| {
-        match artist_drop_factor(known.artist_drops(&c.artist)) {
+    candidates.candidates.retain(
+        |_, c| match artist_drop_factor(known.artist_drops(&c.artist)) {
             None => false,
             Some(factor) => {
                 if factor < 1.0 {
@@ -67,8 +67,8 @@ pub(crate) fn apply_artist_drops(
                 }
                 true
             }
-        }
-    });
+        },
+    );
     (lowered, before - candidates.len())
 }
 
@@ -243,9 +243,7 @@ pub async fn recommend(
     let (mut blended, mut blend_summary) = blender::blend(sets, config);
     let (lowered, removed) = apply_artist_drops(&mut blended, &profile.known);
     if lowered + removed > 0 {
-        info!(
-            "Dropped-artist feedback: {lowered} candidates lowered, {removed} removed"
-        );
+        info!("Dropped-artist feedback: {lowered} candidates lowered, {removed} removed");
         blender::refresh_summary(&mut blend_summary, &blended);
     }
     report.blend_summary = blend_summary;
@@ -894,7 +892,14 @@ mod tests {
                 ("Fresh", "f1", 0.8),
             ],
         );
-        let (got, report) = recommend(&build, &[catalog], &FakeKnowledge::default(), &balanced(), 10).await;
+        let (got, report) = recommend(
+            &build,
+            &[catalog],
+            &FakeKnowledge::default(),
+            &balanced(),
+            10,
+        )
+        .await;
 
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|c| c.artist != "Suppressed"));

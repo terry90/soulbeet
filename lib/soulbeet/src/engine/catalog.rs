@@ -587,7 +587,10 @@ mod tests {
             profile.rotation_seed = seed;
             let got = seeds(&profile);
             let again = seeds(&profile);
-            assert_eq!(got, again, "selection must be deterministic for a fixed seed");
+            assert_eq!(
+                got, again,
+                "selection must be deterministic for a fixed seed"
+            );
             assert_eq!(got[0].name, "A");
             assert_eq!(got[1].name, "Fav1");
             assert_eq!(got[2].name, "Fav2");
