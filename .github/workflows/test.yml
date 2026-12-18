@@ -121,9 +121,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Install libmpv
-        run: brew install mpv
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
