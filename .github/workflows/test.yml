@@ -263,6 +263,17 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/libs.versions.toml
+
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
 
       - name: Configure Android SDK (API 36)
         run: |

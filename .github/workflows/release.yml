@@ -162,6 +162,9 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/libs.versions.toml
 
       - name: Configure Android SDK and NDK 27.2.12479018
         run: |
