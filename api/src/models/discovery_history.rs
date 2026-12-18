@@ -153,35 +153,46 @@ impl DiscoveryHistoryRow {
     }
 }
 
-/// Discovery tracks the user dropped or removed, counted per artist: the artist's name
-/// as first seen and the number of distinct dropped tracks. Drops come from both the
-/// history outcomes (`rejected`, `removed`) and `discovery_rejections`. An artist the
-/// user kept (promoted) any track of is left out: they like some of their music.
+/// Drops older than this many days no longer count against an artist.
+#[cfg(feature = "server")]
+pub(crate) const ARTIST_DROP_WINDOW_DAYS: i64 = 180;
+
+/// Discovery tracks the user dropped or removed from a core profile in the last
+/// `ARTIST_DROP_WINDOW_DAYS` days, counted per artist: the artist's name as first seen and
+/// the number of distinct dropped tracks. Seasonal pack drops (profile `Seasonal:<slug>`)
+/// do not count. A history row is dated by its suggestion; a `discovery_rejections` row
+/// dates the drop itself but names no profile, so it counts only for a track a core
+/// profile's history marks dropped. An artist the user kept (promoted) any track of is
+/// left out: they like some of their music.
 #[cfg(feature = "server")]
 pub(crate) async fn artist_drop_counts_in(
     db: &sqlx::SqlitePool,
     user_id: &str,
 ) -> Result<Vec<(String, u32)>, String> {
-    use shared::recommendation::discovery_name;
+    use shared::recommendation::{discovery_name, DiscoveryProfile};
     use std::collections::{HashMap, HashSet};
 
-    let history = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT artist, track, outcome FROM discovery_history \
+    let history = sqlx::query_as::<_, (String, String, String, String, String)>(
+        "SELECT artist, track, profile, outcome, created_at FROM discovery_history \
          WHERE user_id = ? AND lower(trim(outcome)) IN ('promoted', 'rejected', 'removed')",
     )
     .bind(user_id)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
-    let rejections = sqlx::query_as::<_, (String, String)>(
-        "SELECT artist, track FROM discovery_rejections WHERE user_id = ?",
+    let rejections = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT artist, track, created_at FROM discovery_rejections WHERE user_id = ?",
     )
     .bind(user_id)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
+    let cutoff = Utc::now() - Duration::days(ARTIST_DROP_WINDOW_DAYS);
+    let recent =
+        |created_at: &str| parse_history_timestamp(created_at).is_none_or(|ts| ts >= cutoff);
     let mut kept: HashSet<String> = HashSet::new();
+    let mut core_drops: HashSet<String> = HashSet::new();
     let mut dropped: HashMap<String, (String, HashSet<String>)> = HashMap::new();
     let mut drop_one = |artist: &str, track: &str| {
         let name = discovery_name(artist);
@@ -194,17 +205,24 @@ pub(crate) async fn artist_drop_counts_in(
             .1
             .insert(seen_key(artist, track));
     };
-    for (artist, track, outcome) in &history {
+    for (artist, track, profile, outcome, created_at) in &history {
         match outcome.trim().to_ascii_lowercase().as_str() {
             "promoted" => {
                 kept.insert(discovery_name(artist));
             }
-            "rejected" | "removed" => drop_one(artist, track),
+            "rejected" | "removed" if DiscoveryProfile::NAMES.contains(&profile.trim()) => {
+                core_drops.insert(seen_key(artist, track));
+                if recent(created_at) {
+                    drop_one(artist, track);
+                }
+            }
             _ => {}
         }
     }
-    for (artist, track) in &rejections {
-        drop_one(artist, track);
+    for (artist, track, created_at) in &rejections {
+        if recent(created_at) && core_drops.contains(&seen_key(artist, track)) {
+            drop_one(artist, track);
+        }
     }
     let mut counts: Vec<(String, u32)> = dropped
         .into_iter()
@@ -249,15 +267,61 @@ mod tests {
     use crate::security::SEEDED_ADMIN_ID;
 
     async fn history_row(db: &sqlx::SqlitePool, artist: &str, track: &str, outcome: &str) {
+        dated_history_row(db, artist, track, "Balanced", outcome, 0).await;
+    }
+
+    /// A history row of `profile` suggested `days_ago` days ago.
+    async fn dated_history_row(
+        db: &sqlx::SqlitePool,
+        artist: &str,
+        track: &str,
+        profile: &str,
+        outcome: &str,
+        days_ago: i64,
+    ) {
+        let created_at = (Utc::now() - Duration::days(days_ago))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
         sqlx::query(
-            "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome) \
-             VALUES (?, ?, ?, ?, 'Balanced', ?)",
+            "INSERT INTO discovery_history \
+                (id, user_id, artist, track, profile, outcome, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(SEEDED_ADMIN_ID)
         .bind(artist)
         .bind(track)
+        .bind(profile)
         .bind(outcome)
+        .bind(created_at)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    /// A drop as staging records it (reason `removed`), `days_ago` days ago.
+    async fn rejection_row(db: &sqlx::SqlitePool, artist: &str, track: &str, days_ago: i64) {
+        crate::models::contextual::DiscoveryRejectionRow::record_in(
+            db,
+            SEEDED_ADMIN_ID,
+            artist,
+            track,
+            None,
+            "removed",
+        )
+        .await
+        .unwrap();
+        let created_at = (Utc::now() - Duration::days(days_ago))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        sqlx::query(
+            "UPDATE discovery_rejections SET created_at = ? \
+             WHERE user_id = ? AND artist = ? AND track = ?",
+        )
+        .bind(created_at)
+        .bind(SEEDED_ADMIN_ID)
+        .bind(artist)
+        .bind(track)
         .execute(db)
         .await
         .unwrap();
@@ -269,23 +333,50 @@ mod tests {
         history_row(&db, "Vela Norte", "Foglight", "rejected").await;
         history_row(&db, "Vela Norte", "Tidewater", "removed").await;
         history_row(&db, "Vela Norte", "Harbor", "expired").await;
+        history_row(&db, "Vela Norte", "Ember", "removed").await;
         history_row(&db, "Kept Artist", "One", "removed").await;
         history_row(&db, "Kept Artist", "Two", "promoted").await;
         // The same drop recorded in both places counts once.
-        crate::models::contextual::DiscoveryRejectionRow::record_in(
-            &db, SEEDED_ADMIN_ID, "Vela Norte", "Foglight", None, "dropped",
-        )
-        .await
-        .unwrap();
-        crate::models::contextual::DiscoveryRejectionRow::record_in(
-            &db, SEEDED_ADMIN_ID, "Vela Norte", "Ember", None, "dropped",
-        )
-        .await
-        .unwrap();
+        rejection_row(&db, "Vela Norte", "Foglight", 0).await;
+        rejection_row(&db, "Vela Norte", "Ember", 0).await;
 
         let counts = artist_drop_counts_in(&db, SEEDED_ADMIN_ID).await.unwrap();
         assert_eq!(counts, vec![("Vela Norte".to_string(), 3)]);
-        assert!(artist_drop_counts_in(&db, "nobody").await.unwrap().is_empty());
+        assert!(artist_drop_counts_in(&db, "nobody")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn artist_drops_count_only_drops_of_the_last_180_days() {
+        let db = test_db::migrated().await;
+        dated_history_row(&db, "Old Drops", "One", "Balanced", "removed", 200).await;
+        dated_history_row(&db, "Old Drops", "Two", "Balanced", "removed", 200).await;
+        rejection_row(&db, "Old Drops", "Two", 190).await;
+        // Suggested long ago but dropped lately: the rejection dates the drop.
+        dated_history_row(&db, "Late Drops", "One", "Conservative", "removed", 200).await;
+        rejection_row(&db, "Late Drops", "One", 10).await;
+        dated_history_row(&db, "Late Drops", "Two", "Adventurous", "removed", 30).await;
+
+        let counts = artist_drop_counts_in(&db, SEEDED_ADMIN_ID).await.unwrap();
+        assert_eq!(counts, vec![("Late Drops".to_string(), 2)]);
+    }
+
+    #[tokio::test]
+    async fn artist_drops_count_only_core_profile_drops() {
+        let db = test_db::migrated().await;
+        let pack = "Seasonal:winter_holiday";
+        dated_history_row(&db, "Holiday Act", "Carol", pack, "removed", 5).await;
+        rejection_row(&db, "Holiday Act", "Carol", 5).await;
+        dated_history_row(&db, "Holiday Act", "Bells", pack, "removed", 5).await;
+        rejection_row(&db, "Holiday Act", "Bells", 5).await;
+        // No core history row says which profile this drop came from.
+        rejection_row(&db, "Holiday Act", "Snow", 5).await;
+        dated_history_row(&db, "Holiday Act", "Daylight", "Balanced", "removed", 5).await;
+
+        let counts = artist_drop_counts_in(&db, SEEDED_ADMIN_ID).await.unwrap();
+        assert_eq!(counts, vec![("Holiday Act".to_string(), 1)]);
     }
 
     async fn suggest(db: &sqlx::SqlitePool, artist: &str, track: &str) {

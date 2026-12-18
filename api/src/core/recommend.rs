@@ -2296,14 +2296,18 @@ mod tests {
         let r_suppressed = "33333333-3333-4333-8333-333333333304";
         let r_forgiven = "33333333-3333-4333-8333-333333333305";
 
-        // Seed history and rejection rows across both tables.
+        // Seed history rows, and for the last drop of each artist also the rejection row
+        // staging records along with the `removed` outcome.
         for (id, artist, track, outcome) in [
             ("dh-t1", "Twice Dropped", "Drop 1", "rejected"),
+            ("dh-t2", "Twice Dropped", "Drop 2", "removed"),
             ("dh-h1", "Thrice Dropped", "Drop 1", "removed"),
             ("dh-h2", "Thrice Dropped", "Drop 2", "removed"),
+            ("dh-h3", "Thrice Dropped", "Drop 3", "removed"),
             ("dh-s1", "Suppressed Artist", "Drop 1", "rejected"),
             ("dh-s2", "Suppressed Artist", "Drop 2", "rejected"),
             ("dh-s3", "Suppressed Artist", "Drop 3", "removed"),
+            ("dh-s4", "Suppressed Artist", "Drop 4", "removed"),
             ("dh-f1", "Forgiven Artist", "Drop 1", "removed"),
             ("dh-f2", "Forgiven Artist", "Drop 2", "removed"),
             ("dh-f3", "Forgiven Artist", "Drop 3", "rejected"),
@@ -2327,7 +2331,7 @@ mod tests {
             ("Thrice Dropped", "Drop 3"),
             ("Suppressed Artist", "Drop 4"),
         ] {
-            DiscoveryRejectionRow::record_in(&db, "alice", artist, track, None, "dropped")
+            DiscoveryRejectionRow::record_in(&db, "alice", artist, track, None, "removed")
                 .await
                 .unwrap();
         }
