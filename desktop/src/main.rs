@@ -9,6 +9,7 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+#[cfg(any(target_os = "macos", test))]
 mod macos_menu_bar;
 mod media_controls;
 mod mini_player;

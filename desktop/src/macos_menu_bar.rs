@@ -1,6 +1,6 @@
 //! macOS menu bar extras: the status item (tray icon) with playback controls, and the
-//! "Mini Player" item (Shift+Cmd+M) in the app menu. The template-icon SVG rasterizer is
-//! compiled on all platforms so unit tests run on Linux and Windows CI too.
+//! "Mini Player" item (Shift+Cmd+M) in the app menu. Test builds compile this module on every
+//! platform, so the template-icon SVG rasterizer tests run on Linux and Windows CI too.
 
 #[cfg(target_os = "macos")]
 mod appkit {
@@ -185,21 +185,16 @@ mod appkit {
 pub use appkit::{mini_player_menu_item, use_macos_menu_bar};
 
 /// Side of the status icon in pixels: 18 pt at 2x. tray-icon scales it to 18 pt high.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const ICON_PX: u32 = 36;
 /// The logo is 64 units wide; 2 pixels per 4-unit logo cell keeps the pixel art crisp.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const LOGO_PX: u32 = 32;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const LOGO_UNITS: u32 = 64;
 /// The Soulbeet pixel-art logo. Every path is a list of `Mx yhwvhh-wz` rectangles.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const LOGO_SVG: &str = include_str!("../../ui/assets/logo.svg");
 
 /// Rasterizes the Soulbeet logo SVG into a 36x36 RGBA macOS template image buffer.
 /// macOS tints template images using only the alpha channel; the light pink shine on the beet
 /// uses a lighter alpha so the logo keeps its shape detail.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn render_status_icon_rgba(svg: &str) -> Result<Vec<u8>, &'static str> {
     let mut rgba = vec![0u8; (ICON_PX * ICON_PX * 4) as usize];
     let offset = (ICON_PX - LOGO_PX) / 2;
@@ -230,7 +225,6 @@ fn render_status_icon_rgba(svg: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 /// Opaque for the logo, lighter for its light pink shine (bright and red, unlike the leaves).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn template_alpha([r, g, b]: [u8; 3]) -> u8 {
     let luminance = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
     if luminance > 0.6 * 255.0 && r > 0x80 {
@@ -241,7 +235,6 @@ fn template_alpha([r, g, b]: [u8; 3]) -> u8 {
 }
 
 /// Extracts an XML attribute value from a tag body, matching attribute names on token boundaries.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn extract_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let bytes = tag.as_bytes();
     let mut i = 0;
@@ -298,14 +291,11 @@ fn extract_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 type LogoRect = (u32, u32, u32, u32);
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 type LogoPath = ([u8; 3], Vec<LogoRect>);
 
 /// Reads `(rgb, rectangles)` from each `<path fill="#rrggbb" d="...">` of the logo.
 /// A rectangle is `(x, y, width, height)` in logo units.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn logo_paths(svg: &str) -> Vec<LogoPath> {
     svg.split("<path")
         .skip(1)
@@ -336,7 +326,6 @@ fn logo_paths(svg: &str) -> Vec<LogoPath> {
 }
 
 /// Parses one `x y h w v h -w z` rectangle segment (with or without whitespace, `z` or `Z`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_logo_rect(segment: &str) -> Option<LogoRect> {
     let segment = segment.trim();
     let segment = segment
