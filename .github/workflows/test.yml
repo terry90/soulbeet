@@ -228,6 +228,32 @@ jobs:
             exit 1
           fi
 
+  # Locale catalogs, Android XML parity, typography rules (no em dashes) and Play Store notes.
+  i18n-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: i18n-hygiene
+
+      - name: Check localization hygiene
+        run: bash scripts/check-i18n-hygiene.sh
+
   # Plain-JS Media Engine dual-deck preloading and iOS warm-up unit tests.
   audio-engine:
     runs-on: ubuntu-latest

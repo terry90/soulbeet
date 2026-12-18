@@ -3,9 +3,9 @@
 <resources>
     <string name="android_app_metadata_loading">Метаданные трека ещё загружаются</string>
     <string name="android_app_tap_play_remote">Нажмите на трек для воспроизведения на %1$s</string>
-    <string name="android_app_transfers_active_cd">Загрузки сервера: активных — %1$s</string>
-    <string name="android_app_transfers_attention_cd">Загрузки сервера: требуют внимания — %1$s</string>
-    <string name="android_app_transfers_both_cd">Загрузки сервера: активных — %1$s, требуют внимания — %2$s</string>
+    <string name="android_app_transfers_active_cd">Загрузки сервера, активных: %1$s</string>
+    <string name="android_app_transfers_attention_cd">Загрузки сервера, требуют внимания: %1$s</string>
+    <string name="android_app_transfers_both_cd">Загрузки сервера, активных: %1$s, требуют внимания: %2$s</string>
     <string name="android_common_add_to_playlist">Добавить в плейлист</string>
     <string name="android_common_add_to_queue">В очередь</string>
     <string name="android_common_all_caught_up">Всё разобрано</string>
@@ -100,7 +100,7 @@
     <string name="android_connect_device_name_placeholder">Имя устройства</string>
     <string name="android_connect_disconnected_msg">Нет связи с Soulbeet Connect</string>
     <string name="android_connect_offline_msg">Включён режим офлайн. Подключитесь к сети, чтобы пользоваться Soulbeet Connect.</string>
-    <string name="android_connect_only_device_msg">Этот Android-телефон — сейчас единственное активное устройство Soulbeet Connect.</string>
+    <string name="android_connect_only_device_msg">Сейчас единственное активное устройство Soulbeet Connect: этот Android-телефон.</string>
     <string name="android_connect_platform_desktop">Компьютер</string>
     <string name="android_connect_platform_web">Веб</string>
     <string name="android_connect_play_phone">Слушать на телефоне</string>
@@ -897,7 +897,7 @@
     <string name="android_sound_tap_era_hint">Нажмите для микса</string>
     <string name="android_topbar_connect_cd">Подключённые устройства</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
-    <string name="android_topbar_notifications_unread_cd">Уведомления: непрочитанных — %1$d</string>
+    <string name="android_topbar_notifications_unread_cd">Уведомления, непрочитанных: %1$d</string>
     <string name="android_topbar_offline">Офлайн</string>
     <string name="android_topbar_offline_active_cd">Режим офлайн включён. Нажмите, чтобы выйти в сеть</string>
     <string name="android_topbar_online_cd">В сети. Нажмите, чтобы перейти в режим офлайн</string>
