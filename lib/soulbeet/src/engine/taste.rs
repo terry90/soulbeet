@@ -166,7 +166,12 @@ async fn profile_of(
         .iter()
         .skip(SEED_ARTISTS)
         .take(ROTATION_ARTISTS)
-        .filter(|p| p.artist.mbid.is_some())
+        .filter(|p| {
+            p.artist
+                .mbid
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty())
+        })
         .map(|p| p.artist.clone())
         .collect();
 
@@ -903,9 +908,11 @@ mod tests {
     async fn rotation_artists_slice_ranks_11_to_50_and_require_mbids() {
         let top_artists: Vec<PlayedArtist> = (0..60)
             .map(|i| {
-                // Omit MBID for even-indexed rotation artists to verify MBID-only filtering.
+                // Omit or leave blank MBIDs for even-indexed rotation artists to verify filtering.
                 let mbid = if i < SEED_ARTISTS || i % 2 == 1 {
                     Some(format!("mbid-{i}"))
+                } else if i % 4 == 0 {
+                    Some("   ".to_string())
                 } else {
                     None
                 };

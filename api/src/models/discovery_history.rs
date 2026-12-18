@@ -166,7 +166,8 @@ pub(crate) async fn artist_drop_counts_in(
     use std::collections::{HashMap, HashSet};
 
     let history = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT artist, track, outcome FROM discovery_history WHERE user_id = ?",
+        "SELECT artist, track, outcome FROM discovery_history \
+         WHERE user_id = ? AND lower(trim(outcome)) IN ('promoted', 'rejected', 'removed')",
     )
     .bind(user_id)
     .fetch_all(db)

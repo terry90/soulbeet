@@ -252,7 +252,7 @@ fn seeds(profile: &UserMusicProfile) -> Vec<ArtistRef> {
         .filter(|a| {
             a.mbid
                 .as_deref()
-                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.to_lowercase()))
+                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.trim().to_lowercase()))
         })
         .cloned()
         .collect();
@@ -265,7 +265,7 @@ fn seeds(profile: &UserMusicProfile) -> Vec<ArtistRef> {
         .filter(|a| {
             a.mbid
                 .as_deref()
-                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.to_lowercase()))
+                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.trim().to_lowercase()))
         })
         .collect();
 
@@ -573,9 +573,10 @@ mod tests {
         profile.rotation_artists = (0..10)
             .map(|i| artist(&format!("R{i}"), Some(&format!("r{i}"))))
             .chain([
-                artist("A again", Some("A")),
+                artist("A again", Some(" A ")),
                 artist("Fav1 overlap", Some("F1")),
-                artist("Dup R0", Some("R0")),
+                artist("Dup R0", Some("  R0  ")),
+                artist("Blank MBID", Some("   ")),
                 artist("No MBID", None),
             ])
             .collect();
