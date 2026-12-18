@@ -112,6 +112,32 @@ jobs:
       - name: Lint desktop crate
         run: cargo clippy -p desktop --all-targets --locked -- -D warnings
 
+  # The macOS-only code (app menu, menu bar status item) does not build on Linux.
+  desktop-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install libmpv
+        run: brew install mpv
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check desktop crate
+        run: cargo check -p desktop --all-targets --locked
+
+      - name: Lint desktop crate
+        run: cargo clippy -p desktop --all-targets --locked -- -D warnings
+
   probe:
     runs-on: ubuntu-latest
     steps:
