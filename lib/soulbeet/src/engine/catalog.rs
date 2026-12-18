@@ -30,7 +30,7 @@ const TRACKS_PER_ARTIST: usize = 3;
 /// out. Reading only three meant an artist whose three hits were all suggested once
 /// gave nothing for 90 days, and the pool shrank run after run.
 const TOP_TRACK_POOL: usize = 10;
-/// Rotation artists followed as extra seeds each run, picked at random.
+/// Rotation artists followed as extra seeds each run, picked by the profile's rotation seed.
 const ROTATION_SEEDS: usize = 4;
 const EXPLORATION_TAGS: usize = 5;
 const TRACKS_PER_TAG: usize = 20;

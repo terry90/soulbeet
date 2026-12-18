@@ -9,13 +9,13 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, User
 use shared::navidrome::LastRun;
 use shared::recommendation::{
     canonicalize_stored_track_key, Candidate, CandidateSet, DiscoveryProfile, EngineReport,
-    EngineState, SourceError, SourceErrors, NO_LISTENING_DATA,
+    EngineState, SourceError, SourceErrors, UserMusicProfile, NO_LISTENING_DATA,
 };
 use soulbeet::deezer::DeezerClient;
 use soulbeet::engine::catalog::CatalogGenerator;
 use soulbeet::engine::deezer_radio::DeezerGenerator;
 use soulbeet::engine::listenbrainz_account::ListenBrainzAccountGenerator;
-use soulbeet::engine::{build_profile, recommend};
+use soulbeet::engine::{build_profile, recommend, weekly_rotation_seed};
 use soulbeet::history::listenbrainz::ListenBrainzHistory;
 use soulbeet::history::HistoryError;
 use soulbeet::knowledge::metabrainz::MetaBrainzKnowledge;
@@ -402,6 +402,24 @@ async fn load_persistent_excluded_track_keys(
     })
 }
 
+/// Adds to a freshly built profile the artists whose discovery tracks the user keeps
+/// dropping, which the engine lowers and then leaves out (`apply_artist_drops`), and this
+/// ISO week's rotation seed. Runs and previews both call it, so they rank alike.
+pub(crate) async fn add_drops_and_rotation_in(
+    db: &SqlitePool,
+    user_id: &str,
+    profile: &mut UserMusicProfile,
+) -> Result<(), Failure> {
+    let drops = crate::models::discovery_history::artist_drop_counts_in(db, user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    for (artist, count) in drops {
+        profile.known.add_artist_drops(&artist, count);
+    }
+    profile.rotation_seed = weekly_rotation_seed(user_id, chrono::Utc::now().date_naive());
+    Ok(())
+}
+
 /// Returns how many candidates were stored in all. Fails when the Navidrome library cannot
 /// be read, since without it the user's own music could be recommended back to them, when a
 /// remote client cannot be set up, and when the profile has nothing to start from, each
@@ -443,14 +461,7 @@ pub(crate) async fn generate_in(
     for key in &persistent_exclusions.hard {
         base_build.profile.known.add_excluded_track_key(key.clone());
     }
-    // Artist-level feedback: an artist whose discovery tracks keep being dropped is
-    // lowered, then left out (see `soulbeet::engine::apply_artist_drops`).
-    let drops = crate::models::discovery_history::artist_drop_counts_in(db, &user_id)
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
-    for (artist, count) in drops {
-        base_build.profile.known.add_artist_drops(&artist, count);
-    }
+    add_drops_and_rotation_in(db, &user_id, &mut base_build.profile).await?;
 
     let stored = |e: String| database_failure(Stage::Input, e);
     let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;

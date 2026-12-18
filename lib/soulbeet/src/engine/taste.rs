@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{Datelike, NaiveDate};
 use tracing::info;
 
+use super::moment_mix::{fnv_mix, splitmix64, FNV_OFFSET_BASIS};
 use super::Resolver;
 use crate::history::HistoryError;
 use crate::{ListeningHistory, MusicKnowledge};
@@ -86,8 +88,20 @@ pub async fn build_profile(
         build.sources.push(history.name().to_string());
     }
     build.profile.known = known;
-    build.profile.rotation_seed = rand::random();
     build
+}
+
+/// The rotation seed of `user_id` for the ISO week holding `day`: the rotation artists a
+/// run follows change weekly, and the runs of one week reuse them and their cached lookups.
+pub fn weekly_rotation_seed(user_id: &str, day: NaiveDate) -> u64 {
+    let week = day.iso_week();
+    let mut hash = FNV_OFFSET_BASIS;
+    fnv_mix(&mut hash, user_id.as_bytes());
+    fnv_mix(
+        &mut hash,
+        format!("{}-W{:02}", week.year(), week.week()).as_bytes(),
+    );
+    splitmix64(hash)
 }
 
 /// None when the history cannot give its top artists or its library.
@@ -970,5 +984,20 @@ mod tests {
             .rotation_artists
             .iter()
             .any(|a| a.name == "Duplicate MBID"));
+    }
+
+    #[test]
+    fn the_rotation_seed_holds_for_an_iso_week_and_differs_per_user() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Monday 2026-12-14 to Sunday 2026-12-20 is one ISO week.
+        let week_51 = weekly_rotation_seed("alice", day(2026, 12, 14));
+        assert_eq!(weekly_rotation_seed("alice", day(2026, 12, 20)), week_51);
+        assert_ne!(weekly_rotation_seed("alice", day(2026, 12, 21)), week_51);
+        assert_ne!(weekly_rotation_seed("bob", day(2026, 12, 14)), week_51);
+        // Friday 2027-01-01 still belongs to 2026-W53.
+        assert_eq!(
+            weekly_rotation_seed("alice", day(2027, 1, 1)),
+            weekly_rotation_seed("alice", day(2026, 12, 28))
+        );
     }
 }

@@ -536,7 +536,8 @@ pub(crate) async fn recommendations_preview_in(
     .await
     .map_err(|(_, failure)| failure)?;
 
-    let build = build_profile(&histories, knowledge.as_ref()).await;
+    let mut build = build_profile(&histories, knowledge.as_ref()).await;
+    recommend::add_drops_and_rotation_in(db, &user_id, &mut build.profile).await?;
     if !build.profile.has_seeds() {
         return Err(recommend::no_seeds(build.errors.into_vec()));
     }

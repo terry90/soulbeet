@@ -33,7 +33,7 @@ const MAX_PER_ALBUM: usize = 2;
 const TWO_OPT_MAX_SWEEPS: usize = 10;
 const FRESH_GUMBEL_TAU: f64 = 0.18;
 
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+pub(super) const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Minimal per-track view for computing [`LibraryShapeProfile`] without coupling to API types.
@@ -1035,7 +1035,7 @@ fn percentile_sorted_f64(sorted: &[f64], p: f64) -> f64 {
     sorted[lo] * (1.0 - frac) + sorted[hi] * frac
 }
 
-fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
+pub(super) fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash ^= u64::from(b);
         *hash = hash.wrapping_mul(FNV_PRIME);
@@ -1044,7 +1044,7 @@ fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
     *hash = hash.wrapping_mul(FNV_PRIME);
 }
 
-fn splitmix64(mut x: u64) -> u64 {
+pub(super) fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

@@ -26,7 +26,7 @@ use shared::recommendation::{
     SourceErrors, TrackRef, UserMusicProfile,
 };
 
-pub use taste::{build_profile, ProfileBuild};
+pub use taste::{build_profile, weekly_rotation_seed, ProfileBuild};
 
 /// Keeps one signal from crowding out the others in the blend.
 pub const MAX_CANDIDATES_PER_SIGNAL: usize = 500;
