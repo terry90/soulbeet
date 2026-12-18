@@ -1,6 +1,6 @@
-//! macOS menu bar extras: the status item (tray icon) with playback controls, and the
-//! "Mini Player" item (Shift+Cmd+M) in the app menu. Test builds compile this module on every
-//! platform, so the template-icon SVG rasterizer tests run on Linux and Windows CI too.
+//! macOS menu bar: the app menu (Mini Player, Quit, Edit, Window) and the status item (tray
+//! icon) with playback controls. Test builds compile this module on every platform, so the
+//! template-icon SVG rasterizer tests run on Linux and Windows CI too.
 
 #[cfg(target_os = "macos")]
 mod appkit {
@@ -9,54 +9,169 @@ mod appkit {
 
     use dioxus::prelude::*;
     use dioxus_desktop::muda::accelerator::{Accelerator, Code, Modifiers};
-    use dioxus_desktop::muda::MenuItem;
+    use dioxus_desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use dioxus_desktop::tao::platform::macos::EventLoopWindowTargetExtMacOS;
-    use dioxus_desktop::trayicon::menu::{Menu, PredefinedMenuItem};
     use dioxus_desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
     use dioxus_desktop::{
         use_muda_event_handler, use_tray_menu_event_handler, use_window, use_wry_event_handler,
     };
-    use ui::{PlaybackStatus, PlayerContext};
+    use soulbeet_i18n::Translator;
+    use ui::PlayerContext;
 
     use super::{render_status_icon_rgba, ICON_PX, LOGO_SVG};
     use crate::desktop_state::DesktopStudio;
 
-    pub const MENU_MINI_PLAYER: &str = "soulbeet.menu.mini_player";
+    const MENU_MINI_PLAYER: &str = "soulbeet.menu.mini_player";
+    const MENU_QUIT: &str = "soulbeet.menu.quit";
     const TRAY_PLAY_PAUSE: &str = "soulbeet.tray.play_pause";
     const TRAY_NEXT: &str = "soulbeet.tray.next";
     const TRAY_PREVIOUS: &str = "soulbeet.tray.previous";
     const TRAY_MINI_PLAYER: &str = "soulbeet.tray.mini_player";
     const TRAY_SHOW: &str = "soulbeet.tray.show";
+    const TRAY_QUIT: &str = "soulbeet.tray.quit";
 
-    /// "Mini Player" item for the app submenu, with the Shift+Cmd+M accelerator.
-    pub fn mini_player_menu_item() -> MenuItem {
-        MenuItem::with_id(
+    /// App menu items whose label or enabled state changes after launch. `menu` must outlive
+    /// its use as the NSApp main menu.
+    #[derive(Clone)]
+    struct AppMenu {
+        menu: Menu,
+        mini_player: MenuItem,
+        quit: MenuItem,
+        edit: Submenu,
+        window: Submenu,
+    }
+
+    impl AppMenu {
+        fn set_labels(&self, t: Translator) {
+            self.mini_player.set_text(t.window_menu_mini_player());
+            self.quit.set_text(t.window_menu_quit());
+            self.edit.set_text(t.window_menu_edit());
+            self.window.set_text(t.window_menu_window());
+        }
+    }
+
+    /// macOS routes Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z through the app's Edit menu, so without
+    /// one the webview gets no copy or paste.
+    fn build_app_menu(t: Translator) -> AppMenu {
+        let mini_player = MenuItem::with_id(
             MENU_MINI_PLAYER,
-            "Mini Player",
-            true,
+            t.window_menu_mini_player(),
+            false,
             Some(Accelerator::new(
                 Some(Modifiers::SUPER | Modifiers::SHIFT),
                 Code::KeyM,
             )),
-        )
+        );
+        // Not the predefined Quit: its `terminate:` exits without the session save that a window
+        // close runs.
+        let quit = MenuItem::with_id(
+            MENU_QUIT,
+            t.window_menu_quit(),
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+        );
+        let app = Submenu::new("Soulbeet", true);
+        let edit = Submenu::new(t.window_menu_edit(), true);
+        // Omit Close Window: undecorated tao windows drop NSWindowStyleMask::Closable, so AppKit
+        // `performClose:` refuses to close and beeps.
+        let window = Submenu::new(t.window_menu_window(), true);
+        let menu = Menu::new();
+
+        let appended = app
+            .append_items(&[
+                &mini_player,
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::hide(None),
+                &PredefinedMenuItem::hide_others(None),
+                &PredefinedMenuItem::show_all(None),
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])
+            .and_then(|()| {
+                edit.append_items(&[
+                    &PredefinedMenuItem::undo(None),
+                    &PredefinedMenuItem::redo(None),
+                    &PredefinedMenuItem::separator(),
+                    &PredefinedMenuItem::cut(None),
+                    &PredefinedMenuItem::copy(None),
+                    &PredefinedMenuItem::paste(None),
+                    &PredefinedMenuItem::select_all(None),
+                ])
+            })
+            .and_then(|()| window.append_items(&[&PredefinedMenuItem::minimize(None)]))
+            .and_then(|()| menu.append_items(&[&app, &edit, &window]));
+        if let Err(err) = appended {
+            tracing::warn!("app menu: could not build it: {err}");
+        }
+
+        AppMenu {
+            menu,
+            mini_player,
+            quit,
+            edit,
+            window,
+        }
     }
 
-    /// Status item and playback menu items whose label/enabled state track the player.
-    /// The status item is removed when the last clone drops (when `DesktopShell` unmounts).
+    /// Installs the app menu, keeps its labels in the app language, and routes Quit (app menu
+    /// and status item) through the main window close, which saves the playback session.
+    /// Call it from `DesktopRoot`, which stays mounted before and after setup.
+    pub fn use_macos_app_menu(studio: DesktopStudio) {
+        let locale = ui::use_locale_context().locale;
+        let app_menu = use_hook(|| {
+            let app_menu = build_app_menu(Translator::new(*locale.peek()));
+            app_menu.menu.init_for_nsapp();
+            app_menu
+        });
+        use_context_provider(|| app_menu.clone());
+
+        let quit = use_callback(move |id: String| {
+            if matches!(id.as_str(), MENU_QUIT | TRAY_QUIT) {
+                let mut studio = studio;
+                studio.quit();
+            }
+        });
+        // See `use_macos_menu_bar` for why both handlers.
+        use_muda_event_handler(move |event| quit.call(event.id().0.clone()));
+        use_tray_menu_event_handler(move |event| quit.call(event.id().0.clone()));
+
+        use_effect(move || app_menu.set_labels(Translator::new(locale())));
+    }
+
+    /// Status item and its menu items whose label or enabled state follows the player and the
+    /// app language. The status item is removed when the last clone drops (when `DesktopShell`
+    /// unmounts).
     #[derive(Clone)]
     struct StatusItem {
         tray: Option<TrayIcon>,
         play_pause: MenuItem,
         next: MenuItem,
         previous: MenuItem,
+        mini_player: MenuItem,
+        show: MenuItem,
+        quit: MenuItem,
     }
 
-    fn build_status_item() -> StatusItem {
-        let play_pause = MenuItem::with_id(TRAY_PLAY_PAUSE, "Play", false, None);
-        let next = MenuItem::with_id(TRAY_NEXT, "Next", false, None);
-        let previous = MenuItem::with_id(TRAY_PREVIOUS, "Previous", false, None);
-        let mini = MenuItem::with_id(TRAY_MINI_PLAYER, "Mini Player", true, None);
-        let show = MenuItem::with_id(TRAY_SHOW, "Show Soulbeet", true, None);
+    impl StatusItem {
+        /// Every label but Play/Pause, which also follows playback.
+        fn set_labels(&self, t: Translator) {
+            self.next.set_text(t.player_next());
+            self.previous.set_text(t.player_previous());
+            self.mini_player.set_text(t.window_menu_mini_player());
+            self.show.set_text(t.window_menu_show_app());
+            self.quit.set_text(t.window_menu_quit());
+        }
+    }
+
+    fn build_status_item(t: Translator) -> StatusItem {
+        let play_pause = MenuItem::with_id(TRAY_PLAY_PAUSE, t.player_play(), false, None);
+        let next = MenuItem::with_id(TRAY_NEXT, t.player_next(), false, None);
+        let previous = MenuItem::with_id(TRAY_PREVIOUS, t.player_previous(), false, None);
+        let mini_player =
+            MenuItem::with_id(TRAY_MINI_PLAYER, t.window_menu_mini_player(), true, None);
+        let show = MenuItem::with_id(TRAY_SHOW, t.window_menu_show_app(), true, None);
+        // Handled by `use_macos_app_menu`, like the app menu Quit.
+        let quit = MenuItem::with_id(TRAY_QUIT, t.window_menu_quit(), true, None);
 
         let menu = Menu::new();
         let appended = menu.append_items(&[
@@ -64,10 +179,10 @@ mod appkit {
             &next,
             &previous,
             &PredefinedMenuItem::separator(),
-            &mini,
+            &mini_player,
             &show,
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
+            &quit,
         ]);
         if let Err(err) = appended {
             tracing::warn!("menu bar status item: could not build the menu: {err}");
@@ -92,20 +207,32 @@ mod appkit {
             play_pause,
             next,
             previous,
+            mini_player,
+            show,
+            quit,
         }
     }
 
-    /// Creates the menu bar status item once and routes the status item and app menu events.
+    /// Creates the menu bar status item once, enables the app menu Mini Player, and routes the
+    /// status item and Mini Player events.
     /// Call it on every render of `DesktopShell`, before any early return (rules of hooks).
     pub fn use_macos_menu_bar(studio: DesktopStudio, player: PlayerContext) {
-        let status_item = use_hook(build_status_item);
+        let locale = ui::use_locale_context().locale;
+        let status_item = use_hook(|| build_status_item(Translator::new(*locale.peek())));
         let desktop = use_window();
         // Matches `.with_tooltip("Soulbeet")` in `build_status_item` to avoid a redundant first call.
         let last_tooltip = use_hook(|| Rc::new(RefCell::new("Soulbeet".to_string())));
-        // Initial playback items are disabled and labeled "Play", matching `false` below.
-        let last_playing = use_hook(|| Rc::new(Cell::new(false)));
+        // Initial playback items are disabled, matching `false` in `build_status_item`.
+        let last_can_play = use_hook(|| Rc::new(Cell::new(false)));
         let last_has_track = use_hook(|| Rc::new(Cell::new(false)));
+        let last_play_label = use_hook(|| Rc::new(Cell::new(None::<&'static str>)));
         let pending_show = use_hook(|| Rc::new(Cell::new(false)));
+
+        // The app menu Mini Player and its Shift+Cmd+M shortcut stay disabled until setup is done.
+        let app_menu = use_context::<AppMenu>();
+        let mini_player = app_menu.mini_player.clone();
+        use_hook(move || app_menu.mini_player.set_enabled(true));
+        use_drop(move || mini_player.set_enabled(false));
 
         let pending_show_dispatch = pending_show.clone();
         let dispatch = use_callback(move |id: String| {
@@ -135,35 +262,41 @@ mod appkit {
             }
         });
 
-        // Follow the current track (tooltip, enabled state) and playback state (Play/Pause label).
+        // Follow the current track and queue (enabled state, tooltip) with the same rules as the
+        // in-app transport, and the playback state and language (Play/Pause label).
         let effect_item = status_item.clone();
         use_effect(move || {
+            let t = Translator::new(locale());
             let track = player.current_track();
             let has_track = track.is_some();
-            let playing = matches!(
-                player.status(),
-                PlaybackStatus::Playing | PlaybackStatus::Loading | PlaybackStatus::Buffering
-            );
+            let can_play = has_track || player.queue_len() > 0;
+            let play_label = if player.status().is_active() {
+                t.player_pause()
+            } else {
+                t.player_play()
+            };
+
+            if last_can_play.get() != can_play {
+                effect_item.play_pause.set_enabled(can_play);
+                last_can_play.set(can_play);
+            }
 
             if last_has_track.get() != has_track {
-                effect_item.play_pause.set_enabled(has_track);
                 effect_item.next.set_enabled(has_track);
                 effect_item.previous.set_enabled(has_track);
                 last_has_track.set(has_track);
             }
 
-            if last_playing.get() != playing {
-                effect_item
-                    .play_pause
-                    .set_text(if playing { "Pause" } else { "Play" });
-                last_playing.set(playing);
+            if last_play_label.get() != Some(play_label) {
+                effect_item.play_pause.set_text(play_label);
+                last_play_label.set(Some(play_label));
             }
 
             let tooltip = match track {
-                Some(t) if !t.title.is_empty() && !t.artist.is_empty() => {
-                    format!("{} - {}", t.title, t.artist)
+                Some(cur) if !cur.title.is_empty() && !cur.artist.is_empty() => {
+                    format!("{} - {}", cur.title, cur.artist)
                 }
-                Some(t) if !t.title.is_empty() => t.title,
+                Some(cur) if !cur.title.is_empty() => cur.title,
                 _ => "Soulbeet".to_string(),
             };
             if *last_tooltip.borrow() != tooltip {
@@ -173,6 +306,8 @@ mod appkit {
                 *last_tooltip.borrow_mut() = tooltip;
             }
         });
+
+        use_effect(move || status_item.set_labels(Translator::new(locale())));
     }
 
     fn status_icon() -> Result<Icon, String> {
@@ -182,7 +317,7 @@ mod appkit {
 }
 
 #[cfg(target_os = "macos")]
-pub use appkit::{mini_player_menu_item, use_macos_menu_bar};
+pub use appkit::{use_macos_app_menu, use_macos_menu_bar};
 
 /// Side of the status icon in pixels: 18 pt at 2x. tray-icon scales it to 18 pt high.
 const ICON_PX: u32 = 36;

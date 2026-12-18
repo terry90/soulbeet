@@ -8516,6 +8516,12 @@ impl DesktopStudio {
         }
         self.mini_player_open.set(false);
     }
+
+    /// Quits by closing the windows, so the provider's drop hook saves the playback session.
+    pub fn quit(&mut self) {
+        self.close_mini_player();
+        dioxus_desktop::window().close();
+    }
 }
 
 fn apply_desktop_remote_curation_patch(
@@ -10091,10 +10097,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                     MediaKeyAction::Other(OsMediaCommand::RaiseWindow) => {
                         dioxus_desktop::window().set_focus();
                     }
-                    MediaKeyAction::Other(OsMediaCommand::Quit) => {
-                        st.close_mini_player();
-                        dioxus_desktop::window().close();
-                    }
+                    MediaKeyAction::Other(OsMediaCommand::Quit) => st.quit(),
                 }
             }
         }

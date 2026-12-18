@@ -49,9 +49,10 @@ fn main() {
         .unwrap_or_else(|_| EnvFilter::new("desktop=info,client_core=info,warn"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
+    // The macOS app menu is installed by `macos_menu_bar::use_macos_app_menu`.
     #[allow(unused_mut)]
     let mut cfg = Config::new()
-        .with_menu(app_menu())
+        .with_menu(None)
         .with_window(
             WindowBuilder::new()
                 .with_title("Soulbeet")
@@ -68,51 +69,6 @@ fn main() {
     }
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
-}
-
-/// macOS routes Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z through the app's Edit menu, so without
-/// one the webview gets no copy or paste. Linux and Windows keep no menu bar.
-#[cfg(target_os = "macos")]
-fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
-    use dioxus_desktop::muda::{Menu, PredefinedMenuItem, Submenu};
-
-    let app = Submenu::with_items(
-        "Soulbeet",
-        true,
-        &[
-            &macos_menu_bar::mini_player_menu_item(),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(None),
-            &PredefinedMenuItem::hide_others(None),
-            &PredefinedMenuItem::show_all(None),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
-        ],
-    )
-    .ok()?;
-    let edit = Submenu::with_items(
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::undo(None),
-            &PredefinedMenuItem::redo(None),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::cut(None),
-            &PredefinedMenuItem::copy(None),
-            &PredefinedMenuItem::paste(None),
-            &PredefinedMenuItem::select_all(None),
-        ],
-    )
-    .ok()?;
-    // Omit Close Window: undecorated tao windows drop NSWindowStyleMask::Closable, so AppKit
-    // `performClose:` refuses to close and beeps.
-    let window = Submenu::with_items("Window", true, &[&PredefinedMenuItem::minimize(None)]).ok()?;
-    Menu::with_items(&[&app, &edit, &window]).ok()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
-    None
 }
 
 #[component]
@@ -158,6 +114,9 @@ fn DesktopLocaleEffects() -> Element {
 #[component]
 fn DesktopRoot() -> Element {
     let studio = use_desktop_studio();
+    // App menu with Quit (Cmd+Q), mounted here so it works on the setup screen too.
+    #[cfg(target_os = "macos")]
+    macos_menu_bar::use_macos_app_menu(studio);
     let cfg = studio.config.read();
     let is_configured = cfg.is_configured();
     let oled_mode = cfg.oled_mode;
