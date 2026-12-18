@@ -10079,10 +10079,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             .lock()
                             .ok()
                             .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur));
+                        if let Ok(mut mc) = st.media_controls.peek().lock() {
+                            mc.update_playback(&mapped, pos);
+                        }
                         if status_changed {
-                            if let Ok(mut mc) = st.media_controls.peek().lock() {
-                                mc.update_playback(&mapped, pos);
-                            }
                             st.push_mini_snapshot(p_ctx);
                             if matches!(
                                 mapped,
