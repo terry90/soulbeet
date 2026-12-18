@@ -1,6 +1,6 @@
 use crate::replaygain::ReplayGainInfo;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -158,6 +158,10 @@ pub struct UserMusicProfile {
     pub tag_exploration_zone: Vec<String>,
     pub seed_artists: Vec<PlayedArtist>,
     pub favourite_artists: Vec<ArtistRef>,
+    /// Played artists ranked just below the seeds, each with an MBID. The catalog
+    /// follows a few of them each run, so the starting points change between runs
+    /// instead of always being the same top artists.
+    pub rotation_artists: Vec<ArtistRef>,
     pub known: KnownMusic,
 }
 
@@ -350,9 +354,31 @@ pub struct KnownMusic {
     pub artist_mbids: BTreeSet<String>,
     pub track_keys: BTreeSet<String>,
     pub recording_mbids: BTreeSet<String>,
+    /// Discovery tracks the user dropped or removed, counted per artist by
+    /// [`discovery_name`]. An artist the user also kept a track of is not listed.
+    #[serde(default)]
+    pub dropped_artists: BTreeMap<String, u32>,
 }
 
 impl KnownMusic {
+    /// Records `count` dropped discovery tracks of `artist`, keeping the higher count.
+    pub fn add_artist_drops(&mut self, artist: &str, count: u32) {
+        let name = discovery_name(artist);
+        if name.is_empty() || count == 0 {
+            return;
+        }
+        let entry = self.dropped_artists.entry(name).or_default();
+        *entry = (*entry).max(count);
+    }
+
+    /// How many discovery tracks of `artist` the user dropped.
+    pub fn artist_drops(&self, artist: &str) -> u32 {
+        self.dropped_artists
+            .get(&discovery_name(artist))
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub fn add_artist(&mut self, a: &ArtistRef) {
         self.artist_names.insert(discovery_name(&a.name));
         if let Some(m) = &a.mbid {
@@ -410,6 +436,10 @@ impl KnownMusic {
         self.track_keys.extend(other.track_keys.iter().cloned());
         self.recording_mbids
             .extend(other.recording_mbids.iter().cloned());
+        for (artist, &count) in &other.dropped_artists {
+            let entry = self.dropped_artists.entry(artist.clone()).or_default();
+            *entry = (*entry).max(count);
+        }
     }
 }
 

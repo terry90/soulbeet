@@ -153,6 +153,67 @@ impl DiscoveryHistoryRow {
     }
 }
 
+/// Discovery tracks the user dropped or removed, counted per artist: the artist's name
+/// as first seen and the number of distinct dropped tracks. Drops come from both the
+/// history outcomes (`rejected`, `removed`) and `discovery_rejections`. An artist the
+/// user kept (promoted) any track of is left out: they like some of their music.
+#[cfg(feature = "server")]
+pub(crate) async fn artist_drop_counts_in(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+) -> Result<Vec<(String, u32)>, String> {
+    use shared::recommendation::discovery_name;
+    use std::collections::{HashMap, HashSet};
+
+    let history = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT artist, track, outcome FROM discovery_history WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let rejections = sqlx::query_as::<_, (String, String)>(
+        "SELECT artist, track FROM discovery_rejections WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut kept: HashSet<String> = HashSet::new();
+    let mut dropped: HashMap<String, (String, HashSet<String>)> = HashMap::new();
+    let mut drop_one = |artist: &str, track: &str| {
+        let name = discovery_name(artist);
+        if name.is_empty() {
+            return;
+        }
+        dropped
+            .entry(name)
+            .or_insert_with(|| (artist.to_string(), HashSet::new()))
+            .1
+            .insert(seen_key(artist, track));
+    };
+    for (artist, track, outcome) in &history {
+        match outcome.trim().to_ascii_lowercase().as_str() {
+            "promoted" => {
+                kept.insert(discovery_name(artist));
+            }
+            "rejected" | "removed" => drop_one(artist, track),
+            _ => {}
+        }
+    }
+    for (artist, track) in &rejections {
+        drop_one(artist, track);
+    }
+    let mut counts: Vec<(String, u32)> = dropped
+        .into_iter()
+        .filter(|(name, _)| !kept.contains(name))
+        .map(|(_, (artist, tracks))| (artist, tracks.len() as u32))
+        .collect();
+    counts.sort();
+    Ok(counts)
+}
+
 #[cfg(feature = "server")]
 fn is_permanent_outcome(outcome: &str) -> bool {
     matches!(
@@ -184,6 +245,47 @@ pub fn seen_key(artist: &str, track: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::test_db;
+    use crate::security::SEEDED_ADMIN_ID;
+
+    async fn history_row(db: &sqlx::SqlitePool, artist: &str, track: &str, outcome: &str) {
+        sqlx::query(
+            "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome) \
+             VALUES (?, ?, ?, ?, 'Balanced', ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(SEEDED_ADMIN_ID)
+        .bind(artist)
+        .bind(track)
+        .bind(outcome)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn artist_drops_count_distinct_tracks_and_a_keep_forgives_the_artist() {
+        let db = test_db::migrated().await;
+        history_row(&db, "Vela Norte", "Foglight", "rejected").await;
+        history_row(&db, "Vela Norte", "Tidewater", "removed").await;
+        history_row(&db, "Vela Norte", "Harbor", "expired").await;
+        history_row(&db, "Kept Artist", "One", "removed").await;
+        history_row(&db, "Kept Artist", "Two", "promoted").await;
+        // The same drop recorded in both places counts once.
+        crate::models::contextual::DiscoveryRejectionRow::record_in(
+            &db, SEEDED_ADMIN_ID, "Vela Norte", "Foglight", None, "dropped",
+        )
+        .await
+        .unwrap();
+        crate::models::contextual::DiscoveryRejectionRow::record_in(
+            &db, SEEDED_ADMIN_ID, "Vela Norte", "Ember", None, "dropped",
+        )
+        .await
+        .unwrap();
+
+        let counts = artist_drop_counts_in(&db, SEEDED_ADMIN_ID).await.unwrap();
+        assert_eq!(counts, vec![("Vela Norte".to_string(), 3)]);
+        assert!(artist_drop_counts_in(&db, "nobody").await.unwrap().is_empty());
+    }
 
     async fn suggest(db: &sqlx::SqlitePool, artist: &str, track: &str) {
         sqlx::query(

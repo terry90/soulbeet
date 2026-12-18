@@ -26,6 +26,12 @@ const HOP2_FROM: usize = 3;
 const HOP2_NEIGHBOURS: usize = 3;
 const MOMENTUM_NEIGHBOURS: usize = 10;
 const TRACKS_PER_ARTIST: usize = 3;
+/// Top tracks read per artist before the known and already suggested ones are left
+/// out. Reading only three meant an artist whose three hits were all suggested once
+/// gave nothing for 90 days, and the pool shrank run after run.
+const TOP_TRACK_POOL: usize = 10;
+/// Rotation artists followed as extra seeds each run, picked at random.
+const ROTATION_SEEDS: usize = 4;
 const EXPLORATION_TAGS: usize = 5;
 const TRACKS_PER_TAG: usize = 20;
 const WEIGHT_HOP1: f64 = 0.7;
@@ -205,16 +211,14 @@ impl Run<'_> {
         signal: &str,
     ) {
         let Some(mbid) = &artist.mbid else { return };
-        match self
-            .knowledge
-            .artist_top_tracks(mbid, TRACKS_PER_ARTIST)
-            .await
-        {
+        match self.knowledge.artist_top_tracks(mbid, TOP_TRACK_POOL).await {
             Ok(tracks) => {
-                for track in tracks {
-                    if self.config.allows_track(&track) && !self.known.knows_track(&track) {
-                        set.insert(track_candidate(track, score, signal, NAME));
-                    }
+                let fresh = tracks
+                    .into_iter()
+                    .filter(|t| self.config.allows_track(t) && !self.known.knows_track(t))
+                    .take(TRACKS_PER_ARTIST);
+                for track in fresh {
+                    set.insert(track_candidate(track, score, signal, NAME));
                 }
             }
             Err(e) => self.failed(&e),
@@ -226,15 +230,22 @@ impl Run<'_> {
     }
 }
 
-/// The top artists, then the first favourite artists, once per MBID; an
-/// artist without one has no neighbours to ask for.
+/// The top artists, the first favourite artists, then a few rotation artists
+/// picked at random, once per MBID; an artist without one has no neighbours to
+/// ask for.
 fn seeds(profile: &UserMusicProfile) -> Vec<ArtistRef> {
+    use rand::seq::IndexedRandom;
+    let rotation: Vec<&ArtistRef> = profile
+        .rotation_artists
+        .choose_multiple(&mut rand::rng(), ROTATION_SEEDS)
+        .collect();
     let mut seen = HashSet::new();
     profile
         .seed_artists
         .iter()
         .map(|p| &p.artist)
         .chain(profile.favourite_artists.iter().take(FAVOURITE_SEEDS))
+        .chain(rotation)
         .filter(|a| {
             a.mbid
                 .as_ref()
@@ -480,5 +491,49 @@ mod tests {
             (errors[0].source.as_str(), errors[0].failures),
             ("ListenBrainz Labs", 1)
         );
+    }
+
+    #[tokio::test]
+    async fn an_artist_whose_hits_were_suggested_still_gives_its_next_tracks() {
+        let mut profile = seeded(&[("A", "a")]);
+        for title in ["b1", "b2", "b3"] {
+            profile
+                .known
+                .track_keys
+                .insert(CandidateSet::key("B", title));
+        }
+        let k = FakeKnowledge {
+            neighbours: [("a", vec![neighbour("B", "b", 1.0)])].into(),
+            top_tracks: [(
+                "b",
+                (1..=8)
+                    .map(|i| track("B", Some("b"), &format!("b{i}"), None))
+                    .collect(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let out = run(k, &profile).await;
+        let titles: Vec<String> = found(&out).into_iter().map(|f| f.1).collect();
+        assert_eq!(titles, ["b4", "b5", "b6"]);
+    }
+
+    #[test]
+    fn seeds_add_a_few_rotation_artists_without_repeating_any() {
+        let mut profile = seeded(&[("A", "a")]);
+        profile.rotation_artists = (0..10)
+            .map(|i| artist(&format!("R{i}"), Some(&format!("r{i}"))))
+            .chain(std::iter::once(artist("A again", Some("A"))))
+            .collect();
+        for _ in 0..20 {
+            let got = seeds(&profile);
+            assert_eq!(got[0].name, "A");
+            assert!(got.len() <= 1 + ROTATION_SEEDS);
+            assert!(got.len() >= ROTATION_SEEDS);
+            let mut mbids: Vec<_> = got.iter().filter_map(|a| a.mbid.clone()).collect();
+            mbids.sort();
+            mbids.dedup_by(|x, y| x.eq_ignore_ascii_case(y));
+            assert_eq!(mbids.len(), got.len());
+        }
     }
 }

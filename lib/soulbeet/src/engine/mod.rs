@@ -22,7 +22,7 @@ use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
     canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
-    EngineState, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts, SignalReport,
+    EngineState, KnownMusic, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts, SignalReport,
     SourceErrors, TrackRef, UserMusicProfile,
 };
 
@@ -34,6 +34,43 @@ pub const MAX_CANDIDATES_PER_SIGNAL: usize = 500;
 const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
 /// Facts are read for this many candidates per one wanted, the best scored first.
 const ENRICHED_PER_WANTED: usize = 3;
+/// The score multiplier for an artist the user dropped `drops` discovery tracks of,
+/// `None` when the artist is no longer recommended. One drop can be about the track;
+/// two or more are about the artist.
+fn artist_drop_factor(drops: u32) -> Option<f64> {
+    match drops {
+        0 | 1 => Some(1.0),
+        2 => Some(0.5),
+        3 => Some(0.25),
+        _ => None,
+    }
+}
+
+/// Lowers the candidates of artists the user keeps dropping and removes those of
+/// artists dropped four times or more. Returns (lowered, removed).
+pub(crate) fn apply_artist_drops(
+    candidates: &mut CandidateSet,
+    known: &KnownMusic,
+) -> (usize, usize) {
+    if known.dropped_artists.is_empty() {
+        return (0, 0);
+    }
+    let mut lowered = 0usize;
+    let before = candidates.len();
+    candidates.candidates.retain(|_, c| {
+        match artist_drop_factor(known.artist_drops(&c.artist)) {
+            None => false,
+            Some(factor) => {
+                if factor < 1.0 {
+                    c.score *= factor;
+                    lowered += 1;
+                }
+                true
+            }
+        }
+    });
+    (lowered, before - candidates.len())
+}
 
 /// Keeps the best-scored `MAX_CANDIDATES_PER_SIGNAL` candidates of a signal.
 pub(crate) fn cap_signal(set: &mut CandidateSet) {
@@ -205,6 +242,12 @@ pub async fn recommend(
     };
     let (mut blended, blend_summary) = blender::blend(sets, config);
     report.blend_summary = blend_summary;
+    let (lowered, removed) = apply_artist_drops(&mut blended, &profile.known);
+    if lowered + removed > 0 {
+        info!(
+            "Dropped-artist feedback: {lowered} candidates lowered, {removed} removed"
+        );
+    }
 
     enrich(
         &mut blended,
@@ -413,6 +456,53 @@ impl<'a> Resolver<'a> {
 fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values.filter(|v| seen.insert(v.clone())).collect()
+}
+
+#[cfg(test)]
+mod artist_drop_tests {
+    use super::*;
+    use crate::engine::test_support::candidate;
+
+    fn pool() -> CandidateSet {
+        let mut set = CandidateSet::new();
+        for artist in ["Once", "Twice", "Thrice", "Often", "Never"] {
+            set.insert(candidate("catalog", artist, "t", 1.0));
+        }
+        set
+    }
+
+    fn score(set: &CandidateSet, artist: &str) -> Option<f64> {
+        set.candidates
+            .get(&CandidateSet::key(artist, "t"))
+            .map(|c| c.score)
+    }
+
+    #[test]
+    fn repeated_drops_lower_then_remove_an_artist() {
+        let mut known = KnownMusic::default();
+        known.add_artist_drops("Once", 1);
+        known.add_artist_drops("Twice", 2);
+        known.add_artist_drops("Thrice", 3);
+        known.add_artist_drops("Often", 5);
+        let mut set = pool();
+        assert_eq!(apply_artist_drops(&mut set, &known), (2, 1));
+        assert_eq!(score(&set, "Once"), Some(1.0));
+        assert_eq!(score(&set, "Twice"), Some(0.5));
+        assert_eq!(score(&set, "Thrice"), Some(0.25));
+        assert_eq!(score(&set, "Often"), None);
+        assert_eq!(score(&set, "Never"), Some(1.0));
+    }
+
+    #[test]
+    fn drops_match_artist_names_loosely_and_merge_by_the_higher_count() {
+        let mut known = KnownMusic::default();
+        known.add_artist_drops("Beyoncé", 2);
+        let mut other = KnownMusic::default();
+        other.add_artist_drops("BEYONCE", 4);
+        known.extend(&other);
+        assert_eq!(known.artist_drops("beyonce"), 4);
+        assert_eq!(known.artist_drops("Someone else"), 0);
+    }
 }
 
 #[cfg(test)]

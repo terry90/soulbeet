@@ -25,6 +25,8 @@ const SEED_ARTISTS: usize = 10;
 const FAVOURITE_ARTISTS: usize = 20;
 const MOMENTUM_ARTISTS: usize = 10;
 const MERGED_MOMENTUM_ARTISTS: usize = 15;
+/// Played artists below the seeds kept for rotation (the resolved top ones only).
+const ROTATION_ARTISTS: usize = RESOLVED_TOP_ARTISTS - SEED_ARTISTS;
 const RELATED_TAG_SEEDS: usize = 5;
 const COMFORT_TAGS: usize = 15;
 const EXPLORATION_TAGS: usize = 10;
@@ -159,6 +161,14 @@ async fn profile_of(
         known.add_artist(artist);
     }
 
+    let rotation_artists = top
+        .iter()
+        .skip(SEED_ARTISTS)
+        .take(ROTATION_ARTISTS)
+        .filter(|p| p.artist.mbid.is_some())
+        .map(|p| p.artist.clone())
+        .collect();
+
     Some(UserMusicProfile {
         obscurity_score: obscurity_score(knowledge, &top, errors).await,
         repeat_ratio: repeat_ratio(&top_tracks),
@@ -168,6 +178,7 @@ async fn profile_of(
         momentum_artists,
         seed_artists: top.into_iter().take(SEED_ARTISTS).collect(),
         favourite_artists,
+        rotation_artists,
         known,
     })
 }
@@ -475,6 +486,12 @@ fn merge(base: &mut UserMusicProfile, other: UserMusicProfile) {
         &mut base.favourite_artists,
         other.favourite_artists,
         FAVOURITE_ARTISTS,
+        |a| (&a.name, a.mbid.as_deref()),
+    );
+    interleave(
+        &mut base.rotation_artists,
+        other.rotation_artists,
+        ROTATION_ARTISTS,
         |a| (&a.name, a.mbid.as_deref()),
     );
 }

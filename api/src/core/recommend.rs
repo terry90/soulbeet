@@ -443,6 +443,14 @@ pub(crate) async fn generate_in(
     for key in &persistent_exclusions.hard {
         base_build.profile.known.add_excluded_track_key(key.clone());
     }
+    // Artist-level feedback: an artist whose discovery tracks keep being dropped is
+    // lowered, then left out (see `soulbeet::engine::apply_artist_drops`).
+    let drops = crate::models::discovery_history::artist_drop_counts_in(db, &user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    for (artist, count) in drops {
+        base_build.profile.known.add_artist_drops(&artist, count);
+    }
 
     let stored = |e: String| database_failure(Stage::Input, e);
     let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;
