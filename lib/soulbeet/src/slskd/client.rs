@@ -73,9 +73,18 @@ struct SearchContext {
     tracks: Vec<WantedTrack>,
     /// The text slskd was sent first.
     query_text: String,
+    /// The query text currently being searched (matches `query_text`, or the edition-stripped
+    /// fallback text once `edition_fallback` has run).
+    active_query_text: String,
     /// Optional one-shot edition-stripped fallback `(clean_query, clean_album_title)` tried when
     /// an album search with an edition suffix (e.g. "(2009 Remastered Edition)") yields 0 usable results.
     edition_fallback: Option<(String, String)>,
+    /// Whether the one-shot patient retry for filtered responses has already been sent.
+    patient_retried: bool,
+    /// Saved stats from the filtered pass that triggered `retry_patient_filtered`, so
+    /// rejection evidence (`SearchAllFiltered`, `rejection_counts`, `top_rejected`) is never
+    /// lost if the patient pass receives 0 responses or is cancelled at the deadline.
+    filtered_pass_stats: Option<SearchStats>,
     /// The texts sent in turn while no peer answers (`wildcard::retry_texts`).
     retry_texts: Vec<String>,
     /// How many of `retry_texts` were sent.
@@ -400,6 +409,8 @@ pub struct SoulseekClient {
     search_pacer: Arc<SearchPacer>,
     active_searches: Arc<Mutex<HashMap<String, SearchContext>>>,
     download_config: DownloadConfig,
+    /// slskd's search inactivity timeout in milliseconds (`5_000..=45_000`, default `15_000`).
+    search_inactivity_ms: u32,
     circuit_breaker: Arc<CircuitBreaker>,
     /// slskd's download retry limit, read on the first listing.
     retry_limit: tokio::sync::OnceCell<u32>,
@@ -412,6 +423,7 @@ pub struct SoulseekClientBuilder {
     max_searches_per_window: Option<usize>,
     rate_limit_window_seconds: Option<i64>,
     download_config: Option<DownloadConfig>,
+    search_inactivity_secs: Option<u32>,
 }
 
 impl SoulseekClientBuilder {
@@ -438,6 +450,13 @@ impl SoulseekClientBuilder {
 
     pub fn download_config(mut self, config: DownloadConfig) -> Self {
         self.download_config = Some(config);
+        self
+    }
+
+    /// Sets slskd's search inactivity timeout in whole seconds (clamped to `5..=45`, default `15`).
+    pub fn search_inactivity_secs(mut self, secs: u32) -> Self {
+        self.search_inactivity_secs =
+            Some(secs.clamp(MIN_SEARCH_INACTIVITY_SECS, MAX_SEARCH_INACTIVITY_SECS));
         self
     }
 
@@ -472,6 +491,10 @@ impl SoulseekClientBuilder {
 
         let max_searches = self.max_searches_per_window.unwrap_or(35);
         let window_secs = self.rate_limit_window_seconds.unwrap_or(220).max(1) as u64;
+        let search_inactivity_ms = self
+            .search_inactivity_secs
+            .unwrap_or(DEFAULT_SEARCH_INACTIVITY_SECS)
+            * 1_000;
         Ok(SoulseekClient {
             base_url,
             api_key: self.api_key,
@@ -482,6 +505,7 @@ impl SoulseekClientBuilder {
             )),
             active_searches: Arc::new(Mutex::new(HashMap::new())),
             download_config: self.download_config.unwrap_or_default(),
+            search_inactivity_ms,
             circuit_breaker: Arc::new(CircuitBreaker::default()),
             retry_limit: tokio::sync::OnceCell::new(),
         })
@@ -869,8 +893,11 @@ impl SoulseekClient {
                 album: context_album,
                 artist: context_artist,
                 tracks: wanted,
-                query_text: query,
+                query_text: query.clone(),
+                active_query_text: query,
                 edition_fallback,
+                patient_retried: false,
+                filtered_pass_stats: None,
                 retry_texts,
                 retried: 0,
                 retried_texts_sent: Vec::new(),
@@ -898,7 +925,7 @@ impl SoulseekClient {
     /// never stall interactive callers behind `post_gate`. Records quota ONLY
     /// after `POST /api/v0/searches` succeeds.
     async fn post_search(&self, priority: SearchPriority, text: &str) -> Result<String> {
-        self.post_search_with_initial_permit(None, priority, text)
+        self.post_search_with_initial_permit(None, priority, text, self.search_inactivity_ms)
             .await
     }
 
@@ -907,6 +934,7 @@ impl SoulseekClient {
         mut initial_permit: Option<SearchPermit<'_>>,
         priority: SearchPriority,
         text: &str,
+        search_timeout_ms: u32,
     ) -> Result<String> {
         const MAX_429_RETRIES: u32 = 3;
         const MAX_RETRY_AFTER_SECS: u64 = 60;
@@ -914,7 +942,7 @@ impl SoulseekClient {
         struct SearchId {
             id: String,
         }
-        let payload = SearchRequest::new(text);
+        let payload = SearchRequest::new(text, search_timeout_ms);
 
         for attempt in 0..=MAX_429_RETRIES {
             let permit = match initial_permit.take() {
@@ -1030,6 +1058,9 @@ impl SoulseekClient {
                         });
                     }
                     if status.ended_as("Cancelled") || self.stopped(search_id).await {
+                        if let Some(prior) = context.filtered_pass_stats.take() {
+                            merge_prior_filtered_stats(&mut poll, prior);
+                        }
                         return Ok(poll);
                     }
                     // When an edition-suffixed album search returns 0 usable results (whether
@@ -1037,7 +1068,24 @@ impl SoulseekClient {
                     if self.retry_edition_fallback(search_id, &mut context).await {
                         continue;
                     }
+                    // A patient retry already proved peers answered the non-wildcard query, so
+                    // never fall through to wildcard retries or emit a bogus `unanswered_note`.
+                    if context.patient_retried {
+                        if let Some(prior) = context.filtered_pass_stats.take() {
+                            merge_prior_filtered_stats(&mut poll, prior);
+                        }
+                        return Ok(poll);
+                    }
                     if poll.stats.response_count > 0 {
+                        // Fast peers returned only filtered/unusable files and closed the initial
+                        // inactivity window before slower peers could reply: retry once with a
+                        // longer inactivity timeout if deadline budget remains.
+                        if self
+                            .retry_patient_filtered(search_id, &mut context, &poll.stats)
+                            .await
+                        {
+                            continue;
+                        }
                         return Ok(poll);
                     }
                     // A wildcard retry runs under the same id: this poll goes on reading it.
@@ -1159,6 +1207,16 @@ impl SoulseekClient {
             .is_some_and(|context| context.stop_requested || context.cancelled)
     }
 
+    /// Inactivity timeout (ms) for a one-shot patient retry after all responses were filtered out:
+    /// doubles the configured window up to `45 s`, and returns `None` when the extra window
+    /// would add less than `5 s` (for example when already configured to `41..=45 s`).
+    fn patient_inactivity_ms(&self) -> Option<u32> {
+        let max_ms = MAX_SEARCH_INACTIVITY_SECS * 1_000;
+        let min_gain_ms = PATIENT_RETRY_MIN_GAIN_SECS * 1_000;
+        let patient_ms = self.search_inactivity_ms.saturating_mul(2).min(max_ms);
+        (patient_ms.saturating_sub(self.search_inactivity_ms) >= min_gain_ms).then_some(patient_ms)
+    }
+
     /// Sends the one-shot edition-stripped fallback query when an album search carrying an
     /// edition suffix returned 0 usable results.
     async fn retry_edition_fallback(&self, search_id: &str, context: &mut SearchContext) -> bool {
@@ -1168,10 +1226,43 @@ impl SoulseekClient {
         if let Some(entry) = self.active_searches.lock().await.get_mut(search_id) {
             entry.edition_fallback = None;
         }
-        let sent = self
-            .send_retry_search(search_id, context, &clean_query, false, Some(clean_album))
-            .await;
-        sent
+        self.send_retry_search(
+            search_id,
+            context,
+            &clean_query,
+            self.search_inactivity_ms,
+            RetryKind::EditionFallback { clean_album },
+        )
+        .await
+    }
+
+    /// Sends a one-shot same-query retry with a longer inactivity window when peers answered
+    /// quickly with only filtered/unusable files, so slower peers have time to respond.
+    /// Never runs after wildcard retries (`context.retried > 0`) so an already-unanswered
+    /// original query is not re-sent.
+    async fn retry_patient_filtered(
+        &self,
+        search_id: &str,
+        context: &mut SearchContext,
+        prior_stats: &SearchStats,
+    ) -> bool {
+        if context.patient_retried || context.retried > 0 {
+            return false;
+        }
+        let Some(patient_ms) = self.patient_inactivity_ms() else {
+            return false;
+        };
+        let text = context.active_query_text.clone();
+        self.send_retry_search(
+            search_id,
+            context,
+            &text,
+            patient_ms,
+            RetryKind::PatientFiltered {
+                prior_stats: Box::new(prior_stats.clone()),
+            },
+        )
+        .await
     }
 
     /// Sends the next retry text of search `search_id`, whose slskd search `context` names drew
@@ -1184,8 +1275,14 @@ impl SoulseekClient {
         let Some(text) = context.retry_texts.get(context.retried).cloned() else {
             return false;
         };
-        self.send_retry_search(search_id, context, &text, true, None)
-            .await
+        self.send_retry_search(
+            search_id,
+            context,
+            &text,
+            self.search_inactivity_ms,
+            RetryKind::Wildcard,
+        )
+        .await
     }
 
     async fn send_retry_search(
@@ -1193,14 +1290,14 @@ impl SoulseekClient {
         search_id: &str,
         context: &mut SearchContext,
         text: &str,
-        is_wildcard: bool,
-        updated_album: Option<String>,
+        inactivity_ms: u32,
+        kind: RetryKind,
     ) -> bool {
         let time_left = || {
             context.timeout - (Utc::now() - context.start_time)
-                >= Duration::milliseconds(SEARCH_INACTIVITY_MS.into())
+                >= Duration::milliseconds(i64::from(inactivity_ms))
         };
-        if !time_left() {
+        if !time_left() || self.stopped(search_id).await {
             return false;
         }
         // Checked again after the wait for the rate limit, which can outlast the deadline.
@@ -1208,9 +1305,18 @@ impl SoulseekClient {
         if !time_left() || self.stopped(search_id).await {
             return false;
         }
-        info!("Search {search_id} drew no usable results, sending it again as '{text}'");
+        match &kind {
+            RetryKind::PatientFiltered { prior_stats } => info!(
+                "Search {search_id} returned {} response(s) with 0 usable results, retrying '{text}' with {}s inactivity timeout",
+                prior_stats.response_count,
+                inactivity_ms / 1_000
+            ),
+            RetryKind::EditionFallback { .. } | RetryKind::Wildcard => info!(
+                "Search {search_id} drew no usable results, sending it again as '{text}'"
+            ),
+        }
         let next = match self
-            .post_search_with_initial_permit(Some(permit), context.priority, text)
+            .post_search_with_initial_permit(Some(permit), context.priority, text, inactivity_ms)
             .await
         {
             Ok(next) => next,
@@ -1220,18 +1326,31 @@ impl SoulseekClient {
             }
         };
         let ended = std::mem::replace(&mut context.slskd_id, next.clone());
-        if is_wildcard {
-            context.retried += 1;
-        }
-        context.retried_texts_sent.push(text.to_string());
-        if let Some(ref clean_album) = updated_album {
-            context.album = Some(clean_album.clone());
+        let mut updated_album = None;
+        match kind {
+            RetryKind::EditionFallback { clean_album } => {
+                context.album = Some(clean_album.clone());
+                context.active_query_text = text.to_string();
+                context.retried_texts_sent.push(text.to_string());
+                updated_album = Some(clean_album);
+            }
+            RetryKind::PatientFiltered { prior_stats } => {
+                context.patient_retried = true;
+                context.filtered_pass_stats = Some(*prior_stats);
+            }
+            RetryKind::Wildcard => {
+                context.retried += 1;
+                context.retried_texts_sent.push(text.to_string());
+            }
         }
         // Recorded before the old search is deleted: a poll dropped meanwhile leaves the entry
         // naming the search that runs, and its next poll reads that one.
         let stop_requested = match self.active_searches.lock().await.get_mut(search_id) {
             Some(entry) => {
                 entry.slskd_id = next.clone();
+                entry.active_query_text = context.active_query_text.clone();
+                entry.patient_retried = context.patient_retried;
+                entry.filtered_pass_stats = context.filtered_pass_stats.clone();
                 entry.retried = context.retried;
                 entry.retried_texts_sent = context.retried_texts_sent.clone();
                 if let Some(clean_album) = updated_album {
@@ -2232,12 +2351,48 @@ impl crate::DownloadBackend for SoulseekClient {
     }
 }
 
-/// slskd's search inactivity timeout, in milliseconds although slskd's DTO
-/// comment says seconds: `SearchRequest.cs:114` passes it unconverted to
-/// Soulseek.NET's `SearchOptions.SearchTimeout`, which is a millisecond count
-/// (`src/Options/SearchOptions.cs:36,53`). The search ends this long after
-/// the last response.
-const SEARCH_INACTIVITY_MS: u32 = 15_000;
+/// Default inactivity timeout (seconds) for a Soulseek search (`SLSKD_SEARCH_INACTIVITY_SECS`):
+/// slskd ends a search this many seconds after the last peer response.
+/// Note: slskd's DTO comment says seconds, but `SearchRequest.cs:114` passes `searchTimeout`
+/// unconverted as milliseconds to Soulseek.NET's `SearchOptions.SearchTimeout`
+/// (`src/Options/SearchOptions.cs:36,53`).
+pub const DEFAULT_SEARCH_INACTIVITY_SECS: u32 = 15;
+/// Minimum allowed value for `SLSKD_SEARCH_INACTIVITY_SECS`.
+pub const MIN_SEARCH_INACTIVITY_SECS: u32 = 5;
+/// Maximum allowed value for `SLSKD_SEARCH_INACTIVITY_SECS`.
+/// Leaves room for at least one retry inside the 120 s search deadline and
+/// stays within MCP `find_sources`'s 45 s inline wait.
+pub const MAX_SEARCH_INACTIVITY_SECS: u32 = 45;
+/// Minimum extra patience (seconds) required to justify a one-shot patient retry
+/// after fast peers return only filtered/unusable responses.
+const PATIENT_RETRY_MIN_GAIN_SECS: u32 = 5;
+
+enum RetryKind {
+    EditionFallback { clean_album: String },
+    PatientFiltered { prior_stats: Box<SearchStats> },
+    Wildcard,
+}
+
+/// Preserves pass-1 rejection diagnostics (`SearchAllFiltered`, `rejection_counts`,
+/// `top_rejected`) when a patient retry finishes with 0 usable albums.
+fn merge_prior_filtered_stats(poll: &mut SearchPoll, prior: SearchStats) {
+    if poll.stats.response_count == 0 {
+        let retried_texts = std::mem::take(&mut poll.stats.retried_texts);
+        poll.stats = prior;
+        if !retried_texts.is_empty() {
+            poll.stats.retried_texts = retried_texts;
+        }
+        return;
+    }
+    for (reason, count) in prior.rejection_counts {
+        poll.stats.rejection_counts.entry(reason).or_insert(count);
+    }
+    for rejected in prior.top_rejected {
+        if !poll.stats.top_rejected.contains(&rejected) {
+            poll.stats.push_top_rejected(rejected);
+        }
+    }
+}
 
 /// Returns true when a parenthetical, bracketed, or trailing dash qualifier is an album
 /// edition/remaster suffix (e.g. `2009 Remastered Edition`, `Deluxe Edition`, `50th Anniversary`,
@@ -2386,12 +2541,14 @@ struct SearchRequest<'a> {
 }
 
 impl<'a> SearchRequest<'a> {
-    fn new(search_text: &'a str) -> Self {
+    fn new(search_text: &'a str, search_timeout_ms: u32) -> Self {
         Self {
             search_text,
-            search_timeout: SEARCH_INACTIVITY_MS,
+            search_timeout: search_timeout_ms,
             filter_responses: true,
-            minimum_peer_upload_speed: 10,
+            // 0 keeps newly-sharing peers (whose Soulseek AverageSpeed starts at 0)
+            // instead of having Soulseek.NET silently drop them before Soulbeet ranks them.
+            minimum_peer_upload_speed: 0,
         }
     }
 }
@@ -2621,9 +2778,9 @@ mod tests {
     #[test]
     fn the_search_request_sends_slskds_inactivity_timeout_in_milliseconds() {
         assert_eq!(
-            serde_json::to_value(SearchRequest::new("Marrow Choir O Holy Night")).unwrap(),
+            serde_json::to_value(SearchRequest::new("Marrow Choir O Holy Night", 15_000)).unwrap(),
             serde_json::json!({"searchText": "Marrow Choir O Holy Night", "searchTimeout": 15000,
-                               "filterResponses": true, "minimumPeerUploadSpeed": 10})
+                               "filterResponses": true, "minimumPeerUploadSpeed": 0})
         );
     }
 
@@ -3719,7 +3876,7 @@ mod tests {
     /// The wait for the rate limit used up the time a retry text needed.
     #[tokio::test]
     async fn a_retry_text_the_rate_limit_held_past_its_time_is_not_sent() {
-        let deadline = Duration::milliseconds(i64::from(SEARCH_INACTIVITY_MS) + 1_000);
+        let deadline = Duration::milliseconds(i64::from(DEFAULT_SEARCH_INACTIVITY_SECS * 1_000) + 1_000);
         let (client, seen) =
             searching_limited(vec![status(true, 0), empty(), no_content()], deadline, 1, 2).await;
         let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
@@ -3731,6 +3888,423 @@ mod tests {
         assert_eq!(texts_sent(&seen).len(), 1);
         // The permit the retry waited for was not spent: the next search does not wait.
         assert_eq!(client.search_pacer.total_recorded(), 1);
+    }
+
+    #[tokio::test]
+    async fn configured_inactivity_secs_is_clamped_and_sent_in_milliseconds() {
+        let (url, seen) = serve(vec![started(SEARCH_ID), started(RETRY_ID)]);
+        let client_custom = SoulseekClientBuilder::new()
+            .base_url(&url)
+            .api_key("test-key")
+            .search_inactivity_secs(30)
+            .build()
+            .unwrap();
+        let spec = SearchSpec::of(None, vec![track("Marrow Choir", "O Holy Night")]);
+        client_custom
+            .start_search(spec.clone(), Duration::seconds(120))
+            .await
+            .unwrap();
+
+        let client_clamped = SoulseekClientBuilder::new()
+            .base_url(&url)
+            .api_key("test-key")
+            .search_inactivity_secs(90)
+            .build()
+            .unwrap();
+        client_clamped
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+
+        let timeouts: Vec<u64> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| {
+                serde_json::from_str::<serde_json::Value>(&s.body).unwrap()["searchTimeout"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(timeouts, vec![30_000, 45_000]);
+    }
+
+    #[tokio::test]
+    async fn filtered_responses_trigger_one_patient_retry_with_longer_inactivity_timeout() {
+        let unrelated = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        // Pass 1 (15s) returns only unrelated files -> adaptive patient retry (30s) finds the track.
+        let (client, seen) = searching(
+            vec![
+                status(true, 1),
+                ok(&unrelated),
+                started(RETRY_ID),
+                no_content(), // DELETE SEARCH_ID
+                status(true, 1),
+                one_response(),
+                no_content(), // DELETE RETRY_ID
+            ],
+            Duration::seconds(120),
+        )
+        .await;
+        let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert_eq!(poll.state, SearchState::Completed);
+        assert_eq!(poll.albums.len(), 1);
+        assert_eq!(poll.albums[0].tracks[0].base.username, "carol_shares");
+        // Same-text patient retry does not duplicate the query into `retried_texts`.
+        assert!(poll.stats.retried_texts.is_empty());
+
+        let posts: Vec<(String, u64)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| {
+                let body: serde_json::Value = serde_json::from_str(&s.body).unwrap();
+                (
+                    body["searchText"].as_str().unwrap().to_string(),
+                    body["searchTimeout"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            posts,
+            vec![
+                ("Marrow Choir O Holy Night".to_string(), 15_000),
+                ("Marrow Choir O Holy Night".to_string(), 30_000),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn patient_retry_runs_at_most_once_and_skips_when_already_at_max_or_low_budget() {
+        let unrelated = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        // 1) Even if pass 2 (30s) also gets only filtered files, no 3rd search is sent.
+        let (client, seen) = searching(
+            vec![
+                status(true, 1),
+                ok(&unrelated),
+                started(RETRY_ID),
+                no_content(),
+                status(true, 1),
+                ok(&unrelated),
+                no_content(),
+            ],
+            Duration::seconds(120),
+        )
+        .await;
+        let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll.albums.is_empty());
+        assert_eq!(poll.stats.response_count, 1);
+        assert_eq!(texts_sent(&seen).len(), 2);
+
+        // 2) Already at max inactivity (45s): no redundant patient retry.
+        let (url_max, seen_max) = serve(vec![
+            started(SEARCH_ID),
+            status(true, 1),
+            ok(&unrelated),
+            no_content(),
+        ]);
+        let client_max = SoulseekClientBuilder::new()
+            .base_url(&url_max)
+            .api_key("test-key")
+            .search_inactivity_secs(MAX_SEARCH_INACTIVITY_SECS)
+            .build()
+            .unwrap();
+        let spec = SearchSpec::of(None, vec![track("Marrow Choir", "O Holy Night")]);
+        client_max
+            .start_search(spec.clone(), Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll_max = client_max.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll_max.albums.is_empty());
+        assert_eq!(texts_sent(&seen_max).len(), 1);
+
+        // 3) Remaining deadline shorter than patient window (25s < 30s): skips patient retry.
+        let (client_short, seen_short) = searching(
+            vec![status(true, 1), ok(&unrelated), no_content()],
+            Duration::seconds(25),
+        )
+        .await;
+        let poll_short = client_short.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll_short.albums.is_empty());
+        assert_eq!(texts_sent(&seen_short).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn edition_fallback_filtered_retries_clean_query_patiently() {
+        let unrelated = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+        let matched = serde_json::json!([{
+            "username": "slow_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 0,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"music\The Beatles\Abbey Road\01 Come Together.flac", "size": 30_000_000, "bitRate": 900, "length": 259},
+                {"filename": r"music\The Beatles\Abbey Road\02 Something.flac", "size": 25_000_000, "bitRate": 900, "length": 182}
+            ]
+        }])
+        .to_string();
+
+        let (url, seen) = serve(vec![
+            started("s-ed"),
+            status(true, 1),
+            ok(&unrelated),
+            started("s-clean"),
+            no_content(), // DELETE s-ed
+            status(true, 1),
+            ok(&unrelated),
+            started("s-clean-patient"),
+            no_content(), // DELETE s-clean
+            status(true, 1),
+            ok(&matched),
+            no_content(), // DELETE s-clean-patient
+        ]);
+        let client = client_at(&url);
+        let spec = SearchSpec::of(
+            Some(album("The Beatles", "Abbey Road (Deluxe Edition)")),
+            vec![
+                track("The Beatles", "Come Together"),
+                track("The Beatles", "Something"),
+            ],
+        );
+        let sid = client
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll = client.poll_search(sid).await.unwrap();
+        assert_eq!(poll.albums.len(), 1);
+        assert_eq!(poll.albums[0].tracks[0].base.username, "slow_peer");
+        assert_eq!(poll.stats.retried_texts, vec!["The Beatles Abbey Road"]);
+
+        let posts: Vec<(String, u64)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| {
+                let body: serde_json::Value = serde_json::from_str(&s.body).unwrap();
+                (
+                    body["searchText"].as_str().unwrap().to_string(),
+                    body["searchTimeout"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            posts,
+            vec![
+                ("The Beatles Abbey Road (Deluxe Edition)".to_string(), 15_000),
+                ("The Beatles Abbey Road".to_string(), 15_000),
+                ("The Beatles Abbey Road".to_string(), 30_000),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn max_inactivity_45s_still_leaves_room_for_retry_inside_120s_deadline() {
+        let (url, seen) = serve(vec![
+            started(SEARCH_ID),
+            status(true, 0),
+            empty(),
+            started(RETRY_ID),
+            no_content(),
+            status(true, 1),
+            one_response(),
+            no_content(),
+        ]);
+        let client = SoulseekClientBuilder::new()
+            .base_url(&url)
+            .api_key("test-key")
+            .search_inactivity_secs(MAX_SEARCH_INACTIVITY_SECS)
+            .build()
+            .unwrap();
+        let spec = SearchSpec::of(None, vec![track("Marrow Choir", "O Holy Night")]);
+        client
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        // Simulate pass 1 taking 47s (45s inactivity + 2s poll/HTTP overhead).
+        if let Some(ctx) = client.active_searches.lock().await.get_mut(SEARCH_ID) {
+            ctx.start_time = Utc::now() - Duration::seconds(47);
+        }
+        let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert_eq!(poll.albums.len(), 1);
+        assert_eq!(texts_sent(&seen).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn wildcard_retry_with_filtered_responses_does_not_trigger_patient_retry_on_original() {
+        let unrelated = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        // Pass 1 gets 0 responses -> wildcard 1 gets unrelated noisy peer -> must end cleanly
+        // without re-sending the blocked original query via `retry_patient_filtered`.
+        let (client, seen) = searching(
+            vec![
+                status(true, 0),
+                empty(),
+                started(RETRY_ID),
+                no_content(),
+                status(true, 1),
+                ok(&unrelated),
+                no_content(),
+            ],
+            Duration::seconds(120),
+        )
+        .await;
+        let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll.albums.is_empty());
+        assert_eq!(poll.stats.response_count, 1);
+        assert_eq!(
+            texts_sent(&seen),
+            vec!["Marrow Choir O Holy Night", "*arrow Choir O *oly Night"]
+        );
+    }
+
+    #[tokio::test]
+    async fn patient_retry_with_zero_responses_preserves_pass_one_diagnostics_without_wildcards() {
+        let live_rejected = serde_json::json!([{
+            "username": "bootleg_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"music\Marrow Choir\Live at Madison\01 O Holy Night (Live).flac", "size": 30_000_000, "bitRate": 900, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        // Pass 1 gets a live-recording rejection -> patient retry gets 0 responses ->
+        // restores pass 1's stats (response_count, file_count, rejection_counts, top_rejected)
+        // and does NOT fire wildcard retries or set `unanswered_note`.
+        let (url, seen) = serve(vec![
+            started(SEARCH_ID),
+            status(true, 1),
+            ok(&live_rejected),
+            started(RETRY_ID),
+            no_content(),
+            status(true, 0),
+            empty(),
+            no_content(),
+        ]);
+        let client = client_at(&url);
+        let spec = SearchSpec {
+            skip_live_recordings: true,
+            ..SearchSpec::of(None, vec![track("Marrow Choir", "O Holy Night")])
+        };
+        client
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll = client.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll.albums.is_empty());
+        assert_eq!(poll.stats.response_count, 1);
+        assert_eq!(poll.stats.file_count, 1);
+        assert!(
+            poll.stats
+                .rejection_counts
+                .contains_key(crate::matching::diagnostics::REASON_LIVE_RECORDING),
+            "expected live_recording rejection to survive empty patient retry: {:?}",
+            poll.stats.rejection_counts
+        );
+        assert!(!poll.stats.top_rejected.is_empty());
+        assert_eq!(poll.stats.unanswered_note, None);
+        assert_eq!(
+            texts_sent(&seen),
+            vec!["Marrow Choir O Holy Night", "Marrow Choir O Holy Night"]
+        );
+    }
+
+    #[tokio::test]
+    async fn patient_retry_state_persists_across_in_progress_polls_and_respects_stop() {
+        let unrelated = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        // Stopped search must not send a patient retry when pass 1 completes filtered.
+        let (client_stop, seen_stop) = searching(
+            vec![ok(""), status(true, 1), ok(&unrelated), no_content()],
+            Duration::seconds(120),
+        )
+        .await;
+        client_stop.stop_search(SEARCH_ID).await.unwrap();
+        let poll_stop = client_stop.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll_stop.albums.is_empty());
+        assert_eq!(poll_stop.stats.response_count, 1);
+        assert_eq!(texts_sent(&seen_stop).len(), 1);
+
+        // Patient retry skips when extra gain is < 5s (e.g., 42s -> 45s is only +3s).
+        let (url_near_max, seen_near_max) = serve(vec![
+            started(SEARCH_ID),
+            status(true, 1),
+            ok(&unrelated),
+            no_content(),
+        ]);
+        let client_near_max = SoulseekClientBuilder::new()
+            .base_url(&url_near_max)
+            .api_key("test-key")
+            .search_inactivity_secs(42)
+            .build()
+            .unwrap();
+        let spec = SearchSpec::of(None, vec![track("Marrow Choir", "O Holy Night")]);
+        client_near_max
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll_near_max = client_near_max.poll_search(SEARCH_ID.into()).await.unwrap();
+        assert!(poll_near_max.albums.is_empty());
+        assert_eq!(texts_sent(&seen_near_max).len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -4907,7 +5481,10 @@ mod tests {
                         album: None,
                         tracks: vec![],
                         query_text: "q".into(),
+                        active_query_text: "q".into(),
                         edition_fallback: None,
+                        patient_retried: false,
+                        filtered_pass_stats: None,
                         retry_texts: vec![],
                         retried: 0,
                         retried_texts_sent: vec![],

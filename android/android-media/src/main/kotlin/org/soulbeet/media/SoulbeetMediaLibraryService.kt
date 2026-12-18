@@ -1595,7 +1595,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             exoPlayer,
             currentController = { mediaLibrarySession?.controllerForCurrentRequest },
             onIdlePause = { supersedePlayback() },
-            onQueueCleared = { supersedePlayback(queueReplaced = true) },
+            onQueueCleared = {
+                dataSourceFactory?.clearAllPinnedSources()
+                supersedePlayback(queueReplaced = true)
+            },
         )
         val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
@@ -1613,6 +1616,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         // A head unit can stay connected while setup finishes on the phone.
         serviceScope.launch {
             SoulbeetCoreProvider.clients.drop(1).collect { client ->
+                dataSourceFactory?.clearAllPinnedSources()
                 if (client != null) {
                     client.setActiveLocale(
                         LocalizedContext.effectiveBcp47(this@SoulbeetMediaLibraryService),
@@ -1817,6 +1821,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         player = null
         clearStreamBaseOffset()
+        dataSourceFactory?.clearAllPinnedSources()
         dataSourceFactory = null
         searchResultCache.clear()
         serviceScope.cancel()

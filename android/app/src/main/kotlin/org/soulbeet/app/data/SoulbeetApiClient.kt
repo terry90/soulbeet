@@ -1542,7 +1542,7 @@ class SoulbeetApiClient(
         }
     }
 
-    private fun parseNativeAuthExchangeResponse(
+    internal fun parseNativeAuthExchangeResponse(
         normalizedServerBase: String,
         obj: JSONObject,
     ): NativeAuthExchangeResult {
@@ -1564,7 +1564,11 @@ class SoulbeetApiClient(
             val naviUser = naviObj.optNonNullString("username").orEmpty()
             val naviSalt = naviObj.optNonNullString("subsonic_salt").orEmpty()
             val naviToken = naviObj.optNonNullString("subsonic_token").orEmpty()
-            if (resolvedNaviUrl.isNotBlank() && naviUser.isNotBlank() && naviToken.isNotBlank()) {
+            if (
+                resolvedNaviUrl.isNotBlank() &&
+                naviUser.isNotBlank() &&
+                (naviToken.isNotBlank() || isSoulbeetProxyUrl(resolvedNaviUrl, normalizedServerBase))
+            ) {
                 FfiNavidromeCredentials(
                     baseUrl = resolvedNaviUrl,
                     username = naviUser,

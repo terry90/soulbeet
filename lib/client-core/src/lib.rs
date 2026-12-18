@@ -62,6 +62,7 @@ use crate::sync::SyncEngine;
 /// Unified offline-first Soulbeet client engine shared across Desktop and Android (via UniFFI).
 pub struct SoulbeetCore {
     pool: SqlitePool,
+    http: Client,
     runtime: tokio::runtime::Handle,
     config: ClientConfig,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -94,10 +95,7 @@ impl SoulbeetCore {
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(30))
-            .build()?;
+        let http = crate::subsonic::build_http_client(config.soulbeet_base_url.as_deref())?;
 
         let soulbeet_auth = Arc::new(RwLock::new(config.soulbeet_auth.clone()));
         let mut initial_navidrome = config.navidrome.clone();
@@ -112,7 +110,8 @@ impl SoulbeetCore {
             config.cover_art_dir.clone(),
             config.cache_policy.clone(),
             navidrome.clone(),
-        );
+        )
+        .with_soulbeet_session(soulbeet_auth.clone(), config.soulbeet_base_url.clone());
         cache.reconcile_legacy_pin_origins(config.platform).await?;
         cache.sweep_orphaned_parts().await;
         let sync = SyncEngine::new(
@@ -158,7 +157,7 @@ impl SoulbeetCore {
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
         let transfers = Arc::new(TransfersClient::new(
-            http,
+            http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
@@ -175,6 +174,7 @@ impl SoulbeetCore {
 
         Ok(Self {
             pool,
+            http,
             runtime,
             config,
             soulbeet_auth,
@@ -196,6 +196,11 @@ impl SoulbeetCore {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Returns the shared HTTP client configured with client-core timeouts and redirect hardening.
+    pub fn http_client(&self) -> Client {
+        self.http.clone()
     }
 
     pub fn sync_engine(&self) -> &SyncEngine {

@@ -55,6 +55,7 @@ dependencies {
 
     api(libs.androidx.work.runtime.ktx)
     implementation(libs.guava)
+    implementation(libs.okhttp)
 
     testImplementation(libs.jna)
     testImplementation(libs.junit4)
