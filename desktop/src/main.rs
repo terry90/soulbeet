@@ -103,15 +103,9 @@ fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
         ],
     )
     .ok()?;
-    let window = Submenu::with_items(
-        "Window",
-        true,
-        &[
-            &PredefinedMenuItem::minimize(None),
-            &PredefinedMenuItem::close_window(None),
-        ],
-    )
-    .ok()?;
+    // Omit Close Window: undecorated tao windows drop NSWindowStyleMask::Closable, so AppKit
+    // `performClose:` refuses to close and beeps.
+    let window = Submenu::with_items("Window", true, &[&PredefinedMenuItem::minimize(None)]).ok()?;
     Menu::with_items(&[&app, &edit, &window]).ok()
 }
 

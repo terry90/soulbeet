@@ -100,7 +100,8 @@ mod appkit {
     pub fn use_macos_menu_bar(studio: DesktopStudio, player: PlayerContext) {
         let status_item = use_hook(build_status_item);
         let desktop = use_window();
-        let last_tooltip = use_hook(|| Rc::new(RefCell::new(String::new())));
+        // Matches `.with_tooltip("Soulbeet")` in `build_status_item` to avoid a redundant first call.
+        let last_tooltip = use_hook(|| Rc::new(RefCell::new("Soulbeet".to_string())));
         // Initial playback items are disabled and labeled "Play", matching `false` below.
         let last_playing = use_hook(|| Rc::new(Cell::new(false)));
         let last_has_track = use_hook(|| Rc::new(Cell::new(false)));
@@ -315,7 +316,7 @@ fn logo_paths(svg: &str) -> Vec<LogoPath> {
             }
             let (tag, _) = chunk.split_once('>')?;
             let fill = extract_svg_attr(tag, "fill")?;
-            let hex = fill.strip_prefix('#')?;
+            let hex = fill.trim().strip_prefix('#')?;
             if hex.len() != 6 {
                 return None;
             }
@@ -403,9 +404,8 @@ mod tests {
         let rgba = render_status_icon_rgba(svg).expect("valid rect should draw pixels");
         assert!(rgba.chunks_exact(4).any(|px| px[3] == 255));
 
-        // Reversed attribute order and extra attributes containing `d=` in their name/value.
-        let reordered =
-            r##"<svg><path data-d="ignored" title=' d="nope"' d='M4 8h8v4h-8z' fill='#ff9eff'/></svg>"##;
+        // Reversed attribute order, whitespace around fill, and extra attributes containing `d=`.
+        let reordered = r##"<svg><path data-d="ignored" title=' d="nope"' d='M4 8h8v4h-8z' fill=' #ff9eff '/></svg>"##;
         assert_eq!(
             logo_paths(reordered),
             vec![([0xff, 0x9e, 0xff], vec![(4, 8, 8, 4)])]
