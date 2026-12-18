@@ -1,15 +1,14 @@
-//! Soulbeet Desktop Studio: native offline-first Linux & Windows music player.
+//! Soulbeet Desktop Studio: native offline-first Linux, macOS & Windows music player.
 //!
 //! Combines `dioxus-desktop`, in-process `client-core` (local SQLite mirror + FTS5 + offline
 //! LRU cache + mutation outbox + Connect WS), native `libmpv` (gapless + ReplayGain + live
-//! audio telemetry), `souvlaki` (Linux MPRIS2 / Windows SMTC), and the floating `360×110px`
-//! always-on-top Mini-Player window.
+//! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaRemote / Windows SMTC), and the
+//! floating `360×110px` always-on-top Mini-Player window.
 
 mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
-#[cfg(target_os = "macos")]
 mod macos_menu_bar;
 mod media_controls;
 mod mini_player;
@@ -84,6 +83,7 @@ fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::hide(None),
             &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::quit(None),
         ],
@@ -103,7 +103,16 @@ fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
         ],
     )
     .ok()?;
-    Menu::with_items(&[&app, &edit]).ok()
+    let window = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::close_window(None),
+        ],
+    )
+    .ok()?;
+    Menu::with_items(&[&app, &edit, &window]).ok()
 }
 
 #[cfg(not(target_os = "macos"))]

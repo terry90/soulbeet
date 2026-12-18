@@ -96,7 +96,7 @@ On macOS, install libmpv with Homebrew and point the linker at it, then build `S
 
 ```bash
 brew install mpv
-LIBRARY_PATH=/opt/homebrew/lib cargo build -p desktop --release --locked
+MACOSX_DEPLOYMENT_TARGET=12.0 LIBRARY_PATH="$(brew --prefix)/lib" cargo build -p desktop --release --locked
 ./desktop/packaging/macos/build-app-bundle.sh   # writes dist/Soulbeet.app
 ```
 

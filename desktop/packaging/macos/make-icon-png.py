@@ -7,25 +7,63 @@ Usage: make-icon-png.py <logo.svg> <out.png>"""
 import re
 import struct
 import sys
+import xml.etree.ElementTree as ET
 import zlib
 
 SIZE, BODY, RADIUS, LOGO = 1024, 824, 185, 576
 BG = (13, 7, 24)
+HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{6})")
+RECT_SEG_RE = re.compile(
+    r"\s*(\d+)\s+(\d+)\s*h\s*(\d+)\s*v\s*(\d+)\s*h\s*(-\d+)\s*[zZ]\s*"
+)
 
 
-def main(svg_path, out_path):
-    svg = open(svg_path).read()
-    paths = re.findall(r'<path fill="#([0-9a-fA-F]{6})" d="([^"]*)"', svg)
-    cell = LOGO // 64
-    off = (SIZE - LOGO) // 2
+def parse_logo(svg_path):
+    try:
+        with open(svg_path, "r", encoding="utf-8") as fh:
+            root = ET.parse(fh).getroot()
+    except (OSError, ET.ParseError) as exc:
+        raise SystemExit(f"Failed to read SVG {svg_path}: {exc}") from exc
+
     logo = {}
-    for color, d in paths:
+    rect_count = 0
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] != "path":
+            continue
+        fill = elem.attrib.get("fill")
+        d = elem.attrib.get("d")
+        if fill is None or d is None:
+            raise SystemExit(f"SVG <path> is missing required fill or d attribute in {svg_path}")
+        color_match = HEX_COLOR_RE.fullmatch(fill.strip())
+        if not color_match:
+            raise SystemExit(f"Unsupported SVG fill color {fill!r} in {svg_path}")
+        color = color_match.group(1)
         rgb = tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
-        for seg in d.split("M")[1:]:
-            x, y, w, h = map(int, re.match(r"(\d+) (\d+)h(\d+)v(\d+)", seg).groups())
+
+        d_stripped = d.strip()
+        if not d_stripped.startswith("M"):
+            raise SystemExit(f"Unsupported SVG path data {d!r} in {svg_path}")
+        for seg in d_stripped.split("M")[1:]:
+            match = RECT_SEG_RE.fullmatch(seg)
+            if not match:
+                raise SystemExit(f"Failed to parse SVG path segment 'M{seg}' in {svg_path}")
+            x, y, w, h, back_w = map(int, match.groups())
+            if back_w != -w:
+                raise SystemExit(f"Non-rectangular SVG path segment 'M{seg}' in {svg_path}")
+            rect_count += 1
             for ly in range(y, y + h):
                 for lx in range(x, x + w):
                     logo[(lx, ly)] = rgb
+
+    if rect_count == 0 or not logo:
+        raise SystemExit(f"No logo rectangles extracted from {svg_path}")
+    return logo
+
+
+def main(svg_path, out_path):
+    logo = parse_logo(svg_path)
+    cell = LOGO // 64
+    off = (SIZE - LOGO) // 2
     margin = (SIZE - BODY) // 2
     rows = bytearray()
     for py in range(SIZE):
@@ -42,12 +80,16 @@ def main(svg_path, out_path):
             rows += bytes(rgb) + bytes([int(alpha * 255)])
 
     def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0))
     png += chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
-    open(out_path, "wb").write(png)
+    with open(out_path, "wb") as fh:
+        fh.write(png)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: make-icon-png.py <logo.svg> <out.png>")
+    main(sys.argv[1], sys.argv[2])

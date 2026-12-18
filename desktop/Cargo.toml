@@ -2,7 +2,7 @@
 name = "desktop"
 version = "1.0.0-beta-1"
 edition = "2021"
-description = "Soulbeet Refined Midnight Studio native desktop player for Linux and Windows (dioxus-desktop + libmpv + souvlaki + in-process client-core)."
+description = "Soulbeet Refined Midnight Studio native desktop player for Linux, macOS, and Windows (dioxus-desktop + libmpv + souvlaki + in-process client-core)."
 
 [dependencies]
 dioxus = { workspace = true, features = ["desktop", "router"] }
