@@ -18,13 +18,13 @@ use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, IconCheck, IconChevronLeft, IconChevronRight, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch, IconWifiOff, IconX,
-    PlayerTrack, TrackRow, TrackRowState,
+    PlayerContext, PlayerTrack, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
     desktop_cover_art_url, load_cached_track_ids, load_pending_discovery_map,
     load_tracks_for_album, local_track_to_player_track, remote_album_download_key,
-    remote_track_acquire_key, use_desktop_studio, RemoteAlbumDownloadState,
+    remote_track_acquire_key, use_desktop_studio, DesktopStudio, RemoteAlbumDownloadState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,55 +970,22 @@ pub fn SearchView() -> Element {
                                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                                                     for album in local_albums.iter() {
                                                         {
-                                                            let aid = album.id.clone();
-                                                            let aname = album.name.clone();
-                                                            let art = desktop_cover_art_url(
-                                                                album.cover_art_id.as_deref(),
-                                                            );
-                                                            let year_text = album
-                                                                .year
-                                                                .filter(|y| *y > 0)
-                                                                .map(|y| y.to_string());
+                                                            let aid_open = album.id.clone();
+                                                            let aid_play = album.id.clone();
+                                                            let aname_play = album.name.clone();
                                                             rsx! {
-                                                                button {
+                                                                LocalAlbumCard {
                                                                     key: "sa-{album.id}",
-                                                                    r#type: "button",
-                                                                    class: "group rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 cursor-pointer transition-colors",
-                                                                    onclick: {
-                                                                        let aid = aid.clone();
-                                                                        move |_| studio.open_album_detail(aid.clone())
+                                                                    album: album.clone(),
+                                                                    on_open: move |_| studio.open_album_detail(aid_open.clone()),
+                                                                    on_play: move |_| {
+                                                                        play_local_album(
+                                                                            studio,
+                                                                            player,
+                                                                            aid_play.clone(),
+                                                                            aname_play.clone(),
+                                                                        );
                                                                     },
-                                                                    div { class: "relative aspect-square w-full rounded-[6px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
-                                                                        RemoteCoverImage {
-                                                                            url: art,
-                                                                            alt: album.name.clone(),
-                                                                            icon_size: 22,
-                                                                        }
-                                                                        span {
-                                                                            class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity",
-                                                                            // The card opens the album; this button plays it.
-                                                                            onclick: move |evt: MouseEvent| {
-                                                                                evt.stop_propagation();
-                                                                                let id = aid.clone();
-                                                                                let label = aname.clone();
-                                                                                if let Some(core) = studio.core.peek().clone() {
-                                                                                    spawn(async move {
-                                                                                        let tracks = load_tracks_for_album(&core, &id).await;
-                                                                                        studio.play_collection(player, tracks, 0, &label);
-                                                                                    });
-                                                                                }
-                                                                            },
-                                                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                                                        }
-                                                                    }
-                                                                    p { class: "text-[13px] font-semibold text-beet-text-primary truncate", "{album.name}" }
-                                                                    p { class: "text-[12px] text-beet-text-secondary truncate",
-                                                                        if let Some(yr) = year_text {
-                                                                            "{album.artist_name} · {yr}"
-                                                                        } else {
-                                                                            "{album.artist_name}"
-                                                                        }
-                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -1552,46 +1519,22 @@ fn LocalArtistDetailPanel(
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                         for album in albums.iter() {
                             {
-                                let aid = album.id.clone();
-                                let aname = album.name.clone();
-                                let art = desktop_cover_art_url(album.cover_art_id.as_deref());
-                                let year_text = album
-                                    .year
-                                    .filter(|y| *y > 0)
-                                    .map(|y| y.to_string());
+                                let aid_open = album.id.clone();
+                                let aid_play = album.id.clone();
+                                let aname_play = album.name.clone();
                                 rsx! {
-                                    button {
+                                    LocalAlbumCard {
                                         key: "la-alb-{album.id}",
-                                        r#type: "button",
-                                        class: "group rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            let id = aid.clone();
-                                            let label = aname.clone();
-                                            if let Some(core) = studio.core.peek().clone() {
-                                                spawn(async move {
-                                                    let album_tracks = load_tracks_for_album(&core, &id).await;
-                                                    studio.play_collection(player, album_tracks, 0, &label);
-                                                });
-                                            }
+                                        album: album.clone(),
+                                        on_open: move |_| studio.open_album_detail(aid_open.clone()),
+                                        on_play: move |_| {
+                                            play_local_album(
+                                                studio,
+                                                player,
+                                                aid_play.clone(),
+                                                aname_play.clone(),
+                                            );
                                         },
-                                        div { class: "relative aspect-square w-full rounded-[6px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
-                                            RemoteCoverImage {
-                                                url: art,
-                                                alt: album.name.clone(),
-                                                icon_size: 22,
-                                            }
-                                            span { class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity",
-                                                IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                            }
-                                        }
-                                        p { class: "text-[13px] font-semibold text-beet-text-primary truncate", "{album.name}" }
-                                        p { class: "text-[12px] text-beet-text-secondary truncate",
-                                            if let Some(yr) = year_text {
-                                                "{album.artist_name} · {yr}"
-                                            } else {
-                                                "{album.artist_name}"
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -2105,6 +2048,72 @@ fn RemoteArtistDetailPanel(
     }
 }
 
+fn play_local_album(
+    mut studio: DesktopStudio,
+    player: PlayerContext,
+    album_id: String,
+    album_name: String,
+) {
+    if let Some(core) = studio.core.peek().clone() {
+        spawn(async move {
+            let tracks = load_tracks_for_album(&core, &album_id).await;
+            studio.play_collection(player, tracks, 0, &album_name);
+        });
+    }
+}
+
+#[component]
+fn LocalAlbumCard(
+    album: LocalAlbum,
+    on_open: EventHandler<()>,
+    on_play: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    let art = desktop_cover_art_url(album.cover_art_id.as_deref());
+    let year_text = album.year.filter(|y| *y > 0).map(|y| y.to_string());
+    let play_aria = t.player_play_track_aria(&album.name);
+
+    rsx! {
+        article {
+            class: "group relative min-w-0 rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 transition-colors",
+            div { class: "relative aspect-square w-full rounded-[6px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
+                RemoteCoverImage {
+                    url: art,
+                    alt: album.name.clone(),
+                    icon_size: 22,
+                }
+                button {
+                    r#type: "button",
+                    title: play_aria.clone(),
+                    aria_label: play_aria,
+                    // z-10 lifts the play action above the title button's card-wide ::after hit layer.
+                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shadow-lg cursor-pointer hover:brightness-105",
+                    onclick: move |evt: MouseEvent| {
+                        evt.stop_propagation();
+                        on_play.call(());
+                    },
+                    IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                }
+            }
+            div { class: "min-w-0",
+                button {
+                    r#type: "button",
+                    class: "block w-full text-left text-[13px] font-semibold text-beet-text-primary truncate rounded-[4px] cursor-pointer after:absolute after:inset-0 after:content-[''] after:rounded-[10px]",
+                    onclick: move |_| on_open.call(()),
+                    "{album.name}"
+                }
+                p { class: "text-[12px] text-beet-text-secondary truncate",
+                    if let Some(yr) = year_text {
+                        "{album.artist_name} · {yr}"
+                    } else {
+                        "{album.artist_name}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn RemoteCoverImage(url: Option<String>, alt: String, icon_size: u32) -> Element {
     let mut failed_url = use_signal(|| None::<String>);
@@ -2382,5 +2391,169 @@ mod tests {
             "ar-1",
             &key,
         ));
+    }
+
+    fn sample_local_album(year: Option<i64>, cover_art_id: Option<&str>) -> LocalAlbum {
+        LocalAlbum {
+            id: "alb-1".into(),
+            name: "Geogaddi".into(),
+            artist_id: Some("ar-1".into()),
+            artist_name: "Boards of Canada".into(),
+            year,
+            genre: Some("Electronic".into()),
+            song_count: 23,
+            duration_secs: 3965,
+            cover_art_id: cover_art_id.map(str::to_string),
+            starred: false,
+            created_at: None,
+            updated_at: 0,
+        }
+    }
+
+    fn fire_click(dom: &mut VirtualDom, target: dioxus::core::ElementId) {
+        use std::any::Any;
+        use std::rc::Rc;
+
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+        let data = dioxus::html::PlatformEventData::new(
+            Box::<dioxus::html::SerializedMouseData>::default(),
+        );
+        let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+        dom.runtime().handle_event("click", event, target);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    }
+
+    #[test]
+    fn local_album_card_uses_accessible_sibling_buttons_and_routes_clicks_separately() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let open_count = Arc::new(AtomicUsize::new(0));
+        let play_count = Arc::new(AtomicUsize::new(0));
+        let outer_count = Arc::new(AtomicUsize::new(0));
+
+        #[derive(Props, Clone)]
+        struct HarnessProps {
+            album: LocalAlbum,
+            open_count: Arc<AtomicUsize>,
+            play_count: Arc<AtomicUsize>,
+            outer_count: Arc<AtomicUsize>,
+        }
+        impl PartialEq for HarnessProps {
+            fn eq(&self, other: &Self) -> bool {
+                self.album == other.album
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(
+            |props: HarnessProps| {
+                let open = props.open_count.clone();
+                let play = props.play_count.clone();
+                let outer = props.outer_count.clone();
+                rsx! {
+                    div {
+                        onclick: move |_| {
+                            outer.fetch_add(1, Ordering::SeqCst);
+                        },
+                        LocalAlbumCard {
+                            album: props.album,
+                            on_open: move |_| {
+                                open.fetch_add(1, Ordering::SeqCst);
+                            },
+                            on_play: move |_| {
+                                play.fetch_add(1, Ordering::SeqCst);
+                            },
+                        }
+                    }
+                }
+            },
+            HarnessProps {
+                album: sample_local_album(Some(2002), Some("cov-42")),
+                open_count: open_count.clone(),
+                play_count: play_count.clone(),
+                outer_count: outer_count.clone(),
+            },
+        );
+
+        let click_targets: Vec<dioxus::core::ElementId> = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                dioxus::core::Mutation::NewEventListener { name, id } if name == "click" => {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .collect();
+
+        // Outer wrapper + play button + open-album button.
+        assert_eq!(click_targets.len(), 3, "expected 3 click listeners");
+        let play_btn_id = click_targets[1];
+        let open_btn_id = click_targets[2];
+
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("<article"), "{html}");
+        assert!(!html.contains("<span"), "unexpected span in card: {html}");
+        assert!(html.contains("aria-label=\"Play Geogaddi\""), "{html}");
+        assert!(html.contains("title=\"Play Geogaddi\""), "{html}");
+        assert!(html.contains("focus-visible:opacity-100"), "{html}");
+        assert!(html.contains("after:absolute after:inset-0"), "{html}");
+        assert!(html.contains("z-10"), "{html}");
+        assert!(html.contains("/cover-art/cov-42"), "{html}");
+        assert!(html.contains("Geogaddi"), "{html}");
+        assert!(html.contains("Boards of Canada · 2002"), "{html}");
+
+        // Verify exactly two non-nested <button> elements (first closes before second opens).
+        let first_open = html.find("<button").expect("first button open");
+        let first_close = html[first_open..]
+            .find("</button>")
+            .map(|i| first_open + i)
+            .expect("first button close");
+        let second_open = html[first_close..]
+            .find("<button")
+            .map(|i| first_close + i)
+            .expect("second button open");
+        assert!(
+            !html[first_open + 7..first_close].contains("<button"),
+            "buttons must not be nested: {html}"
+        );
+        assert!(
+            !html[second_open + 7..].contains("<button"),
+            "expected exactly two buttons: {html}"
+        );
+
+        // Clicking open-album button triggers open only.
+        fire_click(&mut dom, open_btn_id);
+        assert_eq!(open_count.load(Ordering::SeqCst), 1);
+        assert_eq!(play_count.load(Ordering::SeqCst), 0);
+
+        // Clicking play button triggers play only and stops propagation to outer div.
+        let outer_before_play = outer_count.load(Ordering::SeqCst);
+        fire_click(&mut dom, play_btn_id);
+        assert_eq!(open_count.load(Ordering::SeqCst), 1);
+        assert_eq!(play_count.load(Ordering::SeqCst), 1);
+        assert_eq!(outer_count.load(Ordering::SeqCst), outer_before_play);
+    }
+
+    #[test]
+    fn local_album_card_omits_non_positive_year_and_falls_back_without_cover() {
+        let mut dom = VirtualDom::new_with_props(
+            |album: LocalAlbum| {
+                rsx! {
+                    LocalAlbumCard {
+                        album,
+                        on_open: |_| {},
+                        on_play: |_| {},
+                    }
+                }
+            },
+            sample_local_album(Some(0), None),
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(html.contains("Boards of Canada"), "{html}");
+        assert!(!html.contains("Boards of Canada ·"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
     }
 }
