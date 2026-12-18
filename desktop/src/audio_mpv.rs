@@ -451,6 +451,10 @@ struct WorkerTrackState {
     prefetched_next: bool,
     current_is_local: bool,
     prefetched_is_local: bool,
+    /// Sanitized HTTP headers currently applied to mpv's `http-header-fields`.
+    current_headers: Vec<String>,
+    /// Sanitized HTTP headers belonging to the prefetched playlist tail entry, if any.
+    prefetched_headers: Option<Vec<String>>,
     last_playlist_pos: i64,
     last_state: MpvPlaybackState,
     last_progress_emit: Instant,
@@ -473,6 +477,8 @@ impl WorkerTrackState {
             prefetched_next: false,
             current_is_local: false,
             prefetched_is_local: false,
+            current_headers: Vec::new(),
+            prefetched_headers: None,
             last_playlist_pos: -1,
             last_state: MpvPlaybackState::Idle,
             last_progress_emit: Instant::now() - Duration::from_secs(1),
@@ -587,14 +593,19 @@ fn clear_prefetched_playlist_tail(mpv: &Mpv) {
     }
 }
 
+fn source_headers(source: &MpvPlaybackSource) -> Vec<String> {
+    match source {
+        MpvPlaybackSource::LocalFile { .. } => Vec::new(),
+        MpvPlaybackSource::StreamUrl { headers, .. } => sanitize_http_headers(headers),
+    }
+}
+
 /// Applies HTTP headers using mpv's comma-safe `change-list` command so commas inside header
 /// values (like `Cookie:` or HTTP dates) never split into separate malformed headers.
-fn apply_source_headers(mpv: &Mpv, source: &MpvPlaybackSource) {
+fn apply_headers(mpv: &Mpv, headers: &[String]) {
     let _ = mpv.command("change-list", &["http-header-fields", "clr", ""]);
-    if let MpvPlaybackSource::StreamUrl { headers, .. } = source {
-        for entry in sanitize_http_headers(headers) {
-            let _ = mpv.command("change-list", &["http-header-fields", "append", &entry]);
-        }
+    for entry in headers {
+        let _ = mpv.command("change-list", &["http-header-fields", "append", entry]);
     }
 }
 
@@ -669,7 +680,10 @@ fn handle_command(
             start_paused,
             start_position_secs,
         } => {
-            apply_source_headers(mpv, &source);
+            let headers = source_headers(&source);
+            apply_headers(mpv, &headers);
+            st.current_headers = headers;
+            st.prefetched_headers = None;
             st.current_is_local = source.is_local();
             st.prefetched_next = false;
             st.prefetched_is_local = false;
@@ -703,20 +717,45 @@ fn handle_command(
             if !st.has_active_track {
                 return true;
             }
-            apply_source_headers(mpv, &source);
+            let next_headers = source_headers(&source);
             clear_prefetched_playlist_tail(mpv);
+
+            // Preserve active stream headers for mid-track Range seeks and avoid leaking active
+            // auth headers onto a next HTTP stream that expects different headers.
+            if source.is_local() {
+                // Local files ignore http-header-fields; defer clearing until gapless advance.
+            } else if st.current_is_local {
+                if st.current_headers != next_headers {
+                    apply_headers(mpv, &next_headers);
+                    st.current_headers = next_headers.clone();
+                }
+            } else if next_headers != st.current_headers {
+                st.prefetched_next = false;
+                st.prefetched_is_local = false;
+                st.prefetched_headers = None;
+                return true;
+            }
+
             if let Err(err) = mpv.command("loadfile", &[source.uri(), "append"]) {
                 tracing::debug!("gapless prefetch append failed: {err:?}");
                 st.prefetched_next = false;
+                st.prefetched_is_local = false;
+                st.prefetched_headers = None;
             } else {
                 st.prefetched_next = true;
                 st.prefetched_is_local = source.is_local();
+                st.prefetched_headers = Some(next_headers);
             }
         }
         MpvCommand::ClearPrefetch => {
             clear_prefetched_playlist_tail(mpv);
             st.prefetched_next = false;
             st.prefetched_is_local = false;
+            st.prefetched_headers = None;
+            if st.current_is_local && !st.current_headers.is_empty() {
+                apply_headers(mpv, &[]);
+                st.current_headers.clear();
+            }
         }
         MpvCommand::Play => {
             st.paused = false;
@@ -773,12 +812,16 @@ fn handle_command(
             st.loading = false;
             st.buffering = false;
             st.prefetched_next = false;
+            st.prefetched_is_local = false;
+            st.prefetched_headers = None;
             st.pending_replace_loads = 0;
             st.pending_start_seek_secs = None;
             st.pending_seek = None;
             st.position_secs = 0.0;
             st.duration_secs = 0.0;
             st.last_playlist_pos = -1;
+            apply_headers(mpv, &[]);
+            st.current_headers.clear();
             let _ = mpv.command("stop", &[]);
             st.emit_state_if_changed(event_tx);
             st.emit_progress(event_tx, true);
@@ -919,6 +962,12 @@ fn handle_mpv_event(
                     st.prefetched_next = false;
                     st.current_is_local = st.prefetched_is_local;
                     st.prefetched_is_local = false;
+                    if let Some(next_headers) = st.prefetched_headers.take() {
+                        if next_headers != st.current_headers {
+                            apply_headers(mpv, &next_headers);
+                            st.current_headers = next_headers;
+                        }
+                    }
                     st.pending_seek = None;
                     st.position_secs = 0.0;
                     let _ = mpv.command("playlist-remove", &["0"]);
@@ -1250,6 +1299,316 @@ mod tests {
             saw_gapless_advance,
             "expected libmpv to gaplessly transition from track1.wav to prefetched track2.wav"
         );
+        engine.shutdown();
+    }
+
+    #[test]
+    fn prefetch_header_transitions_preserve_active_stream_headers_and_prevent_leaks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wav1 = tmp.path().join("t1.wav");
+        let wav2 = tmp.path().join("t2.wav");
+        write_silent_wav(&wav1, 1);
+        write_silent_wav(&wav2, 1);
+
+        let mpv = init_mpv_handle(&MpvInitOptions {
+            audio_output: Some("null".to_string()),
+            replaygain: ReplayGainMode::Track,
+            initial_volume: 1.0,
+        })
+        .expect("init headless mpv");
+        let mut st = WorkerTrackState::new(ReplayGainMode::Track);
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+
+        let headers_prop = |m: &Mpv| m.get_property::<String>("http-header-fields").unwrap_or_default();
+
+        // 1. RemoteStream(auth) -> PrefetchNext(LocalFile) keeps active stream headers intact.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track1".into(),
+                    headers: vec![("cookie".into(), "auth_token=tok-1".into())],
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert_eq!(headers_prop(&mpv), "cookie: auth_token=tok-1");
+
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav2.display().to_string(),
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(st.prefetched_next);
+        assert_eq!(
+            headers_prop(&mpv),
+            "cookie: auth_token=tok-1",
+            "local prefetch must not clear active stream headers"
+        );
+
+        // Once gapless advance reaches the local file, stale auth headers are cleared.
+        st.pending_replace_loads = 0;
+        st.last_playlist_pos = 0;
+        handle_mpv_event(
+            &mpv,
+            Event::PropertyChange {
+                name: "playlist-pos",
+                change: PropertyData::Int64(1),
+                reply_userdata: PROP_PLAYLIST_POS,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(st.current_is_local);
+        assert_eq!(headers_prop(&mpv), "");
+
+        // 2. LocalFile -> PrefetchNext(RemoteStream auth) stages headers for prefetch,
+        //    and ClearPrefetch drops them again.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav1.display().to_string(),
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert_eq!(headers_prop(&mpv), "");
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track2".into(),
+                    headers: vec![("authorization".into(), "Bearer jwt-2".into())],
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(st.prefetched_next);
+        assert_eq!(headers_prop(&mpv), "authorization: Bearer jwt-2");
+
+        handle_command(&mpv, MpvCommand::ClearPrefetch, &mut st, &event_tx);
+        assert!(!st.prefetched_next);
+        assert_eq!(headers_prop(&mpv), "");
+
+        // 3. RemoteStream(auth) -> PrefetchNext(RemoteStream same auth) keeps headers and prefetches.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track1".into(),
+                    headers: vec![("cookie".into(), "auth_token=tok-1".into())],
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track2".into(),
+                    headers: vec![("cookie".into(), "auth_token=tok-1".into())],
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(st.prefetched_next);
+        assert_eq!(headers_prop(&mpv), "cookie: auth_token=tok-1");
+
+        // 4. RemoteStream(auth) -> PrefetchNext(RemoteStream different/empty headers)
+        //    preserves Track 1 headers and skips prefetch so Track 1 auth cannot leak to Track 2.
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/public".into(),
+                    headers: Vec::new(),
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(!st.prefetched_next);
+        assert_eq!(headers_prop(&mpv), "cookie: auth_token=tok-1");
+
+        // 5. Stop clears lingering auth headers.
+        handle_command(&mpv, MpvCommand::Stop, &mut st, &event_tx);
+        assert_eq!(headers_prop(&mpv), "");
+    }
+
+    #[tokio::test]
+    async fn headless_libmpv_authenticated_stream_and_local_gapless_e2e() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wav_local = tmp.path().join("local.wav");
+        let wav_http_file = tmp.path().join("http.wav");
+        write_silent_wav(&wav_local, 1);
+        write_silent_wav(&wav_http_file, 1);
+        let wav_bytes = Arc::new(std::fs::read(&wav_http_file).expect("read wav"));
+        let seen_auth_ok = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv_bytes = wav_bytes.clone();
+        let srv_ok = seen_auth_ok.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let bytes = srv_bytes.clone();
+                let ok_count = srv_ok.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                req_buf.extend_from_slice(&tmp[..n]);
+                                if req_buf.len() > 16_384 {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&req_buf);
+                    let has_cookie = req
+                        .lines()
+                        .any(|l| l.trim().eq_ignore_ascii_case("cookie: auth_token=mpv-e2e"));
+                    if !has_cookie {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    ok_count.fetch_add(1, Ordering::SeqCst);
+
+                    let total = bytes.len();
+                    let range_hdr = req.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case("range").then(|| v.trim().to_string())
+                    });
+                    if let Some(range) = range_hdr.and_then(|r| r.strip_prefix("bytes=").map(str::to_string)) {
+                        let (start_s, end_s) = range.split_once('-').unwrap_or(("0", ""));
+                        let start: usize = start_s.parse().unwrap_or(0).min(total.saturating_sub(1));
+                        let end: usize = if end_s.is_empty() {
+                            total.saturating_sub(1)
+                        } else {
+                            end_s.parse().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
+                        };
+                        let slice = &bytes[start..=end];
+                        let resp_head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        );
+                        let _ = sock.write_all(resp_head.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    } else {
+                        let resp_head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(resp_head.as_bytes()).await;
+                        let _ = sock.write_all(&bytes).await;
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let stream_url = format!("http://{addr}/api/navidrome-proxy/rest/stream?id=1");
+        let auth_headers = vec![("cookie".to_string(), "auth_token=mpv-e2e".to_string())];
+
+        let mut engine =
+            MpvEngine::new_headless(ReplayGainMode::Track).expect("init real libmpv 2.x");
+        let mut events = engine.take_events().expect("event receiver");
+
+        // LocalFile -> PrefetchNext(authenticated StreamUrl)
+        engine
+            .send_command(MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav_local.display().to_string(),
+                },
+                start_paused: false,
+                start_position_secs: None,
+            })
+            .unwrap();
+        engine
+            .send_command(MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: stream_url.clone(),
+                    headers: auth_headers.clone(),
+                },
+            })
+            .unwrap();
+
+        let mut saw_advance = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline && !saw_advance {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+                match ev {
+                    MpvEvent::TrackEnded {
+                        gapless_advanced: true,
+                    } => saw_advance = true,
+                    MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_advance, "expected gapless advance from LocalFile to authenticated StreamUrl");
+        assert!(
+            seen_auth_ok.load(Ordering::SeqCst) >= 1,
+            "expected authenticated HTTP stream request to carry cookie"
+        );
+
+        // Authenticated StreamUrl -> PrefetchNext(LocalFile)
+        engine
+            .send_command(MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: stream_url,
+                    headers: auth_headers,
+                },
+                start_paused: false,
+                start_position_secs: None,
+            })
+            .unwrap();
+        engine
+            .send_command(MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav_local.display().to_string(),
+                },
+            })
+            .unwrap();
+
+        let mut saw_second_advance = false;
+        let deadline2 = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline2 && !saw_second_advance {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+                match ev {
+                    MpvEvent::TrackEnded {
+                        gapless_advanced: true,
+                    } => saw_second_advance = true,
+                    MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_second_advance, "expected gapless advance from authenticated StreamUrl to LocalFile");
         engine.shutdown();
     }
 }

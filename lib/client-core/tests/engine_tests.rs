@@ -4682,6 +4682,480 @@ async fn stream_without_subsonic_token_carries_the_soulbeet_session() {
 }
 
 #[tokio::test]
+async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_subpath_isolation() {
+    use axum::extract::Query;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct RecordedReq {
+        path: String,
+        authorization: Option<String>,
+        cookie: Option<String>,
+    }
+
+    let recorded: Arc<AsyncMutex<Vec<RecordedReq>>> = Arc::new(AsyncMutex::new(Vec::new()));
+    let active_expected_auth: Arc<AsyncMutex<String>> =
+        Arc::new(AsyncMutex::new("cookie:auth_token=cookie-1".to_string()));
+
+    let check_proxy_auth = {
+        let recorded = recorded.clone();
+        let expected = active_expected_auth.clone();
+        move |path: &'static str,
+              headers: HeaderMap,
+              params: HashMap<String, String>| {
+            let recorded = recorded.clone();
+            let expected = expected.clone();
+            async move {
+                let auth_hdr = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                let cookie_hdr = headers
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                recorded.lock().await.push(RecordedReq {
+                    path: path.to_string(),
+                    authorization: auth_hdr.clone(),
+                    cookie: cookie_hdr.clone(),
+                });
+
+                let has_subsonic_tok = params
+                    .get("t")
+                    .is_some_and(|v| !v.trim().is_empty())
+                    && params.get("s").is_some_and(|v| !v.trim().is_empty());
+                if has_subsonic_tok {
+                    return Ok(());
+                }
+
+                let want = expected.lock().await.clone();
+                let ok = if let Some(c) = want.strip_prefix("cookie:") {
+                    cookie_hdr.as_deref() == Some(c)
+                } else if let Some(b) = want.strip_prefix("auth:") {
+                    auth_hdr.as_deref() == Some(b)
+                } else {
+                    false
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    Err((StatusCode::UNAUTHORIZED, "missing soulbeet session"))
+                }
+            }
+        }
+    };
+
+    let song_json = || {
+        serde_json::json!({
+            "id": "sso-song-1",
+            "title": "SSO Track",
+            "artist": "SSO Artist",
+            "artistId": "sso-art-1",
+            "album": "SSO Album",
+            "albumId": "sso-alb-1",
+            "track": 1,
+            "duration": 210,
+            "suffix": "flac",
+            "contentType": "audio/flac",
+            "bitRate": 960,
+            "size": 1024,
+            "coverArt": "sso-cov-1"
+        })
+    };
+
+    let c_artists = check_proxy_auth.clone();
+    let c_albums = check_proxy_auth.clone();
+    let c_album = check_proxy_auth.clone();
+    let c_playlists = check_proxy_auth.clone();
+    let c_starred = check_proxy_auth.clone();
+    let c_genres = check_proxy_auth.clone();
+    let c_download = check_proxy_auth.clone();
+    let c_cover = check_proxy_auth.clone();
+    let c_scrobble = check_proxy_auth.clone();
+    let c_song = check_proxy_auth.clone();
+    let cohosted_recorded = recorded.clone();
+
+    let app = Router::new()
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getArtists",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_artists("/soulbeet/api/navidrome-proxy/rest/getArtists", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "artists": {
+                            "index": [{
+                                "name": "S",
+                                "artist": [{ "id": "sso-art-1", "name": "SSO Artist", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getAlbumList2",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_albums("/soulbeet/api/navidrome-proxy/rest/getAlbumList2", headers, params.clone()).await {
+                    return err.into_response();
+                }
+                let offset: usize = params.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![serde_json::json!({
+                        "id": "sso-alb-1",
+                        "name": "SSO Album",
+                        "artist": "SSO Artist",
+                        "artistId": "sso-art-1",
+                        "songCount": 1,
+                        "duration": 210,
+                        "coverArt": "sso-cov-1"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(serde_json::json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "albumList2": { "album": albums }
+                    }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getAlbum",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_album("/soulbeet/api/navidrome-proxy/rest/getAlbum", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "album": {
+                            "id": "sso-alb-1",
+                            "name": "SSO Album",
+                            "artist": "SSO Artist",
+                            "artistId": "sso-art-1",
+                            "songCount": 1,
+                            "duration": 210,
+                            "coverArt": "sso-cov-1",
+                            "song": [song_json()]
+                        }
+                    }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getPlaylists",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_playlists("/soulbeet/api/navidrome-proxy/rest/getPlaylists", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getStarred2",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_starred("/soulbeet/api/navidrome-proxy/rest/getStarred2", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": { "status": "ok", "starred2": { "artist": [], "album": [], "song": [] } }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getGenres",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_genres("/soulbeet/api/navidrome-proxy/rest/getGenres", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": { "status": "ok", "genres": { "genre": [] } }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/download",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_download("/soulbeet/api/navidrome-proxy/rest/download", headers, params).await {
+                    return err.into_response();
+                }
+                (
+                    [(axum::http::header::CONTENT_TYPE, "audio/flac")],
+                    vec![b'f', b'L', b'a', b'C', 0, 1, 2, 3],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getCoverArt",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_cover("/soulbeet/api/navidrome-proxy/rest/getCoverArt", headers, params).await {
+                    return err.into_response();
+                }
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/scrobble",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_scrobble("/soulbeet/api/navidrome-proxy/rest/scrobble", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({ "subsonic-response": { "status": "ok" } })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getSong",
+            get(move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                if let Err(err) = c_song("/soulbeet/api/navidrome-proxy/rest/getSong", headers, params).await {
+                    return err.into_response();
+                }
+                Json(serde_json::json!({
+                    "subsonic-response": { "status": "ok", "song": song_json() }
+                })).into_response()
+            }),
+        )
+        .route(
+            "/soulbeet/api/discovery/tracks",
+            get(|| async { Json(serde_json::json!([])) }),
+        )
+        .route(
+            "/soulbeet/api/discovery/playlists",
+            get(|| async { Json(serde_json::json!([])) }),
+        )
+        .route(
+            "/soulbeet/api/mixes/contextual",
+            get(|| async { Json(serde_json::json!({ "mixes": [] })) }),
+        )
+        .route(
+            "/navidrome/rest/getSong",
+            get({
+                let cohosted_recorded = cohosted_recorded.clone();
+                move |headers: HeaderMap| async move {
+                    let auth_hdr = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    let cookie_hdr = headers
+                        .get("cookie")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    cohosted_recorded.lock().await.push(RecordedReq {
+                        path: "/navidrome/rest/getSong".to_string(),
+                        authorization: auth_hdr,
+                        cookie: cookie_hdr,
+                    });
+                    Json(serde_json::json!({
+                        "subsonic-response": { "status": "ok", "song": song_json() }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/navidrome/rest/getAlbum",
+            get(move |headers: HeaderMap| async move {
+                let auth_hdr = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                let cookie_hdr = headers
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                cohosted_recorded.lock().await.push(RecordedReq {
+                    path: "/navidrome/rest/getAlbum".to_string(),
+                    authorization: auth_hdr,
+                    cookie: cookie_hdr,
+                });
+                Json(serde_json::json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "album": {
+                            "id": "sso-alb-1",
+                            "name": "SSO Album",
+                            "artist": "SSO Artist",
+                            "artistId": "sso-art-1",
+                            "songCount": 1,
+                            "duration": 210,
+                            "coverArt": "sso-cov-1",
+                            "song": [song_json()]
+                        }
+                    }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_root = format!("http://{addr}");
+    let soulbeet_base = format!("{server_root}/soulbeet");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, None, 10_000_000);
+    cfg.soulbeet_base_url = Some(soulbeet_base.clone());
+    cfg.soulbeet_auth = Some(SoulbeetAuth::SessionCookie("cookie-1".into()));
+    cfg.navidrome = Some(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: String::new(),
+        subsonic_token: String::new(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    });
+
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    // 1. Full SyncEngine sync with empty Subsonic token
+    let report = core.sync_now(true).await.unwrap();
+    assert_eq!(report.artists_synced, 1);
+    assert_eq!(report.albums_synced, 1);
+    assert_eq!(report.tracks_synced, 1);
+
+    // 2. Stream URL carries Soulbeet session header
+    match core
+        .resolve_playback_source("sso-song-1", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap()
+    {
+        PlaybackSource::RemoteStream { url, headers, .. } => {
+            assert!(url.starts_with(&format!("{soulbeet_base}/api/navidrome-proxy/rest/stream?")));
+            assert_eq!(
+                headers,
+                vec![("cookie".to_string(), "auth_token=cookie-1".to_string())]
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+
+    // 3. Offline pin download succeeds with Soulbeet session header
+    let cached = core
+        .download_track("sso-song-1", &AudioQualityProfile::LosslessFlac, true, None)
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&cached.local_path).exists());
+
+    // 4. Cover art fetch succeeds with Soulbeet session header
+    let cover_path = core
+        .get_or_fetch_cover_art("sso-cov-1", Some(256))
+        .await
+        .expect("cover art path");
+    assert!(cover_path.exists());
+
+    // 5. Session renewal is picked up for scrobble outbox drain and subsequent stream URLs
+    *active_expected_auth.lock().await = "auth:Bearer jwt-renewed".to_string();
+    core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("jwt-renewed".into())))
+        .await;
+    core.enqueue_mutation(OutboxMutation::Scrobble {
+        song_id: "sso-song-1".into(),
+        submission: true,
+        played_at_unix: 1_700_000_000,
+    })
+    .await
+    .unwrap();
+    let drain = core.drain_outbox().await.unwrap();
+    assert_eq!(drain.replayed, 1);
+    assert_eq!(drain.failed, 0);
+    match core
+        .resolve_playback_source("sso-song-uncached", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap()
+    {
+        PlaybackSource::RemoteStream { headers, .. } => {
+            assert_eq!(
+                headers,
+                vec![("authorization".to_string(), "Bearer jwt-renewed".to_string())]
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+
+    // 6. Token precedence: non-empty Subsonic token sends NO Soulbeet session header
+    recorded.lock().await.clear();
+    core.set_navidrome_credentials(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: "salt-1".into(),
+        subsonic_token: "tok-1".into(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    })
+    .await;
+    match core
+        .resolve_playback_source("sso-song-uncached", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap()
+    {
+        PlaybackSource::RemoteStream { headers, .. } => assert!(headers.is_empty()),
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+    let synced_song = core.sync_song_by_id("sso-song-1").await.unwrap();
+    assert!(synced_song.is_some());
+    let token_reqs = recorded.lock().await.clone();
+    assert!(
+        token_reqs
+            .iter()
+            .any(|r| r.path == "/soulbeet/api/navidrome-proxy/rest/getSong"),
+        "expected getSong request, got {token_reqs:?}"
+    );
+    assert!(
+        token_reqs
+            .iter()
+            .all(|r| r.authorization.is_none() && r.cookie.is_none()),
+        "non-empty Subsonic token must never attach Soulbeet session headers: {token_reqs:?}"
+    );
+
+    // 7. Subpath isolation: co-hosted /navidrome NEVER receives Soulbeet session headers
+    recorded.lock().await.clear();
+    core.set_navidrome_credentials(NavidromeCredentials {
+        base_url: format!("{server_root}/navidrome"),
+        username: "alice".into(),
+        subsonic_salt: String::new(),
+        subsonic_token: String::new(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    })
+    .await;
+    match core
+        .resolve_playback_source("sso-song-uncached", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap()
+    {
+        PlaybackSource::RemoteStream { headers, .. } => assert!(headers.is_empty()),
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+    let cohosted_song = core.sync_song_by_id("sso-song-1").await.unwrap();
+    assert!(cohosted_song.is_some());
+    let cohosted_reqs = recorded.lock().await.clone();
+    assert!(
+        cohosted_reqs
+            .iter()
+            .any(|r| r.path == "/navidrome/rest/getSong"),
+        "expected co-hosted /navidrome/rest/getSong request, got {cohosted_reqs:?}"
+    );
+    assert!(
+        cohosted_reqs
+            .iter()
+            .all(|r| r.authorization.is_none() && r.cookie.is_none()),
+        "co-hosted non-proxy subpath must never receive Soulbeet session headers: {cohosted_reqs:?}"
+    );
+}
+
+#[tokio::test]
 async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_synthetic_mixes() {
     let dir = TempDir::new().unwrap();
     let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))

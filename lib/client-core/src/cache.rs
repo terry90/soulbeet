@@ -447,11 +447,14 @@ impl CacheManager {
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = self.subsonic_client(creds);
         let url = subsonic.stream_url(track_id, profile)?;
-        let headers = subsonic
-            .session_header()
-            .await
-            .map(|(name, value)| vec![(name.to_string(), value)])
-            .unwrap_or_default();
+        let headers = match url::Url::parse(&url) {
+            Ok(parsed) => subsonic
+                .session_header_for_url(&parsed)
+                .await
+                .map(|(name, value)| vec![(name.to_string(), value)])
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
         let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
             .await?
             .media_info(profile, None, &[]);
@@ -702,7 +705,7 @@ impl CacheManager {
         // download just because the user chose another destination.
         let destination = self.audio_storage.destination().await?;
 
-        let resp = subsonic.authorized_get(&url).await.send().await?;
+        let resp = subsonic.authorized_get(&url).await?.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
