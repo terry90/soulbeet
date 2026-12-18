@@ -947,7 +947,7 @@
     <string name="android_widget_sign_in_title">Войдите в Soulbeet</string>
     <string name="android_widget_star">В избранное</string>
     <string name="android_widget_starred">В избранном</string>
-    <string name="android_widget_tap_play_resume">Нажмите ▶, чтобы продолжить</string>
+    <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
     <string name="settings_language_auto">Авто (система)</string>
