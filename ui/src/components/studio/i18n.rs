@@ -1153,4 +1153,59 @@ mod tests {
         assert_eq!(format_rolling_profile_label("Conservative"), "Comfort Zone");
         assert_eq!(format_rolling_profile_label("Adventurous"), "Deep Cuts");
     }
+
+    #[test]
+    fn active_translator_conditional_calls_do_not_corrupt_hook_order() {
+        use dioxus::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[component]
+        fn ConditionalI18nChild(
+            calls: Signal<usize>,
+            observed: Rc<RefCell<Vec<(usize, String)>>>,
+        ) -> Element {
+            let count = calls();
+            let sample = sample_summary("drive", ContextualMixKind::Moment, "mix.moment.drive", None);
+            let mut last_title = String::new();
+            for _ in 0..count {
+                last_title = format_mix_title(&sample);
+            }
+            // Hook after conditional active_translator() calls would panic if active_translator used a hook.
+            let sentinel = use_signal(|| "stable-hook-slot".to_string());
+            observed
+                .borrow_mut()
+                .push((count, format!("{last_title}|{}", sentinel())));
+            rsx! { span { "{last_title}" } }
+        }
+
+        let observed = Rc::new(RefCell::new(Vec::<(usize, String)>::new()));
+        let mut dom = VirtualDom::new(|| {
+            let calls = use_context::<Signal<usize>>();
+            let observed = use_context::<Rc<RefCell<Vec<(usize, String)>>>>();
+            rsx! {
+                ConditionalI18nChild { calls, observed }
+            }
+        });
+        let mut calls = dom.in_scope(ScopeId::ROOT, || Signal::new(0usize));
+        let locale = dom.in_scope(ScopeId::ROOT, || Signal::new(Locale::Fr));
+        dom.provide_root_context(calls);
+        dom.provide_root_context(locale);
+        dom.provide_root_context(observed.clone());
+
+        dom.rebuild_in_place();
+        for next_calls in [2usize, 0, 1, 0] {
+            dom.in_scope(ScopeId::ROOT, || calls.set(next_calls));
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+
+        let expected_fr = Translator(Locale::Fr).mix_title_drive();
+        let records = observed.borrow();
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[0], (0, "|stable-hook-slot".to_string()));
+        assert_eq!(records[1], (2, format!("{expected_fr}|stable-hook-slot")));
+        assert_eq!(records[2], (0, "|stable-hook-slot".to_string()));
+        assert_eq!(records[3], (1, format!("{expected_fr}|stable-hook-slot")));
+        assert_eq!(records[4], (0, "|stable-hook-slot".to_string()));
+    }
 }

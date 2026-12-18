@@ -30,7 +30,7 @@ use crate::Route;
 
 fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
-        .and_then(|_| try_use_context::<Signal<Locale>>())
+        .and_then(|_| try_consume_context::<Signal<Locale>>())
         .map(|sig| Translator(sig()))
         .unwrap_or(Translator(Locale::En))
 }
@@ -2018,5 +2018,56 @@ mod tests {
             route_page_title(&Route::SettingsPage { tab: None }),
             "Settings · Soulbeet"
         );
+    }
+
+    #[test]
+    fn studio_shell_active_translator_conditional_calls_do_not_corrupt_hook_order() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[component]
+        fn ConditionalTitleChild(
+            calls: Signal<usize>,
+            observed: Rc<RefCell<Vec<(usize, String)>>>,
+        ) -> Element {
+            let count = calls();
+            let mut last_title = String::new();
+            for _ in 0..count {
+                last_title = route_page_title(&Route::HomePage {}).to_string();
+            }
+            let sentinel = use_signal(|| "shell-hook-slot".to_string());
+            observed
+                .borrow_mut()
+                .push((count, format!("{last_title}|{}", sentinel())));
+            rsx! { span { "{last_title}" } }
+        }
+
+        let observed = Rc::new(RefCell::new(Vec::<(usize, String)>::new()));
+        let mut dom = VirtualDom::new(|| {
+            let calls = use_context::<Signal<usize>>();
+            let observed = use_context::<Rc<RefCell<Vec<(usize, String)>>>>();
+            rsx! {
+                ConditionalTitleChild { calls, observed }
+            }
+        });
+        let mut calls = dom.in_scope(ScopeId::ROOT, || Signal::new(0usize));
+        let locale = dom.in_scope(ScopeId::ROOT, || Signal::new(Locale::Fr));
+        dom.provide_root_context(calls);
+        dom.provide_root_context(locale);
+        dom.provide_root_context(observed.clone());
+
+        dom.rebuild_in_place();
+        for next_calls in [2usize, 0, 1] {
+            dom.in_scope(ScopeId::ROOT, || calls.set(next_calls));
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+
+        let expected_fr = route_page_title_localized(&Route::HomePage {}, Translator(Locale::Fr));
+        let records = observed.borrow();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0], (0, "|shell-hook-slot".to_string()));
+        assert_eq!(records[1], (2, format!("{expected_fr}|shell-hook-slot")));
+        assert_eq!(records[2], (0, "|shell-hook-slot".to_string()));
+        assert_eq!(records[3], (1, format!("{expected_fr}|shell-hook-slot")));
     }
 }
