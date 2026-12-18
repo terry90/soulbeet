@@ -134,6 +134,8 @@ fn render_auth_provider(
         }
     });
 
+    let t = ui::use_i18n();
+
     if !*initialized.read() {
         let retry_msg = if retrying() { None } else { boot_error() };
         return rsx! {
@@ -164,7 +166,6 @@ fn render_auth_provider(
     // A session still on the default password can only choose a new one,
     // so nothing that would call the server for more is mounted.
     if auth.password_change_required() {
-        let t = ui::use_i18n();
         return rsx! {
             document::Title { "{t.auth_choose_password_title()}" }
             ChoosePassword {}
