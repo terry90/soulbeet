@@ -161,6 +161,7 @@
   "track_row.keep_track_aria": "Keep {title} in library",
   "track_row.keep_permanent_title": "Keep in permanent library",
   "track_row.pick_source_manual": "Pick a source manually",
+  "search.pick_source_manually": "Pick source manually",
   "track_row.pick_source_track_aria": "Pick source for {title}",
   "track_row.acquire_failed_retry": "Acquisition failed: click to retry",
   "track_row.retry_acquiring_aria": "Retry acquiring {title}",

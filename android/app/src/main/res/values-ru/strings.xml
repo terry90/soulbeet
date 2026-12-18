@@ -3,9 +3,9 @@
 <resources>
     <string name="android_app_metadata_loading">Метаданные трека ещё загружаются</string>
     <string name="android_app_tap_play_remote">Нажмите на трек для воспроизведения на %1$s</string>
-    <string name="android_app_transfers_active_cd">Передачи сервера: %1$s актив.</string>
-    <string name="android_app_transfers_attention_cd">Передачи сервера: %1$s требуют внимания</string>
-    <string name="android_app_transfers_both_cd">Передачи сервера: %1$s актив., %2$s требуют внимания</string>
+    <string name="android_app_transfers_active_cd">Загрузки сервера: %1$s актив.</string>
+    <string name="android_app_transfers_attention_cd">Загрузки сервера: %1$s требуют внимания</string>
+    <string name="android_app_transfers_both_cd">Загрузки сервера: %1$s актив., %2$s требуют внимания</string>
     <string name="android_common_add_to_playlist">Добавить в плейлист</string>
     <string name="android_common_add_to_queue">В очередь</string>
     <string name="android_common_all_caught_up">Всё разобрано</string>
@@ -902,7 +902,7 @@
     <string name="android_topbar_offline_active_cd">Режим офлайн включён. Нажмите, чтобы выйти в сеть</string>
     <string name="android_topbar_online_cd">В сети. Нажмите, чтобы перейти в режим офлайн</string>
     <string name="android_topbar_settings_cd">Настройки</string>
-    <string name="android_topbar_transfers_cd">Передачи сервера</string>
+    <string name="android_topbar_transfers_cd">Загрузки сервера</string>
     <string name="android_track_sound_close_cd">Закрыть звуковой профиль</string>
     <string name="android_track_sound_drift">Поток от этого трека</string>
     <string name="android_track_sound_drift_cd">Поток от %1$s</string>
@@ -941,7 +941,7 @@
     <string name="android_transfers_no_auto_matches">Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или нажмите «Импорт как есть».</string>
     <string name="android_transfers_offline_sub">Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.</string>
     <string name="android_transfers_reconnect">Переподключить</string>
-    <string name="android_transfers_title">Передачи</string>
+    <string name="android_transfers_title">Загрузки</string>
     <string name="android_widget_ready_to_play">Готово к воспроизведению</string>
     <string name="android_widget_sign_in_sub">Нажмите для подключения медиатеки</string>
     <string name="android_widget_sign_in_title">Войдите в Soulbeet</string>

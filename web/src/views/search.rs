@@ -2687,7 +2687,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                                             aria_label: t.search_sources_btn(),
-                                                            title: t.track_row_pick_source_manual(),
+                                                            title: t.search_pick_source_manually(),
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
@@ -4048,7 +4048,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                             props.on_search_sources.call(());
                                         },
                                         IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "{t.track_row_pick_source_manual()}" }
+                                        span { "{t.search_pick_source_manually()}" }
                                     }
 
                                     if has_folder {
@@ -4154,7 +4154,7 @@ fn AlbumTrackOverflowActions(
                             on_pick_source.call(());
                         },
                         IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                        span { "{t.track_row_pick_source_manual()}" }
+                        span { "{t.search_pick_source_manually()}" }
                     }
                 }
             }
@@ -4388,7 +4388,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         r#type: "button",
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                         aria_label: t.search_sources_btn(),
-                        title: t.track_row_pick_source_manual(),
+                        title: t.search_pick_source_manually(),
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             props.on_search_sources.call(());

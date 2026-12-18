@@ -161,6 +161,7 @@
   "track_row.keep_track_aria": "Conserver {title} dans la bibliothèque",
   "track_row.keep_permanent_title": "Conserver dans la bibliothèque permanente",
   "track_row.pick_source_manual": "Choisir une source manuellement",
+  "search.pick_source_manually": "Choisir une source manuellement",
   "track_row.pick_source_track_aria": "Choisir une source pour {title}",
   "track_row.acquire_failed_retry": "Échec de l'acquisition : cliquer pour réessayer",
   "track_row.retry_acquiring_aria": "Réessayer le téléchargement de {title}",

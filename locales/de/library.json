@@ -161,6 +161,7 @@
   "track_row.keep_track_aria": "{title} in der Mediathek behalten",
   "track_row.keep_permanent_title": "In der festen Mediathek behalten",
   "track_row.pick_source_manual": "Quelle manuell wählen",
+  "search.pick_source_manually": "Quelle manuell wählen",
   "track_row.pick_source_track_aria": "Quelle für {title} wählen",
   "track_row.acquire_failed_retry": "Laden fehlgeschlagen: klicken für erneuten Versuch",
   "track_row.retry_acquiring_aria": "Laden von {title} erneut versuchen",

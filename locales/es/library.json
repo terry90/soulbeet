@@ -161,6 +161,7 @@
   "track_row.keep_track_aria": "Guardar {title} en la biblioteca",
   "track_row.keep_permanent_title": "Guardar en la biblioteca permanente",
   "track_row.pick_source_manual": "Elegir una fuente manualmente",
+  "search.pick_source_manually": "Elegir una fuente manualmente",
   "track_row.pick_source_track_aria": "Elegir fuente para {title}",
   "track_row.acquire_failed_retry": "Error al obtener: haz clic para reintentar",
   "track_row.retry_acquiring_aria": "Reintentar obtención de {title}",

@@ -282,7 +282,7 @@
   "settings.backends.subtitle": "Включите дополнительные источники помимо Soulseek. Источники со сжатым аудио автоматически работают с автообновлением до FLAC.",
   "settings.backends.tag_lossy": "Резерв (сжатие)",
   "settings.backends.tag_sidecar": "Сайдкар",
-  "settings.backends.tag_free_lossless": "Свободно · Lossless",
+  "settings.backends.tag_free_lossless": "Бесплатно · Lossless",
   "settings.backends.tag_third_party": "Сторонний",
   "settings.backends.enable_aria": "Включить {name}",
   "settings.backends.notes_summary": "Примечания и подробности",
