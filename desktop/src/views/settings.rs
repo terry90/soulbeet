@@ -190,11 +190,14 @@ pub fn ActivityView() -> Element {
     let mut share_error = use_signal(|| None::<String>);
     let mut share_reload_nonce = use_signal(|| 0u64);
     let share_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
+    // The player state changes on every playback tick; a memo wakes the effect below only
+    // when offline-only mode itself changes, not on each tick.
+    let share_offline_only = use_memo(move || player.offline_only());
 
     use_effect(move || {
         let core_opt = studio.core.read().clone();
         let has_srv = studio.has_soulbeet_server();
-        let offline = player.offline_only();
+        let offline = share_offline_only();
         let dir = share_direction();
         let _nonce = share_reload_nonce();
 

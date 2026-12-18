@@ -39,6 +39,8 @@ pub fn DiscoverView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
+    // The player state changes on every playback tick; the memo wakes loaders only on a mode change.
+    let offline_memo = use_memo(move || player.offline_only());
     let sync_st = studio.sync_status.read().clone();
     let is_generating = (studio.discovery_generating)();
     let progress_label = studio.discovery_progress_label.read().clone();
@@ -50,7 +52,7 @@ pub fn DiscoverView() -> Element {
     let pending_res = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
-        let offline = player.offline_only();
+        let offline = offline_memo();
         async move {
             match core {
                 Some(c) => {
@@ -676,13 +678,15 @@ fn DesktopPlayAMoodView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only() || studio.config.read().offline_only;
+    // The player state changes on every playback tick; the memo wakes loaders only on a mode change.
+    let offline_memo = use_memo(move || player.offline_only());
 
     let mut caps_tick = use_signal(|| 0u64);
     let caps_res = use_resource(move || {
         let _ = caps_tick();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
         let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let offline = offline_memo() || cfg.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
@@ -727,7 +731,7 @@ fn DesktopPlayAMoodView() -> Element {
     use_effect(move || {
         let current_filter = filter();
         let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let offline = offline_memo() || cfg.offline_only;
         if offline {
             preview_loading.set(false);
             return;
@@ -961,6 +965,8 @@ fn DesktopLivingMixesView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only() || studio.config.read().offline_only;
+    // The player state changes on every playback tick; the memo wakes loaders only on a mode change.
+    let offline_memo = use_memo(move || player.offline_only());
 
     let mut refresh_tick = use_signal(|| 0u64);
     let mut local_defs = use_signal(|| None::<Vec<ContextualMixDefinition>>);
@@ -974,7 +980,7 @@ fn DesktopLivingMixesView() -> Element {
         let _ = (studio.library_revision)();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
         let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let offline = offline_memo() || cfg.offline_only;
         let client = studio.http_client();
         async move {
             if offline {

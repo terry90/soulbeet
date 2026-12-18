@@ -28,7 +28,7 @@ pub const AUTOPLAY_BLOCKED_RESUME_TOOLTIP: &str =
 /// falling back to English (`Locale::En`) in unit tests or non-UI contexts.
 pub(crate) fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
-        .and_then(|_| dioxus::prelude::try_use_context::<dioxus::prelude::Signal<Locale>>())
+        .and_then(|_| dioxus::prelude::try_consume_context::<dioxus::prelude::Signal<Locale>>())
         .map(|sig| Translator(sig()))
         .unwrap_or(Translator(Locale::En))
 }
