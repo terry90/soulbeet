@@ -12,6 +12,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -175,6 +176,65 @@ class SameOriginHttpDataSourceTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun sameOriginRedirectLeavingTheProxyPathIsBlockedBeforeSendingCookieOrAuthorization() {
+        TinyHttpServer { req ->
+            when (req.path) {
+                "/soulbeet/api/navidrome-proxy/rest/stream" -> (
+                    "HTTP/1.1 302 Found\r\n" +
+                        "Location: /navidrome/rest/stream\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ).toByteArray()
+                else -> "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak".toByteArray()
+            }
+        }.use { server ->
+            val ds = SameOriginHttpDataSource.Factory().createDataSource()
+            ds.setRequestProperty("Cookie", "auth_token=secret-cookie")
+            ds.setRequestProperty("Authorization", "Bearer secret-jwt")
+            val err = assertThrows(HttpDataSource.HttpDataSourceException::class.java) {
+                ds.open(
+                    DataSpec(
+                        Uri.parse("http://127.0.0.1:${server.port}/soulbeet/api/navidrome-proxy/rest/stream"),
+                    ),
+                )
+            }
+            assertNotNull(err.message)
+            assertTrue(err.message!!.contains("outside the Soulbeet proxy"))
+            assertEquals(
+                "Co-hosted service must never receive a redirected request or auth headers",
+                listOf("/soulbeet/api/navidrome-proxy/rest/stream"),
+                server.requests.map { it.path },
+            )
+        }
+    }
+
+    @Test
+    fun proxyServerBaseIsTheOriginAndPathBeforeTheProxySegment() {
+        assertEquals(
+            "https://apps.example.com/soulbeet",
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1".toHttpUrl(),
+            ),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/",
+            SameOriginHttpDataSource.proxyServerBase(
+                "http://127.0.0.1:8080/api/navidrome-proxy/rest/stream".toHttpUrl(),
+            ),
+        )
+        assertNull(
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/navidrome/rest/stream".toHttpUrl(),
+            ),
+        )
+        assertNull(
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/soulbeet/api/navidrome-proxy-evil/rest/stream".toHttpUrl(),
+            ),
+        )
     }
 
     @Test

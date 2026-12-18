@@ -7,7 +7,6 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -304,121 +303,6 @@ class SsoSessionCredentialTest {
                 normalizedServerBase = "https://apps.example.com/soulbeet",
                 obj = payloadWithBaseUrl("https://user:pass@apps.example.com/soulbeet/api/navidrome-proxy"),
             ).navidrome,
-        )
-    }
-
-    @Test
-    fun isSoulbeetProxyUrlMatchesRustRules() {
-        // Allowed root, subpath, default ports, case-folding, IPv6
-        assertTrue(
-            isSoulbeetProxyUrl(
-                "https://music.example.com/api/navidrome-proxy",
-                "https://music.example.com",
-            ),
-        )
-        assertTrue(
-            isSoulbeetProxyUrl(
-                "https://music.example.com/api/navidrome-proxy/rest/stream?id=1",
-                "https://music.example.com/",
-            ),
-        )
-        assertTrue(
-            isSoulbeetProxyUrl(
-                "http://example.com/api/navidrome-proxy/rest/getArtists",
-                "http://example.com:80",
-            ),
-        )
-        assertTrue(
-            isSoulbeetProxyUrl(
-                "https://example.com:443/soulbeet/api/navidrome-proxy/rest/stream",
-                "HTTPS://EXAMPLE.COM/soulbeet/",
-            ),
-        )
-        assertTrue(
-            isSoulbeetProxyUrl(
-                "https://[0:0:0:0:0:0:0:1]/soulbeet/api/navidrome-proxy/rest/stream",
-                "https://[::1]:443/soulbeet",
-            ),
-        )
-
-        // Rejected: different origin, scheme, port, non-HTTP, userinfo, non-proxy subpath, traversal
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "http://example.com/api/navidrome-proxy",
-                "https://example.com",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://other.example.com/api/navidrome-proxy",
-                "https://example.com",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "http://example.com:8080/api/navidrome-proxy",
-                "http://example.com:80",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "file:///soulbeet/api/navidrome-proxy",
-                "file:///soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://user@example.com/api/navidrome-proxy",
-                "https://example.com",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://user:pass@example.com/api/navidrome-proxy",
-                "https://example.com",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://@example.com/api/navidrome-proxy",
-                "https://example.com",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy-evil/rest/getArtists",
-                "https://apps.example.com/soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy/../navidrome",
-                "https://apps.example.com/soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy/rest/..",
-                "https://apps.example.com/soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy/%2e%2e/navidrome",
-                "https://apps.example.com/soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy/rest%2f..%2fnavidrome",
-                "https://apps.example.com/soulbeet",
-            ),
-        )
-        assertFalse(
-            isSoulbeetProxyUrl(
-                "https://apps.example.com/soulbeet/api/navidrome-proxy/%5c/navidrome",
-                "https://apps.example.com/soulbeet",
-            ),
         )
     }
 }

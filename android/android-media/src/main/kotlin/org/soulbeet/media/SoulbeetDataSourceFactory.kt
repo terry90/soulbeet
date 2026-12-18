@@ -44,8 +44,8 @@ class OfflineTrackUnavailableException(
  * - [FfiPlaybackSource.StreamUrl] without custom headers streams via [DefaultHttpDataSource] with
  *   cross-protocol redirects disabled; streams carrying custom auth headers in
  *   [FfiPlaybackSource.StreamUrl.headers] stream via [SameOriginHttpDataSource], which injects
- *   those headers and blocks all cross-origin redirects (scheme, host, or port changes) so session
- *   credentials can never leak to another origin.
+ *   those headers and blocks cross-origin redirects (scheme, host, or port changes) and redirects
+ *   that leave the Soulbeet proxy path, so session credentials never reach another service.
  * - Resolved sources are pinned per track on `dataSpec.position == 0` so mid-track HTTP Range seeks
  *   always hit the same byte-stream layout even if quality settings change or offline caching
  *   completes mid-playback.

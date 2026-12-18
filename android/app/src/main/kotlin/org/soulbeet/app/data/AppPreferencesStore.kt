@@ -34,6 +34,7 @@ import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
+import org.soulbeet.media.isSoulbeetProxyUrl
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.resolveEffectiveAudioQuality
 import java.io.File

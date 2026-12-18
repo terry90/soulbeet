@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
