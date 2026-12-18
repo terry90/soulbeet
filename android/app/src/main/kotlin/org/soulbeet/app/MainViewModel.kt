@@ -92,6 +92,7 @@ import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiCachePolicy
+import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiAutoDownloadEvent
 import org.soulbeet.core.FfiCacheStats
@@ -137,7 +138,9 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
+import org.soulbeet.app.ui.LocaleManager
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
@@ -1061,6 +1064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AppUiState(
             config = PersistedAppConfig(
                 oledMode = AppPreferencesStore.readOledModeSync(application),
+                localePreference = LocalizedContext.readSavedLocaleTag(application),
             ),
         ),
     )
@@ -1075,6 +1079,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val cachePolicyMutex = Mutex()
     private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
+    internal var localePreferenceJob: Job? = null
+    internal var disconnectSessionJob: Job? = null
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
@@ -1582,6 +1589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 }
                 if (core != null) {
+                    syncActiveLocaleToCore(core, snapshotCfg.localePreference)
                     attachCoreListener(core)
                     pushWeatherCoordinatesToCore(core, snapshotCfg)
                     refreshEndlessSettingsFromCore(core)
@@ -1647,19 +1655,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         scheduleCoreDomainSync(delayMs = 300L)
                         refreshNotifications(forceList = false)
-                        if (snapshotCfg.role.isBlank()) {
-                            viewModelScope.launch {
-                                val boot = withContext(Dispatchers.IO) {
-                                    runCatching { readyCore.fetchBootstrap() }.getOrNull()
-                                }
-                                if (boot != null) {
-                                    val resolvedRole = if (boot.isAdmin) "admin" else "user"
-                                    runCatching { prefsStore.setUserRole(resolvedRole) }
-                                    _uiState.update { st ->
-                                        st.copy(config = st.config.copy(role = resolvedRole))
-                                    }
-                                }
-                            }
+                        viewModelScope.launch {
+                            refreshBootstrapFromCore(
+                                core = readyCore,
+                                backfillRole = snapshotCfg.role.isBlank(),
+                            )
                         }
                     } else if (snapshotCfg.isConfigured) {
                         runCatching { cancelShareNotificationWorkAction() }
@@ -1773,12 +1773,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 navidrome = preloadedNavidrome ?: baseSnapshot.navidrome,
             )
 
+            val localeGenBefore = localeChangeGen.get()
+            var fetchedBootstrap = false
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
                 val opened = SoulbeetCoreProvider.open(
                     candidateConfig.toFfiClientConfig(appContext),
                     prefsStore.audioStorage,
+                )
+                opened.setActiveLocale(
+                    LocalizedContext.effectiveBcp47(appContext, candidateConfig.localePreference),
                 )
                 if (preloadedNavidrome != null && username.isNotBlank()) {
                     opened.setNavidromeCredentials(preloadedNavidrome)
@@ -1796,6 +1801,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
                         throw IllegalStateException("Could not load your library details from the server. Try again.")
                     }
+                    fetchedBootstrap = true
                     boot.navidrome?.let { opened.setNavidromeCredentials(it) }
                     if (resolvedRoleFromBoot.isBlank()) {
                         resolvedRoleFromBoot = if (boot.isAdmin) "admin" else "user"
@@ -1860,6 +1866,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }.isSuccess
                 }
                 _uiState.update { it.copy(isSyncing = false) }
+                if (fetchedBootstrap || syncSucceeded) {
+                    reconcileLocaleFromCore(core, localeGenBefore)
+                }
                 if (syncSucceeded) {
                     mediaRepository.notifyMixesSynced()
                     warmCoverArtInBackground(core)
@@ -1920,10 +1929,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        localePreferenceJob?.cancel()
+        localePreferenceJob = null
+        localeChangeGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
         }
-        viewModelScope.launch {
+        disconnectSessionJob = viewModelScope.launch {
             offlineToggleJob?.cancel()
             offlineToggleJob = null
             localSearchJob?.cancel()
@@ -2058,7 +2070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shareCaptureController.dismiss()
             vibeStudioController.resetForLogout()
 
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 // 1. Best-effort server logout
                 runCatching { apiClient.logout(currentConfig) }
 
@@ -2099,10 +2111,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 runCatching { discoveryCache.clear() }
 
-                // 5. Clear stored session credentials
+                // 5. Clear stored session credentials and per-user locale override
                 prefsStore.clearSession()
 
-                // 6. Clear Home Screen widget only after session is unconfigured and cleared
+                // 6. Reset app locale to Auto/System before updating signed-out widget
+                LocaleManager.applyAppLocale(
+                    context = appContext,
+                    tag = null,
+                    ioDispatcher = ioDispatcher,
+                )
+
+                // 7. Clear Home Screen widget only after session is unconfigured and cleared
                 SoulbeetWidgetUpdater.clearToSignedOut(appContext)
             }
 
@@ -2129,6 +2148,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authToken = "",
                         username = "",
                         navidrome = null,
+                        localePreference = null,
                     ),
                     liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
                     shareNotificationsEnabled = it.shareNotificationsEnabled,
@@ -2306,6 +2326,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleOledMode(enabled: Boolean) {
         viewModelScope.launch { prefsStore.setOledMode(enabled) }
+    }
+
+    fun setLocalePreference(tag: String?) {
+        val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+        val gen = localeChangeGen.incrementAndGet()
+        _uiState.update { it.copy(config = it.config.copy(localePreference = cleanTag)) }
+        localePreferenceJob = viewModelScope.launch {
+            if (localeChangeGen.get() != gen) return@launch
+            prefsStore.setLocalePreference(cleanTag)
+            if (localeChangeGen.get() != gen) return@launch
+            LocaleManager.applyAppLocale(
+                context = appContext,
+                tag = cleanTag,
+                ioDispatcher = ioDispatcher,
+                onCoreLocaleUpdated = { effectiveBcp47 -> onCoreLocaleUpdated(effectiveBcp47) },
+            )
+            if (localeChangeGen.get() != gen) return@launch
+            withContext(ioDispatcher) {
+                runCatching {
+                    coreClientProvider()?.setLocalePreference(cleanTag)
+                }.onFailure { err ->
+                    android.util.Log.w("SoulbeetLocale", "Failed to sync locale preference to core", err)
+                }
+            }
+        }
+    }
+
+    internal fun syncActiveLocaleToCore(
+        core: CoreClient,
+        savedTag: String? = _uiState.value.config.localePreference,
+    ) {
+        val effectiveBcp47 = LocalizedContext.effectiveBcp47(appContext, savedTag)
+        core.setActiveLocale(effectiveBcp47)
+    }
+
+    internal suspend fun refreshBootstrapFromCore(
+        core: CoreClient,
+        backfillRole: Boolean = false,
+    ): FfiClientBootstrap? {
+        val localeGenBefore = localeChangeGen.get()
+        val boot = withContext(ioDispatcher) {
+            runCatching { core.fetchBootstrap() }.getOrNull()
+        } ?: return null
+        if (backfillRole) {
+            val resolvedRole = if (boot.isAdmin) "admin" else "user"
+            runCatching { prefsStore.setUserRole(resolvedRole) }
+            _uiState.update { st ->
+                st.copy(config = st.config.copy(role = resolvedRole))
+            }
+        }
+        reconcileLocaleFromCore(core, localeGenBefore)
+        return boot
+    }
+
+    internal suspend fun reconcileLocaleFromCore(
+        core: CoreClient,
+        expectedGen: Long = localeChangeGen.get(),
+    ) {
+        if (localeChangeGen.get() != expectedGen) return
+        val mergedPreference = core.getLocalePreference()?.trim()?.takeIf { it.isNotEmpty() }
+        val currentLocal = _uiState.value.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveBcp47 = LocalizedContext.effectiveBcp47(appContext, mergedPreference)
+        if (mergedPreference != currentLocal) {
+            if (localeChangeGen.get() != expectedGen) return
+            _uiState.update { st ->
+                st.copy(config = st.config.copy(localePreference = mergedPreference))
+            }
+            prefsStore.setLocalePreference(mergedPreference)
+            if (localeChangeGen.get() != expectedGen) return
+            LocaleManager.applyAppLocale(
+                context = appContext,
+                tag = mergedPreference,
+                ioDispatcher = ioDispatcher,
+                onCoreLocaleUpdated = { bcp47 -> onCoreLocaleUpdated(bcp47, core) },
+            )
+        } else if (core.getActiveLocale() != effectiveBcp47) {
+            core.setActiveLocale(effectiveBcp47)
+        }
+    }
+
+    private fun onCoreLocaleUpdated(
+        effectiveBcp47: String,
+        targetCore: CoreClient? = coreClientProvider(),
+    ) {
+        val core = targetCore ?: return
+        val clean = effectiveBcp47.trim()
+        if (clean.isNotEmpty()) {
+            core.setActiveLocale(clean)
+        }
     }
 
     fun setLibrarySecondaryAction(action: LibrarySecondaryAction) {
@@ -4257,13 +4366,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val core = SoulbeetCoreProvider.getOrNull()
                 if (core != null) {
                     pushWeatherCoordinatesToCore(core, cfg)
-                    withContext(Dispatchers.IO) {
+                    val localeGenBefore = localeChangeGen.get()
+                    val syncOk = withContext(Dispatchers.IO) {
                         runCatching {
                             SoulbeetWorkScheduler.drainOutbox(appContext, core)
                             SoulbeetWorkScheduler.syncLibrary(appContext, core)
-                        }
+                        }.isSuccess
                     }
                     if (discoverRefreshGen.get() == gen) {
+                        if (syncOk) {
+                            reconcileLocaleFromCore(core, localeGenBefore)
+                        }
                         refreshLibrarySnapshot()
                     }
                 }
@@ -4285,6 +4398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update { it.copy(isSyncing = true) }
             pushWeatherCoordinatesToCore(core, _uiState.value.config)
+            val localeGenBefore = localeChangeGen.get()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
@@ -4294,6 +4408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSyncing = false) }
             result.fold(
                 onSuccess = { report ->
+                    reconcileLocaleFromCore(core, localeGenBefore)
                     refreshLibrarySnapshot()
                     refreshRemoteDiscoveryData()
                     warmCoverArtInBackground(core)
@@ -9961,8 +10076,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val activeCore = SoulbeetCoreProvider.getOrNull() ?: return@launch
             if (activeCore.isOfflineOnly()) return@launch
             pushWeatherCoordinatesToCore(activeCore, cfg)
-            withContext(Dispatchers.IO) {
-                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, activeCore) }
+            val localeGenBefore = localeChangeGen.get()
+            val synced = withContext(ioDispatcher) {
+                runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, activeCore) }.isSuccess
+            }
+            if (synced) {
+                reconcileLocaleFromCore(activeCore, localeGenBefore)
             }
         }
     }

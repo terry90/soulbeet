@@ -21,7 +21,8 @@ use super::panel::{
 use super::save_setting::{typed_number, SettingSaver};
 use super::toggle::{save_switch, Toggle};
 use crate::auth::use_auth;
-use crate::{friendly_error, IconLibrary, IconSparkles};
+use crate::components::error_display::current_translator;
+use crate::{friendly_error, use_i18n, IconLibrary, IconSparkles};
 
 fn save_toggle_with_feedback<F>(
     on: Signal<bool>,
@@ -62,7 +63,7 @@ fn save_toggle_with_callback<F>(
         })
         .await;
         if ok {
-            saved_notice.set("Saved".to_string());
+            saved_notice.set(current_translator().settings_saved().to_string());
             if let Some(cb) = on_saved {
                 cb.call(());
             }
@@ -78,12 +79,23 @@ fn typed_per_profile(
     range: RangeInclusive<i64>,
     [safe, mix, wild]: [String; 3],
 ) -> Result<String, String> {
-    let read =
-        |label: &str, text: &str| typed_number(text, &format!("The {label} {what}"), range.clone());
+    let t = current_translator();
+    let mix_label = if t.locale() == soulbeet_i18n::Locale::En {
+        "Mix"
+    } else {
+        t.settings_discovery_profile_mix_title()
+    };
+    let read = |label: &str, text: &str| {
+        typed_number(
+            text,
+            &t.settings_discovery_profile_metric_subject(label, what),
+            range.clone(),
+        )
+    };
     Ok(serde_json::json!({
-        "Conservative": read("Safe", &safe)?,
-        "Balanced": read("Mix", &mix)?,
-        "Adventurous": read("Wild", &wild)?,
+        "Conservative": read(t.settings_discovery_profile_safe_title(), &safe)?,
+        "Balanced": read(mix_label, &mix)?,
+        "Adventurous": read(t.settings_discovery_profile_wild_title(), &wild)?,
     })
     .to_string())
 }
@@ -186,36 +198,33 @@ fn lossy_names<'a>(enabled: impl Iterator<Item = &'a str>) -> Option<String> {
         .filter(|m| m.delivery == shared::backends::Delivery::LossyOnly)
         .map(|m| m.name)
         .collect();
-    (!names.is_empty()).then(|| names.join(" or "))
+    (!names.is_empty()).then(|| names.join(current_translator().settings_common_list_or()))
 }
 
 fn lossy_label(choice: LossyFallback) -> &'static str {
+    let t = current_translator();
     match choice {
-        LossyFallback::Never => "Never",
-        LossyFallback::Ask => "Ask",
-        LossyFallback::Auto => "Auto",
+        LossyFallback::Never => t.settings_quality_lossy_never(),
+        LossyFallback::Ask => t.settings_quality_lossy_ask(),
+        LossyFallback::Auto => t.settings_quality_lossy_auto(),
     }
 }
 
 fn archival_mode_label(mode: ArchivalUpgradeMode) -> &'static str {
+    let t = current_translator();
     match mode {
-        ArchivalUpgradeMode::Off => "Off",
-        ArchivalUpgradeMode::KeptOnly => "Starred & Kept",
-        ArchivalUpgradeMode::AllLossy => "All Tracks",
+        ArchivalUpgradeMode::Off => t.settings_quality_flac_off(),
+        ArchivalUpgradeMode::KeptOnly => t.settings_quality_flac_kept(),
+        ArchivalUpgradeMode::AllLossy => t.settings_quality_flac_all(),
     }
 }
 
 fn archival_mode_hint(mode: ArchivalUpgradeMode) -> &'static str {
+    let t = current_translator();
     match mode {
-        ArchivalUpgradeMode::Off => {
-            "Background FLAC upgrades are disabled. You can still trigger or retry upgrades manually in Activity."
-        }
-        ArchivalUpgradeMode::KeptOnly => {
-            "Lossy tracks are upgraded to lossless FLAC only after you Star (heart) them or Keep / Promote them from Discover."
-        }
-        ArchivalUpgradeMode::AllLossy => {
-            "Every matched lossy track added to your library (YouTube Music, Soulseek MP3, manual or playlist imports) is automatically queued for a background FLAC upgrade, preserving stars, ratings, and playlists."
-        }
+        ArchivalUpgradeMode::Off => t.settings_quality_flac_hint_off(),
+        ArchivalUpgradeMode::KeptOnly => t.settings_quality_flac_hint_kept(),
+        ArchivalUpgradeMode::AllLossy => t.settings_quality_flac_hint_all(),
     }
 }
 
@@ -227,6 +236,7 @@ pub fn LibrarySettingsPanel(
     #[props(default)] on_open_upgrades: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
 
     let mut folder = use_signal(|| None::<Folder>);
     let mut folder_loading = use_signal(|| true);
@@ -280,7 +290,7 @@ pub fn LibrarySettingsPanel(
         let name = folder_name().trim().to_string();
         let path = folder_path().trim().to_string();
         if name.is_empty() || path.is_empty() {
-            error.set("Folder name and path are required.".to_string());
+            error.set(t.settings_library_folder_required().to_string());
             return;
         }
 
@@ -296,7 +306,7 @@ pub fn LibrarySettingsPanel(
             };
             match result {
                 Ok(()) => {
-                    success_msg.set("Music library folder saved.".to_string());
+                    success_msg.set(t.settings_library_folder_saved().to_string());
                     editing.set(false);
                     fetch_folder().await;
                 }
@@ -310,17 +320,17 @@ pub fn LibrarySettingsPanel(
     let show_form = editing() || (!folder_loading() && current_folder.is_none());
 
     let folder_badge = if folder_loading() {
-        rsx! { SettingBadge { label: "Loading", tone: BadgeTone::Muted } }
+        rsx! { SettingBadge { label: t.settings_common_loading(), tone: BadgeTone::Muted } }
     } else if current_folder.is_some() {
-        rsx! { SettingBadge { label: "Ready", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_status_ready(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Setup needed", tone: BadgeTone::Gold, dot: true } }
+        rsx! { SettingBadge { label: t.settings_status_setup_needed(), tone: BadgeTone::Gold, dot: true } }
     };
 
     rsx! {
         div { class: "space-y-8",
             SettingsSection {
-                title: "Music Library",
+                title: t.settings_library_title(),
                 header_right: Some(folder_badge),
                 Messages { error: error(), success: success_msg() }
                 SettingList {
@@ -329,7 +339,7 @@ pub fn LibrarySettingsPanel(
                     } else if show_form {
                         SettingRow { stack: true,
                             p { class: "text-[13px] leading-[1.45] text-beet-text-secondary",
-                                "Each user has one personal music library folder. Downloads, Discovery tracks, and shared music are organized here."
+                                "{t.settings_library_folder_intro()}"
                             }
                             form {
                                 method: "post",
@@ -337,18 +347,18 @@ pub fn LibrarySettingsPanel(
                                 onsubmit: handle_save_folder,
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                                     div {
-                                        label { r#for: "library-folder-name", class: LABEL_CLASS, "Library Name" }
+                                        label { r#for: "library-folder-name", class: LABEL_CLASS, "{t.settings_library_name_label()}" }
                                         input {
                                             id: "library-folder-name",
                                             r#type: "text",
                                             class: SETTINGS_INPUT_CLASS,
                                             value: "{folder_name}",
                                             oninput: move |e| folder_name.set(e.value()),
-                                            placeholder: "My Music",
+                                            placeholder: t.settings_library_name_placeholder(),
                                         }
                                     }
                                     div {
-                                        label { r#for: "library-folder-path", class: LABEL_CLASS, "Folder Path" }
+                                        label { r#for: "library-folder-path", class: LABEL_CLASS, "{t.settings_library_path_label()}" }
                                         input {
                                             id: "library-folder-path",
                                             r#type: "text",
@@ -368,11 +378,11 @@ pub fn LibrarySettingsPanel(
                                         disabled: saving_folder(),
                                         class: PRIMARY_BUTTON_CLASS,
                                         if saving_folder() {
-                                            "Saving..."
+                                            "{t.settings_common_saving()}"
                                         } else if current_folder.is_some() {
-                                            "Save Changes"
+                                            "{t.settings_library_save_changes()}"
                                         } else {
-                                            "Set Library Folder"
+                                            "{t.settings_library_set_folder()}"
                                         }
                                     }
                                     if let Some(existing) = current_folder.clone() {
@@ -386,14 +396,14 @@ pub fn LibrarySettingsPanel(
                                                 error.set(String::new());
                                                 editing.set(false);
                                             },
-                                            "Cancel"
+                                            "{t.settings_cancel()}"
                                         }
                                     }
                                 }
                             }
                             if current_folder.is_none() {
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-tertiary pt-1",
-                                    "Already have MP3 or FLAC files under your music directory? Save your folder path above first to scan and organize them."
+                                    "{t.settings_library_existing_files_hint()}"
                                 }
                             }
                         }
@@ -419,7 +429,7 @@ pub fn LibrarySettingsPanel(
                                             import_modal_open.set(true);
                                         },
                                         IconLibrary { size: 15 }
-                                        span { "Import Existing Library" }
+                                        span { "{t.settings_import_title()}" }
                                     }
                                     button {
                                         r#type: "button",
@@ -430,7 +440,7 @@ pub fn LibrarySettingsPanel(
                                             import_modal_open.set(true);
                                         },
                                         IconSparkles { size: 15 }
-                                        span { "Enrich Library" }
+                                        span { "{t.settings_library_enrich_btn()}" }
                                     }
                                     button {
                                         r#type: "button",
@@ -442,7 +452,7 @@ pub fn LibrarySettingsPanel(
                                             success_msg.set(String::new());
                                             editing.set(true);
                                         },
-                                        "Edit Folder"
+                                        "{t.settings_library_edit_folder_btn()}"
                                     }
                                 }
                             }
@@ -456,16 +466,13 @@ pub fn LibrarySettingsPanel(
                         if let Some(handler) = on_import_started {
                             handler.call(batch);
                         } else {
-                            let unit_word = if batch.total_units == 1 { "unit" } else { "units" };
-                            let action_label = if batch.mode == LibraryImportMode::EnrichInPlace {
-                                "library enrichment"
+                            let units = t.settings_import_units(batch.total_units);
+                            let msg = if batch.mode == LibraryImportMode::EnrichInPlace {
+                                t.settings_library_started_enrichment(units)
                             } else {
-                                "library import"
+                                t.settings_library_started_import(units)
                             };
-                            success_msg.set(format!(
-                                "Started {action_label} ({} {unit_word}). Track live progress on the Activity page.",
-                                batch.total_units
-                            ));
+                            success_msg.set(msg);
                             error.set(String::new());
                         }
                     },
@@ -474,12 +481,12 @@ pub fn LibrarySettingsPanel(
 
             match &*settings_resource.read() {
                 None => rsx! {
-                    SettingsSection { title: "Downloads & Audio Quality",
+                    SettingsSection { title: t.settings_quality_title(),
                         SettingList { SettingRow { Loading {} } }
                     }
                 },
                 Some(Err(e)) => rsx! {
-                    SettingsSection { title: "Downloads & Audio Quality",
+                    SettingsSection { title: t.settings_quality_title(),
                         SettingList {
                             SettingRow { stack: true,
                                 LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
@@ -508,6 +515,7 @@ fn LibraryBehaviorForm(
     on_open_upgrades: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let settings_ctx = try_use_context::<crate::Settings>();
 
     let mut accept_shares = use_signal(|| initial.accept_shares);
@@ -571,15 +579,15 @@ fn LibraryBehaviorForm(
     };
 
     let header_badge = if !behavior_saved().is_empty() {
-        rsx! { SettingBadge { label: "Saved", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_saved(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Synced", tone: BadgeTone::Leaf } }
+        rsx! { SettingBadge { label: t.settings_endless_synced(), tone: BadgeTone::Leaf } }
     };
 
     rsx! {
         // Downloads & Audio Quality
         SettingsSection {
-            title: "Downloads & Audio Quality",
+            title: t.settings_quality_title(),
             header_right: Some(header_badge),
             Messages { error: behavior_error() }
             SettingList {
@@ -588,14 +596,14 @@ fn LibraryBehaviorForm(
                         div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                             div { class: "min-w-0 flex-1 space-y-1",
                                 p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "Use Standard Quality When Lossless Isn't Found"
+                                    "{t.settings_quality_lossy_title()}"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                    "When lossless sources have no match, control how {names} is used. Never replaces a copy already in your library."
+                                    "{t.settings_quality_lossy_desc(names)}"
                                 }
                             }
                             SegmentedControl {
-                                aria_label: format!("When only {names} has it"),
+                                aria_label: t.settings_quality_lossy_aria(names),
                                 value: lossy_fallback().as_str().to_string(),
                                 full_width_mobile: true,
                                 options: LossyFallback::ALL
@@ -612,7 +620,7 @@ fn LibraryBehaviorForm(
                                             lossy_fallback: Some(choice),
                                             ..Default::default()
                                         })
-                                        .ok_or_else(|| "Choose one of the three options".to_string());
+                                        .ok_or_else(|| t.settings_quality_lossy_invalid().to_string());
                                     behavior_saver.save(change, show_lossy)
                                 },
                             }
@@ -626,16 +634,16 @@ fn LibraryBehaviorForm(
                         div { class: "min-w-0 flex-1 space-y-1",
                             div { class: "flex items-center gap-2 flex-wrap",
                                 p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "Automatic FLAC Upgrades"
+                                    "{t.settings_quality_flac_title()}"
                                 }
-                                SettingBadge { label: "Lossless", tone: BadgeTone::Leaf, mono: true }
+                                SettingBadge { label: t.settings_quality_flac_badge(), tone: BadgeTone::Leaf, mono: true }
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Search in the background and replace standard-quality files with verified lossless FLAC upgrades."
+                                "{t.settings_quality_flac_desc()}"
                             }
                         }
                         SegmentedControl {
-                            aria_label: "Automatic FLAC Upgrades",
+                            aria_label: t.settings_quality_flac_title(),
                             value: current_mode.as_str().to_string(),
                             full_width_mobile: true,
                             options: ArchivalUpgradeMode::ALL
@@ -652,7 +660,7 @@ fn LibraryBehaviorForm(
                                         archival_upgrade_mode: Some(mode),
                                         ..Default::default()
                                     })
-                                    .ok_or_else(|| "Choose Off, Starred & Kept, or All Tracks".to_string());
+                                    .ok_or_else(|| t.settings_quality_flac_invalid().to_string());
                                 behavior_saver.save(change, show_archival)
                             },
                         }
@@ -664,7 +672,7 @@ fn LibraryBehaviorForm(
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 text-[12.5px] font-medium text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer shrink-0 self-start sm:self-center",
                                 onclick: move |_| open_upgrades.call(()),
-                                span { "View queue" }
+                                span { "{t.settings_quality_view_queue()}" }
                                 svg { width: "13", height: "13", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
                                     path { d: "M5 12h14" }
                                     path { d: "m12 5 7 7-7 7" }
@@ -678,21 +686,21 @@ fn LibraryBehaviorForm(
 
         // Sharing & External Clients
         SettingsSection {
-            title: "Sharing & External Clients",
+            title: t.settings_sharing_title(),
             SettingList {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Accept Incoming Shares"
+                            "{t.settings_sharing_accept_title()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Let household members share tracks and albums directly into your personal library without using extra storage."
+                            "{t.settings_sharing_accept_desc()}"
                         }
                     }
                     Toggle {
                         on: accept_shares(),
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Allow other users to share music to my library",
+                        aria_label: t.settings_sharing_accept_aria(),
                         disabled: accept_shares_busy(),
                         onclick: move |_| save_toggle_with_feedback(
                             accept_shares,
@@ -713,16 +721,16 @@ fn LibraryBehaviorForm(
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Sync Ratings from Other Music Apps"
+                            "{t.settings_sharing_ext_ratings_title()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Sync star ratings made in Symfonium, Feishin, or your music server to keep or remove Discovery picks."
+                            "{t.settings_sharing_ext_ratings_desc()}"
                         }
                     }
                     Toggle {
                         on: external_rating_sync_enabled(),
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Sync star ratings from external clients for Discovery",
+                        aria_label: t.settings_sharing_ext_ratings_aria(),
                         disabled: external_rating_sync_busy(),
                         onclick: move |_| save_toggle_with_feedback(
                             external_rating_sync_enabled,
@@ -747,14 +755,14 @@ fn LibraryBehaviorForm(
                                 p {
                                     id: "discovery-promote-threshold",
                                     class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "Promote Rating Threshold"
+                                    "{t.settings_sharing_promote_threshold_title()}"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                    "Minimum star rating in another music app that keeps a Discovery pick in your permanent library."
+                                    "{t.settings_sharing_promote_threshold_desc()}"
                                 }
                             }
                             SegmentedControl {
-                                aria_label: "External client promote threshold",
+                                aria_label: t.settings_sharing_promote_threshold_aria(),
                                 value: discovery_promote_threshold(),
                                 full_width_mobile: true,
                                 options: (*PROMOTE_THRESHOLDS.start()..=*PROMOTE_THRESHOLDS.end())
@@ -777,7 +785,7 @@ fn LibraryBehaviorForm(
                                             discovery_promote_threshold: Some(n),
                                             ..Default::default()
                                         })
-                                        .ok_or_else(|| "Promote threshold must be 1 to 5".to_string());
+                                        .ok_or_else(|| t.settings_sharing_promote_threshold_invalid().to_string());
                                     behavior_saver.save(change, show_threshold)
                                 },
                             }
@@ -787,16 +795,16 @@ fn LibraryBehaviorForm(
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Auto-Delete 1-Star Tracks"
+                                "{t.settings_sharing_auto_delete_title()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Permanently remove tracks rated 1 star unless another household listener rated, starred, or kept them."
+                                "{t.settings_sharing_auto_delete_desc()}"
                             }
                         }
                         Toggle {
                             on: auto_delete_enabled(),
                             on_class: "bg-beet-crimson-solid",
-                            aria_label: "Auto-delete 1-star tracks",
+                            aria_label: t.settings_sharing_auto_delete_aria(),
                             disabled: auto_delete_busy(),
                             onclick: move |_| save_toggle_with_feedback(
                                 auto_delete_enabled,
@@ -827,6 +835,7 @@ pub fn DiscoverySettingsPanel(
     #[props(default)] on_open_discover: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut settings_resource =
         use_resource(move || async move { auth.call(api::get_user_settings()).await });
     let folder_resource = use_resource(move || async move { auth.call(get_user_folder()).await });
@@ -835,12 +844,12 @@ pub fn DiscoverySettingsPanel(
 
     let body = match &*settings_resource.read() {
         None => rsx! {
-            SettingsSection { title: "Music Discovery",
+            SettingsSection { title: t.settings_discovery_title(),
                 SettingList { SettingRow { Loading {} } }
             }
         },
         Some(Err(e)) => rsx! {
-            SettingsSection { title: "Music Discovery",
+            SettingsSection { title: t.settings_discovery_title(),
                 SettingList {
                     SettingRow { stack: true,
                         LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
@@ -870,6 +879,7 @@ fn DiscoverySettingsForm(
     on_open_discover: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let settings_ctx = try_use_context::<crate::Settings>();
 
     let mut lb_username = use_signal(|| initial.listenbrainz_username.clone());
@@ -964,11 +974,11 @@ fn DiscoverySettingsForm(
         .count();
 
     let engine_badge = if !discovery_saved().is_empty() {
-        rsx! { SettingBadge { label: "Saved", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_saved(), tone: BadgeTone::Leaf, dot: true } }
     } else if discovery_enabled() {
-        rsx! { SettingBadge { label: "Active", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_status_active(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } }
+        rsx! { SettingBadge { label: t.settings_status_off(), tone: BadgeTone::Muted } }
     };
 
     let lb_linked = !lb_username().trim().is_empty();
@@ -979,23 +989,23 @@ fn DiscoverySettingsForm(
         div { class: "space-y-8",
             // 1. Music Discovery
             SettingsSection {
-                title: "Music Discovery",
+                title: t.settings_discovery_title(),
                 header_right: Some(engine_badge),
                 Messages { error: discovery_error() }
                 SettingList {
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Weekly Discovery Playlists"
+                                "{t.settings_discovery_weekly_title()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Generate fresh mixes from your library plays and ListenBrainz listens, ready in Discover to keep or skip."
+                                "{t.settings_discovery_weekly_desc()}"
                             }
                         }
                         Toggle {
                             on: discovery_enabled(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Enable Discovery",
+                            aria_label: t.settings_discovery_weekly_aria(),
                             disabled: discovery_enabled_busy(),
                             onclick: move |_| save_toggle_with_callback(
                                 discovery_enabled,
@@ -1017,16 +1027,16 @@ fn DiscoverySettingsForm(
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Seasonal Mixes"
+                                "{t.settings_discovery_seasonal_title()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Show holiday and seasonal spotlight mixes tailored to your Taste DNA in the sidebar, Home, and Discover."
+                                "{t.settings_discovery_seasonal_desc()}"
                             }
                         }
                         Toggle {
                             on: discovery_seasonal_enabled(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Enable Seasonal Mixes",
+                            aria_label: t.settings_discovery_seasonal_aria(),
                             disabled: discovery_seasonal_enabled_busy(),
                             onclick: move |_| save_toggle_with_callback(
                                 discovery_seasonal_enabled,
@@ -1047,16 +1057,16 @@ fn DiscoverySettingsForm(
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Skip Live Recordings"
+                                "{t.settings_discovery_skip_live_title()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Leave live performances out of new Discovery picks and seasonal mixes. Songs you already have stay in place."
+                                "{t.settings_discovery_skip_live_desc()}"
                             }
                         }
                         Toggle {
                             on: skip_live(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Skip Live Recordings",
+                            aria_label: t.settings_discovery_skip_live_title(),
                             disabled: skip_live_busy(),
                             onclick: move |_| save_toggle_with_callback(
                                 skip_live,
@@ -1077,7 +1087,7 @@ fn DiscoverySettingsForm(
                 }
                 if discovery_enabled() && show_missing_folder_warning {
                     div { class: "px-4 py-3 rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 text-[13px] leading-[1.4] text-beet-gold",
-                        "Set your music library folder in Library & Quality before running Discovery."
+                        "{t.settings_discovery_missing_folder_warning()}"
                     }
                 }
             }
@@ -1085,11 +1095,11 @@ fn DiscoverySettingsForm(
             // 2. Discovery Playlists (single-layer cards directly on canvas, uniform h-10 controls)
             if discovery_enabled() {
                 SettingsSection {
-                    title: "Discovery Playlists",
-                    subtitle: Some("Choose which mixes Soulbeet refreshes, how many tracks each holds, and how long unreviewed tracks stay before expiring.".to_string()),
+                    title: t.settings_discovery_playlists_title(),
+                    subtitle: Some(t.settings_discovery_playlists_subtitle().to_string()),
                     header_right: Some(rsx! {
                         SettingBadge {
-                            label: format!("{enabled_profile_count} of 3 enabled"),
+                            label: t.settings_discovery_profiles_enabled(enabled_profile_count, 3),
                             tone: BadgeTone::Muted,
                             mono: true,
                         }
@@ -1097,37 +1107,37 @@ fn DiscoverySettingsForm(
                     div { class: "space-y-3",
                         for (title, slug, value, tag_label, tag_tone, icon_cls, blurb, name_signal, tc_signal, lt_signal) in [
                             (
-                                "Safe",
+                                t.settings_discovery_profile_safe_title(),
                                 "safe",
                                 "Conservative",
-                                "Familiar",
+                                t.settings_discovery_profile_safe_tag(),
                                 BadgeTone::Gold,
                                 "bg-beet-gold-surface text-beet-gold",
-                                "Close matches in sound and artists right next to your heavy rotation.",
+                                t.settings_discovery_profile_safe_blurb(),
                                 &pl_name_safe,
                                 &tc_safe,
                                 &lt_safe,
                             ),
                             (
-                                "Balanced",
+                                t.settings_discovery_profile_mix_title(),
                                 "mix",
                                 "Balanced",
-                                "Recommended",
+                                t.settings_import_badge_recommended(),
                                 BadgeTone::Leaf,
                                 "bg-beet-leaf-surface text-beet-leaf-text",
-                                "A curated blend of dependable favorites, rising tracks, and fresh left-field finds.",
+                                t.settings_discovery_profile_mix_blurb(),
                                 &pl_name_mix,
                                 &tc_mix,
                                 &lt_mix,
                             ),
                             (
-                                "Wild",
+                                t.settings_discovery_profile_wild_title(),
                                 "wild",
                                 "Adventurous",
-                                "Explore",
+                                t.settings_discovery_profile_wild_tag(),
                                 BadgeTone::Accent,
                                 "bg-beet-accent-surface text-beet-accent-text",
-                                "Deep catalog cuts, niche tags, and unfamiliar artists well outside your comfort zone.",
+                                t.settings_discovery_profile_wild_blurb(),
                                 &pl_name_wild,
                                 &tc_wild,
                                 &lt_wild,
@@ -1173,7 +1183,7 @@ fn DiscoverySettingsForm(
                                             Toggle {
                                                 on: active,
                                                 on_class: "bg-beet-leaf-solid",
-                                                aria_label: format!("Enable {title} playlist"),
+                                                aria_label: t.settings_discovery_enable_playlist_aria(title),
                                                 disabled: is_last_active,
                                                 onclick: move |_| {
                                                     let current: Vec<String> = discovery_profiles()
@@ -1209,11 +1219,11 @@ fn DiscoverySettingsForm(
                                                     label {
                                                         r#for: "discovery-playlist-name-{slug}",
                                                         class: LABEL_CLASS,
-                                                        "Playlist name"
+                                                        "{t.settings_discovery_playlist_name_label()}"
                                                     }
                                                     input {
                                                         id: "discovery-playlist-name-{slug}",
-                                                        aria_label: "{title} playlist name",
+                                                        aria_label: t.settings_discovery_playlist_name_aria(title),
                                                         class: SETTINGS_INPUT_CLASS,
                                                         value: "{name_signal}",
                                                         placeholder: value,
@@ -1248,11 +1258,11 @@ fn DiscoverySettingsForm(
                                                     span {
                                                         id: "discovery-tracks-label-{slug}",
                                                         class: LABEL_CLASS,
-                                                        "Track count"
+                                                        "{t.settings_discovery_track_count_label()}"
                                                     }
                                                     NumberStepper {
                                                         id: format!("discovery-tracks-{slug}"),
-                                                        aria_label: format!("{title} track count"),
+                                                        aria_label: t.settings_discovery_track_count_aria(title),
                                                         aria_labelledby: format!("discovery-tracks-label-{slug}"),
                                                         value: tc_num,
                                                         min: *TRACK_COUNTS.start(),
@@ -1279,16 +1289,16 @@ fn DiscoverySettingsForm(
                                                     span {
                                                         id: "discovery-days-label-{slug}",
                                                         class: LABEL_CLASS,
-                                                        "Expires after"
+                                                        "{t.settings_discovery_expires_after_label()}"
                                                     }
                                                     NumberStepper {
                                                         id: format!("discovery-days-{slug}"),
-                                                        aria_label: format!("{title} expiry days"),
+                                                        aria_label: t.settings_discovery_expiry_days_aria(title),
                                                         aria_labelledby: format!("discovery-days-label-{slug}"),
                                                         value: lt_num,
                                                         min: *LIFETIME_DAYS.start(),
                                                         max: *LIFETIME_DAYS.end(),
-                                                        unit: "d",
+                                                        unit: t.settings_discovery_days_unit(),
                                                         full_width_mobile: true,
                                                         on_change: {
                                                             let field = *lt_signal;
@@ -1319,7 +1329,7 @@ fn DiscoverySettingsForm(
 
             // 3. Recommendation Sources
             SettingsSection {
-                title: "Recommendation Sources",
+                title: t.settings_discovery_sources_title(),
                 SettingList {
                     SettingRow { stack: true,
                         div { class: "flex items-center justify-between gap-3",
@@ -1328,18 +1338,18 @@ fn DiscoverySettingsForm(
                                     "ListenBrainz"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary",
-                                    "Combine your ListenBrainz listening history and similar-listener picks with plays from your library."
+                                    "{t.settings_discovery_lb_desc()}"
                                 }
                             }
                             if lb_linked {
-                                SettingBadge { label: "Linked", tone: BadgeTone::Leaf, dot: true }
+                                SettingBadge { label: t.settings_status_linked(), tone: BadgeTone::Leaf, dot: true }
                             } else {
-                                SettingBadge { label: "Optional", tone: BadgeTone::Muted }
+                                SettingBadge { label: t.settings_status_optional(), tone: BadgeTone::Muted }
                             }
                         }
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                             div {
-                                label { r#for: "listenbrainz-username", class: LABEL_CLASS, "ListenBrainz Username" }
+                                label { r#for: "listenbrainz-username", class: LABEL_CLASS, "{t.settings_discovery_lb_username_label()}" }
                                 input {
                                     id: "listenbrainz-username",
                                     class: SETTINGS_INPUT_CLASS,
@@ -1352,7 +1362,7 @@ fn DiscoverySettingsForm(
                                         };
                                         discovery_saver.save(Ok(change), show_lb_username)
                                     },
-                                    placeholder: "your-username",
+                                    placeholder: t.settings_discovery_lb_username_placeholder(),
                                     r#type: "text",
                                     autocapitalize: "none",
                                     "autocorrect": "off",
@@ -1360,11 +1370,11 @@ fn DiscoverySettingsForm(
                                 }
                             }
                             div {
-                                label { r#for: "listenbrainz-token", class: LABEL_CLASS, "User Token (optional)" }
+                                label { r#for: "listenbrainz-token", class: LABEL_CLASS, "{t.settings_discovery_lb_token_label()}" }
                                 SecretInput {
                                     id: "listenbrainz-token",
                                     value: lb_token(),
-                                    placeholder: "Enter ListenBrainz token",
+                                    placeholder: t.settings_discovery_lb_token_placeholder(),
                                     mono: true,
                                     oninput: move |v: String| lb_token.set(v),
                                     onchange: move |_| {
@@ -1387,22 +1397,22 @@ fn DiscoverySettingsForm(
                                 } else {
                                     "text-[14px] font-medium leading-[1.35] text-beet-text-primary"
                                 },
-                                "Publish Likes & Dislikes to ListenBrainz"
+                                "{t.settings_discovery_lb_publish_title()}"
                             }
                             p {
                                 id: "listenbrainz-publish-feedback-desc",
                                 class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                 if has_lb_token {
-                                    "Publicly sends new stars and 4-5★ ratings as Loved, 1-2★ or dropped tracks as Hated, and clears feedback when removed (when track info matches MusicBrainz)."
+                                    "{t.settings_discovery_lb_publish_desc_active()}"
                                 } else {
-                                    "Save a ListenBrainz token above to publicly publish likes and dislikes back to ListenBrainz."
+                                    "{t.settings_discovery_lb_publish_desc_locked()}"
                                 }
                             }
                         }
                         Toggle {
                             on: lb_publish_feedback(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Publish likes and dislikes to ListenBrainz",
+                            aria_label: t.settings_discovery_lb_publish_aria(),
                             aria_describedby: "listenbrainz-publish-feedback-desc",
                             disabled: lb_publish_feedback_busy() || publish_locked,
                             onclick: move |_| {
@@ -1433,16 +1443,16 @@ fn DiscoverySettingsForm(
                     SettingRow {
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Deezer Related Artists & Charts"
+                                "{t.settings_discovery_deezer_title()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "Shares the artists you play with Deezer to discover more related music. Deezer has not approved this use."
+                                "{t.settings_discovery_deezer_desc()}"
                             }
                         }
                         Toggle {
                             on: deezer_recommendations(),
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Also use Deezer for recommendations",
+                            aria_label: t.settings_discovery_deezer_aria(),
                             disabled: deezer_recommendations_busy(),
                             onclick: move |_| save_toggle_with_feedback(
                                 deezer_recommendations,
@@ -1465,22 +1475,22 @@ fn DiscoverySettingsForm(
             // 4. Taste DNA bridge
             if let Some(open_discover) = on_open_discover {
                 SettingsSection {
-                    title: "Taste DNA & Cultural Mix",
+                    title: t.settings_discovery_taste_dna_title(),
                     SettingList {
                         SettingRow {
                             div { class: "min-w-0 flex-1 space-y-1",
                                 p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "Regional Balance, Languages & Weather Context"
+                                    "{t.settings_discovery_taste_dna_row_title()}"
                                 }
                                 p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                    "Tune your local vs. international mix, preferred languages, and weather city live inside Discover."
+                                    "{t.settings_discovery_taste_dna_row_desc()}"
                                 }
                             }
                             button {
                                 r#type: "button",
                                 class: SECONDARY_BUTTON_CLASS,
                                 onclick: move |_| open_discover.call(()),
-                                span { "Tune in Discover" }
+                                span { "{t.settings_discovery_tune_in_discover()}" }
                                 svg { width: "13", height: "13", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
                                     path { d: "M5 12h14" }
                                     path { d: "m12 5 7 7-7 7" }

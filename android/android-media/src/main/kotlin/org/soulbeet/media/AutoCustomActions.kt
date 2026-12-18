@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.content.Context
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -48,6 +49,8 @@ internal class TrackActionBindings(
     val secondary: LibrarySecondaryAction,
     val generation: Long,
     val allowRadio: Boolean = true,
+    resourceContext: Context? = null,
+    val localeTag: String? = null,
 ) {
     private val id = UUID.randomUUID()
     private val actions = mutableMapOf<String, String>()
@@ -61,7 +64,12 @@ internal class TrackActionBindings(
         active = false
     }
 
-    val layout = AutoCustomActions.buildCustomLayout(context, secondary, allowRadio) { command ->
+    val layout = AutoCustomActions.buildCustomLayout(
+        trackContext = context,
+        secondaryLibraryAction = secondary,
+        allowRadio = allowRadio,
+        context = resourceContext,
+    ) { command ->
         val key = "${command.customAction}/$id"
         actions[key] = command.customAction
         SessionCommand(key, Bundle.EMPTY)
@@ -161,6 +169,7 @@ object AutoCustomActions {
         trackContext: TrackActionContext?,
         secondaryLibraryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
         allowRadio: Boolean = true,
+        context: Context? = null,
         bind: (SessionCommand) -> SessionCommand = { it },
     ): List<CommandButton> {
         if (trackContext == null) return emptyList()
@@ -168,20 +177,25 @@ object AutoCustomActions {
         return if (trackContext.isPendingDiscovery) {
             listOf(
                 CommandButton.Builder()
-                    .setDisplayName("Keep")
+                    .setDisplayName(context?.getString(R.string.auto_action_keep) ?: "Keep")
                     .setIconResId(R.drawable.ic_soulbeet_keep)
                     .setSessionCommand(bind(COMMAND_KEEP_DISCOVERY))
                     .setEnabled(true)
                     .build(),
                 CommandButton.Builder(CommandButton.ICON_NEXT)
-                    .setDisplayName("Skip")
+                    .setDisplayName(context?.getString(R.string.auto_action_skip) ?: "Skip")
                     .setSessionCommand(bind(COMMAND_SKIP_DISCOVERY))
                     .setEnabled(true)
                     .build(),
             )
         } else {
+            val starLabel = if (trackContext.isStarred) {
+                context?.getString(R.string.auto_action_unstar) ?: "Unstar"
+            } else {
+                context?.getString(R.string.auto_action_star) ?: "Star"
+            }
             val starButton = CommandButton.Builder()
-                .setDisplayName(if (trackContext.isStarred) "Unstar" else "Star")
+                .setDisplayName(starLabel)
                 .setIconResId(
                     if (trackContext.isStarred) {
                         R.drawable.ic_soulbeet_star_filled
@@ -198,14 +212,14 @@ object AutoCustomActions {
             }
             val secondaryButton = when (secondaryLibraryAction) {
                 LibrarySecondaryAction.DISLIKE_SKIP -> CommandButton.Builder()
-                    .setDisplayName("1★ & Skip")
+                    .setDisplayName(context?.getString(R.string.auto_action_one_star_skip) ?: "1★ & Skip")
                     .setIconResId(R.drawable.ic_soulbeet_thumb_down)
                     .setSessionCommand(bind(COMMAND_DISLIKE_SKIP))
                     .setEnabled(true)
                     .build()
 
                 LibrarySecondaryAction.START_RADIO -> CommandButton.Builder()
-                    .setDisplayName("Track Radio")
+                    .setDisplayName(context?.getString(R.string.auto_action_track_radio) ?: "Track Radio")
                     .setIconResId(R.drawable.ic_soulbeet_radio)
                     .setSessionCommand(bind(COMMAND_START_RADIO))
                     .setEnabled(true)
@@ -281,6 +295,7 @@ object AutoCustomActions {
         private val onMutationEnqueued: () -> Unit = {},
         private val isCurrent: () -> Boolean = { true },
         private val canEnqueue: () -> Boolean = { true },
+        private val contextProvider: () -> Context? = { null },
     ) {
         suspend fun handle(action: String): SessionResult {
             val current = currentTrackContextProvider()
@@ -319,7 +334,11 @@ object AutoCustomActions {
                     if (stillCurrent()) {
                         onUpdateTrackContext(updated)
                         onRefreshCustomLayout(
-                            buildCustomLayout(updated, secondaryLibraryActionProvider()),
+                            buildCustomLayout(
+                                trackContext = updated,
+                                secondaryLibraryAction = secondaryLibraryActionProvider(),
+                                context = contextProvider(),
+                            ),
                         )
                     }
                     notifyMutationEnqueued()
@@ -380,7 +399,11 @@ object AutoCustomActions {
                     if (stillCurrent()) {
                         onUpdateTrackContext(updated)
                         onRefreshCustomLayout(
-                            buildCustomLayout(updated, secondaryLibraryActionProvider()),
+                            buildCustomLayout(
+                                trackContext = updated,
+                                secondaryLibraryAction = secondaryLibraryActionProvider(),
+                                context = contextProvider(),
+                            ),
                         )
                     }
                     notifyMutationEnqueued()
@@ -401,7 +424,13 @@ object AutoCustomActions {
                     if (stillCurrent()) {
                         val updated = current.copy(userRating = 1)
                         onUpdateTrackContext(updated)
-                        onRefreshCustomLayout(buildCustomLayout(updated, secondaryLibraryActionProvider()))
+                        onRefreshCustomLayout(
+                            buildCustomLayout(
+                                trackContext = updated,
+                                secondaryLibraryAction = secondaryLibraryActionProvider(),
+                                context = contextProvider(),
+                            ),
+                        )
                         onSkipToNext()
                     }
                     SessionResult(SessionResult.RESULT_SUCCESS)
@@ -413,7 +442,11 @@ object AutoCustomActions {
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     } else {
                         val extras = Bundle().apply {
-                            putString(EXTRA_ERROR_MESSAGE, "I couldn’t find similar songs. Try another song.")
+                            putString(
+                                EXTRA_ERROR_MESSAGE,
+                                contextProvider()?.getString(R.string.auto_radio_no_similar)
+                                    ?: "I couldn't find similar songs. Try another song.",
+                            )
                         }
                         SessionResult(SessionError.ERROR_BAD_VALUE, extras)
                     }

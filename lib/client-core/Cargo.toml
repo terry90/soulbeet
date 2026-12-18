@@ -19,6 +19,7 @@ bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
 shared = { workspace = true }
+soulbeet-i18n = { workspace = true }
 uniffi = "0.29"
 sqlx = { version = "0.8.6", features = [
   "runtime-tokio-rustls",

@@ -35,6 +35,7 @@ pub fn DesktopWindowFrame(
     #[props(default)] show_brand_logo: bool,
     children: Element,
 ) -> Element {
+    let t = ui::use_i18n();
     let win = dioxus_desktop::window();
     let win_id = win.id();
     let mut is_maximized = use_signal(move || win.is_maximized());
@@ -138,8 +139,8 @@ pub fn DesktopWindowFrame(
 
                     button {
                         r#type: "button",
-                        aria_label: "Minimize window",
-                        title: "Minimize",
+                        aria_label: "{t.window_minimize_aria()}",
+                        title: "{t.window_minimize()}",
                         class: "w-[42px] h-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] transition-colors cursor-pointer",
                         onclick: move |_| {
                             dioxus_desktop::window().set_minimized(true);
@@ -160,8 +161,8 @@ pub fn DesktopWindowFrame(
 
                     button {
                         r#type: "button",
-                        aria_label: if maximized { "Restore window" } else { "Maximize window" },
-                        title: if maximized { "Restore" } else { "Maximize" },
+                        aria_label: if maximized { t.window_restore_aria() } else { t.window_maximize_aria() },
+                        title: if maximized { t.window_restore() } else { t.window_maximize() },
                         class: "w-[42px] h-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] transition-colors cursor-pointer",
                         onclick: move |_| {
                             let w = dioxus_desktop::window();
@@ -202,8 +203,8 @@ pub fn DesktopWindowFrame(
 
                     button {
                         r#type: "button",
-                        aria_label: "Close window",
-                        title: "Close",
+                        aria_label: "{t.window_close_aria()}",
+                        title: "{t.window_close()}",
                         class: "w-[44px] h-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-crimson-solid focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] transition-colors cursor-pointer",
                         onclick: move |_| {
                             dioxus_desktop::window().close();

@@ -7,6 +7,8 @@ members = [
   "api",
   "lib/soulbeet",
   "lib/client-core",
+  "lib/i18n",
+  "tools/i18n-sync",
 ]
 
 [workspace.dependencies]
@@ -19,6 +21,7 @@ api = { path = "api" }
 shared = { path = "lib/shared" }
 soulbeet = { path = "lib/soulbeet" }
 client-core = { path = "lib/client-core" }
+soulbeet-i18n = { path = "lib/i18n" }
 
 [profile]
 

@@ -67,6 +67,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +79,7 @@ import coil.request.ImageRequest
 import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ManualSourcePickerUiState
+import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SearchFilter
@@ -91,6 +94,7 @@ import org.soulbeet.app.formatRemoteAlbumMeta
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -171,11 +175,13 @@ fun SearchScreen(
                 onValueChange = onQueryChange,
                 placeholder = {
                     Text(
-                        text = if (state.config.offlineOnly) {
-                            "Search offline library..."
-                        } else {
-                            "Search library & global catalog..."
-                        },
+                        text = stringResource(
+                            if (state.config.offlineOnly) {
+                                R.string.android_search_placeholder_offline
+                            } else {
+                                R.string.android_search_placeholder_online
+                            },
+                        ),
                         style = type.body,
                         color = colors.textMuted,
                     )
@@ -195,7 +201,7 @@ fun SearchScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear search",
+                                contentDescription = stringResource(R.string.android_search_clear_cd),
                                 tint = colors.textSecondary,
                             )
                         }
@@ -240,9 +246,12 @@ fun SearchScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = filter.label,
+                                text = filter.localizedLabel(),
                                 style = type.bodySm,
                                 color = if (selected) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -272,12 +281,12 @@ fun SearchScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Recent Searches",
+                                    text = stringResource(R.string.android_search_recent),
                                     style = type.titleMd,
                                     color = colors.textPrimary,
                                 )
                                 TextButton(onClick = onClearRecents) {
-                                    Text("Clear", style = type.monoSm, color = colors.textMuted)
+                                    Text(stringResource(R.string.android_common_clear), style = type.monoSm, color = colors.textMuted)
                                 }
                             }
                             FlowRow(
@@ -322,7 +331,7 @@ fun SearchScreen(
                 item(key = "quick_moods") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Quick Moods & Genres",
+                            text = stringResource(R.string.android_search_quick_moods),
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
@@ -390,13 +399,26 @@ fun SearchScreen(
                     item(key = "search_telemetry") {
                         val localTotal = results.localTracks.size + results.localAlbums.size + results.localArtists.size
                         val catalogTotal = results.onlineTracks.size + results.onlineAlbums.size + results.onlineArtists.size
-                        val catalogSuffix = when {
-                            state.config.offlineOnly -> " · OFFLINE"
-                            state.isSearchingRemote -> " · SEARCHING CATALOG..."
-                            else -> " · $catalogTotal CATALOG"
+                        val telemetryText = when {
+                            state.config.offlineOnly -> stringResource(
+                                R.string.android_search_telemetry_offline,
+                                results.elapsedMs.toString(),
+                                localTotal.toString(),
+                            )
+                            state.isSearchingRemote -> stringResource(
+                                R.string.android_search_telemetry_searching,
+                                results.elapsedMs.toString(),
+                                localTotal.toString(),
+                            )
+                            else -> stringResource(
+                                R.string.android_search_telemetry_catalog,
+                                results.elapsedMs.toString(),
+                                localTotal.toString(),
+                                catalogTotal.toString(),
+                            )
                         }
                         Text(
-                            text = "${results.elapsedMs}MS · $localTotal LIBRARY$catalogSuffix",
+                            text = telemetryText,
                             style = type.monoXs,
                             color = colors.textMuted,
                         )
@@ -409,7 +431,7 @@ fun SearchScreen(
                 if (hasLibraryHits) {
                     item(key = "header_library_section") {
                         Text(
-                            text = "In Your Library",
+                            text = stringResource(R.string.android_common_in_your_library),
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
@@ -418,7 +440,7 @@ fun SearchScreen(
                     if (localArtists.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_local_artists") {
-                                Text(text = "ARTISTS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_artists_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
                         items(localArtists.take(if (state.searchFilter == SearchFilter.ARTISTS) 25 else 6), key = { "ar_${it.id}" }) { artist ->
@@ -449,7 +471,11 @@ fun SearchScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (artist.albumCount == 1L) "1 album" else "${artist.albumCount} albums",
+                                        text = pluralStringResource(
+                                            R.plurals.android_plural_albums,
+                                            artist.albumCount.toInt(),
+                                            artist.albumCount.toInt(),
+                                        ),
                                         style = type.monoSm,
                                         color = colors.textMuted,
                                     )
@@ -467,7 +493,7 @@ fun SearchScreen(
                     if (localTracks.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_local_tracks") {
-                                Text(text = "TRACKS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_tracks_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
                         items(localTracks.take(if (state.searchFilter == SearchFilter.TRACKS) 30 else 10), key = { "lt_${it.id}" }) { track ->
@@ -501,7 +527,7 @@ fun SearchScreen(
                     if (localAlbums.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_local_albums") {
-                                Text(text = "ALBUMS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_albums_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
                         items(localAlbums.take(if (state.searchFilter == SearchFilter.ALBUMS) 25 else 6), key = { "al_${it.id}" }) { album ->
@@ -554,7 +580,7 @@ fun SearchScreen(
 
                     if (matchingPlaylists.isNotEmpty()) {
                         item(key = "sub_local_playlists") {
-                            Text(text = "PLAYLISTS", style = type.monoXs, color = colors.textMuted)
+                            Text(text = stringResource(R.string.android_search_playlists_upper), style = type.monoXs, color = colors.textMuted)
                         }
                         items(matchingPlaylists.take(8), key = { "pl_${it.id}" }) { pl ->
                             Row(
@@ -585,7 +611,11 @@ fun SearchScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (pl.songCount == 1L) "1 track" else "${pl.songCount} tracks",
+                                        text = pluralStringResource(
+                                            R.plurals.android_plural_tracks,
+                                            pl.songCount.toInt(),
+                                            pl.songCount.toInt(),
+                                        ),
                                         style = type.monoSm,
                                         color = colors.textMuted,
                                     )
@@ -617,11 +647,13 @@ fun SearchScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (state.config.offlineOnly) {
-                                    "Searching library..."
-                                } else {
-                                    "Searching..."
-                                },
+                                text = stringResource(
+                                    if (state.config.offlineOnly) {
+                                        R.string.android_search_searching_library
+                                    } else {
+                                        R.string.android_search_searching
+                                    },
+                                ),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -651,7 +683,7 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "Catalog",
+                                        text = stringResource(R.string.android_search_catalog),
                                         style = type.titleMd,
                                         color = colors.textPrimary,
                                     )
@@ -682,7 +714,7 @@ fun SearchScreen(
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = "Searching catalog...",
+                                            text = stringResource(R.string.android_search_searching_catalog),
                                             style = type.monoXs,
                                             color = colors.textMuted,
                                         )
@@ -692,7 +724,7 @@ fun SearchScreen(
 
                             if (hasCatalogHits && !state.isSearchingRemote) {
                                 Text(
-                                    text = "Not in library. Tap a track to acquire & play, or open an album or artist.",
+                                    text = stringResource(R.string.android_search_catalog_hint),
                                     style = type.bodySm,
                                     color = colors.textMuted,
                                 )
@@ -723,7 +755,7 @@ fun SearchScreen(
                     if (onlineArtists.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_remote_artists") {
-                                Text(text = "ARTISTS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_artists_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
                         item(key = "remote_artists_row") {
@@ -748,7 +780,7 @@ fun SearchScreen(
                     if (onlineTracks.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_remote_tracks") {
-                                Text(text = "TRACKS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_tracks_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
                         itemsIndexed(
@@ -767,7 +799,7 @@ fun SearchScreen(
                     if (onlineAlbums.isNotEmpty()) {
                         if (state.searchFilter == SearchFilter.ALL) {
                             item(key = "sub_remote_albums") {
-                                Text(text = "ALBUMS", style = type.monoXs, color = colors.textMuted)
+                                Text(text = stringResource(R.string.android_search_albums_upper), style = type.monoXs, color = colors.textMuted)
                             }
                             item(key = "remote_albums_row") {
                                 LazyRow(
@@ -829,7 +861,7 @@ fun SearchScreen(
                             border = BorderStroke(1.dp, colors.borderSubtle),
                         ) {
                             Text(
-                                text = "No matches for \"${state.searchQuery.trim()}\"",
+                                text = stringResource(R.string.android_search_no_matches, state.searchQuery.trim()),
                                 style = type.body,
                                 color = colors.textSecondary,
                                 modifier = Modifier
@@ -846,7 +878,7 @@ fun SearchScreen(
                     item(key = "deep_catalog_footer") {
                         if (results.remoteFallbackUsed || isMusicBrainz) {
                             Text(
-                                text = "Showing deeper catalog results from MusicBrainz",
+                                text = stringResource(R.string.android_search_deep_showing),
                                 style = type.bodySm,
                                 color = colors.textMuted,
                                 textAlign = TextAlign.Center,
@@ -880,7 +912,7 @@ fun SearchScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Didn't find a niche release? Search deeper catalog (MusicBrainz)",
+                                        text = stringResource(R.string.android_search_deep_cta),
                                         style = type.bodySm,
                                         color = colors.leafText,
                                         textAlign = TextAlign.Center,
@@ -1024,7 +1056,7 @@ private fun RemoteAlbumCard(
     val type = LocalSoulbeetTypography.current
     val year = formatReleaseYear(album.releaseDate)
     val trackCountLabel = album.trackCount?.takeIf { it > 0u }?.let { count ->
-        if (count == 1u) "1 track" else "$count tracks"
+        pluralStringResource(R.plurals.android_plural_tracks, count.toInt(), count.toInt())
     }
     val metaLine = listOfNotNull(year, trackCountLabel).joinToString(" · ")
 
@@ -1131,10 +1163,10 @@ internal fun RemoteTrackRow(
     }
     val pillLabel = when (acquireState) {
         is TrackAcquireState.InFlight -> acquireState.stageLabel
-        is TrackAcquireState.InLibrary -> "In Library"
-        is TrackAcquireState.NeedsManualChoice -> "Pick Source"
-        is TrackAcquireState.Failed -> "Retry"
-        null -> "Acquire"
+        is TrackAcquireState.InLibrary -> stringResource(R.string.android_common_in_library)
+        is TrackAcquireState.NeedsManualChoice -> stringResource(R.string.android_search_pick_source)
+        is TrackAcquireState.Failed -> stringResource(R.string.android_common_retry)
+        null -> stringResource(R.string.android_search_acquire)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -1356,12 +1388,12 @@ internal fun RemoteAlbumDetailSheet(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to artist",
+                            contentDescription = stringResource(R.string.android_search_back_to_artist_cd),
                             tint = colors.leafText,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Back to ${detail.returnToArtist.name}",
+                            text = stringResource(R.string.android_search_back_to_name, detail.returnToArtist.name),
                             style = type.bodySm,
                             color = colors.leafText,
                             maxLines = 1,
@@ -1439,7 +1471,7 @@ internal fun RemoteAlbumDetailSheet(
                             if (canOpenArtist) {
                                 Icon(
                                     imageVector = Icons.Filled.ChevronRight,
-                                    contentDescription = "Open artist",
+                                    contentDescription = stringResource(R.string.android_search_open_artist_cd),
                                     tint = colors.leafText,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -1519,7 +1551,7 @@ internal fun RemoteAlbumDetailSheet(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "In Library",
+                                    text = stringResource(R.string.android_common_in_library),
                                     style = type.body,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1533,7 +1565,7 @@ internal fun RemoteAlbumDetailSheet(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Pick Source",
+                                    text = stringResource(R.string.android_search_pick_source),
                                     style = type.body,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1547,7 +1579,7 @@ internal fun RemoteAlbumDetailSheet(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Retry Download",
+                                    text = stringResource(R.string.android_search_retry_download),
                                     style = type.body,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1562,7 +1594,7 @@ internal fun RemoteAlbumDetailSheet(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Starting…",
+                                        text = stringResource(R.string.android_common_starting),
                                         style = type.body,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1575,7 +1607,7 @@ internal fun RemoteAlbumDetailSheet(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Download Album",
+                                        text = stringResource(R.string.android_search_download_album),
                                         style = type.body,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1632,7 +1664,7 @@ internal fun RemoteAlbumDetailSheet(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Loading tracklist…",
+                                text = stringResource(R.string.android_search_loading_tracklist),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -1658,7 +1690,7 @@ internal fun RemoteAlbumDetailSheet(
 
                     detail.tracks.isEmpty() -> {
                         Text(
-                            text = "No tracks listed for this release.",
+                            text = stringResource(R.string.android_search_no_tracks_release),
                             style = type.bodySm,
                             color = colors.textMuted,
                             modifier = Modifier.padding(vertical = 12.dp),
@@ -1810,7 +1842,7 @@ internal fun RemoteArtistDetailSheet(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Loading artist catalog…",
+                                text = stringResource(R.string.android_search_loading_artist),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -1846,7 +1878,7 @@ internal fun RemoteArtistDetailSheet(
                                 item(key = "artist_disambiguation") {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            text = "OTHER ARTISTS",
+                                            text = stringResource(R.string.android_search_other_artists_upper),
                                             style = type.monoXs,
                                             color = colors.textMuted,
                                         )
@@ -1886,7 +1918,7 @@ internal fun RemoteArtistDetailSheet(
                             if (loaded.topTracks.isNotEmpty()) {
                                 item(key = "artist_top_tracks_header") {
                                     Text(
-                                        text = "Top Tracks",
+                                        text = stringResource(R.string.android_search_top_tracks),
                                         style = type.titleMd,
                                         color = colors.textPrimary,
                                     )
@@ -1906,7 +1938,7 @@ internal fun RemoteArtistDetailSheet(
                         if (loaded.albums.isNotEmpty()) {
                             item(key = "artist_albums_header") {
                                 Text(
-                                    text = "Discography",
+                                    text = stringResource(R.string.android_search_discography),
                                     style = type.titleMd,
                                     color = colors.textPrimary,
                                 )
@@ -1956,7 +1988,7 @@ internal fun RemoteArtistDetailSheet(
                                     }
                                     Icon(
                                         imageVector = Icons.Filled.ChevronRight,
-                                        contentDescription = "Open album",
+                                        contentDescription = stringResource(R.string.android_search_open_album_cd),
                                         tint = colors.textMuted,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -1967,7 +1999,7 @@ internal fun RemoteArtistDetailSheet(
                         if (loaded.topTracks.isEmpty() && loaded.albums.isEmpty()) {
                             item(key = "artist_empty_catalog") {
                                 Text(
-                                    text = "No top tracks or discography releases available for this artist.",
+                                    text = stringResource(R.string.android_search_artist_empty),
                                     style = type.bodySm,
                                     color = colors.textMuted,
                                     modifier = Modifier.padding(vertical = 8.dp),
@@ -2030,7 +2062,7 @@ internal fun ManualSourcePickerSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Pick a Source",
+                            text = stringResource(R.string.android_search_pick_a_source),
                             style = type.titleMd,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f),
@@ -2041,7 +2073,7 @@ internal fun ManualSourcePickerSheet(
                                 enabled = !picker.isSubmitting,
                             ) {
                                 Text(
-                                    text = "Search Again",
+                                    text = stringResource(R.string.android_search_search_again),
                                     style = type.bodySm,
                                     color = colors.leafText,
                                     maxLines = 1,
@@ -2096,7 +2128,7 @@ internal fun ManualSourcePickerSheet(
                                     onClick = onRetrySearch,
                                     enabled = !picker.isLoadingSources && !picker.isSubmitting,
                                 ) {
-                                    Text("Search Again", style = type.bodySm, color = colors.crimsonText)
+                                    Text(stringResource(R.string.android_search_search_again), style = type.bodySm, color = colors.crimsonText)
                                 }
                             }
                         }
@@ -2117,7 +2149,7 @@ internal fun ManualSourcePickerSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Finding available sources…",
+                            text = stringResource(R.string.android_search_finding_sources),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -2151,7 +2183,7 @@ internal fun ManualSourcePickerSheet(
 
                     !picker.isLoadingSources && picker.previewCandidates.isNotEmpty() -> {
                         Text(
-                            text = "PREVIOUS MATCHES (UNAVAILABLE RIGHT NOW)",
+                            text = stringResource(R.string.android_search_previous_matches_upper),
                             style = type.monoXs,
                             color = colors.textMuted,
                         )
@@ -2219,7 +2251,7 @@ internal fun ManualSourcePickerSheet(
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp),
                         ) {
-                            Text("Search Sources Again", style = type.body, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_search_search_sources_again), style = type.body, color = colors.textPrimary)
                         }
                     }
 
@@ -2232,7 +2264,7 @@ internal fun ManualSourcePickerSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "No sources ready to pick right now.",
+                                text = stringResource(R.string.android_search_no_sources),
                                 style = type.bodySm,
                                 color = colors.textMuted,
                                 textAlign = TextAlign.Center,
@@ -2243,7 +2275,7 @@ internal fun ManualSourcePickerSheet(
                                 border = BorderStroke(1.dp, colors.borderDefault),
                                 modifier = Modifier.heightIn(min = 44.dp),
                             ) {
-                                Text("Search Sources Again", style = type.bodySm, color = colors.textPrimary)
+                                Text(stringResource(R.string.android_search_search_sources_again), style = type.bodySm, color = colors.textPrimary)
                             }
                         }
                     }
@@ -2377,7 +2409,7 @@ private fun ManualSourceGroupCard(
                         )
                     }
                     Text(
-                        text = "Get",
+                        text = stringResource(R.string.android_common_get),
                         style = type.bodySm,
                         color = colors.leafInk,
                         maxLines = 1,
@@ -2423,12 +2455,16 @@ internal fun isLosslessQuality(normalizedQuality: String): Boolean {
         "LOSSLESS" in upper
 }
 
+@Composable
 private fun formatSourceTrackCount(itemCount: Int, expectedCount: Int?): String? {
     if (itemCount <= 0) return null
     return when {
-        expectedCount != null && expectedCount > 1 -> "$itemCount of $expectedCount tracks"
-        itemCount == 1 -> "1 track"
-        else -> "$itemCount tracks"
+        expectedCount != null && expectedCount > 1 -> stringResource(
+            R.string.android_search_tracks_of_expected,
+            itemCount.toString(),
+            expectedCount.toString(),
+        )
+        else -> pluralStringResource(R.plurals.android_plural_tracks, itemCount, itemCount)
     }
 }
 
@@ -2436,9 +2472,9 @@ private fun formatSourceSize(bytes: Long): String? {
     if (bytes <= 0L) return null
     val mb = bytes.toDouble() / (1024.0 * 1024.0)
     return if (mb >= 1024.0) {
-        String.format(Locale.ROOT, "%.1f GB", mb / 1024.0)
+        String.format(Locale.getDefault(), "%.1f GB", mb / 1024.0)
     } else if (mb >= 1.0) {
-        String.format(Locale.ROOT, "%.0f MB", mb)
+        String.format(Locale.getDefault(), "%.0f MB", mb)
     } else {
         val kb = (bytes / 1024L).coerceAtLeast(1L)
         "$kb KB"

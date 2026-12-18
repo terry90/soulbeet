@@ -69,6 +69,7 @@ pub(crate) enum Setting {
     EndlessBatchSize,
     EndlessTriggerRemaining,
     ListenBrainzPublishFeedback,
+    Locale,
 }
 
 /// A change `update_in` did not save: why, and the setting it refused, None when the failure is
@@ -208,6 +209,13 @@ pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettin
     }
     if let Some(token) = &mut update.listenbrainz_token {
         *token = token.trim().to_string();
+    }
+    if let Some(ref raw_locale) = update.locale {
+        match crate::models::user_settings::normalize_locale_update(raw_locale) {
+            Ok(Some(canonical)) => update.locale = Some(canonical),
+            Ok(None) => update.locale = Some("auto".to_string()),
+            Err(msg) => return Err(NotSaved::of(Setting::Locale)(refused(msg))),
+        }
     }
     Ok(update)
 }

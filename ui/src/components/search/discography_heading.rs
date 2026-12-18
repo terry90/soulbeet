@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use shared::metadata::ArtistSummary;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::FOCUS_RING;
 
@@ -14,18 +15,33 @@ fn artist_label(artist: &ArtistSummary, between: &str, after: &str) -> String {
 /// What the heading says of the rows left out, and where to find them: a
 /// titled search finds albums and EPs only, and a single's songs are found
 /// as tracks. None when nothing was left out.
-fn left_out_note(shown: usize, albums_complete: bool, singles_complete: bool) -> Option<String> {
+fn left_out_note_localized(
+    shown: usize,
+    albums_complete: bool,
+    singles_complete: bool,
+    t: Translator,
+) -> Option<String> {
     if albums_complete && singles_complete {
         return None;
     }
-    let mut note = format!("Showing {shown} releases.");
+    let mut note = t.search_showing_releases(shown as u64);
     if !albums_complete {
-        note.push_str(" Add a title to search the albums and EPs left out.");
+        note.push_str(t.search_left_out_albums());
     }
     if !singles_complete {
-        note.push_str(" For the singles left out, search their songs as tracks.");
+        note.push_str(t.search_left_out_singles());
     }
     Some(note)
+}
+
+#[cfg(test)]
+fn left_out_note(shown: usize, albums_complete: bool, singles_complete: bool) -> Option<String> {
+    left_out_note_localized(
+        shown,
+        albums_complete,
+        singles_complete,
+        crate::i18n::active_translator(),
+    )
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -50,6 +66,7 @@ pub struct DiscographyHeadingProps {
 /// artists of that name to list instead, and whether some were left out.
 #[component]
 pub fn DiscographyHeading(props: DiscographyHeadingProps) -> Element {
+    let t = use_i18n();
     let DiscographyHeadingProps {
         name,
         artist,
@@ -62,7 +79,7 @@ pub fn DiscographyHeading(props: DiscographyHeadingProps) -> Element {
     // Each other artist's MBID, button text and accessible name.
     let picks: Vec<(String, String, String)> = (others.iter())
         .map(|o| {
-            let aria = format!("Show albums by {}", artist_label(o, ", ", ""));
+            let aria = t.search_show_albums_by_aria(artist_label(o, ", ", ""));
             (o.mbid.clone(), artist_label(o, " (", ")"), aria)
         })
         .collect();
@@ -70,14 +87,14 @@ pub fn DiscographyHeading(props: DiscographyHeadingProps) -> Element {
     rsx! {
       div { class: "mb-4 border-b border-beet-border-subtle pb-3 space-y-2",
         h5 { class: "text-[18px] font-display font-semibold text-beet-text-primary",
-          "Albums by {artist.name}"
+          "{t.search_albums_by(&artist.name)}"
           if let Some(disambiguation) = &artist.disambiguation {
             span { class: "ml-2 text-[13px] tabular-nums-mono font-normal text-beet-text-tertiary", "{disambiguation}" }
           }
         }
         if !picks.is_empty() {
           div { class: "flex flex-wrap items-center gap-2 text-[12px] text-beet-text-secondary",
-            span { "Other artists known as {name}:" }
+            span { "{t.search_other_artists_as(&name)}" }
             for (mbid, label, aria) in picks {
               button {
                 key: "{mbid}",
@@ -90,7 +107,7 @@ pub fn DiscographyHeading(props: DiscographyHeadingProps) -> Element {
             }
           }
         }
-        if let Some(note) = left_out_note(shown, albums_complete, singles_complete) {
+        if let Some(note) = left_out_note_localized(shown, albums_complete, singles_complete, t) {
           p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary", "{note}" }
         }
       }

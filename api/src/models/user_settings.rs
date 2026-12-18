@@ -133,6 +133,8 @@ pub struct UserSettings {
     pub endless_trigger_remaining: i64,
     #[serde(default)]
     pub endless_include_discovery: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 fn default_endless_enabled() -> bool {
@@ -181,6 +183,7 @@ impl Default for UserSettings {
             endless_batch_size: default_endless_batch_size(),
             endless_trigger_remaining: default_endless_trigger_remaining(),
             endless_include_discovery: false,
+            locale: None,
         }
     }
 }
@@ -235,6 +238,24 @@ pub struct UpdateUserSettings {
     pub endless_trigger_remaining: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endless_include_discovery: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+/// Normalizes a locale update value for `user_settings.locale`.
+///
+/// - `""` or `"auto"` (case-insensitive, trimmed) -> `Ok(None)` (store SQL `NULL`, follow system/browser default).
+/// - Any valid non-pseudo BCP-47 tag supported by `soulbeet_i18n::Locale::from_bcp47` -> `Ok(Some(canonical_bcp47))`.
+/// - Unsupported or pseudo-locale tags -> `Err(...)`.
+pub fn normalize_locale_update(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    match soulbeet_i18n::Locale::from_bcp47(trimmed) {
+        Some(locale) if !locale.is_pseudo() => Ok(Some(locale.bcp47().to_string())),
+        _ => Err(format!("Unsupported locale '{raw}'")),
+    }
 }
 
 #[cfg(feature = "server")]
@@ -293,6 +314,7 @@ impl UserSettings {
             endless_batch_size: 5,
             endless_trigger_remaining: 2,
             endless_include_discovery: false,
+            locale: None,
         }
     }
 
@@ -310,24 +332,32 @@ impl UserSettings {
             given.map_or(default, Into::into)
         }
         let clears_blocks = update.auto_delete_enabled == Some(false);
+        let locale_update: Option<Option<String>> = match update.locale.as_deref() {
+            Some(raw) => Some(normalize_locale_update(raw)?),
+            None => None,
+        };
         let defaults = Self::defaults(user_id);
         let mut given: Vec<&str> = Vec::new();
         let mut insert = sqlx::QueryBuilder::<sqlx::Sqlite>::new("");
         // Every field of `update`, named once: a field added to it and not here fails to build.
         macro_rules! columns {
             ($($field:ident),*) => {
-                let UpdateUserSettings { $($field),* } = update;
+                let UpdateUserSettings { locale: _, $($field),* } = update;
                 $(if $field.is_some() {
                     given.push(stringify!($field));
                 })*
+                if locale_update.is_some() {
+                    given.push("locale");
+                }
                 insert.push(concat!(
                     "INSERT INTO user_settings (user_id",
                     $(", ", stringify!($field),)*
-                    ") VALUES ("
+                    ", locale) VALUES ("
                 ));
                 let mut values = insert.separated(", ");
                 values.push_bind(user_id);
                 $(values.push_bind(over($field, defaults.$field));)*
+                values.push_bind(locale_update.unwrap_or(defaults.locale));
                 insert.push(")");
             };
         }
@@ -783,5 +813,123 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn locale_roundtrip_auto_sentinel_validation_and_legacy_json() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+
+        // Defaults to None (system/browser default).
+        let initial = UserSettings::get_in(&db, "alice").await.unwrap();
+        assert_eq!(initial.locale, None);
+
+        // Set explicit regional tag -> canonicalized to "fr".
+        let saved_fr = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                locale: Some("fr-CA".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved_fr.locale.as_deref(), Some("fr"));
+
+        // Updating another setting with locale: None preserves the stored locale.
+        let preserved = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                deezer_recommendations: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preserved.locale.as_deref(), Some("fr"));
+        assert!(preserved.deezer_recommendations);
+
+        // "auto" sentinel resets the SQLite column to NULL.
+        let reset_auto = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                locale: Some("auto".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reset_auto.locale, None);
+        let raw_db_val: Option<String> =
+            sqlx::query_scalar("SELECT locale FROM user_settings WHERE user_id = 'alice'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(raw_db_val, None);
+
+        // Set "de", then empty string sentinel "" also resets to SQL NULL.
+        let saved_de = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                locale: Some("de".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved_de.locale.as_deref(), Some("de"));
+
+        let reset_empty = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                locale: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reset_empty.locale, None);
+
+        // Invalid tags and pseudo-locale are rejected without touching stored state.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                locale: Some("es".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for invalid in ["xx", "klingon", "pseudo", "en-x-pseudo"] {
+            let err = UserSettings::upsert_in(
+                &db,
+                "alice",
+                UpdateUserSettings {
+                    locale: Some(invalid.into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert!(err.is_err(), "expected rejection for locale '{invalid}'");
+        }
+        let still_es = UserSettings::get_in(&db, "alice").await.unwrap();
+        assert_eq!(still_es.locale.as_deref(), Some("es"));
+
+        // Legacy JSON without a `locale` field deserializes cleanly via #[serde(default)].
+        let mut legacy_val = serde_json::to_value(&still_es).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("locale");
+        let parsed: UserSettings = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(parsed.locale, None);
+
+        let legacy_update: UpdateUserSettings =
+            serde_json::from_str(r#"{"auto_delete_enabled": true}"#).unwrap();
+        assert_eq!(legacy_update.locale, None);
+        assert_eq!(legacy_update.auto_delete_enabled, Some(true));
     }
 }

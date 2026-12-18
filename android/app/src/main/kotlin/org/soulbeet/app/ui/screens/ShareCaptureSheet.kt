@@ -47,9 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.ShareCaptureController
@@ -92,7 +95,7 @@ fun ShareCaptureSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Send to Soulbeet",
+                text = stringResource(R.string.android_share_send_to),
                 style = type.titleMd,
                 color = colors.textPrimary,
             )
@@ -118,7 +121,7 @@ fun ShareCaptureSheet(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Looking up shared link...",
+                                    text = stringResource(R.string.android_share_looking_up),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
@@ -202,7 +205,7 @@ fun ShareCaptureSheet(
                                             shape = SoulbeetShapes.full,
                                         ) {
                                             Text(
-                                                text = "In Your Library",
+                                                text = stringResource(R.string.android_common_in_your_library),
                                                 style = type.monoXs,
                                                 color = colors.leafText,
                                                 maxLines = 1,
@@ -213,15 +216,16 @@ fun ShareCaptureSheet(
                                     }
                                 }
                                 Text(
-                                    text = track.title.ifBlank { "Untitled Track" },
+                                    text = track.title.ifBlank { stringResource(R.string.android_common_untitled_track) },
                                     style = type.body,
                                     color = colors.textPrimary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val unknownArtist = stringResource(R.string.android_common_unknown_artist)
                                 Text(
                                     text = buildString {
-                                        append(track.artist.ifBlank { "Unknown Artist" })
+                                        append(track.artist.ifBlank { unknownArtist })
                                         track.album?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                                         track.durationSecs?.takeIf { it > 0L }?.let {
                                             append(" · ${FormattingUtils.formatDurationSecs(it)}")
@@ -259,11 +263,14 @@ fun ShareCaptureSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(state.actionStatusMessage ?: "Starting playback...", style = type.body)
+                            Text(
+                                state.actionStatusMessage ?: stringResource(R.string.android_share_starting_playback),
+                                style = type.body,
+                            )
                         } else {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Play Now", style = type.body)
+                            Text(stringResource(R.string.android_common_play_now), style = type.body)
                         }
                     }
 
@@ -295,7 +302,11 @@ fun ShareCaptureSheet(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (isOwned) "Add to Queue" else "Add to Library",
+                            text = if (isOwned) {
+                                stringResource(R.string.android_common_add_to_queue)
+                            } else {
+                                stringResource(R.string.android_share_add_to_library)
+                            },
                             style = type.bodySm,
                             color = colors.textPrimary,
                         )
@@ -351,7 +362,11 @@ fun ShareCaptureSheet(
                                     shape = SoulbeetShapes.full,
                                 ) {
                                     Text(
-                                        text = if (collection.collectionKind == "album") "Album" else "Playlist",
+                                        text = if (collection.collectionKind == "album") {
+                                            stringResource(R.string.android_share_kind_album)
+                                        } else {
+                                            stringResource(R.string.android_share_kind_playlist)
+                                        },
                                         style = type.monoXs,
                                         color = colors.accentText,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -365,8 +380,18 @@ fun ShareCaptureSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val totalTracksLabel = pluralStringResource(
+                                R.plurals.android_plural_tracks,
+                                collection.tracks.size,
+                                collection.tracks.size,
+                            )
                             Text(
-                                text = "${collection.tracks.size} tracks · ${collection.inLibraryCount} in your library · ${collection.toDownloadCount} to add",
+                                text = stringResource(
+                                    R.string.android_share_collection_stats,
+                                    totalTracksLabel,
+                                    collection.inLibraryCount.toString(),
+                                    collection.toDownloadCount.toString(),
+                                ),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -393,8 +418,13 @@ fun ShareCaptureSheet(
                                         )
                                     }
                                     if (collection.tracks.size > 4) {
+                                        val extraCount = collection.tracks.size - 4
                                         Text(
-                                            text = "+ ${collection.tracks.size - 4} more tracks",
+                                            text = pluralStringResource(
+                                                R.plurals.android_plural_more_tracks,
+                                                extraCount,
+                                                extraCount,
+                                            ),
                                             style = type.monoXs,
                                             color = colors.textMuted,
                                         )
@@ -407,7 +437,7 @@ fun ShareCaptureSheet(
                     OutlinedTextField(
                         value = editableName,
                         onValueChange = { editableName = it },
-                        label = { Text("Playlist Name") },
+                        label = { Text(stringResource(R.string.android_common_playlist_name)) },
                         singleLine = true,
                         colors = fieldColors,
                         shape = SoulbeetShapes.sm,
@@ -437,7 +467,10 @@ fun ShareCaptureSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(state.actionStatusMessage ?: "Importing...", style = type.body)
+                            Text(
+                                state.actionStatusMessage ?: stringResource(R.string.android_share_importing),
+                                style = type.body,
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -445,7 +478,7 @@ fun ShareCaptureSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Import as Playlist", style = type.body)
+                            Text(stringResource(R.string.android_share_import_playlist), style = type.body)
                         }
                     }
                 }
@@ -473,7 +506,7 @@ fun ShareCaptureSheet(
                             }
                             Text(
                                 text = state.errorMessage
-                                    ?: "This link looks private or unsupported. Try sharing a public track, album, or playlist from Spotify, YouTube Music, Deezer, or ListenBrainz.",
+                                    ?: stringResource(R.string.android_share_unsupported_link),
                                 style = type.bodySm,
                                 color = if (state.isOfflineError) colors.gold else colors.textSecondary,
                                 modifier = Modifier.weight(1f),
@@ -499,7 +532,7 @@ fun ShareCaptureSheet(
                             Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Search in Soulbeet",
+                                text = stringResource(R.string.android_share_search_in_soulbeet),
                                 style = type.body,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -514,7 +547,7 @@ fun ShareCaptureSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Retry",
+                                text = stringResource(R.string.android_common_retry),
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                                 maxLines = 1,

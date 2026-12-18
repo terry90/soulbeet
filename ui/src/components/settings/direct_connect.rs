@@ -7,12 +7,13 @@ use std::pin::Pin;
 
 use api::{SidecarReport, SidecarSettings, SidecarSettingsUpdate};
 use dioxus::prelude::*;
+use soulbeet_i18n::Translator;
 
 use super::panel::{
     LoadError, Messages, SecretInput, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS,
     PRIMARY_BUTTON_CLASS,
 };
-use crate::{friendly_error, submitted_text, use_auth, TextInput};
+use crate::{friendly_error, submitted_text, use_auth, use_i18n, TextInput};
 
 const URL: &str = "airdcpp_url";
 const USERNAME: &str = "airdcpp_username";
@@ -54,6 +55,7 @@ pub(super) fn DirectConnectSettings() -> Element {
 
 #[component]
 fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> Element {
+    let t = use_i18n();
     let mut shown = use_signal(|| stored.clone());
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
@@ -83,7 +85,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                 Ok(settings) => {
                     shown.set(settings);
                     saves += 1;
-                    success.set("Direct Connect settings saved".to_string());
+                    success.set(t.settings_dc_saved().to_string());
                 }
                 Err(e) => error.set(friendly_error(&e)),
             }
@@ -106,49 +108,49 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
     };
     let settings = shown();
     let password_hint = match settings.password_set {
-        true => "Stored. Type a new one to change it",
-        false => "Not set",
+        true => t.settings_dc_password_stored(),
+        false => t.settings_dc_password_not_set(),
     };
 
     rsx! {
         div { class: "mt-3 pl-4 border-l border-beet-border-subtle space-y-3",
-            h4 { class: "text-[15px] font-semibold text-beet-text-primary", "AirDC++ sidecar" }
+            h4 { class: "text-[15px] font-semibold text-beet-text-primary", "{t.settings_dc_title()}" }
             Messages { error: error(), success: success() }
             for count in [saves()] {
                 // A post, so a submit the app fails to catch never puts the password in the
                 // address.
                 form { key: "{count}", method: "post", class: "space-y-3", onsubmit: submit,
                     div {
-                        label { r#for: "airdcpp-url", class: LABEL_CLASS, "AirDC++ address" }
+                        label { r#for: "airdcpp-url", class: LABEL_CLASS, "{t.settings_dc_url_label()}" }
                         TextInput {
                             id: "airdcpp-url",
                             name: URL,
                             value: settings.url.clone(),
                             placeholder: "http://airdcpp:5600",
-                            aria_label: "AirDC++ address",
+                            aria_label: t.settings_dc_url_label(),
                             no_autocorrect: true,
                             class: "bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
                         }
                     }
                     div {
-                        label { r#for: "airdcpp-username", class: LABEL_CLASS, "AirDC++ user name" }
+                        label { r#for: "airdcpp-username", class: LABEL_CLASS, "{t.settings_dc_username_label()}" }
                         TextInput {
                             id: "airdcpp-username",
                             name: USERNAME,
                             value: settings.username.clone(),
-                            placeholder: "The web user Soulbeet signs in as",
-                            aria_label: "AirDC++ user name",
+                            placeholder: t.settings_dc_username_placeholder(),
+                            aria_label: t.settings_dc_username_label(),
                             no_autocorrect: true,
                             class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
                         }
                     }
                     div {
-                        label { r#for: "airdcpp-password", class: LABEL_CLASS, "AirDC++ password" }
+                        label { r#for: "airdcpp-password", class: LABEL_CLASS, "{t.settings_dc_password_label()}" }
                         SecretInput {
                             id: "airdcpp-password",
                             name: PASSWORD,
                             placeholder: password_hint,
-                            aria_label: "AirDC++ password",
+                            aria_label: t.settings_dc_password_label(),
                             autocomplete: "new-password",
                         }
                     }
@@ -157,73 +159,78 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             class: PRIMARY_BUTTON_CLASS,
                             r#type: "submit",
                             disabled: saving(),
-                            if saving() { "Saving..." } else { "Save Direct Connect" }
+                            if saving() { "{t.settings_common_saving()}" } else { "{t.settings_dc_save_btn()}" }
                         }
                         button {
                             class: FORM_SECONDARY_BUTTON_CLASS,
                             r#type: "button",
                             disabled: checking(),
                             onclick: run_check,
-                            if checking() { "Checking..." } else { "Check AirDC++" }
+                            if checking() { "{t.settings_status_checking_dots()}" } else { "{t.settings_dc_check_btn()}" }
                         }
                     }
                 }
             }
             if let Some(found) = report() {
-                {check_lines(&found)}
+                {check_lines(&found, t)}
             }
         }
     }
 }
 
 /// What a check found, one line each.
-fn check_lines(report: &SidecarReport) -> Element {
+fn check_lines(report: &SidecarReport, t: Translator) -> Element {
+    let unknown = t.settings_dc_unknown();
     let yes_no = |flag: Option<bool>, yes: &str, no: &str| match flag {
         Some(true) => yes.to_string(),
         Some(false) => no.to_string(),
-        None => "unknown".to_string(),
+        None => unknown.to_string(),
     };
     let mut lines: Vec<(&str, String)> = Vec::new();
     if let Some(version) = &report.client_version {
-        lines.push(("Client", version.clone()));
+        lines.push((t.settings_dc_row_client(), version.clone()));
     }
     lines.push((
-        "Hubs",
-        format!("{} of {} connected", report.hubs_connected, report.hubs),
+        t.settings_dc_row_hubs(),
+        t.settings_dc_hubs_connected(report.hubs_connected, report.hubs),
     ));
     lines.push((
-        "Connections",
+        t.settings_dc_row_connections(),
         yes_no(
             report.passive,
-            "passive: peers that take no incoming connection either cannot send",
-            "active",
+            t.settings_dc_conn_passive(),
+            t.settings_dc_conn_active(),
         ),
     ));
     lines.push((
-        "Shared files",
+        t.settings_dc_row_shared_files(),
         report
             .shared_files
-            .map_or("unknown".into(), |n| n.to_string()),
+            .map_or_else(|| unknown.to_string(), |n| n.to_string()),
     ));
     lines.push((
-        "Partial sharing",
+        t.settings_dc_row_partial_sharing(),
         yes_no(
             report.partial_sharing,
-            "on: other peers can fetch parts of a file while it downloads",
-            "off",
+            t.settings_dc_partial_on(),
+            t.settings_dc_partial_off(),
         ),
     ));
     if let Some(folder) = &report.download_directory {
         let same = yes_no(
             report.same_folder,
-            "the folder Soulbeet downloads into",
-            "not the folder Soulbeet downloads into",
+            t.settings_dc_folder_same(),
+            t.settings_dc_folder_different(),
         );
-        lines.push(("Download folder", format!("{folder} ({same})")));
+        lines.push((t.settings_dc_row_download_folder(), format!("{folder} ({same})")));
     }
     lines.push((
-        "Web user",
-        yes_no(report.admin_user, "an AirDC++ admin", "not an admin"),
+        t.settings_dc_row_web_user(),
+        yes_no(
+            report.admin_user,
+            t.settings_dc_user_admin(),
+            t.settings_dc_user_not_admin(),
+        ),
     ));
     rsx! {
         div { class: "space-y-1 pt-1",
@@ -232,7 +239,7 @@ fn check_lines(report: &SidecarReport) -> Element {
                     p { class: "text-[13px] leading-[1.4] text-beet-crimson-text", "{problem}" }
                 },
                 None => rsx! {
-                    p { class: "text-[13px] leading-[1.4] text-beet-leaf-text", "Soulbeet can use this AirDC++" }
+                    p { class: "text-[13px] leading-[1.4] text-beet-leaf-text", "{t.settings_dc_check_ok()}" }
                 },
             }
             for (label, value) in lines {

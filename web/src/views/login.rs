@@ -149,6 +149,7 @@ fn should_auto_proxy_login(
 
 #[component]
 fn LoginLoadingCard(status_label: &'static str) -> Element {
+    let t = ui::use_i18n();
     rsx! {
         div { class: "flex flex-col items-center justify-center min-h-dvh px-4 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2rem+env(safe-area-inset-bottom,0px))] bg-beet-canvas text-beet-text-primary font-display",
             div { class: "w-full max-w-[400px] bg-beet-surface-low border border-beet-border-subtle rounded-[16px] p-7",
@@ -161,7 +162,7 @@ fn LoginLoadingCard(status_label: &'static str) -> Element {
                         "Soulbeet"
                     }
                     p { class: "text-sm text-beet-text-secondary mt-1",
-                        "Sign in to your personal studio"
+                        "{t.auth_subtitle()}"
                     }
                 }
                 div {
@@ -176,22 +177,38 @@ fn LoginLoadingCard(status_label: &'static str) -> Element {
     }
 }
 
-fn login_loading_status(
+fn login_loading_status_localized(
     options_ready: bool,
     auto_proxy_pending: bool,
     proxy_attempting: bool,
+    t: ui::Translator,
 ) -> Option<&'static str> {
     if !options_ready {
-        Some("Loading sign-in options...")
+        Some(t.auth_loading_options())
     } else if auto_proxy_pending || proxy_attempting {
-        Some("Signing in with Single Sign-On...")
+        Some(t.auth_sso_proxy_signing_in())
     } else {
         None
     }
 }
 
+#[cfg(test)]
+fn login_loading_status(
+    options_ready: bool,
+    auto_proxy_pending: bool,
+    proxy_attempting: bool,
+) -> Option<&'static str> {
+    login_loading_status_localized(
+        options_ready,
+        auto_proxy_pending,
+        proxy_attempting,
+        ui::Translator(ui::Locale::En),
+    )
+}
+
 #[component]
 fn LoginView(sso_error: Option<String>, return_to: Option<String>) -> Element {
+    let t = ui::use_i18n();
     let mut auth = use_auth();
     // A server that cannot answer just shows no single sign-on or proxy button.
     let options = use_resource(get_login_options);
@@ -285,9 +302,12 @@ fn LoginView(sso_error: Option<String>, return_to: Option<String>) -> Element {
         *proxy_attempted.read(),
     );
 
-    if let Some(status_label) =
-        login_loading_status(options_ready, auto_proxy_pending, *proxy_attempting.read())
-    {
+    if let Some(status_label) = login_loading_status_localized(
+        options_ready,
+        auto_proxy_pending,
+        *proxy_attempting.read(),
+        t,
+    ) {
         return rsx! {
             LoginLoadingCard { status_label }
         };
@@ -303,6 +323,17 @@ fn LoginView(sso_error: Option<String>, return_to: Option<String>) -> Element {
             return_to,
             proxy_login: proxy_auth_enabled.then_some(on_proxy_login),
             proxy_attempting: *proxy_attempting.read(),
+            footer: Some(rsx! {
+                ui::CompactLanguagePicker {
+                    open_upward: true,
+                    on_select: move |choice: Option<ui::Locale>| {
+                        if choice.is_some_and(|loc| loc.is_pseudo()) {
+                            return;
+                        }
+                        ui::write_stored_locale(choice);
+                    },
+                }
+            }),
         }
     }
 }

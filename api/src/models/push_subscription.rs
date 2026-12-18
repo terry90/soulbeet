@@ -15,6 +15,7 @@ pub struct PushSubscriptionRow {
     pub p256dh: String,
     pub auth: String,
     pub user_agent: Option<String>,
+    pub locale: Option<String>,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub failure_count: i64,
@@ -31,6 +32,7 @@ pub(crate) async fn upsert_in(
     p256dh: &str,
     auth: &str,
     user_agent: Option<&str>,
+    locale: Option<&str>,
     now: i64,
 ) -> Result<(), String> {
     let id = Uuid::new_v4().to_string();
@@ -46,13 +48,14 @@ pub(crate) async fn upsert_in(
 
     sqlx::query(
         "INSERT INTO push_subscriptions (
-            id, user_id, platform, endpoint, p256dh, auth, user_agent, created_at, last_used_at, failure_count
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            id, user_id, platform, endpoint, p256dh, auth, user_agent, locale, created_at, last_used_at, failure_count
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(endpoint) DO UPDATE SET
             platform = excluded.platform,
             p256dh = excluded.p256dh,
             auth = excluded.auth,
             user_agent = excluded.user_agent,
+            locale = COALESCE(excluded.locale, push_subscriptions.locale),
             last_used_at = excluded.last_used_at,
             failure_count = 0",
     )
@@ -63,6 +66,7 @@ pub(crate) async fn upsert_in(
     .bind(p256dh)
     .bind(auth)
     .bind(user_agent)
+    .bind(locale)
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -146,7 +150,7 @@ pub(crate) async fn list_for_user_in(
     user_id: &str,
 ) -> Result<Vec<PushSubscriptionRow>, String> {
     sqlx::query_as::<_, PushSubscriptionRow>(
-        "SELECT id, user_id, platform, endpoint, p256dh, auth, user_agent, created_at, last_used_at, failure_count
+        "SELECT id, user_id, platform, endpoint, p256dh, auth, user_agent, locale, created_at, last_used_at, failure_count
          FROM push_subscriptions
          WHERE user_id = ?
          ORDER BY created_at DESC",
@@ -229,11 +233,14 @@ mod tests {
             "p256-a",
             "auth-a",
             Some("Mozilla"),
+            Some("fr"),
             100,
         )
         .await
         .unwrap();
-        assert_eq!(list_for_user_in(&db, "u-alice").await.unwrap().len(), 1);
+        let alice_initial = list_for_user_in(&db, "u-alice").await.unwrap();
+        assert_eq!(alice_initial.len(), 1);
+        assert_eq!(alice_initial[0].locale.as_deref(), Some("fr"));
 
         // Bob subscribes with the same browser endpoint -> ownership transfers cleanly.
         upsert_in(
@@ -244,6 +251,7 @@ mod tests {
             "p256-b",
             "auth-b",
             Some("Mozilla"),
+            Some("de"),
             200,
         )
         .await
@@ -252,6 +260,7 @@ mod tests {
         let bob_subs = list_for_user_in(&db, "u-bob").await.unwrap();
         assert_eq!(bob_subs.len(), 1);
         assert_eq!(bob_subs[0].p256dh, "p256-b");
+        assert_eq!(bob_subs[0].locale.as_deref(), Some("de"));
 
         // Failure threshold prunes on the 5th consecutive failure.
         let sub_id = bob_subs[0].id.clone();
@@ -275,6 +284,7 @@ mod tests {
                 "p256",
                 "auth",
                 None,
+                None,
                 1000 + i,
             )
             .await
@@ -296,10 +306,10 @@ mod tests {
 
         let ep_a = "https://push.example/sub/alice-1";
         let ep_b = "https://push.example/sub/bob-1";
-        upsert_in(&db, "u-alice", "web", ep_a, "p256-a", "auth-a", None, 100)
+        upsert_in(&db, "u-alice", "web", ep_a, "p256-a", "auth-a", None, None, 100)
             .await
             .unwrap();
-        upsert_in(&db, "u-bob", "web", ep_b, "p256-b", "auth-b", None, 100)
+        upsert_in(&db, "u-bob", "web", ep_b, "p256-b", "auth-b", None, None, 100)
             .await
             .unwrap();
 

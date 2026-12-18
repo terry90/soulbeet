@@ -97,15 +97,15 @@ impl SettingsTab {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, t: ui::Translator) -> &'static str {
         match self {
-            Self::General => "General & Playback",
-            Self::Library => "Library & Quality",
-            Self::Discovery => "Discovery & Taste",
-            Self::Account => "Account & Apps",
-            Self::Users => "Users & Libraries",
-            Self::Connections => "Connections & Backends",
-            Self::System => "System & Health",
+            Self::General => t.settings_tab_general(),
+            Self::Library => t.settings_tab_library(),
+            Self::Discovery => t.settings_tab_discovery(),
+            Self::Account => t.settings_tab_account(),
+            Self::Users => t.settings_tab_users(),
+            Self::Connections => t.settings_tab_connections(),
+            Self::System => t.settings_tab_system(),
         }
     }
 
@@ -169,6 +169,7 @@ fn resolve_settings_tab(tab_param: Option<&str>, is_admin: bool) -> SettingsTab 
 
 #[component]
 pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
+    let t = ui::use_i18n();
     let SsoLinkNotice(sso_notice) = use_context();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
@@ -219,23 +220,23 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
         div { class: "w-full max-w-5xl mx-auto space-y-6 text-beet-text-primary",
             header { class: "space-y-1",
                 h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] text-beet-text-primary font-display",
-                    "Settings"
+                    "{t.settings_title()}"
                 }
                 p { class: "text-[13.5px] leading-[1.45] text-beet-text-secondary",
-                    "Tune playback, library quality, discovery playlists, and server connections."
+                    "{t.settings_subtitle()}"
                 }
             }
 
             // 2-column Studio Settings workspace on md+, horizontal scrollable pills on mobile
-            div { class: "grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
+            div { class: "grid grid-cols-1 md:grid-cols-[248px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
                 // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
                 nav {
                     role: "tablist",
-                    aria_label: "Settings sections",
+                    aria_label: "{t.settings_sections_aria()}",
                     class: "md:sticky md:top-6 -mx-4 px-4 md:mx-0 md:px-0 flex md:flex-col gap-1.5 md:gap-4 overflow-x-auto md:overflow-visible pb-1 md:pb-0 no-scrollbar",
                     div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0",
                         span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            "Personal"
+                            "{t.settings_rail_personal()}"
                         }
                         for tab in SettingsTab::PERSONAL {
                             RailTabButton {
@@ -268,7 +269,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
 
                     div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0 md:pt-3 md:border-t md:border-beet-border-subtle",
                         span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            if is_admin { "Administration" } else { "Server" }
+                            if is_admin { "{t.settings_rail_administration()}" } else { "{t.settings_rail_server()}" }
                         }
                         for &tab in admin_tabs {
                             RailTabButton {
@@ -304,6 +305,7 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                     class: "min-w-0 max-w-[740px] space-y-8",
                     match active {
                         SettingsTab::General => rsx! {
+                            LanguagePanel {}
                             AppearancePanel {}
                             BrowserNotificationsPanel {}
                             PlaybackAudioPanel {}
@@ -396,6 +398,7 @@ fn RailTabButton(
     onkeydown: EventHandler<KeyboardEvent>,
     onmounted: EventHandler<MountedEvent>,
 ) -> Element {
+    let t = ui::use_i18n();
     let tab_id = tab.id();
     let state_cls = if active {
         "bg-beet-leaf-solid md:bg-beet-surface text-beet-leaf-ink md:text-beet-text-primary border-beet-leaf-solid md:border-beet-border-default font-semibold"
@@ -416,14 +419,14 @@ fn RailTabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "inline-flex items-center md:w-full gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
+            class: "inline-flex items-center md:w-full min-w-0 gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
             onmounted: move |e| onmounted.call(e),
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
                 TabIcon { tab }
             }
-            span { "{tab.label()}" }
+            span { class: "min-w-0 truncate", "{tab.label(t)}" }
         }
     }
 }
@@ -488,32 +491,110 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum LanguageSaveFeedback {
+    Saved,
+    Error(String),
+}
+
+/// Display language selector under Settings > General, synced to `user_settings.locale`
+/// and `localStorage['soulbeet_locale']` (dev-only pseudo-localization stays client-local).
+#[component]
+fn LanguagePanel() -> Element {
+    let t = ui::use_i18n();
+    let mut settings = use_settings();
+    let mut feedback = use_signal(|| None::<LanguageSaveFeedback>);
+    let mut save_gen = use_signal(|| 0u64);
+
+    rsx! {
+        SettingsSection {
+            title: t.settings_language_section(),
+            div { class: "bg-beet-surface-low border border-beet-border-subtle rounded-[12px] px-4 sm:px-5 py-4 space-y-2.5",
+                ui::LanguageSelector {
+                    id: "web-settings-language",
+                    on_select: move |choice: Option<ui::Locale>| {
+                        if choice.is_some_and(|loc| loc.is_pseudo()) {
+                            feedback.set(None);
+                            return;
+                        }
+                        ui::write_stored_locale(choice);
+                        let raw_tag = choice
+                            .map(|loc| loc.bcp47().to_string())
+                            .unwrap_or_else(|| "auto".to_string());
+                        let gen = save_gen.peek().wrapping_add(1);
+                        save_gen.set(gen);
+                        feedback.set(None);
+                        spawn(async move {
+                            let res = settings
+                                .update(UpdateUserSettings {
+                                    locale: Some(raw_tag),
+                                    ..Default::default()
+                                })
+                                .await;
+                            if *save_gen.peek() != gen {
+                                return;
+                            }
+                            match res {
+                                Ok(_) => feedback.set(Some(LanguageSaveFeedback::Saved)),
+                                Err(err) => {
+                                    feedback.set(Some(LanguageSaveFeedback::Error(friendly_error(
+                                        &err,
+                                    ))));
+                                }
+                            }
+                        });
+                    },
+                }
+                if let Some(ref state) = feedback() {
+                    match state {
+                        LanguageSaveFeedback::Saved => rsx! {
+                            p {
+                                role: "status",
+                                class: "text-[12px] text-beet-leaf-text",
+                                "{t.settings_saved()}"
+                            }
+                        },
+                        LanguageSaveFeedback::Error(msg) => rsx! {
+                            p {
+                                role: "alert",
+                                class: "text-[12px] text-beet-crimson-text",
+                                "{msg}"
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Appearance & Display settings panel (True-Black OLED mode, persisted in localStorage).
 #[component]
 fn AppearancePanel() -> Element {
+    let t = ui::use_i18n();
     let OledMode(oled_mode) = use_context();
     let enabled = oled_mode();
 
     rsx! {
         SettingsSection {
-            title: "Appearance",
+            title: t.settings_appearance_section(),
             header_right: Some(rsx! {
-                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
             }),
             SettingList {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "True-Black OLED Mode"
+                            "{t.settings_appearance_oled_label()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Replace midnight violet backgrounds with pure black surfaces (#000000) to save battery on OLED screens."
+                            "{t.settings_appearance_oled_description()}"
                         }
                     }
                     Toggle {
                         on: enabled,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "True-Black OLED Mode",
+                        aria_label: t.settings_appearance_oled_label(),
                         onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
                     }
                 }
@@ -554,6 +635,7 @@ async fn resolve_verified_push_status(
 /// Web Push browser notifications opt-in card under Settings > General.
 #[component]
 fn BrowserNotificationsPanel() -> Element {
+    let t = ui::use_i18n();
     #[cfg(feature = "web")]
     let auth = crate::auth::use_auth();
     #[cfg(feature = "web")]
@@ -585,50 +667,50 @@ fn BrowserNotificationsPanel() -> Element {
     #[cfg(feature = "web")]
     let (badge, subtitle, can_toggle, is_subscribed) = match status.read().as_ref() {
         None => (
-            rsx! { SettingBadge { label: "Checking", tone: BadgeTone::Muted } },
-            "Checking notification support for this browser...".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_checking(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_checking().to_string(),
             false,
             false,
         ),
         Some(st) if !st.secure_context => (
-            rsx! { SettingBadge { label: "HTTPS required", tone: BadgeTone::Muted } },
-            "Browser notifications require HTTPS (in-app notifications are active).".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_https(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_https().to_string(),
             false,
             false,
         ),
         Some(st) if st.ios_needs_home_screen => (
-            rsx! { SettingBadge { label: "Home Screen", tone: BadgeTone::Muted } },
-            "Add Soulbeet to your Home Screen to enable notifications.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_home_screen(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_ios().to_string(),
             false,
             false,
         ),
         Some(st) if !st.supported || st.permission == "unsupported" => (
-            rsx! { SettingBadge { label: "Unavailable", tone: BadgeTone::Muted } },
-            "Not supported in this browser.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_unavailable(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_unsupported().to_string(),
             false,
             false,
         ),
         Some(st) if st.permission == "denied" => (
-            rsx! { SettingBadge { label: "Blocked", tone: BadgeTone::Crimson, dot: true } },
-            "Blocked in browser settings. Allow notifications for this site to get alerts when tabs are closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_blocked(), tone: BadgeTone::Crimson, dot: true } },
+            t.settings_notifications_status_denied().to_string(),
             false,
             false,
         ),
         Some(st) if st.key_mismatch => (
-            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
-            "Notification settings refreshed on the server. Turn on alerts again for this browser.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_refreshed().to_string(),
             true,
             false,
         ),
         Some(st) if st.subscribed => (
-            rsx! { SettingBadge { label: "Active", tone: BadgeTone::Leaf, dot: true } },
-            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_active(), tone: BadgeTone::Leaf, dot: true } },
+            t.settings_notifications_status_ready().to_string(),
             true,
             true,
         ),
         Some(_) => (
-            rsx! { SettingBadge { label: "Off", tone: BadgeTone::Muted } },
-            "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
+            t.settings_notifications_status_ready().to_string(),
             true,
             false,
         ),
@@ -636,8 +718,8 @@ fn BrowserNotificationsPanel() -> Element {
 
     #[cfg(not(feature = "web"))]
     let (badge, subtitle, can_toggle, is_subscribed) = (
-        rsx! { SettingBadge { label: "This browser", tone: BadgeTone::Muted } },
-        "Get notified on this browser when someone shares music with you, even when Soulbeet is closed.".to_string(),
+        rsx! { SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted } },
+        t.settings_notifications_status_ready().to_string(),
         false,
         false,
     );
@@ -654,7 +736,7 @@ fn BrowserNotificationsPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Browser Notifications",
+            title: t.settings_notifications_section(),
             header_right: Some(badge),
             if let Some((is_ok, msg)) = current_notice {
                 div {
@@ -673,7 +755,7 @@ fn BrowserNotificationsPanel() -> Element {
                         div { class: "flex items-center gap-2",
                             IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Shared Music Alerts"
+                                "{t.settings_notifications_shared_title()}"
                             }
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
@@ -688,7 +770,7 @@ fn BrowserNotificationsPanel() -> Element {
                         Toggle {
                             on: is_subscribed,
                             on_class: "bg-beet-leaf-solid",
-                            aria_label: "Browser notifications for shared music",
+                            aria_label: t.settings_notifications_shared_aria(),
                             disabled: !can_toggle,
                             onclick: move |_| {
                                 #[cfg(feature = "web")]
@@ -751,7 +833,7 @@ fn BrowserNotificationsPanel() -> Element {
                                                         Ok(()) => {
                                                             notice.set(Some((
                                                                 true,
-                                                                "Browser notifications enabled for this device.".to_string(),
+                                                                t.settings_notifications_enabled_notice().to_string(),
                                                             )));
                                                         }
                                                         Err(err) => {
@@ -765,11 +847,11 @@ fn BrowserNotificationsPanel() -> Element {
                                                 }
                                                 Ok(crate::push_bridge::PushSubscribeResult::Failed(code)) => {
                                                     let msg = match code.as_str() {
-                                                        "insecure_context" => "Browser notifications require HTTPS (in-app notifications are active).",
-                                                        "ios_install_required" => "Add Soulbeet to your Home Screen to enable notifications.",
-                                                        "unsupported" => "Not supported in this browser.",
-                                                        "denied" => "Blocked in browser settings.",
-                                                        _ => "Notification permission was not granted.",
+                                                        "insecure_context" => t.settings_notifications_status_https(),
+                                                        "ios_install_required" => t.settings_notifications_status_ios(),
+                                                        "unsupported" => t.settings_notifications_status_unsupported(),
+                                                        "denied" => t.settings_notifications_status_denied_short(),
+                                                        _ => t.settings_notifications_permission_not_granted(),
                                                     };
                                                     notice.set(Some((
                                                         false,
@@ -820,15 +902,18 @@ fn BrowserNotificationsPanel() -> Element {
 /// the top bar keeps extra space for search and the notification bell).
 #[component]
 fn SessionSignOutPanel() -> Element {
+    let t = ui::use_i18n();
     let mut auth = crate::auth::use_auth();
     let mut studio = crate::web_player::use_studio();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let username = auth.username().unwrap_or_else(|| "your account".to_string());
+    let username = auth
+        .username()
+        .unwrap_or_else(|| t.settings_session_your_account().to_string());
 
     rsx! {
         SettingsSection {
-            title: "Session",
+            title: t.settings_session_section(),
             if let Some(err_msg) = error() {
                 div {
                     role: "alert",
@@ -840,10 +925,10 @@ fn SessionSignOutPanel() -> Element {
                 SettingRow {
                     div { class: "min-w-0 flex-1 space-y-0.5",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Sign out"
+                            "{t.nav_sign_out()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary truncate",
-                            "Signed in as {username}"
+                            "{t.settings_session_signed_in_as(&username)}"
                         }
                     }
                     button {
@@ -866,9 +951,8 @@ fn SessionSignOutPanel() -> Element {
                                         clear_persisted_web_session();
                                     }
                                     Err(err) => {
-                                        error.set(Some(format!(
-                                            "Sign-out failed: {}",
-                                            friendly_error(&err)
+                                        error.set(Some(t.settings_session_sign_out_failed(
+                                            friendly_error(&err),
                                         )));
                                         busy.set(false);
                                     }
@@ -880,7 +964,7 @@ fn SessionSignOutPanel() -> Element {
                         } else {
                             IconLogOut { size: 15 }
                         }
-                        span { "Sign Out" }
+                        span { "{t.settings_session_sign_out_btn()}" }
                     }
                 }
             }
@@ -900,9 +984,36 @@ fn format_preamp_db(db: f32) -> String {
     }
 }
 
+fn replaygain_mode_label(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => t.settings_audio_rg_off(),
+        ReplayGainMode::Track => t.settings_audio_rg_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_album(),
+        ReplayGainMode::Auto => t.settings_audio_rg_auto(),
+    }
+}
+
+fn replaygain_mode_description(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
+        ReplayGainMode::Track => t.settings_audio_rg_desc_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_desc_album(),
+        ReplayGainMode::Auto => t.settings_audio_rg_desc_auto(),
+    }
+}
+
+fn endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static str {
+    match feel {
+        EndlessFeel::Tight => t.player_endless_feel_tight(),
+        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
+        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
+    }
+}
+
 /// Playback & Loudness settings panel (ReplayGain mode + Preamp dB, persisted in localStorage).
 #[component]
 fn PlaybackAudioPanel() -> Element {
+    let t = ui::use_i18n();
     let player = use_player();
     let mode = player.replay_gain_mode();
     let preamp_db = sanitize_preamp_db(player.replay_gain_preamp_db());
@@ -911,28 +1022,28 @@ fn PlaybackAudioPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Audio & Loudness",
+            title: t.settings_audio_section(),
             header_right: Some(rsx! {
-                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
             }),
             SettingList {
                 SettingRow { stack: true,
                     div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "ReplayGain Normalization"
+                                "{t.settings_audio_replaygain_label()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "{mode.description()}"
+                                "{replaygain_mode_description(mode, t)}"
                             }
                         }
                         SegmentedControl {
-                            aria_label: "ReplayGain mode",
+                            aria_label: t.settings_audio_replaygain_aria(),
                             value: mode.as_str().to_string(),
                             full_width_mobile: true,
                             options: ReplayGainMode::ALL
                                 .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .map(|o| SegmentOption::new(o.as_str(), replaygain_mode_label(o, t)))
                                 .collect(),
                             on_change: move |val: String| {
                                 if let Some(opt) = ReplayGainMode::ALL.into_iter().find(|o| o.as_str() == val) {
@@ -951,10 +1062,10 @@ fn PlaybackAudioPanel() -> Element {
                             label {
                                 r#for: "replaygain-preamp-slider",
                                 class: "text-[14px] font-medium text-beet-text-primary block",
-                                "Preamp Gain"
+                                "{t.settings_audio_preamp_label()}"
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary",
-                                "Headroom adjustment applied alongside ReplayGain tags."
+                                "{t.settings_audio_preamp_description()}"
                             }
                         }
                         div { class: "flex items-center gap-2 shrink-0",
@@ -964,7 +1075,7 @@ fn PlaybackAudioPanel() -> Element {
                                     r#type: "button",
                                     class: "h-[22px] px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                     onclick: move |_| player.set_replay_gain_preamp_db(0.0),
-                                    "Reset"
+                                    "{t.settings_audio_reset()}"
                                 }
                             }
                         }
@@ -979,7 +1090,7 @@ fn PlaybackAudioPanel() -> Element {
                             step: "0.5",
                             value: "{preamp_db}",
                             disabled: is_off,
-                            aria_label: "ReplayGain preamp in decibels",
+                            aria_label: "{t.settings_audio_preamp_aria()}",
                             class: "flex-1 accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
                             oninput: move |evt| {
                                 if let Ok(val) = evt.value().parse::<f32>() {
@@ -998,6 +1109,7 @@ fn PlaybackAudioPanel() -> Element {
 /// Endless Playback preferences panel under Settings > General & Playback.
 #[component]
 fn EndlessPlaybackPanel() -> Element {
+    let t = ui::use_i18n();
     let mut settings = use_settings();
     let current = settings.get().unwrap_or_default();
 
@@ -1063,7 +1175,7 @@ fn EndlessPlaybackPanel() -> Element {
                     batch_sig.set(saved.endless_batch_size.clamp(1, 20));
                     trigger_sig.set(saved.endless_trigger_remaining.clamp(1, 10));
                     include_disc_sig.set(saved.endless_include_discovery);
-                    feedback.set(Some((true, "Saved".to_string())));
+                    feedback.set(Some((true, t.settings_saved().to_string())));
                 }
                 Err(err) => {
                     if let Some(s) = settings.get() {
@@ -1086,35 +1198,29 @@ fn EndlessPlaybackPanel() -> Element {
     let trigger_remaining = trigger_sig();
     let include_discovery = include_disc_sig();
     let feel_desc = match feel {
-        EndlessFeel::Tight => {
-            "Stays close to the current track's sound, tempo, and mood."
-        }
-        EndlessFeel::Balanced => {
-            "Blends similar-sounding tracks with a gradual drift across artists and genres."
-        }
-        EndlessFeel::Adventurous => {
-            "Branches wider across related artists, tags, and deeper library cuts."
-        }
+        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
+        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
+        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
     };
 
     let error_banner = feedback()
         .and_then(|(ok, msg)| (!ok).then_some(msg));
 
     let header_status = if saving() {
-        rsx! { SettingBadge { label: "Saving", tone: BadgeTone::Muted } }
+        rsx! { SettingBadge { label: t.settings_endless_saving(), tone: BadgeTone::Muted } }
     } else if error_banner.is_some() {
-        rsx! { SettingBadge { label: "Error", tone: BadgeTone::Crimson, dot: true } }
+        rsx! { SettingBadge { label: t.settings_endless_error(), tone: BadgeTone::Crimson, dot: true } }
     } else if feedback().is_some() {
-        rsx! { SettingBadge { label: "Saved", tone: BadgeTone::Leaf, dot: true } }
+        rsx! { SettingBadge { label: t.settings_saved(), tone: BadgeTone::Leaf, dot: true } }
     } else {
-        rsx! { SettingBadge { label: "Synced", tone: BadgeTone::Leaf } }
+        rsx! { SettingBadge { label: t.settings_endless_synced(), tone: BadgeTone::Leaf } }
     };
 
     let dim_cls = if enabled { "" } else { "opacity-55" };
 
     rsx! {
         SettingsSection {
-            title: "Endless Playback",
+            title: t.settings_endless_section(),
             header_right: Some(header_status),
             if let Some(err_msg) = error_banner {
                 div {
@@ -1130,17 +1236,17 @@ fn EndlessPlaybackPanel() -> Element {
                         div { class: "flex items-center gap-2",
                             IconSparkles { size: 15, class: "text-beet-leaf-text shrink-0".to_string() }
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Queue Continuation"
+                                "{t.settings_endless_continuation_label()}"
                             }
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Automatically queue matching library tracks when your Up Next queue runs low."
+                            "{t.settings_endless_continuation_description()}"
                         }
                     }
                     Toggle {
                         on: enabled,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Endless Playback",
+                        aria_label: t.settings_endless_section(),
                         onclick: move |_| {
                             let next = !enabled;
                             enabled_sig.set(next);
@@ -1159,19 +1265,19 @@ fn EndlessPlaybackPanel() -> Element {
                     div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "Selection Feel"
+                                "{t.settings_endless_feel_label()}"
                             }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
                                 "{feel_desc}"
                             }
                         }
                         SegmentedControl {
-                            aria_label: "Endless feel",
+                            aria_label: t.player_endless_feel_aria(),
                             value: feel.as_str().to_string(),
                             full_width_mobile: true,
                             options: EndlessFeel::ALL
                                 .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .map(|o| SegmentOption::new(o.as_str(), endless_feel_label(o, t)))
                                 .collect(),
                             on_change: move |val: String| {
                                 let opt = EndlessFeel::from_str_lossy(&val);
@@ -1191,11 +1297,11 @@ fn EndlessPlaybackPanel() -> Element {
                 div { class: "grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-beet-border-subtle {dim_cls}",
                     div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
                         div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "Batch Size" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "Tracks added per refill" }
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_batch_size()}" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_batch_size_hint()}" }
                         }
                         NumberStepper {
-                            aria_label: "Endless batch size",
+                            aria_label: t.settings_endless_batch_size_aria(),
                             value: batch_size,
                             min: 1,
                             max: 20,
@@ -1210,11 +1316,11 @@ fn EndlessPlaybackPanel() -> Element {
                     }
                     div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
                         div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "Refill Trigger" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "Remaining queue tracks" }
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_refill_trigger()}" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_refill_trigger_hint()}" }
                         }
                         NumberStepper {
-                            aria_label: "Endless refill trigger",
+                            aria_label: t.settings_endless_refill_trigger_aria(),
                             value: trigger_remaining,
                             min: 1,
                             max: 10,
@@ -1234,16 +1340,16 @@ fn EndlessPlaybackPanel() -> Element {
                     class: dim_cls.to_string(),
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "Include Unreviewed Discovery Picks"
+                            "{t.settings_endless_include_discovery_label()}"
                         }
                         p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "Weave unreviewed Discovery picks into Endless queues alongside your library."
+                            "{t.settings_endless_include_discovery_description()}"
                         }
                     }
                     Toggle {
                         on: include_discovery,
                         on_class: "bg-beet-leaf-solid",
-                        aria_label: "Include unreviewed Discovery picks",
+                        aria_label: t.settings_endless_include_discovery_aria(),
                         onclick: move |_| {
                             let next = !include_discovery;
                             include_disc_sig.set(next);
@@ -1259,20 +1365,21 @@ fn EndlessPlaybackPanel() -> Element {
     }
 }
 
-fn sonic_state_badge(state: SonicIndexerState) -> (&'static str, BadgeTone) {
+fn sonic_state_badge(state: SonicIndexerState, t: ui::Translator) -> (&'static str, BadgeTone) {
     match state {
-        SonicIndexerState::Idle => ("Idle", BadgeTone::Leaf),
-        SonicIndexerState::Indexing => ("Analyzing", BadgeTone::Accent),
-        SonicIndexerState::Yielding => ("Waiting", BadgeTone::Gold),
-        SonicIndexerState::Paused => ("Paused", BadgeTone::Muted),
-        SonicIndexerState::Disabled => ("Off", BadgeTone::Muted),
-        SonicIndexerState::Unavailable => ("Unavailable", BadgeTone::Muted),
+        SonicIndexerState::Idle => (t.settings_sonic_state_idle(), BadgeTone::Leaf),
+        SonicIndexerState::Indexing => (t.settings_sonic_state_indexing(), BadgeTone::Accent),
+        SonicIndexerState::Yielding => (t.settings_sonic_state_yielding(), BadgeTone::Gold),
+        SonicIndexerState::Paused => (t.settings_sonic_state_paused(), BadgeTone::Muted),
+        SonicIndexerState::Disabled => (t.settings_status_off(), BadgeTone::Muted),
+        SonicIndexerState::Unavailable => (t.settings_sonic_state_unavailable(), BadgeTone::Muted),
     }
 }
 
 /// Audio Analysis status & admin controls panel under Settings > System & Health.
 #[component]
 fn AudioAnalysisPanel() -> Element {
+    let t = ui::use_i18n();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
 
@@ -1337,18 +1444,18 @@ fn AudioAnalysisPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Audio Analysis",
+            title: t.settings_sonic_title(),
             header_right: Some(rsx! {
                 button {
                     r#type: "button",
-                    aria_label: "Refresh audio analysis status",
+                    aria_label: "{t.settings_sonic_refresh_aria()}",
                     class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                     onclick: move |_| {
                         let next = poll_tick.peek().wrapping_add(1);
                         poll_tick.set(next);
                     },
                     IconRefreshCw { size: 12 }
-                    span { "Refresh" }
+                    span { "{t.settings_common_refresh()}" }
                 }
             }),
             SettingList {
@@ -1362,24 +1469,24 @@ fn AudioAnalysisPanel() -> Element {
                             div { class: "flex items-center gap-2 flex-wrap",
                                 p { class: "text-[14px] font-medium text-beet-text-primary",
                                     if status.state == SonicIndexerState::Disabled {
-                                        "Audio analysis is turned off on this server"
+                                        "{t.settings_sonic_disabled_title()}"
                                     } else {
-                                        "Audio analysis is unavailable on this server"
+                                        "{t.settings_sonic_unavailable_title()}"
                                     }
                                 }
-                                SettingBadge { label: sonic_state_badge(status.state).0, tone: BadgeTone::Muted, mono: true }
+                                SettingBadge { label: sonic_state_badge(status.state, t).0, tone: BadgeTone::Muted, mono: true }
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                 if status.state == SonicIndexerState::Disabled {
-                                    "Soulbeet skips audio analysis and leaves saved results unused. Endless Playback still uses your library, genres, and related artists."
+                                    "{t.settings_sonic_disabled_desc()}"
                                 } else {
-                                    "The full edition can match songs by how they sound. Endless Playback still works using your library, genres, and related artists."
+                                    "{t.settings_sonic_unavailable_desc()}"
                                 }
                             }
                         }
                     } else {
                         {
-                            let (pill_label, pill_tone) = sonic_state_badge(status.state);
+                            let (pill_label, pill_tone) = sonic_state_badge(status.state, t);
                             let pct: u64 = status
                                 .analyzed_tracks
                                 .saturating_mul(100)
@@ -1402,9 +1509,9 @@ fn AudioAnalysisPanel() -> Element {
                                     if is_paused {
                                         p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                             if is_admin {
-                                                "Saved matches still work. Analysis stays paused after a restart until you resume or analyze the library again."
+                                                "{t.settings_sonic_paused_admin()}"
                                             } else {
-                                                "Saved matches still work. Analysis stays paused until an admin resumes it."
+                                                "{t.settings_sonic_paused_user()}"
                                             }
                                         }
                                     }
@@ -1412,14 +1519,14 @@ fn AudioAnalysisPanel() -> Element {
                                     div { class: "space-y-2",
                                         div { class: "flex flex-wrap items-center justify-between gap-2 text-[12.5px]",
                                             span { class: "tabular-nums-mono font-medium text-beet-text-primary",
-                                                "{status.analyzed_tracks} / {status.total_tracks} tracks analyzed ({pct}%)"
+                                                "{t.settings_sonic_progress(status.analyzed_tracks, status.total_tracks, pct)}"
                                             }
                                             div { class: "flex items-center gap-3 tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                 if status.pending_tracks > 0 {
-                                                    span { "{status.pending_tracks} pending" }
+                                                    span { "{t.settings_sonic_pending(status.pending_tracks)}" }
                                                 }
                                                 if status.failed_tracks > 0 {
-                                                    span { class: "text-beet-crimson-text", "{status.failed_tracks} failed" }
+                                                    span { class: "text-beet-crimson-text", "{t.settings_folder_admin_stat_failed(status.failed_tracks)}" }
                                                 }
                                             }
                                         }
@@ -1433,10 +1540,10 @@ fn AudioAnalysisPanel() -> Element {
 
                                     if let Some(ref err) = status.last_error {
                                         if is_admin {
-                                            p { class: "text-[12.5px] text-beet-crimson-text", "Last error: {err}" }
+                                            p { class: "text-[12.5px] text-beet-crimson-text", "{t.settings_sonic_last_error(err)}" }
                                         } else {
                                             p { class: "text-[12.5px] text-beet-text-secondary",
-                                                "Audio analysis hit an issue on a recent track. Your library and playback are unaffected."
+                                                "{t.settings_sonic_error_user_notice()}"
                                             }
                                         }
                                     }
@@ -1460,21 +1567,21 @@ fn AudioAnalysisPanel() -> Element {
                                                             SonicControlAction::Pause
                                                         });
                                                     },
-                                                    if is_paused { "Resume" } else { "Pause" }
+                                                    if is_paused { "{t.settings_sonic_resume()}" } else { "{t.settings_sonic_pause()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     disabled: control_busy(),
                                                     class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                                     onclick: move |_| send_control.call(SonicControlAction::Rescan),
-                                                    "Analyze Library Again"
+                                                    "{t.settings_sonic_rescan_btn()}"
                                                 }
                                             }
 
                                             div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
-                                                span { class: "text-[12.5px] font-medium text-beet-text-secondary whitespace-nowrap", "Tracks at a time" }
+                                                span { class: "text-[12.5px] font-medium text-beet-text-secondary whitespace-nowrap", "{t.settings_sonic_workers_label()}" }
                                                 SegmentedControl {
-                                                    aria_label: "Tracks to analyze at a time",
+                                                    aria_label: t.settings_sonic_workers_aria(),
                                                     value: status.workers.to_string(),
                                                     disabled: control_busy(),
                                                     options: (1u8..=4u8)
@@ -1499,7 +1606,7 @@ fn AudioAnalysisPanel() -> Element {
                     SettingRow {
                         div { class: "flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                             IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
-                            span { "Checking audio analysis status..." }
+                            span { "{t.settings_sonic_checking_status()}" }
                         }
                     }
                 }
@@ -1518,17 +1625,23 @@ fn StorageHealthPanel() -> Element {
     }
 }
 
+#[cfg(test)]
 fn severity_pill(level: HealthLevel) -> (&'static str, BadgeTone) {
+    severity_pill_in(level, ui::Translator(ui::Locale::En))
+}
+
+fn severity_pill_in(level: HealthLevel, t: ui::Translator) -> (&'static str, BadgeTone) {
     match level {
-        HealthLevel::Broken => ("Broken", BadgeTone::Crimson),
-        HealthLevel::Degraded => ("Warning", BadgeTone::Gold),
-        HealthLevel::Ready => ("Ready", BadgeTone::Leaf),
-        HealthLevel::Checking => ("Checking", BadgeTone::Muted),
+        HealthLevel::Broken => (t.settings_status_broken(), BadgeTone::Crimson),
+        HealthLevel::Degraded => (t.settings_status_warning(), BadgeTone::Gold),
+        HealthLevel::Ready => (t.settings_status_ready(), BadgeTone::Leaf),
+        HealthLevel::Checking => (t.settings_status_checking(), BadgeTone::Muted),
     }
 }
 
 #[component]
 pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
+    let t = ui::use_i18n();
     let auto_open = matches!(storage.level, HealthLevel::Degraded | HealthLevel::Broken);
     let mut open = use_signal(|| auto_open);
     let mut last_auto_open = use_signal(|| auto_open);
@@ -1543,16 +1656,16 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
     }));
 
     let (summary, summary_tone) = match storage.level {
-        HealthLevel::Checking => ("Checking...", BadgeTone::Muted),
-        HealthLevel::Ready => ("Healthy", BadgeTone::Leaf),
-        HealthLevel::Degraded => ("Warnings detected", BadgeTone::Gold),
-        HealthLevel::Broken => ("Storage error", BadgeTone::Crimson),
+        HealthLevel::Checking => (t.settings_status_checking_dots(), BadgeTone::Muted),
+        HealthLevel::Ready => (t.settings_storage_healthy(), BadgeTone::Leaf),
+        HealthLevel::Degraded => (t.settings_storage_warnings(), BadgeTone::Gold),
+        HealthLevel::Broken => (t.settings_storage_error(), BadgeTone::Crimson),
     };
     let has_details = !storage.issues.is_empty() || !storage.facts.is_empty();
 
     rsx! {
         SettingsSection {
-            title: "Storage & Mount Health",
+            title: t.settings_storage_title(),
             header_right: Some(rsx! {
                 SettingBadge { label: summary, tone: summary_tone, dot: true }
             }),
@@ -1561,10 +1674,10 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                     div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3",
                         div { class: "min-w-0 flex-1 space-y-1",
                             p { class: "text-[14px] font-medium text-beet-text-primary",
-                                "Data & Downloads Volumes"
+                                "{t.settings_storage_volumes_title()}"
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]",
-                                "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
+                                "{t.settings_storage_volumes_desc()}"
                             }
                         }
                         if has_details {
@@ -1573,7 +1686,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                 class: "inline-flex items-center justify-center h-9 min-h-[36px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12.5px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer shrink-0 self-start sm:self-center",
                                 aria_expanded: if open() { "true" } else { "false" },
                                 onclick: move |_| open.toggle(),
-                                if open() { "Hide details" } else { "Show details" }
+                                if open() { "{t.settings_common_hide_details()}" } else { "{t.settings_common_show_details()}" }
                             }
                         }
                     }
@@ -1584,7 +1697,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                 ul { class: "space-y-2.5",
                                     for issue in storage.issues.iter() {
                                         {
-                                            let (sev_label, sev_tone) = severity_pill(issue.severity);
+                                            let (sev_label, sev_tone) = severity_pill_in(issue.severity, t);
                                             rsx! {
                                                 li { class: "space-y-1",
                                                     div { class: "flex items-center gap-2 flex-wrap",

@@ -62,11 +62,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.ForegroundShareBannerUi
 import org.soulbeet.app.NotificationsInboxUiState
+import org.soulbeet.app.R
 import org.soulbeet.app.ShareHistoryUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
@@ -211,7 +214,7 @@ internal fun ShareBottomSheet(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Loading household recipients...",
+                                text = stringResource(R.string.android_share_loading_recipients),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -243,7 +246,7 @@ internal fun ShareBottomSheet(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text(
-                                        text = "Retry",
+                                        text = stringResource(R.string.android_common_retry),
                                         style = type.bodySm,
                                         color = colors.textPrimary,
                                     )
@@ -253,13 +256,15 @@ internal fun ShareBottomSheet(
                     }
 
                     shareState.shareableTrackCount == 0 -> {
-                        val blockedTitle = when (shareState.target) {
-                            is ShareTarget.Album -> "Cannot share this album"
-                            is ShareTarget.Track -> "Cannot share this track"
-                        }
+                        val blockedTitle = stringResource(
+                            when (shareState.target) {
+                                is ShareTarget.Album -> R.string.android_share_cannot_album
+                                is ShareTarget.Track -> R.string.android_share_cannot_track
+                            },
+                        )
                         val blockedDetail = shareState.blockedMessage
                             ?.takeIf { it.isNotBlank() }
-                            ?: "This item is not eligible for sharing from your personal library."
+                            ?: stringResource(R.string.android_share_ineligible_fallback)
                         Surface(
                             color = colors.goldSurface,
                             shape = SoulbeetShapes.md,
@@ -293,7 +298,7 @@ internal fun ShareBottomSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Close",
+                                text = stringResource(R.string.android_common_close),
                                 style = type.body,
                                 color = colors.textPrimary,
                             )
@@ -308,7 +313,7 @@ internal fun ShareBottomSheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "No household recipients available. Other users need a library folder and incoming shares enabled.",
+                                text = stringResource(R.string.android_share_no_recipients),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(16.dp),
@@ -323,7 +328,7 @@ internal fun ShareBottomSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Close",
+                                text = stringResource(R.string.android_common_close),
                                 style = type.body,
                                 color = colors.textPrimary,
                             )
@@ -338,10 +343,9 @@ internal fun ShareBottomSheet(
 
                         if (shareState.unshareableTrackCount > 0) {
                             val skipped = shareState.unshareableTrackCount
-                            val noun = if (skipped == 1) "track" else "tracks"
                             val detail = shareState.blockedMessage
                                 ?.takeIf { it.isNotBlank() }
-                                ?: "Some tracks cannot be shared and will be skipped."
+                                ?: stringResource(R.string.android_share_skipped_fallback)
                             Surface(
                                 color = colors.goldSurface,
                                 shape = SoulbeetShapes.md,
@@ -349,7 +353,12 @@ internal fun ShareBottomSheet(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "$skipped $noun will be skipped. $detail",
+                                    text = pluralStringResource(
+                                        R.plurals.android_plural_share_skipped,
+                                        skipped,
+                                        skipped,
+                                        detail,
+                                    ),
                                     style = type.bodySm,
                                     color = colors.gold,
                                     modifier = Modifier.padding(12.dp),
@@ -364,7 +373,7 @@ internal fun ShareBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "HOUSEHOLD RECIPIENTS",
+                                    text = stringResource(R.string.android_share_recipients_upper),
                                     style = type.monoXs,
                                     color = colors.textMuted,
                                 )
@@ -376,7 +385,13 @@ internal fun ShareBottomSheet(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text(
-                                        text = if (allSelected) "Clear all" else "Select all",
+                                        text = stringResource(
+                                            if (allSelected) {
+                                                R.string.android_share_clear_all
+                                            } else {
+                                                R.string.android_share_select_all
+                                            },
+                                        ),
                                         style = type.bodySm,
                                         color = if (shareState.isSubmitting) colors.textDisabled else colors.leafText,
                                     )
@@ -393,7 +408,11 @@ internal fun ShareBottomSheet(
                             items(shareState.recipients, key = { "share_rec_${it.userId}" }) { recipient ->
                                 val alreadyHas = recipient.alreadyHasAll()
                                 val partialLabel = if (recipient.hasPartial()) {
-                                    "Has ${recipient.ownedTrackCount} of ${recipient.totalTrackCount}"
+                                    stringResource(
+                                        R.string.android_share_has_of_total,
+                                        recipient.ownedTrackCount.toString(),
+                                        recipient.totalTrackCount.toString(),
+                                    )
                                 } else {
                                     null
                                 }
@@ -429,7 +448,7 @@ internal fun ShareBottomSheet(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Check,
-                                                    contentDescription = "Already in library",
+                                                    contentDescription = stringResource(R.string.android_share_already_in_lib_cd),
                                                     tint = colors.leafText,
                                                     modifier = Modifier.size(18.dp),
                                                 )
@@ -477,7 +496,7 @@ internal fun ShareBottomSheet(
                                                 border = BorderStroke(1.dp, colors.borderDefault),
                                             ) {
                                                 Text(
-                                                    text = "IN LIBRARY",
+                                                    text = stringResource(R.string.android_common_in_library_upper),
                                                     style = type.monoXs,
                                                     color = colors.textSecondary,
                                                     maxLines = 1,
@@ -508,10 +527,12 @@ internal fun ShareBottomSheet(
 
                         if (everyoneHasIt) {
                             Text(
-                                text = when (shareState.target) {
-                                    is ShareTarget.Album -> "Everyone already has all tracks of this album in their library."
-                                    is ShareTarget.Track -> "Everyone already has this track in their library."
-                                },
+                                text = stringResource(
+                                    when (shareState.target) {
+                                        is ShareTarget.Album -> R.string.android_share_everyone_has_album
+                                        is ShareTarget.Track -> R.string.android_share_everyone_has_track
+                                    },
+                                ),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -524,7 +545,7 @@ internal fun ShareBottomSheet(
                                     .heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = "Close",
+                                    text = stringResource(R.string.android_common_close),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
@@ -547,10 +568,14 @@ internal fun ShareBottomSheet(
                             }
 
                             val selectedCount = shareState.selectedRecipientIds.size
-                            val ctaLabel = when {
-                                selectedCount == 0 -> "Share"
-                                selectedCount == 1 -> "Share with 1 user"
-                                else -> "Share with $selectedCount users"
+                            val ctaLabel = if (selectedCount == 0) {
+                                stringResource(R.string.android_common_share)
+                            } else {
+                                pluralStringResource(
+                                    R.plurals.android_plural_share_with_users,
+                                    selectedCount,
+                                    selectedCount,
+                                )
                             }
 
                             Button(
@@ -575,7 +600,7 @@ internal fun ShareBottomSheet(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text(text = "Sharing...", style = type.body)
+                                    Text(text = stringResource(R.string.android_share_sharing), style = type.body)
                                 } else {
                                     Icon(
                                         imageVector = Icons.Filled.Share,
@@ -606,10 +631,12 @@ private fun ShareTargetHeader(target: ShareTarget) {
     val type = LocalSoulbeetTypography.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = when (target) {
-                is ShareTarget.Track -> "Share Track"
-                is ShareTarget.Album -> "Share Album"
-            },
+            text = stringResource(
+                when (target) {
+                    is ShareTarget.Track -> R.string.android_share_track_title
+                    is ShareTarget.Album -> R.string.android_share_album_title
+                },
+            ),
             style = type.titleMd,
             color = colors.textPrimary,
         )
@@ -649,7 +676,11 @@ private fun ShareTargetHeader(target: ShareTarget) {
                         border = BorderStroke(1.dp, colors.borderDefault),
                     ) {
                         Text(
-                            text = if (target.trackCount == 1) "1 TRACK" else "${target.trackCount} TRACKS",
+                            text = pluralStringResource(
+                                R.plurals.android_plural_tracks_upper,
+                                target.trackCount,
+                                target.trackCount,
+                            ),
                             style = type.monoXs,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -687,13 +718,15 @@ private fun ShareResultContent(
         hasPartialFailure -> colors.gold
         else -> colors.leafText
     }
-    val bannerTitle = when {
-        allFailed -> "Share failed"
-        hasPartialFailure -> "Share completed with issues"
-        result.sharedCount > 0uL -> "Shared successfully"
-        result.alreadyInLibraryCount > 0uL -> "Already in recipient library"
-        else -> "Share completed"
-    }
+    val bannerTitle = stringResource(
+        when {
+            allFailed -> R.string.android_share_result_failed
+            hasPartialFailure -> R.string.android_share_result_partial
+            result.sharedCount > 0uL -> R.string.android_share_result_success
+            result.alreadyInLibraryCount > 0uL -> R.string.android_share_result_existing
+            else -> R.string.android_share_result_done
+        },
+    )
 
     Surface(
         color = bannerBg,
@@ -717,20 +750,20 @@ private fun ShareResultContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${result.sharedCount} SHARED",
+                    text = stringResource(R.string.android_share_count_shared_upper, result.sharedCount.toInt()),
                     style = type.monoXs,
                     color = colors.leafText,
                 )
                 if (result.alreadyInLibraryCount > 0uL) {
                     Text(
-                        text = "${result.alreadyInLibraryCount} EXISTING",
+                        text = stringResource(R.string.android_share_count_existing_upper, result.alreadyInLibraryCount.toInt()),
                         style = type.monoXs,
                         color = colors.textSecondary,
                     )
                 }
                 if (result.failedCount > 0uL) {
                     Text(
-                        text = "${result.failedCount} FAILED",
+                        text = stringResource(R.string.android_share_count_failed_upper, result.failedCount.toInt()),
                         style = type.monoXs,
                         color = colors.crimsonText,
                     )
@@ -766,13 +799,13 @@ private fun ShareResultContent(
             items(recipientSummaries, key = { "res_${it.recipientUserId}" }) { summary ->
                 val (badgeLabel, badgeBg, badgeFg) = when {
                     summary.failedCount > 0 && summary.sharedCount == 0 && summary.existingCount == 0 ->
-                        Triple("FAILED", colors.crimsonSurface, colors.crimsonText)
+                        Triple(stringResource(R.string.android_share_status_failed), colors.crimsonSurface, colors.crimsonText)
                     summary.failedCount > 0 ->
-                        Triple("PARTIAL", colors.goldSurface, colors.gold)
+                        Triple(stringResource(R.string.android_share_status_partial), colors.goldSurface, colors.gold)
                     summary.sharedCount > 0 ->
-                        Triple("SHARED", colors.leafSurface, colors.leafText)
+                        Triple(stringResource(R.string.android_share_status_shared), colors.leafSurface, colors.leafText)
                     else ->
-                        Triple("IN LIBRARY", colors.surfaceHigh, colors.textSecondary)
+                        Triple(stringResource(R.string.android_common_in_library_upper), colors.surfaceHigh, colors.textSecondary)
                 }
 
                 Surface(
@@ -820,9 +853,9 @@ private fun ShareResultContent(
                         if (totalRows > 1 || !summary.linkMode.isNullOrBlank()) {
                             val parts = buildList {
                                 if (totalRows > 1) {
-                                    if (summary.sharedCount > 0) add("${summary.sharedCount} shared")
-                                    if (summary.existingCount > 0) add("${summary.existingCount} already in library")
-                                    if (summary.failedCount > 0) add("${summary.failedCount} failed")
+                                    if (summary.sharedCount > 0) add(stringResource(R.string.android_share_summary_shared, summary.sharedCount))
+                                    if (summary.existingCount > 0) add(stringResource(R.string.android_share_summary_existing, summary.existingCount))
+                                    if (summary.failedCount > 0) add(stringResource(R.string.android_share_summary_failed, summary.failedCount))
                                 }
                                 summary.linkMode?.takeIf { it.isNotBlank() }?.let {
                                     add(formatShareLinkMode(it))
@@ -867,7 +900,7 @@ private fun ShareResultContent(
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(6.dp))
-        Text(text = "Done", style = type.body)
+        Text(text = stringResource(R.string.android_common_done), style = type.body)
     }
 }
 
@@ -913,7 +946,7 @@ internal fun ShareHistorySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Shared Music History",
+                        text = stringResource(R.string.android_settings_share_history),
                         style = type.titleMd,
                         color = colors.textPrimary,
                     )
@@ -931,7 +964,7 @@ internal fun ShareHistorySheet(
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Refresh share history",
+                                contentDescription = stringResource(R.string.android_share_refresh_history_cd),
                                 tint = colors.textSecondary,
                             )
                         }
@@ -944,9 +977,9 @@ internal fun ShareHistorySheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val tabs = listOf(
-                        FfiShareDirection.ALL to "All",
-                        FfiShareDirection.INCOMING to "Received",
-                        FfiShareDirection.OUTGOING to "Sent",
+                        FfiShareDirection.ALL to stringResource(R.string.android_search_filter_all),
+                        FfiShareDirection.INCOMING to stringResource(R.string.android_share_dir_received),
+                        FfiShareDirection.OUTGOING to stringResource(R.string.android_share_dir_sent),
                     )
                     tabs.forEach { (dir, label) ->
                         val selected = historyState.direction == dir
@@ -996,7 +1029,7 @@ internal fun ShareHistorySheet(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Loading share history...",
+                                text = stringResource(R.string.android_share_loading_history),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -1028,7 +1061,7 @@ internal fun ShareHistorySheet(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text(
-                                        text = "Retry",
+                                        text = stringResource(R.string.android_common_retry),
                                         style = type.bodySm,
                                         color = colors.textPrimary,
                                     )
@@ -1038,11 +1071,13 @@ internal fun ShareHistorySheet(
                     }
 
                     historyState.entries.isEmpty() -> {
-                        val emptyText = when (historyState.direction) {
-                            FfiShareDirection.ALL -> "No shared tracks yet."
-                            FfiShareDirection.INCOMING -> "No received shares yet."
-                            FfiShareDirection.OUTGOING -> "No sent shares yet."
-                        }
+                        val emptyText = stringResource(
+                            when (historyState.direction) {
+                                FfiShareDirection.ALL -> R.string.android_share_empty_all
+                                FfiShareDirection.INCOMING -> R.string.android_share_empty_received
+                                FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
+                            },
+                        )
                         Surface(
                             color = colors.surface,
                             shape = SoulbeetShapes.md,
@@ -1174,7 +1209,7 @@ private fun ShareHistoryCard(
                     if (canOpen) {
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Preview shared music",
+                            contentDescription = stringResource(R.string.android_share_preview_cd),
                             tint = colors.textMuted,
                             modifier = Modifier.size(18.dp),
                         )
@@ -1183,7 +1218,7 @@ private fun ShareHistoryCard(
             }
 
             Text(
-                text = entry.title.ifBlank { "Untitled track" },
+                text = entry.title.ifBlank { stringResource(R.string.android_common_untitled_track) },
                 style = type.body,
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -1202,7 +1237,7 @@ private fun ShareHistoryCard(
 
             if (isMigration) {
                 Text(
-                    text = "Migrated from legacy folder",
+                    text = stringResource(R.string.android_share_migrated_note),
                     style = type.bodySm,
                     color = colors.textMuted,
                     maxLines = 1,
@@ -1241,6 +1276,7 @@ private fun ShareHistoryCard(
     }
 }
 
+@Composable
 private fun resolveHistoryBadge(
     entry: FfiShareHistoryEntry,
     direction: FfiShareDirection,
@@ -1254,18 +1290,26 @@ private fun resolveHistoryBadge(
 ): Triple<String, Color, Color> {
     val originLower = entry.origin.trim().lowercase(Locale.ROOT)
     if (originLower == "migration" || originLower == "migrated") {
-        return Triple("Migrated", migratedBg, migratedFg)
+        return Triple(stringResource(R.string.android_share_badge_migrated), migratedBg, migratedFg)
     }
     return when (direction) {
-        FfiShareDirection.OUTGOING -> Triple("Sent to ${entry.recipientUsername}", sentBg, sentFg)
-        FfiShareDirection.INCOMING -> Triple("From ${entry.senderUsername}", receivedBg, receivedFg)
+        FfiShareDirection.OUTGOING -> Triple(
+            stringResource(R.string.android_share_sent_to, entry.recipientUsername),
+            sentBg,
+            sentFg,
+        )
+        FfiShareDirection.INCOMING -> Triple(
+            stringResource(R.string.android_share_from_user, entry.senderUsername),
+            receivedBg,
+            receivedFg,
+        )
         FfiShareDirection.ALL -> {
             val current = currentUsername.trim()
             when {
                 current.isNotEmpty() && entry.senderUsername.equals(current, ignoreCase = true) ->
-                    Triple("Sent to ${entry.recipientUsername}", sentBg, sentFg)
+                    Triple(stringResource(R.string.android_share_sent_to, entry.recipientUsername), sentBg, sentFg)
                 current.isNotEmpty() && entry.recipientUsername.equals(current, ignoreCase = true) ->
-                    Triple("From ${entry.senderUsername}", receivedBg, receivedFg)
+                    Triple(stringResource(R.string.android_share_from_user, entry.senderUsername), receivedBg, receivedFg)
                 else ->
                     Triple("${entry.senderUsername} -> ${entry.recipientUsername}", sentBg, sentFg)
             }
@@ -1337,7 +1381,7 @@ internal fun ForegroundShareBannerCard(
                 shape = SoulbeetShapes.full,
             ) {
                 Text(
-                    text = "View",
+                    text = stringResource(R.string.android_common_view),
                     style = type.monoXs,
                     color = colors.leafText,
                     maxLines = 1,
@@ -1351,7 +1395,7 @@ internal fun ForegroundShareBannerCard(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = "Dismiss notification banner",
+                    contentDescription = stringResource(R.string.android_share_dismiss_banner_cd),
                     tint = colors.textMuted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1404,7 +1448,7 @@ internal fun NotificationsInboxSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Notifications",
+                        text = stringResource(R.string.android_topbar_notifications_cd),
                         style = type.titleMd,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
@@ -1421,7 +1465,7 @@ internal fun NotificationsInboxSheet(
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = "Mark all read",
+                                    text = stringResource(R.string.android_share_mark_all_read),
                                     style = type.bodySm,
                                     color = colors.leafText,
                                     maxLines = 1,
@@ -1443,7 +1487,7 @@ internal fun NotificationsInboxSheet(
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Refresh notifications",
+                                    contentDescription = stringResource(R.string.android_share_refresh_notifs_cd),
                                     tint = colors.textSecondary,
                                 )
                             }
@@ -1469,7 +1513,7 @@ internal fun NotificationsInboxSheet(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Checking for shared music...",
+                                text = stringResource(R.string.android_share_checking_shared),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -1501,7 +1545,7 @@ internal fun NotificationsInboxSheet(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text(
-                                        text = "Retry",
+                                        text = stringResource(R.string.android_common_retry),
                                         style = type.bodySm,
                                         color = colors.textPrimary,
                                     )
@@ -1531,12 +1575,12 @@ internal fun NotificationsInboxSheet(
                                     modifier = Modifier.size(28.dp),
                                 )
                                 Text(
-                                    text = "All caught up",
+                                    text = stringResource(R.string.android_common_all_caught_up),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = "When someone in your household shares music with you, it will appear here.",
+                                    text = stringResource(R.string.android_share_inbox_empty_body),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.Center,
@@ -1662,7 +1706,7 @@ private fun NotificationInboxCard(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = "Dismiss notification",
+                    contentDescription = stringResource(R.string.android_share_dismiss_notif_cd),
                     tint = colors.textMuted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1732,7 +1776,7 @@ internal fun SharedBatchSheet(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Loading shared music...",
+                                text = stringResource(R.string.android_share_loading_shared),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -1764,15 +1808,15 @@ internal fun SharedBatchSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 text = if (fallback.senderUsername.isNotBlank()) {
-                                    "Shared by ${fallback.senderUsername}"
+                                    stringResource(R.string.android_share_shared_by, fallback.senderUsername)
                                 } else {
-                                    "Shared Music"
+                                    stringResource(R.string.android_notif_channel_shared_music)
                                 },
                                 style = type.monoXs,
                                 color = colors.leafText,
                             )
                             Text(
-                                text = fallback.leadTitle ?: fallback.title.ifBlank { "Shared music" },
+                                text = fallback.leadTitle ?: fallback.title.ifBlank { stringResource(R.string.android_notif_channel_shared_music) },
                                 style = type.titleMd,
                                 color = colors.textPrimary,
                                 maxLines = 2,
@@ -1794,12 +1838,12 @@ internal fun SharedBatchSheet(
                             HorizontalDivider(color = colors.borderSubtle)
                             if (cachedTrack != null) {
                                 Text(
-                                    text = "Available offline on this device.",
+                                    text = stringResource(R.string.android_share_available_offline),
                                     style = type.bodySm,
                                     color = colors.leafText,
                                 )
                                 SharedBatchBulkActionBar(
-                                    primaryLabel = "Play Now",
+                                    primaryLabel = stringResource(R.string.android_common_play_now),
                                     enabled = true,
                                     isHydrating = sharedState.isHydratingAction,
                                     showOpenAlbum = false,
@@ -1816,7 +1860,7 @@ internal fun SharedBatchSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "Connect to your server to view shared music.",
+                                        text = stringResource(R.string.android_share_connect_to_view),
                                         style = type.bodySm,
                                         color = colors.textSecondary,
                                         modifier = Modifier.padding(14.dp),
@@ -1830,14 +1874,14 @@ internal fun SharedBatchSheet(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp),
                                 ) {
-                                    Text(text = "Close", style = type.body, color = colors.textPrimary)
+                                    Text(text = stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
                                 }
                             }
                         }
                     }
 
                     else -> {
-                        val errorText = sharedState.error ?: "Could not load shared music."
+                        val errorText = sharedState.error ?: stringResource(R.string.android_share_load_error)
                         Surface(
                             color = if (sharedState.isNotFound) colors.surface else colors.crimsonSurface,
                             shape = SoulbeetShapes.md,
@@ -1867,7 +1911,7 @@ internal fun SharedBatchSheet(
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp),
                                     ) {
-                                        Text(text = "Close", style = type.body, color = colors.textPrimary)
+                                        Text(text = stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
                                     }
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1879,7 +1923,7 @@ internal fun SharedBatchSheet(
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp),
                                         ) {
-                                            Text(text = "Retry", style = type.bodySm, color = colors.textPrimary)
+                                            Text(text = stringResource(R.string.android_common_retry), style = type.bodySm, color = colors.textPrimary)
                                         }
                                         OutlinedButton(
                                             onClick = onDismiss,
@@ -1889,7 +1933,7 @@ internal fun SharedBatchSheet(
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp),
                                         ) {
-                                            Text(text = "Close", style = type.bodySm, color = colors.textSecondary)
+                                            Text(text = stringResource(R.string.android_common_close), style = type.bodySm, color = colors.textSecondary)
                                         }
                                     }
                                 }
@@ -1933,36 +1977,40 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
     val hasAlbumLink = remember(detail) {
         !detail.albumId.isNullOrBlank() || detail.tracks.any { !it.albumId.isNullOrBlank() }
     }
-    val eyebrow = remember(detail) {
-        if (detail.isRecipient) {
-            "Shared by ${detail.senderUsername.ifBlank { "Someone" }}"
-        } else {
-            val recipients = detail.recipientUsernames
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .joinToString(", ")
-                .ifBlank { "your household" }
-            "Shared with $recipients"
-        }
+    val someoneLabel = stringResource(R.string.android_share_someone)
+    val householdLabel = stringResource(R.string.android_share_your_household)
+    val eyebrow = if (detail.isRecipient) {
+        stringResource(R.string.android_share_shared_by, detail.senderUsername.ifBlank { someoneLabel })
+    } else {
+        val recipients = detail.recipientUsernames
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(", ")
+            .ifBlank { householdLabel }
+        stringResource(R.string.android_share_shared_with, recipients)
     }
-    val heading = remember(detail) {
+    val heading = run {
         val albumTitle = detail.albumName?.trim()?.takeIf { it.isNotEmpty() }
         when {
             detail.isAlbum && albumTitle != null -> albumTitle
-            detail.tracks.size == 1 -> detail.tracks.first().title.ifBlank { "Shared Track" }
-            else -> "${detail.tracks.size} Shared Tracks"
+            detail.tracks.size == 1 -> detail.tracks.first().title.ifBlank { stringResource(R.string.android_share_single_track_title) }
+            else -> pluralStringResource(R.plurals.android_plural_shared_tracks_title, detail.tracks.size, detail.tracks.size)
         }
     }
     val leadArtist = remember(detail) {
         detail.tracks.firstOrNull()?.artist?.trim().orEmpty()
     }
     val timestampLabel = remember(detail.createdAt) { formatShareTimestamp(detail.createdAt) }
-    val subtitle = remember(detail, leadArtist, timestampLabel) {
+    val albumTrackCountText = if (detail.isAlbum && detail.tracks.isNotEmpty()) {
+        pluralStringResource(R.plurals.android_plural_tracks, detail.tracks.size, detail.tracks.size)
+    } else {
+        null
+    }
+    val subtitle = remember(detail, leadArtist, timestampLabel, albumTrackCountText) {
         buildList {
             if (leadArtist.isNotBlank()) add(leadArtist)
-            if (detail.isAlbum && detail.tracks.isNotEmpty()) {
-                val n = detail.tracks.size
-                add(if (n == 1) "1 track" else "$n tracks")
+            if (albumTrackCountText != null) {
+                add(albumTrackCountText)
             } else if (!detail.isAlbum && detail.tracks.size == 1) {
                 detail.tracks.first().album.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }
@@ -2023,11 +2071,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = if (count == 1) {
-                    "1 track was already in your library"
-                } else {
-                    "$count tracks were already in your library"
-                },
+                text = pluralStringResource(R.plurals.android_plural_already_in_library, count, count),
                 style = type.bodySm,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2057,7 +2101,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
                     )
                 }
                 Text(
-                    text = "Finishing up in your library...",
+                    text = stringResource(R.string.android_share_finishing_library),
                     style = type.bodySm,
                     color = colors.gold,
                     modifier = Modifier.weight(1f),
@@ -2069,7 +2113,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = "Refresh",
+                        text = stringResource(R.string.android_common_refresh),
                         style = type.bodySm,
                         color = colors.gold,
                         maxLines = 1,
@@ -2119,9 +2163,13 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
     }
 
     val primaryLabel = when {
-        readyTracks.size <= 1 -> "Play Now"
-        detail.alreadyOwnedCount > 0u -> "Play ${readyTracks.size} New Tracks"
-        else -> "Play All"
+        readyTracks.size <= 1 -> stringResource(R.string.android_common_play_now)
+        detail.alreadyOwnedCount > 0u -> pluralStringResource(
+            R.plurals.android_plural_play_new_tracks,
+            readyTracks.size,
+            readyTracks.size,
+        )
+        else -> stringResource(R.string.android_common_play_all)
     }
 
     if (readyTracks.isEmpty() && detail.indexingCount == 0u) {
@@ -2135,7 +2183,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
                 .heightIn(min = 48.dp),
         ) {
             Text(
-                text = "Close",
+                text = stringResource(R.string.android_common_close),
                 style = type.body,
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -2196,7 +2244,7 @@ private fun SharedBatchTrackRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = track.title.ifBlank { "Untitled track" },
+                    text = track.title.ifBlank { stringResource(R.string.android_common_untitled_track) },
                     style = type.body,
                     color = if (track.status == FfiShareBatchTrackStatus.REMOVED) {
                         colors.textMuted
@@ -2208,7 +2256,7 @@ private fun SharedBatchTrackRow(
                 )
                 if (track.status == FfiShareBatchTrackStatus.REMOVED) {
                     Text(
-                        text = "No longer in your library",
+                        text = stringResource(R.string.android_share_no_longer_in_lib),
                         style = type.bodySm,
                         color = colors.textMuted,
                         maxLines = 1,
@@ -2216,7 +2264,7 @@ private fun SharedBatchTrackRow(
                     )
                 } else if (track.status == FfiShareBatchTrackStatus.INDEXING) {
                     Text(
-                        text = "Finishing up in your library...",
+                        text = stringResource(R.string.android_share_finishing_library),
                         style = type.bodySm,
                         color = colors.gold,
                         maxLines = 1,
@@ -2241,7 +2289,7 @@ private fun SharedBatchTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play ${track.title}",
+                        contentDescription = stringResource(R.string.android_common_play_item_cd, track.title),
                         tint = colors.leafText,
                     )
                 }
@@ -2253,7 +2301,7 @@ private fun SharedBatchTrackRow(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MoreVert,
-                            contentDescription = "More options for ${track.title}",
+                            contentDescription = stringResource(R.string.android_common_more_options_item_cd, track.title),
                             tint = colors.textSecondary,
                         )
                     }
@@ -2263,7 +2311,7 @@ private fun SharedBatchTrackRow(
                         containerColor = colors.surfaceHigh,
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Play Next", style = type.bodySm, color = colors.textPrimary) },
+                            text = { Text(stringResource(R.string.android_common_play_next), style = type.bodySm, color = colors.textPrimary) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Filled.QueuePlayNext,
@@ -2278,7 +2326,7 @@ private fun SharedBatchTrackRow(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Add to Queue", style = type.bodySm, color = colors.textPrimary) },
+                            text = { Text(stringResource(R.string.android_common_add_to_queue), style = type.bodySm, color = colors.textPrimary) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
@@ -2338,7 +2386,7 @@ private fun SharedBatchBulkActionBar(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(text = "Preparing...", style = type.body)
+                Text(text = stringResource(R.string.android_common_preparing), style = type.body)
             } else {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
@@ -2372,7 +2420,7 @@ private fun SharedBatchBulkActionBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Play Next",
+                    text = stringResource(R.string.android_common_play_next),
                     style = type.bodySm,
                     color = if (enabled) colors.textPrimary else colors.textDisabled,
                     maxLines = 1,
@@ -2398,7 +2446,7 @@ private fun SharedBatchBulkActionBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Add to Queue",
+                    text = stringResource(R.string.android_common_add_to_queue),
                     style = type.bodySm,
                     color = if (enabled) colors.textPrimary else colors.textDisabled,
                     maxLines = 1,
@@ -2424,7 +2472,7 @@ private fun SharedBatchBulkActionBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Open Album",
+                    text = stringResource(R.string.android_share_open_album),
                     style = type.bodySm,
                     color = colors.accentText,
                     maxLines = 1,

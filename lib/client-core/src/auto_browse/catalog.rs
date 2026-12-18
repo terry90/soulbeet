@@ -37,10 +37,10 @@ impl Catalog {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(self, t: soulbeet_i18n::Translator) -> &'static str {
         match self {
-            Self::Artists => "Artists",
-            Self::Albums => "Albums",
+            Self::Artists => t.auto_browse_artists(),
+            Self::Albums => t.auto_browse_albums(),
         }
     }
 
@@ -151,6 +151,7 @@ impl AutoBrowseEngine {
             query = query.bind(ids);
         }
         let ranges = query.fetch_all(&self.pool).await?;
+        let t = self.translator();
         Ok(ranges
             .into_iter()
             .enumerate()
@@ -166,7 +167,7 @@ impl AutoBrowseEngine {
                     &title,
                     Some(format!(
                         "{} {}–{}",
-                        catalog.title(),
+                        catalog.title(t),
                         from + 1,
                         from + size as usize
                     )),
@@ -270,6 +271,7 @@ impl AutoBrowseEngine {
             .map(|(id, total, saved)| (id, (total, saved)))
             .collect();
 
+        let t = self.translator();
         Ok(items
             .into_iter()
             .map(|row| {
@@ -282,7 +284,7 @@ impl AutoBrowseEngine {
                             _ => row.artist_name,
                         };
                         let subtitle = if saved > 0 {
-                            format!("{artist} · {}", download_subtitle(total, saved, offline))
+                            format!("{artist} · {}", download_subtitle(t, total, saved, offline))
                         } else {
                             artist
                         };
@@ -290,11 +292,9 @@ impl AutoBrowseEngine {
                     }
                     Catalog::Artists => {
                         let subtitle = if saved > 0 {
-                            download_subtitle(total, saved, offline)
-                        } else if row.count == 1 {
-                            "1 album".to_string()
+                            download_subtitle(t, total, saved, offline)
                         } else {
-                            format!("{} albums", row.count)
+                            t.auto_browse_album_count(row.count.max(0) as u64)
                         };
                         (AutoBrowseKind::Artist, "artist", total, subtitle)
                     }
@@ -315,6 +315,7 @@ impl AutoBrowseEngine {
                     is_offline_ready: saved > 0 && saved == total,
                     is_pending_discovery: false,
                     group_title: None,
+                    group_kind: None,
                     sleeve_slug: None,
                 }
             })

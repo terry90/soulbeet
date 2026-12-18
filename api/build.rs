@@ -70,7 +70,8 @@ fn source_build_id() -> String {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest_dir.parent().unwrap();
     let mut files = Vec::new();
-    collect_sources(root, &mut files);
+    let locales_dir = root.join("locales");
+    collect_sources(root, &locales_dir, &mut files);
     files.sort();
 
     let mut hasher = DefaultHasher::new();
@@ -91,9 +92,9 @@ fn source_build_id() -> String {
     )
 }
 
-/// The Rust sources and manifests under `dir`, outside build output and
-/// hidden folders, and CHANGELOG.md, which the build embeds.
-fn collect_sources(dir: &Path, files: &mut Vec<PathBuf>) {
+/// The Rust sources, manifests, CHANGELOG.md, and localization catalogs under `dir`,
+/// outside build output and hidden folders.
+fn collect_sources(dir: &Path, locales_dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -103,17 +104,19 @@ fn collect_sources(dir: &Path, files: &mut Vec<PathBuf>) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
+        let path = entry.path();
         if kind.is_dir() {
             if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                collect_sources(&entry.path(), files);
+                collect_sources(&path, locales_dir, files);
             }
         } else if kind.is_file()
             && (name.ends_with(".rs")
                 || name == "Cargo.toml"
                 || name == "Cargo.lock"
-                || name == "CHANGELOG.md")
+                || name == "CHANGELOG.md"
+                || (name.ends_with(".json") && path.starts_with(locales_dir)))
         {
-            files.push(entry.path());
+            files.push(path);
         }
     }
 }

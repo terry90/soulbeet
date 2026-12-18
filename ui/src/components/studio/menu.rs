@@ -63,7 +63,7 @@ pub fn restore_focus_to_trigger(trigger_el: Option<MenuTriggerRef>) {
 #[component]
 pub fn StudioMenu(
     aria_label: String,
-    #[props(default = "absolute right-0 top-full mt-1 z-50 w-52".to_string())]
+    #[props(default = "absolute right-0 top-full mt-1 z-50 min-w-52 max-w-[min(18rem,90vw)]".to_string())]
     popover_class: String,
     #[props(default)] header: Option<Element>,
     #[props(default)] trigger_el: Option<MenuTriggerRef>,

@@ -112,6 +112,14 @@ open class FakeCoreClient : CoreClient {
     var syncContextualMixesIfStaleHandler: (suspend (Boolean) -> Boolean)? = null
     val autoChildrenWithOfflineCalls: MutableList<Pair<String, Boolean>> = mutableListOf()
     var autoChildrenWithOfflineHandler: (suspend (String, Boolean) -> List<FfiAutoBrowseNode>)? = null
+    var activeLocaleValue: String = "en"
+    var localePreferenceValue: String? = null
+    var localeDirty: Boolean = false
+    val setActiveLocaleCalls: MutableList<String> = mutableListOf()
+    val setLocalePreferenceCalls: MutableList<String?> = mutableListOf()
+    var bootstrapResponse: FfiClientBootstrap? = null
+    var fetchBootstrapHandler: (suspend () -> FfiClientBootstrap?)? = null
+    var setLocalePreferenceHandler: (suspend (String?) -> Unit)? = null
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
@@ -260,7 +268,40 @@ open class FakeCoreClient : CoreClient {
     ): FfiDownloadOutcome = throw UnsupportedOperationException()
     override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)
     override suspend fun enforceCacheBudget(): ULong = 0uL
-    override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
+    override suspend fun fetchBootstrap(): FfiClientBootstrap? {
+        val boot = fetchBootstrapHandler?.invoke() ?: bootstrapResponse
+        if (boot != null && !localeDirty) {
+            val normalized = boot.locale?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals("auto", ignoreCase = true)
+            }
+            localePreferenceValue = normalized
+            if (normalized != null) {
+                activeLocaleValue = normalized
+            }
+        }
+        return boot
+    }
+    override fun getActiveLocale(): String = activeLocaleValue
+    override fun getLocalePreference(): String? = localePreferenceValue
+    override fun setActiveLocale(bcp47: String) {
+        setActiveLocaleCalls.add(bcp47)
+        activeLocaleValue = bcp47
+    }
+    override suspend fun setLocalePreference(locale: String?) {
+        setLocalePreferenceCalls.add(locale)
+        val handler = setLocalePreferenceHandler
+        if (handler != null) {
+            handler(locale)
+        } else {
+            val normalized = locale?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals("auto", ignoreCase = true)
+            }
+            localePreferenceValue = normalized
+            if (normalized != null) {
+                activeLocaleValue = normalized
+            }
+        }
+    }
     override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
         FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
     override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String =
@@ -592,6 +633,7 @@ open class FakeCoreClient : CoreClient {
             isOfflineReady: Boolean = false,
             isPendingDiscovery: Boolean = false,
             groupTitle: String? = null,
+            groupKind: org.soulbeet.core.FfiAutoBrowseGroupKind? = null,
             sleeveSlug: String? = null,
         ): FfiAutoBrowseNode = FfiAutoBrowseNode(
             id = id,
@@ -605,6 +647,7 @@ open class FakeCoreClient : CoreClient {
             isOfflineReady = isOfflineReady,
             isPendingDiscovery = isPendingDiscovery,
             groupTitle = groupTitle,
+            groupKind = groupKind,
             sleeveSlug = sleeveSlug,
         )
 

@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 pub use crate::settings_context::SearchType;
 
@@ -8,10 +9,14 @@ const NAME: &str = "search_type";
 /// Album or track, as a segmented Midnight Studio radio group.
 #[component]
 pub fn SearchTypeToggle(search_type: Signal<SearchType>) -> Element {
+    let t = use_i18n();
     rsx! {
       fieldset { class: "flex flex-none items-center gap-1 min-w-0 m-0 p-0 border-0",
-        legend { class: "sr-only", "Search for" }
-        for (kind, label) in [(SearchType::Album, "Album"), (SearchType::Track, "Track")] {
+        legend { class: "sr-only", "{t.search_type_legend()}" }
+        for (kind, label) in [
+            (SearchType::Album, t.search_type_album()),
+            (SearchType::Track, t.search_type_track()),
+        ] {
           label {
             key: "{kind.as_str()}",
             class: "relative flex items-center h-[40px] cursor-pointer",

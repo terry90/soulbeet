@@ -1,10 +1,11 @@
 //! How the signed-in user signs in: their password, single sign-on, and the
 //! Navidrome login Soulbeet uses for them.
 
-use api::auth::{sso_unlink_advice, PasswordProof, SignInMethods, SsoLinkResult, NO_PASSWORD};
+use api::auth::{PasswordProof, SignInMethods, SsoLinkResult};
 use api::{change_password, connect_navidrome, start_sso_link, unlink_sso};
 use dioxus::prelude::*;
 use shared::system::NavidromeStatus;
+use soulbeet_i18n::Translator;
 
 use super::panel::{
     Messages, SecretInput, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
@@ -12,7 +13,7 @@ use super::panel::{
 };
 use crate::auth::use_auth;
 use crate::components::friendly_error;
-use crate::submitted_text;
+use crate::{submitted_text, use_i18n};
 
 const NOTE_CLASS: &str = "text-[13px] leading-[1.4] text-beet-text-secondary";
 
@@ -21,22 +22,44 @@ const CURRENT_PASSWORD: &str = "current-password";
 const NEW_PASSWORD: &str = "new-password";
 const CONFIRM_PASSWORD: &str = "confirm-password";
 
+fn sso_link_result_message(result: SsoLinkResult, t: Translator) -> &'static str {
+    match result {
+        SsoLinkResult::Linked => t.settings_sso_result_linked(),
+        SsoLinkResult::AlreadyLinked => t.settings_sso_result_already_linked(),
+        SsoLinkResult::IdentityTaken => t.settings_sso_result_identity_taken(),
+        SsoLinkResult::SessionChanged => t.settings_sso_result_session_changed(),
+        SsoLinkResult::Denied => t.settings_sso_result_denied(),
+        SsoLinkResult::Failed => t.settings_sso_result_failed(),
+    }
+}
+
+fn localized_sso_unlink_advice(navidrome: bool, t: Translator) -> &'static str {
+    if navidrome {
+        t.settings_sso_unlink_advice_navidrome()
+    } else {
+        t.settings_sso_unlink_advice_no_navidrome()
+    }
+}
+
 /// What the link that came back from the provider says, as the panel's
 /// first error or success text.
-fn link_messages(result: Option<SsoLinkResult>) -> (String, String) {
+fn link_messages(result: Option<SsoLinkResult>, t: Translator) -> (String, String) {
     match result {
         None => (String::new(), String::new()),
-        Some(SsoLinkResult::Linked) => (String::new(), SsoLinkResult::Linked.message().into()),
-        Some(failed) => (failed.message().into(), String::new()),
+        Some(SsoLinkResult::Linked) => (
+            String::new(),
+            sso_link_result_message(SsoLinkResult::Linked, t).into(),
+        ),
+        Some(failed) => (sso_link_result_message(failed, t).into(), String::new()),
     }
 }
 
 /// The hint of the field that takes the account's password before a link or
 /// a new password, or `None` when the account has no password to give.
-fn password_placeholder(proof: PasswordProof) -> Option<&'static str> {
+fn password_placeholder(proof: PasswordProof, t: Translator) -> Option<&'static str> {
     match proof {
-        PasswordProof::Password => Some("Current password"),
-        PasswordProof::NavidromePassword => Some("Your Navidrome password"),
+        PasswordProof::Password => Some(t.settings_password_current_label()),
+        PasswordProof::NavidromePassword => Some(t.settings_password_navidrome_placeholder()),
         PasswordProof::NoPassword => None,
     }
 }
@@ -64,6 +87,7 @@ fn AccountName() -> Element {
 #[component]
 pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
     let mut saving = use_signal(|| false);
@@ -83,22 +107,22 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
         error.set(String::new());
         success.set(String::new());
         if password.is_empty() {
-            error.set("Password cannot be empty".to_string());
+            error.set(t.settings_password_empty_error().to_string());
             return;
         }
         if confirm.is_empty() {
-            error.set("Please confirm your new password".to_string());
+            error.set(t.settings_password_confirm_error().to_string());
             return;
         }
         if confirm != password {
-            error.set("New passwords do not match".to_string());
+            error.set(t.settings_password_mismatch_error().to_string());
             return;
         }
         saving.set(true);
         spawn(async move {
             match auth.call(change_password(current, password)).await {
                 Ok(()) => {
-                    success.set("Password updated".to_string());
+                    success.set(t.settings_password_updated().to_string());
                     changed += 1;
                     on_change.call(());
                 }
@@ -111,44 +135,44 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
     rsx! {
       div { class: "space-y-3",
         div { class: "space-y-0.5",
-          h3 { class: "text-[14px] font-medium text-beet-text-primary", "Password" }
+          h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_password_section()}" }
           p { class: "text-[12.5px] text-beet-text-secondary leading-[1.4]",
-            "Update your Soulbeet password. Requires your current password."
+            "{t.settings_password_desc()}"
           }
         }
         Messages { error: error(), success: success() }
-        if let Some(placeholder) = password_placeholder(proof) {
+        if let Some(placeholder) = password_placeholder(proof, t) {
           for count in [changed()] {
             form { key: "{count}", method: "post", class: "space-y-3.5", onsubmit: change,
               AccountName {}
               div { class: "max-w-sm",
-                label { r#for: "account-current-password", class: LABEL_CLASS, "Current password" }
+                label { r#for: "account-current-password", class: LABEL_CLASS, "{t.settings_password_current_label()}" }
                 SecretInput {
                   id: "account-current-password",
                   name: CURRENT_PASSWORD,
                   placeholder,
-                  aria_label: "Current password",
+                  aria_label: t.settings_password_current_label(),
                   autocomplete: "current-password",
                 }
               }
               div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                 div {
-                  label { r#for: "account-new-password", class: LABEL_CLASS, "New password" }
+                  label { r#for: "account-new-password", class: LABEL_CLASS, "{t.settings_password_new_label()}" }
                   SecretInput {
                     id: "account-new-password",
                     name: NEW_PASSWORD,
-                    placeholder: "New password",
-                    aria_label: "New password",
+                    placeholder: t.settings_password_new_label(),
+                    aria_label: t.settings_password_new_label(),
                     autocomplete: "new-password",
                   }
                 }
                 div {
-                  label { r#for: "account-confirm-password", class: LABEL_CLASS, "Confirm new password" }
+                  label { r#for: "account-confirm-password", class: LABEL_CLASS, "{t.settings_password_confirm_label()}" }
                   SecretInput {
                     id: "account-confirm-password",
                     name: CONFIRM_PASSWORD,
-                    placeholder: "Repeat new password",
-                    aria_label: "Confirm new password",
+                    placeholder: t.settings_password_repeat_placeholder(),
+                    aria_label: t.settings_password_confirm_label(),
                     autocomplete: "new-password",
                   }
                 }
@@ -157,12 +181,12 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
                 class: FORM_SECONDARY_BUTTON_CLASS,
                 r#type: "submit",
                 disabled: saving(),
-                if saving() { "Updating..." } else { "Change Password" }
+                if saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_password_change_btn()}" }
               }
             }
           }
         } else {
-          p { class: NOTE_CLASS, "{NO_PASSWORD}" }
+          p { class: NOTE_CLASS, "{t.settings_sso_no_password()}" }
         }
       }
     }
@@ -179,10 +203,11 @@ pub(super) fn SingleSignOnSection(
     on_change: EventHandler<()>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let mut notice = notice;
     let result = use_hook(move || notice.write().take());
-    let mut error = use_signal(|| link_messages(result).0);
-    let mut success = use_signal(|| link_messages(result).1);
+    let mut error = use_signal(|| link_messages(result, t).0);
+    let mut success = use_signal(|| link_messages(result, t).1);
     let mut leaving = use_signal(|| false);
 
     let link = move |e: Event<FormData>| {
@@ -221,7 +246,7 @@ pub(super) fn SingleSignOnSection(
         };
         match auth.call(unlink_sso(user_id)).await {
             Ok(()) => {
-                success.set("Single sign-on unlinked".to_string());
+                success.set(t.settings_sso_unlinked().to_string());
                 on_change.call(());
             }
             Err(e) => error.set(friendly_error(&e)),
@@ -234,30 +259,30 @@ pub(super) fn SingleSignOnSection(
     let provider = methods
         .sso_provider
         .clone()
-        .unwrap_or_else(|| "the single sign-on provider".to_string());
+        .unwrap_or_else(|| t.settings_sso_provider_fallback().to_string());
 
     rsx! {
       div { class: "space-y-3",
-        h3 { class: "text-[14px] font-medium text-beet-text-primary", "Single sign-on" }
+        h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_sso_section()}" }
         Messages { error: error(), success: success() }
         if let Some(name) = methods.sso_name.clone() {
           div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3",
-            p { class: NOTE_CLASS, "Linked to {name} at {provider}." }
+            p { class: NOTE_CLASS, "{t.settings_sso_linked_to(&name, &provider)}" }
             if methods.password_proof != PasswordProof::NoPassword {
               button {
                 r#type: "button",
                 class: REMOVE_BUTTON_CLASS,
                 onclick: unlink,
-                "Unlink"
+                "{t.settings_sso_unlink_btn()}"
               }
             }
           }
           if methods.password_proof == PasswordProof::NoPassword {
-            p { class: NOTE_CLASS, "{sso_unlink_advice(methods.navidrome)}" }
+            p { class: NOTE_CLASS, "{localized_sso_unlink_advice(methods.navidrome, t)}" }
           }
-        } else if let Some(placeholder) = password_placeholder(methods.password_proof) {
+        } else if let Some(placeholder) = password_placeholder(methods.password_proof, t) {
           p { class: NOTE_CLASS,
-            "Link this account to {provider} to sign in with it. Enter your password first."
+            "{t.settings_sso_link_prompt(&provider)}"
           }
           form { method: "post", class: "space-y-3", onsubmit: link,
             AccountName {}
@@ -265,7 +290,7 @@ pub(super) fn SingleSignOnSection(
               SecretInput {
                 name: CURRENT_PASSWORD,
                 placeholder,
-                aria_label: "Password to link single sign-on",
+                aria_label: t.settings_sso_password_aria(),
                 autocomplete: "current-password",
               }
             }
@@ -273,11 +298,11 @@ pub(super) fn SingleSignOnSection(
               class: PRIMARY_BUTTON_CLASS,
               r#type: "submit",
               disabled: leaving(),
-              "Link single sign-on"
+              "{t.settings_sso_link_btn()}"
             }
           }
         } else {
-          p { class: NOTE_CLASS, "{NO_PASSWORD}" }
+          p { class: NOTE_CLASS, "{t.settings_sso_no_password()}" }
         }
       }
     }
@@ -291,6 +316,7 @@ pub(super) fn SingleSignOnSection(
 #[component]
 pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
     let mut auth = use_auth();
+    let t = use_i18n();
     let mut password = use_signal(String::new);
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
@@ -309,7 +335,7 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
                 Ok(()) => {
                     auth.set_navidrome_status(NavidromeStatus::Connected);
                     password.set(String::new());
-                    success.set("Navidrome connected".to_string());
+                    success.set(t.settings_navidrome_creds_connected_msg().to_string());
                     on_change.call(());
                 }
                 Err(e) => error.set(friendly_error(&e)),
@@ -320,27 +346,27 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
 
     let is_connected = auth.navidrome_status() == NavidromeStatus::Connected;
     let note = if is_connected {
-        "Connected. Enter your Navidrome password again here after you change it."
+        t.settings_navidrome_creds_note_connected()
     } else {
-        "Enter your Navidrome password to use discovery and rating sync."
+        t.settings_navidrome_creds_note_unlinked()
     };
 
     rsx! {
       div { class: "space-y-3",
         div { class: "space-y-0.5",
-          h3 { class: "text-[14px] font-medium text-beet-text-primary", "Navidrome Credentials" }
+          h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_navidrome_creds_section()}" }
           p { class: NOTE_CLASS, "{note}" }
         }
         Messages { error: error(), success: success() }
         form { method: "post", class: "flex flex-col sm:flex-row sm:items-end gap-3", onsubmit: connect,
           div { class: "flex-1 max-w-sm",
-            label { r#for: "account-navidrome-password", class: LABEL_CLASS, "Navidrome password" }
+            label { r#for: "account-navidrome-password", class: LABEL_CLASS, "{t.settings_navidrome_creds_password_label()}" }
             SecretInput {
               id: "account-navidrome-password",
               value: password(),
               oninput: move |v| password.set(v),
-              placeholder: "Navidrome password",
-              aria_label: "Navidrome password",
+              placeholder: t.settings_navidrome_creds_password_label(),
+              aria_label: t.settings_navidrome_creds_password_label(),
             }
           }
           button {
@@ -348,11 +374,11 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
             class: if is_connected { FORM_SECONDARY_BUTTON_CLASS } else { PRIMARY_BUTTON_CLASS },
             disabled: connecting(),
             if connecting() {
-              "Connecting..."
+              "{t.settings_navidrome_creds_connecting()}"
             } else if is_connected {
-              "Update Credentials"
+              "{t.settings_navidrome_creds_update_btn()}"
             } else {
-              "Connect Navidrome"
+              "{t.settings_navidrome_creds_connect_btn()}"
             }
           }
         }
@@ -364,6 +390,7 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
 mod tests {
     use super::*;
     use crate::opening_tag;
+    use api::auth::sso_unlink_advice;
 
     /// `copies` sections, one after the other, sharing one notice
     /// `result`, as Settings mounts the section again on each visit.

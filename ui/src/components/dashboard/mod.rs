@@ -1,6 +1,8 @@
 use dioxus::prelude::*;
 use shared::navidrome::{DeletionReason, DeletionReview, LibraryStats, TopPlayedTrack};
 use shared::recommendation::UserCultureProfile;
+use soulbeet_i18n::format::{format_duration as format_localized_duration, format_number};
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
     friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconLibrary, IconLoader, IconMusic,
@@ -93,6 +95,7 @@ pub fn bar_width_pct(value: u64, max_value: u64) -> f64 {
 
 #[component]
 pub fn DashboardTabs(active: DashboardTab, on_change: EventHandler<DashboardTab>) -> Element {
+    let t = use_i18n();
     let render_tab = move |label: &'static str, tab: DashboardTab| {
         let is_active = active == tab;
         let state_class = if is_active {
@@ -118,11 +121,11 @@ pub fn DashboardTabs(active: DashboardTab, on_change: EventHandler<DashboardTab>
 
     rsx! {
         nav {
-            aria_label: "Dashboard sections",
+            aria_label: "{t.dashboard_sections_aria()}",
             class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle max-w-full overflow-x-auto no-scrollbar",
-            {render_tab("Overview", DashboardTab::Overview)}
-            {render_tab("History", DashboardTab::History)}
-            {render_tab("Discovery", DashboardTab::Discovery)}
+            {render_tab(t.dashboard_tab_overview(), DashboardTab::Overview)}
+            {render_tab(t.dashboard_tab_history(), DashboardTab::History)}
+            {render_tab(t.dashboard_tab_discovery(), DashboardTab::Discovery)}
         }
     }
 }
@@ -136,19 +139,20 @@ pub fn StatsOverview(
     #[props(default)] on_refresh: Option<EventHandler<()>>,
     #[props(default)] refreshing: bool,
 ) -> Element {
+    let t = use_i18n();
     if stats.total_tracks == 0 {
         return rsx! {
             section {
-                aria_label: "Library overview",
+                aria_label: "{t.dashboard_overview_aria()}",
                 class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 sm:p-10 text-center space-y-3",
                 div { class: "w-12 h-12 rounded-[12px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary flex items-center justify-center mx-auto",
                     IconLibrary { size: 22 }
                 }
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "Your library has no indexed tracks yet"
+                    "{t.dashboard_empty_title()}"
                 }
                 p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto leading-relaxed",
-                    "Connect Navidrome in Settings or search the catalog to acquire music and unlock listening insights."
+                    "{t.dashboard_empty_body()}"
                 }
                 if let Some(refresh) = on_refresh {
                     div { class: "pt-2",
@@ -161,7 +165,7 @@ pub fn StatsOverview(
                                 size: 14,
                                 class: if refreshing { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                             }
-                            span { if refreshing { "Refreshing…" } else { "Refresh stats" } }
+                            span { if refreshing { "{t.dashboard_refreshing()}" } else { "{t.dashboard_refresh_stats()}" } }
                         }
                     }
                 }
@@ -197,19 +201,20 @@ pub fn StatsOverview(
         .map(|(name, _)| name.clone())
         .collect();
 
-    let duration_label = format_total_duration(stats.total_duration_secs);
+    let duration_label = if t.0 == Locale::En {
+        format_total_duration(stats.total_duration_secs)
+    } else {
+        format_localized_duration(t.0, stats.total_duration_secs)
+    };
     let top_artist_subtitle = stats
         .top_played_artists
         .first()
-        .map(|(artist, _)| format!("Top: {artist}"))
-        .unwrap_or_else(|| "No plays yet".to_string());
-    let top_artist_plays_chip = stats.top_played_artists.first().map(|(_, plays)| {
-        if *plays == 1 {
-            "1 play".to_string()
-        } else {
-            format!("{} plays", format_count(*plays))
-        }
-    });
+        .map(|(artist, _)| t.dashboard_top_artist(artist))
+        .unwrap_or_else(|| t.dashboard_no_plays_yet().to_string());
+    let top_artist_plays_chip = stats
+        .top_played_artists
+        .first()
+        .map(|(_, plays)| t.care_n_plays(*plays));
 
     rsx! {
         div { class: "space-y-4",
@@ -218,7 +223,7 @@ pub fn StatsOverview(
                 div { class: "flex flex-wrap items-center justify-between gap-2",
                     div { class: "flex items-center gap-2 min-w-0",
                         h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "Library Insights"
+                            "{t.dashboard_insights_title()}"
                         }
                         if stats.total_duration_secs > 0 {
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle",
@@ -229,14 +234,14 @@ pub fn StatsOverview(
                     button {
                         r#type: "button",
                         disabled: refreshing,
-                        aria_label: "Refresh library stats",
+                        aria_label: "{t.dashboard_refresh_stats_aria()}",
                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer",
                         onclick: move |_| refresh.call(()),
                         IconRefreshCw {
                             size: 13,
                             class: if refreshing { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                         }
-                        span { if refreshing { "Refreshing…" } else { "Refresh" } }
+                        span { if refreshing { "{t.dashboard_refreshing()}" } else { "{t.modal_refresh()}" } }
                     }
                 }
             }
@@ -247,16 +252,16 @@ pub fn StatsOverview(
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-2.5",
                     div { class: "flex items-center justify-between gap-2",
                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Library"
+                            "{t.library_title()}"
                         }
                         IconLibrary { size: 15, class: "text-beet-text-tertiary".to_string() }
                     }
                     div { class: "space-y-1",
                         p { class: "tabular-nums-mono text-[26px] font-semibold text-beet-text-primary leading-none tracking-tight",
-                            "{format_count(u64::from(stats.total_tracks))}"
+                            "{format_number(t.0, u64::from(stats.total_tracks))}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary truncate",
-                            "{format_count(u64::from(stats.total_albums))} albums · {format_count(u64::from(stats.total_artists))} artists"
+                            "{t.dashboard_albums_and_artists(t.library_album_count(u64::from(stats.total_albums)), t.library_artist_count(u64::from(stats.total_artists)))}"
                         }
                     }
                     div { class: "flex items-center gap-1.5 pt-0.5",
@@ -264,9 +269,9 @@ pub fn StatsOverview(
                             IconClock { size: 11, class: "text-beet-text-tertiary".to_string() }
                             span {
                                 if stats.total_duration_secs > 0 {
-                                    "{duration_label} runtime"
+                                    "{t.dashboard_runtime(&duration_label)}"
                                 } else {
-                                    "Indexed tracks"
+                                    "{t.dashboard_indexed_tracks()}"
                                 }
                             }
                         }
@@ -277,7 +282,7 @@ pub fn StatsOverview(
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-2.5",
                     div { class: "flex items-center justify-between gap-2",
                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Rating Health"
+                            "{t.dashboard_rating_health()}"
                         }
                         span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
                             IconStar { size: 11, filled: true }
@@ -297,7 +302,7 @@ pub fn StatsOverview(
                         div {
                             class: "h-1.5 w-full rounded-full bg-beet-surface-high overflow-hidden",
                             role: "progressbar",
-                            aria_label: "Rated library percentage",
+                            aria_label: "{t.dashboard_rated_pct_aria()}",
                             "aria-valuenow": "{rated_pct}",
                             "aria-valuemin": "0",
                             "aria-valuemax": "100",
@@ -308,7 +313,7 @@ pub fn StatsOverview(
                         }
                     }
                     p { class: "text-[12px] text-beet-text-secondary truncate",
-                        "{format_count(u64::from(stats.rated_tracks))} rated · {format_count(u64::from(stats.unrated_tracks))} unrated"
+                        "{t.dashboard_rated_unrated(format_number(t.0, u64::from(stats.rated_tracks)), format_number(t.0, u64::from(stats.unrated_tracks)))}"
                     }
                 }
 
@@ -316,13 +321,13 @@ pub fn StatsOverview(
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-2.5",
                     div { class: "flex items-center justify-between gap-2",
                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Total Plays"
+                            "{t.dashboard_total_plays()}"
                         }
                         IconActivity { size: 15, class: "text-beet-leaf-text".to_string() }
                     }
                     div { class: "space-y-1 min-w-0",
                         p { class: "tabular-nums-mono text-[26px] font-semibold text-beet-text-primary leading-none tracking-tight",
-                            "{format_count(stats.total_plays)}"
+                            "{format_number(t.0, stats.total_plays)}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary truncate",
                             "{top_artist_subtitle}"
@@ -330,10 +335,10 @@ pub fn StatsOverview(
                     }
                     div { class: "flex items-center gap-1.5 pt-0.5",
                         span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary truncate max-w-full",
-                            if let Some(chip) = top_artist_plays_chip {
-                                "{chip} on #1 artist"
+                            if let Some(ref chip) = top_artist_plays_chip {
+                                "{t.dashboard_on_top_artist(chip)}"
                             } else {
-                                "Listening activity"
+                                "{t.dashboard_listening_activity()}"
                             }
                         }
                     }
@@ -344,7 +349,7 @@ pub fn StatsOverview(
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-2.5",
                         div { class: "flex items-center justify-between gap-2",
                             span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                "Curation"
+                                "{t.dashboard_curation()}"
                             }
                             IconSparkles { size: 15, class: "text-beet-accent-text".to_string() }
                         }
@@ -355,22 +360,22 @@ pub fn StatsOverview(
                                 } else {
                                     "tabular-nums-mono text-[26px] font-semibold text-beet-leaf-text leading-none tracking-tight"
                                 },
-                                "{format_count(pending as u64)}"
+                                "{format_number(t.0, pending as u64)}"
                             }
                             p { class: "text-[12px] text-beet-text-secondary truncate",
                                 if pending > 0 {
-                                    "Awaiting Keep / Drop verdict"
+                                    "{t.dashboard_awaiting_verdict()}"
                                 } else {
-                                    "Discovery queue clear"
+                                    "{t.dashboard_discovery_clear()}"
                                 }
                             }
                         }
                         div { class: "flex items-center gap-1.5 pt-0.5",
                             span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary truncate max-w-full",
                                 if let Some((top_genre, _)) = stats.genres.first() {
-                                    "{stats.genres.len()} genres · {top_genre}"
+                                    "{t.dashboard_n_genres_upper(stats.genres.len() as u64)} · {top_genre}"
                                 } else {
-                                    "{stats.genres.len()} genres"
+                                    "{t.dashboard_n_genres_upper(stats.genres.len() as u64)}"
                                 }
                             }
                         }
@@ -379,28 +384,28 @@ pub fn StatsOverview(
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-2.5",
                         div { class: "flex items-center justify-between gap-2",
                             span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                "Genres"
+                                "{t.dashboard_genres_title()}"
                             }
                             IconDisc3 { size: 15, class: "text-beet-leaf-text".to_string() }
                         }
                         div { class: "space-y-1 min-w-0",
                             p { class: "tabular-nums-mono text-[26px] font-semibold text-beet-text-primary leading-none tracking-tight",
-                                "{format_count(stats.genres.len() as u64)}"
+                                "{format_number(t.0, stats.genres.len() as u64)}"
                             }
                             p { class: "text-[12px] text-beet-text-secondary truncate",
                                 if let Some((top_genre, _)) = stats.genres.first() {
-                                    "Top genre: {top_genre}"
+                                    "{t.dashboard_top_genre_line(top_genre)}"
                                 } else {
-                                    "No genre tags yet"
+                                    "{t.dashboard_no_genres_yet()}"
                                 }
                             }
                         }
                         div { class: "flex items-center gap-1.5 pt-0.5",
                             span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                 if let Some((_, count)) = stats.genres.first() {
-                                    "{format_count(u64::from(*count))} tracks ({percentage_u32(u64::from(*count), u64::from(stats.total_tracks))}%)"
+                                    "{t.dashboard_genre_tracks_pct(u64::from(*count), format_number(t.0, u64::from(*count)), percentage_u32(u64::from(*count), u64::from(stats.total_tracks)))}"
                                 } else {
-                                    "Distinct tags"
+                                    "{t.dashboard_distinct_tags()}"
                                 }
                             }
                         }
@@ -420,14 +425,14 @@ pub fn StatsOverview(
             div { class: "grid grid-cols-1 lg:grid-cols-12 gap-4",
                 // Rating Distribution (lg:col-span-5)
                 section {
-                    aria_label: "Rating Distribution",
+                    aria_label: "{t.dashboard_rating_dist()}",
                     class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
-                            "Rating Distribution"
+                            "{t.dashboard_rating_dist()}"
                         }
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                            "{format_count(u64::from(stats.rated_tracks))} RATED"
+                            "{t.dashboard_rated_upper(format_number(t.0, u64::from(stats.rated_tracks)))}"
                         }
                     }
 
@@ -461,7 +466,7 @@ pub fn StatsOverview(
                                             }
                                             div { class: "flex items-center justify-end gap-2 w-20 shrink-0 tabular-nums-mono text-[11px]",
                                                 span { class: "text-beet-text-primary font-medium",
-                                                    "{format_count(u64::from(count))}"
+                                                    "{format_number(t.0, u64::from(count))}"
                                                 }
                                                 span { class: "text-beet-text-tertiary w-8 text-right",
                                                     "{share_pct}%"
@@ -471,10 +476,10 @@ pub fn StatsOverview(
                                         if stars == 1 {
                                             div { class: "pl-14 flex items-center gap-1.5",
                                                 span { class: "px-1.5 py-0.5 rounded bg-beet-crimson-surface text-beet-crimson-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
-                                                    "Auto-delete"
+                                                    "{t.dashboard_auto_delete()}"
                                                 }
                                                 span { class: "text-[11px] text-beet-text-tertiary",
-                                                    "Flagged by rating sync guard"
+                                                    "{t.dashboard_auto_delete_hint()}"
                                                 }
                                             }
                                         }
@@ -487,20 +492,20 @@ pub fn StatsOverview(
 
                 // Top Genres (lg:col-span-7)
                 section {
-                    aria_label: "Top Genres",
+                    aria_label: "{t.dashboard_top_genres()}",
                     class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
-                            "Top Genres"
+                            "{t.dashboard_top_genres()}"
                         }
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                            "{stats.genres.len()} GENRES"
+                            "{t.dashboard_n_genres_upper(stats.genres.len() as u64)}"
                         }
                     }
 
                     if stats.genres.is_empty() {
                         div { class: "py-6 text-center text-[13px] text-beet-text-tertiary",
-                            "No genre tags indexed yet."
+                            "{t.dashboard_no_genres_indexed()}"
                         }
                     } else {
                         div { class: "space-y-2.5",
@@ -525,7 +530,7 @@ pub fn StatsOverview(
                                             }
                                             div { class: "flex items-center justify-end gap-2 w-20 shrink-0 tabular-nums-mono text-[11px]",
                                                 span { class: "text-beet-text-primary font-medium",
-                                                    "{format_count(u64::from(*count))}"
+                                                    "{format_number(t.0, u64::from(*count))}"
                                                 }
                                                 span { class: "text-beet-text-tertiary w-8 text-right",
                                                     "{lib_pct}%"
@@ -544,7 +549,7 @@ pub fn StatsOverview(
                                         key: "genre-more-{genre}",
                                         class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle text-[11px] text-beet-text-secondary",
                                         span { "{genre}" }
-                                        span { class: "tabular-nums-mono text-beet-text-tertiary", "{count}" }
+                                        span { class: "tabular-nums-mono text-beet-text-tertiary", "{format_number(t.0, u64::from(*count))}" }
                                     }
                                 }
                             }
@@ -558,20 +563,20 @@ pub fn StatsOverview(
                 div { class: "grid grid-cols-1 lg:grid-cols-12 gap-4",
                     // Top Played Artists (lg:col-span-5)
                     section {
-                        aria_label: "Top Played Artists",
+                        aria_label: "{t.dashboard_top_played_artists()}",
                         class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             h3 { class: "text-[15px] font-semibold text-beet-text-primary",
-                                "Top Played Artists"
+                                "{t.dashboard_top_played_artists()}"
                             }
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                "{stats.top_played_artists.len().min(8)} ARTISTS"
+                                "{t.dashboard_n_artists_upper(stats.top_played_artists.len().min(8) as u64)}"
                             }
                         }
 
                         if stats.top_played_artists.is_empty() {
                             div { class: "py-6 text-center text-[13px] text-beet-text-tertiary",
-                                "No artist play history recorded yet."
+                                "{t.dashboard_no_artist_plays()}"
                             }
                         } else {
                             div { class: "space-y-3",
@@ -579,11 +584,7 @@ pub fn StatsOverview(
                                     {
                                         let rank = idx + 1;
                                         let width = bar_width_pct(*plays, max_artist_plays);
-                                        let plays_label = if *plays == 1 {
-                                            "1 play".to_string()
-                                        } else {
-                                            format!("{} plays", format_count(*plays))
-                                        };
+                                        let plays_label = t.care_n_plays(*plays);
                                         rsx! {
                                             div { key: "top-artist-{rank}-{artist}", class: "space-y-1",
                                                 div { class: "flex items-center justify-between gap-2",
@@ -617,27 +618,27 @@ pub fn StatsOverview(
 
                     // Most Played Tracks (lg:col-span-7)
                     section {
-                        aria_label: "Most Played Tracks",
+                        aria_label: "{t.dashboard_most_played_tracks()}",
                         class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             div { class: "flex items-center gap-2",
                                 IconMusic { size: 15, class: "text-beet-leaf-text".to_string() }
                                 h3 { class: "text-[15px] font-semibold text-beet-text-primary",
-                                    "Most Played Tracks"
+                                    "{t.dashboard_most_played_tracks()}"
                                 }
                             }
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                 if on_play_track.is_some() {
-                                    "CLICK TO PLAY"
+                                    "{t.dashboard_click_to_play()}"
                                 } else {
-                                    "{stats.top_played_tracks.len().min(8)} TRACKS"
+                                    "{t.library_track_count_upper(stats.top_played_tracks.len().min(8) as u64)}"
                                 }
                             }
                         }
 
                         if stats.top_played_tracks.is_empty() {
                             div { class: "py-6 text-center text-[13px] text-beet-text-tertiary",
-                                "No track play history recorded yet."
+                                "{t.dashboard_no_track_plays()}"
                             }
                         } else {
                             div { class: "space-y-1", role: "list",
@@ -646,11 +647,7 @@ pub fn StatsOverview(
                                         let rank = idx + 1;
                                         let play_handler = on_play_track;
                                         let track_for_play = track.clone();
-                                        let plays_label = if track.play_count == 1 {
-                                            "1 play".to_string()
-                                        } else {
-                                            format!("{} plays", format_count(track.play_count))
-                                        };
+                                        let plays_label = t.care_n_plays(track.play_count);
                                         let subtitle = if track.album.is_empty() {
                                             track.artist.clone()
                                         } else {
@@ -665,7 +662,7 @@ pub fn StatsOverview(
                                                     key: "top-track-{rank}-{track.song_id}",
                                                     r#type: "button",
                                                     role: "listitem",
-                                                    aria_label: format!("Play {} by {}", track.title, track.artist),
+                                                    aria_label: "{t.track_row_play_by_artist_aria(&track.title, &track.artist)}",
                                                     class: "group w-full flex items-center gap-3 px-2.5 py-2 rounded-[8px] hover:bg-beet-surface-high/80 text-left transition-colors cursor-pointer",
                                                     onclick: move |_| handler.call(track_for_play.clone()),
                                                     div { class: "w-7 h-7 flex items-center justify-center shrink-0 relative",
@@ -751,16 +748,21 @@ pub fn StatsOverview(
 
 /// "Replaced" for a replaced copy, else "Deleted"; then " via {client}" when
 /// a connected app did it.
-fn deletion_label(review: &DeletionReview) -> String {
+fn deletion_label_t(t: Translator, review: &DeletionReview) -> String {
     let what = if review.reason == DeletionReason::Replaced {
-        "Replaced"
+        t.dashboard_deletion_replaced()
     } else {
-        "Deleted"
+        t.dashboard_deletion_deleted()
     };
     match &review.client {
-        Some(client) => format!("{what} via {client}"),
+        Some(client) => t.dashboard_deletion_via(what, client),
         None => what.to_string(),
     }
+}
+
+#[cfg(test)]
+fn deletion_label(review: &DeletionReview) -> String {
+    deletion_label_t(Translator(Locale::En), review)
 }
 
 fn format_deletion_timestamp(raw: &str) -> String {
@@ -782,6 +784,7 @@ fn format_deletion_timestamp(raw: &str) -> String {
 
 #[component]
 pub fn DeletionHistoryTab() -> Element {
+    let t = use_i18n();
     let auth_ctx = try_use_context::<Auth>();
     let history = use_resource(move || async move {
         match auth_ctx {
@@ -798,12 +801,12 @@ pub fn DeletionHistoryTab() -> Element {
 
     rsx! {
         section {
-            aria_label: "Deletion History",
+            aria_label: "{t.dashboard_deletion_history()}",
             class: "space-y-3",
             div { class: "space-y-1",
                 div { class: "flex items-center gap-2",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                        "Deletion History"
+                        "{t.dashboard_deletion_history()}"
                     }
                     if item_count > 0 {
                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
@@ -812,7 +815,7 @@ pub fn DeletionHistoryTab() -> Element {
                     }
                 }
                 p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                    "Tracks removed by auto-delete or cleanup. Configure auto-delete in Settings > Library."
+                    "{t.dashboard_deletion_desc()}"
                 }
             }
 
@@ -820,19 +823,19 @@ pub fn DeletionHistoryTab() -> Element {
                 None => rsx! {
                     div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                         IconLoader { size: 14 }
-                        span { "Loading deletion history..." }
+                        span { "{t.dashboard_deletion_loading()}" }
                     }
                 },
                 Some(Err(err)) => rsx! {
                     div {
                         role: "alert",
                         class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                        "Could not load deletion history: {friendly_error(&err)}"
+                        "{t.dashboard_deletion_error(friendly_error(&err))}"
                     }
                 },
                 Some(Ok(items)) if items.is_empty() => rsx! {
                     div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "No deletion history yet."
+                        "{t.dashboard_deletion_empty()}"
                     }
                 },
                 Some(Ok(items)) => rsx! {
@@ -851,7 +854,7 @@ pub fn DeletionHistoryTab() -> Element {
                                     (artist, album) => Some(format!("{artist} · {album}")),
                                 };
                                 let timestamp = format_deletion_timestamp(&item.created_at);
-                                let badge_label = deletion_label(&item);
+                                let badge_label = deletion_label_t(t, &item);
                                 rsx! {
                                     div {
                                         key: "del-{item.id}",

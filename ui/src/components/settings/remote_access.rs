@@ -1,6 +1,7 @@
 use api::connections::{LoggedRequest, RemoteAccess};
 use api::get_remote_access;
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use super::connected_apps::use_browser_origin;
 use super::panel::{
@@ -17,6 +18,7 @@ const CELL_CLASS: &str = "px-3 py-2 align-top";
 /// requests.
 #[component]
 pub fn RemoteAccessPanel() -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let origin = use_browser_origin();
     // Starts once the browser has given its origin.
@@ -35,18 +37,18 @@ pub fn RemoteAccessPanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: "Remote Access & Proxy Diagnostics",
+            title: t.settings_remote_title(),
             header_right: Some(if has_warnings {
-                rsx! { SettingBadge { label: "Check proxy", tone: BadgeTone::Gold, dot: true } }
+                rsx! { SettingBadge { label: t.settings_remote_badge_check_proxy(), tone: BadgeTone::Gold, dot: true } }
             } else {
-                rsx! { SettingBadge { label: "Diagnostics", tone: BadgeTone::Muted } }
+                rsx! { SettingBadge { label: t.settings_remote_badge_diagnostics(), tone: BadgeTone::Muted } }
             }),
             SettingList {
                 details { open: has_warnings, class: "group",
                     summary { class: "list-none [&::-webkit-details-marker]:hidden cursor-pointer select-none px-4 sm:px-5 py-4 flex items-center justify-between gap-4 text-[13.5px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors",
-                        span { "Inspect derived proxy URL, forwarded headers, and recent MCP/OAuth requests" }
+                        span { "{t.settings_remote_summary()}" }
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                            "Toggle log"
+                            "{t.settings_remote_toggle_log()}"
                         }
                     }
                     div { class: "px-4 sm:px-5 py-4 border-t border-beet-border-subtle",
@@ -66,17 +68,18 @@ pub fn RemoteAccessPanel() -> Element {
 
 #[component]
 fn RemoteAccessView(access: RemoteAccess) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "text-[13px] leading-[1.4] text-beet-text-primary space-y-1 mb-4",
             match (&access.derived_base, &access.base_problem) {
-                (Some(base), _) => rsx! { p { "Soulbeet sees this page's request at {base}" } },
+                (Some(base), _) => rsx! { p { "{t.settings_remote_sees_request_at(base)}" } },
                 (None, Some(problem)) => rsx! {
-                    p { class: "text-beet-crimson-text", "Soulbeet cannot tell this page's address: {problem}" }
+                    p { class: "text-beet-crimson-text", "{t.settings_remote_cannot_tell_address(problem)}" }
                 },
                 (None, None) => rsx! {},
             }
             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
-                "host from {access.host_from}, scheme from {access.scheme_from}"
+                "{t.settings_remote_host_scheme_from(&access.host_from, &access.scheme_from)}"
             }
         }
         if !access.advice.is_empty() {
@@ -86,17 +89,24 @@ fn RemoteAccessView(access: RemoteAccess) -> Element {
                 }
             }
         }
-        SectionTitle { title: "Latest connection requests" }
+        SectionTitle { title: t.settings_remote_latest_requests() }
         if access.recent.is_empty() {
             p { class: "text-[13px] leading-[1.4] text-beet-text-tertiary",
-                "No request has reached the connection paths since Soulbeet started."
+                "{t.settings_remote_no_requests()}"
             }
         } else {
             div { class: "overflow-x-auto rounded-[8px] bg-beet-sunken/40 border border-beet-border-subtle",
                 table { class: "w-full text-[12px] tabular-nums-mono text-beet-text-secondary text-left",
                     thead { class: "text-[11px] font-semibold text-beet-text-tertiary bg-beet-sunken/40 border-b border-beet-border-subtle",
                         tr {
-                            for heading in ["Time (UTC)", "Request", "Address", "From", "Headers", "Status"] {
+                            for heading in [
+                                t.settings_remote_col_time(),
+                                t.settings_remote_col_request(),
+                                t.settings_remote_col_address(),
+                                t.settings_remote_col_from(),
+                                t.settings_remote_col_headers(),
+                                t.settings_remote_col_status(),
+                            ] {
                                 th { class: CELL_CLASS, "{heading}" }
                             }
                         }
@@ -114,6 +124,7 @@ fn RemoteAccessView(access: RemoteAccess) -> Element {
 
 #[component]
 fn RequestRow(request: LoggedRequest) -> Element {
+    let t = use_i18n();
     let headers = [
         ("Host", &request.host_header),
         ("X-Forwarded-Host", &request.x_forwarded_host),
@@ -131,7 +142,7 @@ fn RequestRow(request: LoggedRequest) -> Element {
     let time = utc_time(request.at, "%Y-%m-%d %H:%M:%S");
     let status = match request.status {
         Some(status) => status.to_string(),
-        None => "no answer: the client left first".to_string(),
+        None => t.settings_remote_no_answer().to_string(),
     };
 
     rsx! {
@@ -139,7 +150,7 @@ fn RequestRow(request: LoggedRequest) -> Element {
             td { class: "{CELL_CLASS} whitespace-nowrap text-beet-text-tertiary", "{time}" }
             td { class: "{CELL_CLASS} break-all text-beet-text-primary", "{request.method} {request.path}" }
             td { class: "{CELL_CLASS} break-all", "{address}" }
-            td { class: CELL_CLASS, "host from {request.host_from}, scheme from {request.scheme_from}" }
+            td { class: CELL_CLASS, "{t.settings_remote_host_scheme_from(&request.host_from, &request.scheme_from)}" }
             td { class: "{CELL_CLASS} break-all",
                 for header in headers {
                     div { "{header}" }

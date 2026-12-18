@@ -45,6 +45,8 @@ FILES=(
     "lib/soulbeet/Cargo.toml"
     "lib/shared/Cargo.toml"
     "lib/client-core/Cargo.toml"
+    "lib/i18n/Cargo.toml"
+    "tools/i18n-sync/Cargo.toml"
     "web/Cargo.toml"
     "ui/Cargo.toml"
 )

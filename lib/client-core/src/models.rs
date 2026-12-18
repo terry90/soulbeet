@@ -641,6 +641,36 @@ pub enum AutoBrowseKind {
     RadioSeed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoBrowseGroupKind {
+    RightNow,
+    DailyMixes,
+    Discover,
+    ContinueListening,
+    QuickStations,
+    Genres,
+    ArtistRadio,
+    Artists,
+    Albums,
+}
+
+impl AutoBrowseGroupKind {
+    pub const fn default_title(self) -> &'static str {
+        match self {
+            Self::RightNow => crate::auto_browse::GROUP_RIGHT_NOW,
+            Self::DailyMixes => crate::auto_browse::GROUP_DAILY_MIXES,
+            Self::Discover => crate::auto_browse::GROUP_DISCOVER,
+            Self::ContinueListening => crate::auto_browse::GROUP_CONTINUE_LISTENING,
+            Self::QuickStations => crate::auto_browse::GROUP_QUICK_STATIONS,
+            Self::Genres => crate::auto_browse::GROUP_GENRES,
+            Self::ArtistRadio => crate::auto_browse::GROUP_ARTIST_RADIO,
+            Self::Artists => crate::auto_browse::GROUP_ARTISTS,
+            Self::Albums => crate::auto_browse::GROUP_ALBUMS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoBrowseNode {
     pub id: String,
@@ -655,6 +685,8 @@ pub struct AutoBrowseNode {
     pub is_pending_discovery: bool,
     #[serde(default)]
     pub group_title: Option<String>,
+    #[serde(default)]
+    pub group_kind: Option<AutoBrowseGroupKind>,
     #[serde(default)]
     pub sleeve_slug: Option<String>,
 }
@@ -723,6 +755,8 @@ pub struct ClientBootstrapDto {
     pub auto_delete_enabled: bool,
     #[serde(default)]
     pub discovery_enabled: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {

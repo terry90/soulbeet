@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +60,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
+import org.soulbeet.app.ui.localizedMixSleeveMeta
+import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import org.soulbeet.app.data.ContextualMixUi
@@ -924,24 +930,13 @@ fun MixSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val tag = remember(mix.slug, mix.kind, mix.offlinePriority) { formatMixSleeveTag(mix) }
-    val preparingLabel = remember(
-        mix.preparationState,
-        mix.preparationPhase,
-        mix.preparationCurrent,
-        mix.preparationTotal,
-    ) {
-        mix.preparationStatusLabel()
-    }
-    val compactPillLabel = remember(mix.preparationState, mix.preparationPhase) {
-        mix.compactPreparationPillLabel()
-    }
+    val tag = localizedMixSleeveTag(mix)
+    val preparingLabel = mix.localizedPreparationStatusLabel()
+    val compactPillLabel = mix.localizedCompactPreparationPillLabel()
     val isActivelyPreparing = mix.isActivelyPreparing
     val isQueued = mix.isQueued
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
-    val metaLine = remember(mix, layout) {
-        formatMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
-    }
+    val metaLine = localizedMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
     val scrimBrush = remember(layout) {
         if (layout == MixSleeveLayout.WIDE) {
             Brush.horizontalGradient(
@@ -1046,13 +1041,15 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
+                                val pendingCd = compactPillLabel
+                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button, onClick = onOpenDetail)
                                         .semantics {
-                                            contentDescription = compactPillLabel ?: "Pending"
+                                            contentDescription = pendingCd
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1104,7 +1101,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = "Play ${mix.title}",
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(20.dp),
                                             )
@@ -1179,13 +1176,15 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
+                                val pendingCd = compactPillLabel
+                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button, onClick = onOpenDetail)
                                         .semantics {
-                                            contentDescription = compactPillLabel ?: "Pending"
+                                            contentDescription = pendingCd
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1237,7 +1236,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = "Play ${mix.title}",
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -1362,7 +1361,7 @@ fun DailyMixSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val tag = remember(mix.slug, mix.kind, mix.tasteIsland) { formatMixSleeveTag(mix) }
+    val tag = localizedMixSleeveTag(mix)
     val artistsSubtitle = remember(mix.tasteIsland, mix.subtitle) {
         mix.tasteIsland?.anchorArtists
             ?.takeIf { it.isNotEmpty() }
@@ -1375,7 +1374,11 @@ fun DailyMixSleeveCard(
             ?.joinToString(" · ")
             .orEmpty()
     }
-    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
+    val trackCountLabel = pluralStringResource(
+        org.soulbeet.app.R.plurals.android_plural_tracks,
+        mix.trackCount,
+        mix.trackCount,
+    )
     val borderStroke = if (isActive) {
         BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.78f))
     } else {
@@ -1447,7 +1450,7 @@ fun DailyMixSleeveCard(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play ${mix.title}",
+                                        contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
                                         tint = colors.leafInk,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -1487,7 +1490,7 @@ fun DailyMixSleeveCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = genresLine.ifBlank { "Your library" },
+                        text = genresLine.ifBlank { stringResource(org.soulbeet.app.R.string.android_mix_your_library) },
                         style = type.monoXs.copy(fontSize = 10.sp),
                         color = colors.textMuted,
                         maxLines = 1,
@@ -1495,7 +1498,7 @@ fun DailyMixSleeveCard(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "${mix.trackCount} $trackWord",
+                        text = trackCountLabel,
                         style = type.monoXs.copy(fontSize = 10.sp),
                         color = colors.textMuted,
                         maxLines = 1,

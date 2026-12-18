@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use shared::client::{DeleteGuardPreview, TrackLyrics};
 use shared::endless::EndlessFeel;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile};
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
@@ -30,6 +31,22 @@ impl DrawerTab {
             Self::Lyrics => "Lyrics",
             Self::Inspector => "Inspector",
         }
+    }
+
+    pub fn label_localized(self, t: Translator) -> &'static str {
+        match self {
+            Self::Queue => t.player_queue_short(),
+            Self::Lyrics => t.player_lyrics(),
+            Self::Inspector => t.player_inspector_tab(),
+        }
+    }
+}
+
+fn endless_feel_label(feel: EndlessFeel, t: Translator) -> &'static str {
+    match feel {
+        EndlessFeel::Tight => t.player_endless_feel_tight(),
+        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
+        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
     }
 }
 
@@ -141,6 +158,7 @@ pub fn StudioRightDrawer(
     #[props(default)] on_add_to_queue_inspected: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
     // Hooks MUST run unconditionally before any early return (Dioxus 0.7 Rules of Hooks).
+    let i18n = use_i18n();
     let player = use_player();
     let is_overlay_viewport = use_is_overlay_viewport();
 
@@ -166,14 +184,14 @@ pub fn StudioRightDrawer(
         aside {
             role: drawer_role,
             aria_modal: drawer_aria_modal,
-            aria_label: "Studio contextual drawer",
+            aria_label: "{i18n.player_drawer_aria()}",
             class: "fixed right-[var(--beet-window-edge,0px)] top-[var(--beet-window-top,0px)] bottom-[var(--beet-window-edge,0px)] lg:bottom-[calc(84px+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
             // Segmented Header
             div { class: "min-h-14 py-1.5 px-1.5 sm:px-3 border-b border-beet-border-subtle flex items-center justify-between gap-1 sm:gap-2 shrink-0",
                 div {
                     role: "tablist",
-                    aria_label: "Drawer views",
+                    aria_label: "{i18n.player_drawer_views_aria()}",
                     class: "flex items-center gap-1 p-1 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle flex-1 min-w-0",
                     for t in [DrawerTab::Queue, DrawerTab::Lyrics, DrawerTab::Inspector] {
                         {
@@ -191,14 +209,16 @@ pub fn StudioRightDrawer(
                                     aria_selected: if selected { "true" } else { "false" },
                                     class: "flex-auto min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-0.5 sm:px-1.5 rounded-[8px] border inline-flex items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                     onclick: move |_| on_select_tab.call(t),
-                                    span { class: "hidden sm:inline-flex shrink-0",
-                                        match t {
-                                            DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
-                                            DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
-                                            DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                    if selected {
+                                        span { class: "hidden sm:inline-flex shrink-0",
+                                            match t {
+                                                DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
+                                                DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
+                                                DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
+                                            }
                                         }
                                     }
-                                    span { class: "truncate", "{t.label()}" }
+                                    span { class: "truncate", "{t.label_localized(i18n)}" }
                                 }
                             }
                         }
@@ -207,8 +227,8 @@ pub fn StudioRightDrawer(
 
                 button {
                     r#type: "button",
-                    aria_label: "Close drawer",
-                    title: "Close drawer",
+                    aria_label: "{i18n.player_close_drawer()}",
+                    title: "{i18n.player_close_drawer()}",
                     class: "min-w-[44px] min-h-[44px] w-[44px] h-[44px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
                     onclick: move |_| on_close.call(()),
                     IconX { size: 16 }
@@ -292,6 +312,7 @@ fn QueueTabBody(
     #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
     #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     let player = use_player();
     let state = player.snapshot();
     let is_playing = state.status.is_playing();
@@ -304,16 +325,16 @@ fn QueueTabBody(
                 IconListMusic { size: 28, class: "text-beet-text-disabled".to_string() }
                 p { class: "text-[14px] font-medium text-beet-text-secondary",
                     if let Some(ref rname) = remote_name {
-                        "Queue on {rname} is empty"
+                        "{t.player_queue_empty_remote_title(rname)}"
                     } else {
-                        "Queue is empty"
+                        "{t.player_queue_empty_title()}"
                     }
                 }
                 p { class: "text-[12px]",
                     if let Some(ref rname) = remote_name {
-                        "Play any track, album, or mix to start listening on {rname}."
+                        "{t.player_queue_empty_remote_hint(rname)}"
                     } else {
-                        "Play a track, mix, or Start Radio to build your queue."
+                        "{t.player_queue_empty_hint()}"
                     }
                 }
             }
@@ -331,19 +352,19 @@ fn QueueTabBody(
 
     rsx! {
         div { class: "p-3 space-y-4",
-            div { class: "flex items-center justify-between gap-2 px-1",
+            div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1",
                 div { class: "flex items-center gap-1.5 min-w-0",
                     span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
-                        "{queue_len} IN QUEUE"
+                        "{t.player_in_queue_count(queue_len)}"
                     }
                     if state.shuffle {
                         span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold uppercase tracking-[0.06em] shrink-0",
-                            "SHUFFLED"
+                            "{t.player_shuffled_badge()}"
                         }
                     }
                     if let Some(ref rname) = remote_name {
                         span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold truncate",
-                            "On {rname}"
+                            "{t.player_on_device_badge(rname)}"
                         }
                     }
                 }
@@ -354,7 +375,7 @@ fn QueueTabBody(
                             class: "inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-leaf-text hover:underline cursor-pointer transition-colors",
                             onclick: move |_| save_cb.call(()),
                             IconListPlus { size: 13 }
-                            span { "Save" }
+                            span { "{t.settings_save()}" }
                         }
                     }
                     if !is_remote {
@@ -362,7 +383,7 @@ fn QueueTabBody(
                             r#type: "button",
                             class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
                             onclick: move |_| player.clear_queue(),
-                            "Clear"
+                            "{t.player_clear()}"
                         }
                     }
                 }
@@ -371,9 +392,9 @@ fn QueueTabBody(
             if let Some(entry) = sections.now_playing {
                 div { class: "space-y-1.5",
                     p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Now Playing"
+                        "{t.player_now_playing_section()}"
                     }
-                    div { role: "list", aria_label: "Now playing",
+                    div { role: "list", aria_label: "{t.player_now_playing()}",
                         QueueRowItem {
                             display_index: entry.display_index,
                             queue_index: entry.queue_index,
@@ -391,9 +412,9 @@ fn QueueTabBody(
             if !sections.up_next.is_empty() {
                 div { class: "space-y-1.5",
                     p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Up Next · {sections.up_next.len()}"
+                        "{t.player_up_next_count(sections.up_next.len())}"
                     }
-                    div { class: "space-y-1", role: "list", aria_label: "Up next",
+                    div { class: "space-y-1", role: "list", aria_label: "{t.player_up_next()}",
                         for entry in sections.up_next {
                             QueueRowItem {
                                 key: "next-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
@@ -427,9 +448,9 @@ fn QueueTabBody(
                         }
                         span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                             if sections.endless.is_empty() {
-                                "Endless"
+                                "{t.player_endless_label()}"
                             } else {
-                                "Endless · {sections.endless.len()}"
+                                "{t.player_endless_count(sections.endless.len())}"
                             }
                         }
                     }
@@ -437,8 +458,8 @@ fn QueueTabBody(
                         if endless_enabled && !is_remote {
                             button {
                                 r#type: "button",
-                                aria_label: "Refresh Endless queue",
-                                title: "Refresh Endless picks",
+                                aria_label: "{t.player_endless_refresh_aria()}",
+                                title: "{t.player_endless_refresh_title()}",
                                 disabled: endless_loading,
                                 class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[34px] [@media(hover:none)]:min-h-[34px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                 onclick: move |_| {
@@ -455,7 +476,7 @@ fn QueueTabBody(
                             r#type: "button",
                             role: "switch",
                             aria_checked: if endless_enabled { "true" } else { "false" },
-                            aria_label: "Toggle Endless playback",
+                            aria_label: "{t.player_endless_toggle_aria()}",
                             class: if endless_enabled {
                                 "min-h-[26px] [@media(hover:none)]:min-h-[34px] [@media(hover:none)]:min-w-[34px] px-2.5 py-0.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer transition-colors"
                             } else {
@@ -469,7 +490,7 @@ fn QueueTabBody(
                                     player.set_endless(next);
                                 }
                             },
-                            if endless_enabled { "ON" } else { "OFF" }
+                            if endless_enabled { "{t.player_endless_on()}" } else { "{t.player_endless_off()}" }
                         }
                     }
                 }
@@ -477,7 +498,7 @@ fn QueueTabBody(
                 if endless_enabled && !is_remote {
                     div {
                         role: "radiogroup",
-                        aria_label: "Endless feel",
+                        aria_label: "{t.player_endless_feel_aria()}",
                         class: "grid grid-cols-3 gap-1 p-0.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
                         for feel in EndlessFeel::ALL {
                             {
@@ -501,7 +522,7 @@ fn QueueTabBody(
                                                 player.set_endless_feel(feel);
                                             }
                                         },
-                                        "{feel.label()}"
+                                        "{endless_feel_label(feel, t)}"
                                     }
                                 }
                             }
@@ -511,12 +532,12 @@ fn QueueTabBody(
 
                 if endless_enabled && repeat_active {
                     p { class: "px-1 text-[11px] text-beet-text-tertiary",
-                        "Paused while Repeat is active"
+                        "{t.player_endless_paused_repeat()}"
                     }
                 }
 
                 if !sections.endless.is_empty() {
-                    div { class: "space-y-1", role: "list", aria_label: "Endless queue",
+                    div { class: "space-y-1", role: "list", aria_label: "{t.player_endless_queue_aria()}",
                         for entry in sections.endless {
                             QueueRowItem {
                                 key: "endless-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
@@ -541,7 +562,7 @@ fn QueueTabBody(
                             size: 13,
                             class: "animate-spin motion-reduce:animate-none text-beet-leaf-text shrink-0".to_string(),
                         }
-                        span { "Finding next tracks..." }
+                        span { "{t.player_endless_finding()}" }
                     }
                 }
             }
@@ -549,9 +570,9 @@ fn QueueTabBody(
             if !sections.earlier.is_empty() {
                 div { class: "space-y-1.5",
                     p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Earlier"
+                        "{t.player_earlier()}"
                     }
-                    div { class: "space-y-1", role: "list", aria_label: "Earlier in queue",
+                    div { class: "space-y-1", role: "list", aria_label: "{t.player_earlier_aria()}",
                         for entry in sections.earlier {
                             QueueRowItem {
                                 key: "prev-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
@@ -586,6 +607,7 @@ fn QueueRowItem(
     #[props(default)] max_move_down_idx: Option<usize>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
 ) -> Element {
+    let t = use_i18n();
     let player = use_player();
     let row_cls = if is_current {
         "bg-beet-surface border-beet-leaf-solid/35 hover:bg-beet-surface-high hover:border-beet-leaf-solid/50"
@@ -616,7 +638,7 @@ fn QueueRowItem(
             button {
                 r#type: "button",
                 class: "min-w-[24px] w-6 shrink-0 inline-flex items-center justify-center text-center tabular-nums-mono text-[12px] text-beet-text-tertiary cursor-pointer",
-                aria_label: format!("Play {}", item.title),
+                aria_label: "{t.player_play_track_aria(&item.title)}",
                 onclick: move |_| player.select_queue_index(queue_index),
                 if is_current && is_playing {
                     span {
@@ -673,7 +695,7 @@ fn QueueRowItem(
                     if !item.is_discovery && item.is_offline_cached {
                         span {
                             class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0",
-                            title: "Available offline",
+                            title: "{t.player_available_offline()}",
                         }
                     }
                 }
@@ -681,7 +703,7 @@ fn QueueRowItem(
                     div { class: "flex items-center gap-1.5 mt-1 min-w-0",
                         if item.is_discovery {
                             span { class: "inline-flex items-center shrink-0 px-1.5 py-0.5 rounded-[5px] bg-beet-accent-surface text-beet-accent-text text-[10px] leading-none font-semibold uppercase tracking-wider",
-                                "DISC"
+                                "{t.player_disc_badge()}"
                             }
                         }
                         if let Some(reason) = endless_reason {
@@ -709,8 +731,8 @@ fn QueueRowItem(
                     if is_endless_item {
                         button {
                             r#type: "button",
-                            aria_label: format!("Add {} to Up Next", item.title),
-                            title: "Add to Up Next",
+                            aria_label: "{t.player_add_track_to_up_next_aria(&item.title)}",
+                            title: "{t.player_add_to_up_next()}",
                             class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.promote_to_manual(queue_index),
                             IconListPlus { size: 12 }
@@ -719,8 +741,8 @@ fn QueueRowItem(
                     if display_index > min_move_up_idx {
                         button {
                             r#type: "button",
-                            aria_label: format!("Move {} up", item.title),
-                            title: "Move up",
+                            aria_label: "{t.player_move_track_up_aria(&item.title)}",
+                            title: "{t.player_move_up()}",
                             class: if is_endless_item {
                                 "min-w-[28px] min-h-[28px] w-7 h-7 rounded-[6px] inline-flex [@media(hover:none)]:hidden items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer"
                             } else {
@@ -736,8 +758,8 @@ fn QueueRowItem(
                     {
                         button {
                             r#type: "button",
-                            aria_label: format!("Move {} down", item.title),
-                            title: "Move down",
+                            aria_label: "{t.player_move_track_down_aria(&item.title)}",
+                            title: "{t.player_move_down()}",
                             class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.move_queue_item(display_index, display_index + 1),
                             IconChevronDown { size: 12 }
@@ -746,8 +768,8 @@ fn QueueRowItem(
                 }
                 button {
                     r#type: "button",
-                    aria_label: format!("Remove {} from queue", item.title),
-                    title: "Remove from queue",
+                    aria_label: "{t.player_remove_track_from_queue_aria(&item.title)}",
+                    title: "{t.player_remove_from_queue()}",
                     class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high cursor-pointer shrink-0",
                     onclick: move |_| player.remove_from_queue(queue_index),
                     IconX { size: 13 }
@@ -787,15 +809,16 @@ fn InspectorTabBody(
     #[props(default)] on_play_next_inspected: Option<EventHandler<PlayerTrack>>,
     #[props(default)] on_add_to_queue_inspected: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
+    let t = use_i18n();
     let Some(track) = track else {
         return rsx! {
             div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
                 IconInfo { size: 28, class: "text-beet-text-disabled".to_string() }
                 p { class: "text-[14px] font-medium text-beet-text-secondary",
-                    "Track Inspector"
+                    "{t.player_track_inspector()}"
                 }
                 p { class: "text-[12px]",
-                    "Play or click the info icon on any track to inspect audio quality, why it was picked, and library details."
+                    "{t.player_inspector_empty_hint()}"
                 }
             }
         };
@@ -880,13 +903,13 @@ fn InspectorTabBody(
 
                 div { class: "flex items-center justify-between gap-2 pt-2 border-t border-beet-border-subtle",
                     span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Rating"
+                        "{t.player_rating_label()}"
                     }
                     StarStrip {
                         rating: track.rating,
                         size: StarStripSize::Compact,
                         on_rate: move |r| on_rate.call((track_rate.clone(), r)),
-                        aria_label: format!("Rate {}", track.title),
+                        aria_label: t.player_rate_track(&track.title),
                     }
                 }
 
@@ -899,7 +922,7 @@ fn InspectorTabBody(
                                     class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                     onclick: move |_| play_cb.call(track_play_now.clone()),
                                     IconPlay { size: 13, filled: true }
-                                    span { "Play Now" }
+                                    span { "{t.player_play_now()}" }
                                 }
                             }
                             if on_play_next_inspected.is_some() || on_add_to_queue_inspected.is_some() {
@@ -910,7 +933,7 @@ fn InspectorTabBody(
                                             class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| play_next_cb.call(track_play_next.clone()),
                                             IconListMusic { size: 13 }
-                                            span { class: "truncate", "Play Next" }
+                                            span { class: "truncate", "{t.player_play_next()}" }
                                         }
                                     }
                                     if let Some(add_q_cb) = on_add_to_queue_inspected {
@@ -919,29 +942,29 @@ fn InspectorTabBody(
                                             class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| add_q_cb.call(track_add_queue.clone()),
                                             IconListPlus { size: 13 }
-                                            span { class: "truncate", "Add to Queue" }
+                                            span { class: "truncate", "{t.player_add_to_queue()}" }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    div { class: "flex items-center gap-2",
+                    div { class: "flex flex-wrap items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                            class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                             onclick: move |_| on_start_radio.call(track_radio.clone()),
                             IconRadio { size: 13 }
-                            span { class: "truncate", "Track Radio" }
+                            span { class: "truncate", "{t.player_track_radio()}" }
                         }
                         if !track.is_discovery && !track.id.is_empty() {
                             if let Some(share_cb) = on_share {
                                 button {
                                     r#type: "button",
-                                    class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                    class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                     onclick: move |_| share_cb.call(track_share.clone()),
                                     IconShare2 { size: 13 }
-                                    span { class: "truncate", "Share" }
+                                    span { class: "truncate", "{t.player_share()}" }
                                 }
                             }
                         }
@@ -950,19 +973,19 @@ fn InspectorTabBody(
                         div { class: "flex items-center gap-3",
                             button {
                                 r#type: "button",
-                                aria_label: "Drop discovery track",
-                                title: "Drop from discovery",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
+                                aria_label: "{t.player_drop_discovery_aria()}",
+                                title: "{t.player_drop_from_discovery()}",
+                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
                                 onclick: move |_| on_drop.call(track_drop.clone()),
                                 IconThumbsDown { size: 14 }
-                                span { "Drop" }
+                                span { class: "min-w-0 truncate", "{t.player_drop()}" }
                             }
                             button {
                                 r#type: "button",
-                                class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| on_keep.call(track_keep.clone()),
                                 IconCheck { size: 14 }
-                                span { "Keep" }
+                                span { class: "min-w-0 truncate", "{t.player_keep()}" }
                             }
                         }
                     }
@@ -975,16 +998,16 @@ fn InspectorTabBody(
                     div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
                         span { class: "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-beet-accent-text",
                             IconSparkles { size: 14 }
-                            "Why this song?"
+                            "{t.player_why_this_song()}"
                         }
                         if track.is_discovery {
                             span { class: "shrink-0 whitespace-nowrap rounded-full bg-beet-accent-surface px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text tabular-nums",
-                                "{inspector_discovery_badge(track.days_remaining)}"
+                                "{inspector_discovery_badge_localized(track.days_remaining, t)}"
                             }
                         }
                     }
                     p { class: "text-[13px] text-beet-text-primary leading-relaxed wrap-anywhere",
-                        {track.reason_label.as_deref().unwrap_or("A pick from Discovery. Keep it to add it to your library.")}
+                        {track.reason_label.as_deref().unwrap_or_else(|| t.player_discovery_fallback_reason())}
                     }
                 }
             }
@@ -1015,30 +1038,30 @@ fn InspectorTabBody(
             // Audio Quality
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2",
                 p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                    "Audio Quality"
+                    "{t.player_audio_quality()}"
                 }
                 dl { class: "space-y-1.5 text-[12px]",
                     div { class: "flex items-center justify-between gap-2 min-w-0",
-                        dt { class: "text-beet-text-tertiary shrink-0", "Format" }
+                        dt { class: "text-beet-text-tertiary shrink-0", "{t.player_format_label()}" }
                         dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
-                            {track.codec_badge.as_deref().unwrap_or("Direct Stream")}
+                            {track.codec_badge.as_deref().unwrap_or_else(|| t.player_direct_stream())}
                         }
                     }
                     div { class: "flex items-center justify-between gap-2 min-w-0",
-                        dt { class: "text-beet-text-tertiary shrink-0", "Storage" }
+                        dt { class: "text-beet-text-tertiary shrink-0", "{t.player_storage_label()}" }
                         dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
                             if track.is_discovery {
-                                "Discovery Preview"
+                                "{t.player_storage_discovery()}"
                             } else if track.is_offline_cached {
-                                "Library · Cached Offline"
+                                "{t.player_storage_cached()}"
                             } else {
-                                "Permanent Library"
+                                "{t.player_storage_permanent()}"
                             }
                         }
                     }
                     if let Some(dur) = track.duration_secs {
                         div { class: "flex items-center justify-between gap-2 min-w-0",
-                            dt { class: "text-beet-text-tertiary shrink-0", "Duration" }
+                            dt { class: "text-beet-text-tertiary shrink-0", "{t.player_duration_label()}" }
                             dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
                                 "{format_duration(dur)}"
                             }
@@ -1052,13 +1075,13 @@ fn InspectorTabBody(
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
                     div { class: "flex items-center justify-between gap-2",
                         p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Library File Actions"
+                            "{t.player_library_file_actions()}"
                         }
                         button {
                             r#type: "button",
                             disabled: guard_loading,
-                            aria_label: "Refresh household protection status",
-                            title: "Refresh household protection status",
+                            aria_label: "{t.player_refresh_protection_aria()}",
+                            title: "{t.player_refresh_protection_aria()}",
                             class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 transition-colors cursor-pointer shrink-0",
                             onclick: move |_| on_refresh_guard.call(guard_refresh_id.clone()),
                             if guard_loading {
@@ -1074,7 +1097,7 @@ fn InspectorTabBody(
                             role: "status",
                             class: "flex items-center gap-2 px-2.5 py-2 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary",
                             IconLoader { size: 13, class: "shrink-0 text-beet-text-tertiary".to_string() }
-                            span { class: "truncate", "Checking household protection..." }
+                            span { class: "truncate", "{t.player_checking_protection()}" }
                         }
                     } else if let Some(preview) = matching_guard {
                         {
@@ -1084,7 +1107,7 @@ fn InspectorTabBody(
                                     div { class: "space-y-1.5 text-[12px]",
                                         p { class: "text-beet-gold flex items-center gap-1.5 font-medium",
                                             IconShieldAlert { size: 14, class: "shrink-0".to_string() }
-                                            span { "Protected by household listeners" }
+                                            span { "{t.player_protected_by_household()}" }
                                         }
                                         for (i, item) in preview.other_listeners.iter().enumerate() {
                                             div {
@@ -1100,13 +1123,13 @@ fn InspectorTabBody(
                                 },
                                 GuardModalMode::HardBlocked => rsx! {
                                     div { class: "p-2 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary",
-                                        {preview.block_reason.as_deref().unwrap_or("Deletion is currently unavailable for this file.")}
+                                        {preview.block_reason.as_deref().unwrap_or_else(|| t.player_deletion_unavailable())}
                                     }
                                 },
                                 GuardModalMode::PermanentDelete => rsx! {
                                     div { class: "flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-beet-leaf-surface border border-beet-leaf-solid/25 text-[12px] font-medium text-beet-leaf-text",
                                         IconShieldCheck { size: 14, class: "shrink-0".to_string() }
-                                        span { "Safe to remove (only in your library)" }
+                                        span { "{t.player_safe_to_remove()}" }
                                     }
                                 },
                                 GuardModalMode::PendingDiscovery => rsx! {},
@@ -1121,7 +1144,7 @@ fn InspectorTabBody(
                                 class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-border-strong hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
                                 onclick: move |_| retag_cb.call(track_retag.clone()),
                                 IconPencil { size: 13 }
-                                span { "Fix Metadata / Retag" }
+                                span { "{t.player_fix_metadata()}" }
                             }
                         }
 
@@ -1130,7 +1153,7 @@ fn InspectorTabBody(
                             class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
                             onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
                             IconTrash2 { size: 13 }
-                            span { "Delete from Library" }
+                            span { "{t.player_delete_from_library()}" }
                         }
                     }
                 }
@@ -1139,13 +1162,19 @@ fn InspectorTabBody(
     }
 }
 
-fn inspector_discovery_badge(days_remaining: Option<u32>) -> String {
+fn inspector_discovery_badge_localized(days_remaining: Option<u32>, t: Translator) -> String {
     match days_remaining {
-        Some(0) => "Expires today".into(),
-        Some(1) => "1 day left".into(),
-        Some(days) if days <= crate::URGENT_DISCOVERY_EXPIRY_DAYS => format!("{days} days left"),
-        _ => "Discovery".into(),
+        Some(0) => t.player_expires_today().into(),
+        Some(days) if days <= crate::URGENT_DISCOVERY_EXPIRY_DAYS => {
+            t.player_days_left(days as u64)
+        }
+        _ => t.player_discovery_badge().into(),
     }
+}
+
+#[cfg(test)]
+fn inspector_discovery_badge(days_remaining: Option<u32>) -> String {
+    inspector_discovery_badge_localized(days_remaining, Translator(soulbeet_i18n::Locale::En))
 }
 
 #[cfg(test)]
@@ -1551,5 +1580,69 @@ mod tests {
         assert!(!playing_html.contains("Play Now"), "{playing_html}");
         assert!(!playing_html.contains("Play Next"), "{playing_html}");
         assert!(!playing_html.contains("Add to Queue"), "{playing_html}");
+    }
+
+    #[test]
+    fn right_drawer_renders_french_and_german_copy_in_locale_provider() {
+        use crate::{Locale, LocaleProvider};
+
+        let render_in = |loc: Locale| {
+            let mut dom = VirtualDom::new_with_props(
+                |loc: Locale| {
+                    let state = use_signal(|| {
+                        let mut s = PlayerState::default();
+                        s.current_track = Some(sample_track("c1", "Now Song"));
+                        s.queue = vec![sample_track("c1", "Now Song")];
+                        s.queue_index = Some(0);
+                        s.status = PlaybackStatus::Playing;
+                        s.endless = true;
+                        s
+                    });
+                    let pos = use_signal(|| 0.0f64);
+                    let dur = use_signal(|| 180.0f64);
+                    rsx! {
+                        LocaleProvider {
+                            initial_locale: loc,
+                            initial_preference: Some(loc),
+                            PlayerProvider {
+                                state,
+                                position_secs: pos,
+                                duration_secs: dur,
+                                on_command: move |_: PlayerCommand| {},
+                                StudioRightDrawer {
+                                    active_tab: Some(DrawerTab::Queue),
+                                    on_select_tab: move |_| {},
+                                    on_close: move |_| {},
+                                    on_fetch_lyrics: move |_| {},
+                                    on_refresh_guard: move |_| {},
+                                    on_open_guard_modal: move |_| {},
+                                    on_keep: move |_| {},
+                                    on_drop: move |_| {},
+                                    on_rate: move |_| {},
+                                    on_start_radio: move |_| {},
+                                }
+                            }
+                        }
+                    }
+                },
+                loc,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+
+        let fr = render_in(Locale::Fr);
+        assert!(fr.contains("Lecture continue"), "{fr}");
+        assert!(fr.contains("Fidèle"), "{fr}");
+        assert!(fr.contains("Équilibré"), "{fr}");
+        assert!(fr.contains("Audacieux"), "{fr}");
+        assert!(fr.contains("Inspecteur"), "{fr}");
+
+        let de = render_in(Locale::De);
+        assert!(de.contains("Endlos-Modus"), "{de}");
+        assert!(de.contains("Nah"), "{de}");
+        assert!(de.contains("Ausgewogen"), "{de}");
+        assert!(de.contains("Entdecker"), "{de}");
+        assert!(de.contains("Texte"), "{de}");
     }
 }

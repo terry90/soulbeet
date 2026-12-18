@@ -2,7 +2,9 @@ package org.soulbeet.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.res.Configuration
 import android.os.Bundle
+import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,12 +17,15 @@ import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.ShareNotificationWorkScheduler
+import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.SoulbeetWorkScheduler
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -52,6 +57,9 @@ class SoulbeetApplication : Application() {
         private set
 
     private val startedActivities = AtomicInteger(0)
+
+    @Volatile
+    private var lastAutoLocaleBcp47: String? = null
 
     private val foregroundCallbacks = object : ActivityLifecycleCallbacks {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
@@ -114,6 +122,29 @@ class SoulbeetApplication : Application() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (LocalizedContext.readSavedLocaleTag(this) == null) {
+            val osTag = newConfig.locales.takeIf { !it.isEmpty }?.get(0)?.toLanguageTag()
+                ?: Locale.getDefault().toLanguageTag()
+            val next = LocalizedContext.effectiveBcp47(this, osTag)
+            val client = SoulbeetCoreProvider.getOrNull()
+            val localeChanged = next != lastAutoLocaleBcp47 || (client != null && client.getActiveLocale() != next)
+            lastAutoLocaleBcp47 = next
+            if (localeChanged) {
+                val localizedCtx = LocalizedContext.wrap(this, next)
+                runCatching { ShareNotificationManager.ensureChannel(localizedCtx) }
+                appScope.launch {
+                    runCatching { SoulbeetGlanceWidget().updateAll(localizedCtx) }
+                }
+            }
+            if (client != null && client.getActiveLocale() != next) {
+                client.setActiveLocale(next)
+                SoulbeetMediaRepository.shared.notifyLocaleChanged()
+            }
+        }
+    }
+
     private suspend fun initializeCoreFromPreferences() = runCatching {
         val snapshot = preferencesStore.getSnapshot()
         SoulbeetMediaRepository.shared.setOfflineOnly(snapshot.offlineOnly)
@@ -139,6 +170,7 @@ class SoulbeetApplication : Application() {
         val config = snapshot.toFfiClientConfig(this)
         val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
         client.setOfflineOnly(snapshot.offlineOnly)
+        client.setActiveLocale(LocalizedContext.effectiveBcp47(this, snapshot.localePreference))
 
         val switchedAccount = runCatching {
             shareNotificationStateStore.ensureAccountScope(snapshot.serverUrl, snapshot.username)

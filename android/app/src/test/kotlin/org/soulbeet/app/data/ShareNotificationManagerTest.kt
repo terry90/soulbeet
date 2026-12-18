@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,10 +24,17 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.soulbeet.app.MediaControllerBridge
 import org.soulbeet.media.AutoCustomActions
+import org.soulbeet.media.LocalizedContext
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ShareNotificationManagerTest {
+
+    @Before
+    fun resetSavedLocale() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LocalizedContext.writeSavedLocaleTag(app, null)
+    }
 
     @Test
     fun deterministicIdsTagsAndIntentRoundTrip() {

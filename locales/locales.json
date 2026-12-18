@@ -1,0 +1,45 @@
+{
+  "default": "en",
+  "locales": [
+    {
+      "code": "en",
+      "native_name": "English",
+      "english_name": "English",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "en"
+    },
+    {
+      "code": "fr",
+      "native_name": "Français",
+      "english_name": "French",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "fr"
+    },
+    {
+      "code": "de",
+      "native_name": "Deutsch",
+      "english_name": "German",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "de"
+    },
+    {
+      "code": "es",
+      "native_name": "Español",
+      "english_name": "Spanish",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "es"
+    },
+    {
+      "code": "ru",
+      "native_name": "Русский",
+      "english_name": "Russian",
+      "tier": "complete",
+      "dir": "ltr",
+      "plural_rule": "slavic_ru"
+    }
+  ]
+}

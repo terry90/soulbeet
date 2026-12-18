@@ -2,6 +2,7 @@
 
 use dioxus::prelude::*;
 use shared::client::TrackLyrics;
+use soulbeet_i18n::use_i18n;
 
 use crate::{use_player, IconLoader, IconMic2, IconRefreshCw};
 
@@ -259,6 +260,7 @@ pub fn LyricsPanel(
     #[props(default)] has_track: bool,
     #[props(default)] on_fetch: Option<EventHandler<()>>,
 ) -> Element {
+    let t = use_i18n();
     let player = use_player();
     // Memoized so 4-10Hz `position_signal()` ticks never re-parse or re-sort lyrics.
     let normalized = use_memo(move || normalize_track_lyrics(&lyrics.read()));
@@ -295,10 +297,10 @@ pub fn LyricsPanel(
             div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
                 IconMic2 { size: 28, class: "text-beet-text-disabled".to_string() }
                 p { class: "text-[14px] font-medium text-beet-text-secondary",
-                    "No track playing"
+                    "{t.player_lyrics_no_track_title()}"
                 }
                 p { class: "text-[12px]",
-                    "Play a track to follow synced karaoke lyrics here."
+                    "{t.player_lyrics_no_track_hint()}"
                 }
             }
         };
@@ -309,7 +311,7 @@ pub fn LyricsPanel(
             div { class: "p-5 space-y-3",
                 div { class: "flex items-center gap-2 text-[12px] tabular-nums-mono text-beet-accent-text",
                     IconLoader { size: 14 }
-                    span { "FETCHING LYRICS…" }
+                    span { "{t.player_lyrics_fetching()}" }
                 }
                 for i in 0..7 {
                     div {
@@ -333,7 +335,7 @@ pub fn LyricsPanel(
                         class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| fetch_cb.call(()),
                         IconRefreshCw { size: 13 }
-                        span { "Retry" }
+                        span { "{t.errors_retry()}" }
                     }
                 }
             }
@@ -347,16 +349,16 @@ pub fn LyricsPanel(
                 div { class: "space-y-1",
                     p { class: "text-[14px] font-medium text-beet-text-primary",
                         if fetched {
-                            "No lyrics found for this track"
+                            "{t.player_lyrics_none_found()}"
                         } else {
-                            "No synced lyrics saved yet"
+                            "{t.player_lyrics_none_saved()}"
                         }
                     }
                     p { class: "text-[12px] text-beet-text-tertiary",
                         if fetched {
-                            "No lyrics are available for this track yet."
+                            "{t.player_lyrics_none_found_hint()}"
                         } else {
-                            "Look up synced or plain lyrics for this track."
+                            "{t.player_lyrics_none_saved_hint()}"
                         }
                     }
                 }
@@ -367,7 +369,7 @@ pub fn LyricsPanel(
                         onclick: move |_| fetch_cb.call(()),
                         IconRefreshCw { size: 14 }
                         span {
-                            if fetched { "Try Again" } else { "Fetch Lyrics" }
+                            if fetched { "{t.player_lyrics_try_again()}" } else { "{t.player_lyrics_fetch()}" }
                         }
                     }
                 }
@@ -381,16 +383,16 @@ pub fn LyricsPanel(
                 span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                     if is_synced {
                         span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
-                        "SYNCED · CLICK LINE TO SEEK"
+                        "{t.player_lyrics_synced_header()}"
                     } else {
-                        "PLAIN LYRICS"
+                        "{t.player_lyrics_plain_header()}"
                     }
                 }
                 if let Some(fetch_cb) = on_fetch {
                     button {
                         r#type: "button",
-                        title: "Refresh lyrics",
-                        aria_label: "Refresh lyrics",
+                        title: "{t.player_lyrics_refresh()}",
+                        aria_label: "{t.player_lyrics_refresh()}",
                         class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onclick: move |_| fetch_cb.call(()),
                         IconRefreshCw { size: 14 }

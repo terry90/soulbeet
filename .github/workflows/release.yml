@@ -162,6 +162,9 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/libs.versions.toml
 
       - name: Configure Android SDK and NDK 27.2.12479018
         run: |
@@ -701,59 +704,8 @@ jobs:
             echo "release_name=${VERSION_NAME:-${RELEASE_TAG#v}}"
           } >> "$GITHUB_OUTPUT"
 
-          mkdir -p play-whatsnew
-          python3 - <<'PY' > play-whatsnew/whatsnew-en-US
-          import os, re
-
-          tag = os.environ.get("RELEASE_TAG", "")
-          core = tag.lstrip("v").split("+")[0].split("-")[0]
-
-          def extract_lines(section_body):
-              out = []
-              for raw in section_body:
-                  s = raw.strip()
-                  if not s or s.startswith("["):
-                      continue
-                  s = re.sub(r"^###\s+", "", s)
-                  s = s.replace("**", "").replace("`", "")
-                  out.append(s)
-              return out
-
-          chosen = []
-          try:
-              with open("CHANGELOG.md", encoding="utf-8") as f:
-                  text = f.read()
-              sections = re.split(r"(?m)^## ", text)[1:]
-              parsed = []
-              for sec in sections:
-                  sec_lines = sec.splitlines()
-                  heading = sec_lines[0].strip() if sec_lines else ""
-                  items = extract_lines(sec_lines[1:])
-                  parsed.append((heading, items))
-              # Prefer the section matching the tag's core version (e.g. "1.0.0 - ...").
-              for heading, items in parsed:
-                  if core and heading.startswith(f"{core} ") and items:
-                      chosen = items
-                      break
-              # Fall back to the first non-empty section (skipping an empty Unreleased header).
-              if not chosen:
-                  for _heading, items in parsed:
-                      if items:
-                          chosen = items
-                          break
-          except OSError:
-              pass
-
-          notes = "\n".join(chosen).strip() or f"Soulbeet {tag}"
-          if len(notes) > 495:
-              cut = notes[:492]
-              if " " in cut:
-                  cut = cut.rsplit(" ", 1)[0]
-              notes = cut.rstrip(" ,;:-") + "..."
-          print(notes)
-          PY
+          python3 scripts/prepare_play_whatsnew.py --tag "$RELEASE_TAG" --out-dir play-whatsnew
           echo "Uploading to Google Play track=$TRACK status=$REQUESTED_STATUS"
-          cat play-whatsnew/whatsnew-en-US
 
       - name: Upload AAB to Google Play
         if: steps.check-sa.outputs.configured == 'true'

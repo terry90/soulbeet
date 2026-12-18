@@ -352,6 +352,7 @@ pub(crate) async fn build_client_bootstrap_for_user(
         discovery_enabled: settings.discovery_enabled,
         active_culture_profile,
         active_seasonal_packs,
+        locale: settings.locale,
     })
 }
 

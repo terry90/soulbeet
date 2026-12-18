@@ -2,10 +2,12 @@
 //! and OpenSubsonic media URLs derived from [`NavidromeSessionInfo`].
 
 use shared::client::NavidromeSessionInfo;
+use shared::navidrome::ProfilePhase;
 use shared::recommendation::{
-    canonical_mix_title, humanize_mix_slug, CandidateReason, ContextualMixKind,
-    ContextualMixSummary, TasteIslandSpecialty,
+    humanize_mix_slug, CandidateReason, ContextualMixKind, ContextualMixSummary,
+    MixPreparationState, TasteIslandSpecialty,
 };
+use soulbeet_i18n::{format as i18n_format, Locale, Translator};
 
 /// Label for the subtle Discovery Preview pill shown on the player bar while previewing
 /// a staged discovery track.
@@ -22,19 +24,171 @@ pub const AUTOPLAY_BLOCKED_RESUME_LABEL: &str = "Resume playback";
 pub const AUTOPLAY_BLOCKED_RESUME_TOOLTIP: &str =
     "Browser paused autoplay after reload. Click to resume from your saved position.";
 
-/// Formats a human-readable title for a [`ContextualMixSummary`].
-/// Uses canonical neutral titles (no country-specific title overrides or country suffixes);
-/// regional blend ratios are surfaced via badges and steering controls instead.
-pub fn format_mix_title(summary: &ContextualMixSummary) -> String {
-    canonical_mix_title(
+/// Safely resolves the active Dioxus [`Translator`] if called inside a Dioxus runtime,
+/// falling back to English (`Locale::En`) in unit tests or non-UI contexts.
+pub(crate) fn active_translator() -> Translator {
+    dioxus::core::Runtime::try_current()
+        .and_then(|_| dioxus::prelude::try_use_context::<dioxus::prelude::Signal<Locale>>())
+        .map(|sig| Translator(sig()))
+        .unwrap_or(Translator(Locale::En))
+}
+
+/// Localized label for the Discovery Preview pill on the player bar.
+pub fn discovery_preview_badge_label(t: Translator) -> &'static str {
+    t.discover_preview_badge()
+}
+
+/// Localized tooltip for the Discovery Preview pill on the player bar.
+pub fn discovery_preview_badge_tooltip(t: Translator) -> &'static str {
+    t.discover_preview_tooltip()
+}
+
+/// Localized label for the autoplay resume button on the player bar.
+pub fn autoplay_blocked_resume_label(t: Translator) -> &'static str {
+    t.discover_autoplay_resume_label()
+}
+
+/// Localized tooltip for the autoplay resume button on the player bar.
+pub fn autoplay_blocked_resume_tooltip(t: Translator) -> &'static str {
+    t.discover_autoplay_resume_tooltip()
+}
+
+/// Formats a localized human-readable title from a mix slug, optional `i18n_key`, and optional `custom_name`.
+pub fn format_mix_title_by_key_localized(
+    slug: &str,
+    i18n_key: Option<&str>,
+    custom_name: Option<&str>,
+    t: Translator,
+) -> String {
+    if let Some(custom) = custom_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return custom.to_string();
+    }
+
+    let lookup = |raw: &str| -> Option<&'static str> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mix.seasonal.winter_holiday" | "winter_holiday" | "noel" | "christmas" => {
+                Some(t.mix_title_winter_holiday())
+            }
+            "mix.seasonal.new_years_eve" | "new_years_eve" | "nye" => {
+                Some(t.mix_title_new_years_eve())
+            }
+            "mix.seasonal.cozy_winter" | "cozy_winter" => Some(t.mix_title_cozy_winter()),
+            "mix.seasonal.lunar_new_year" | "lunar_new_year" => Some(t.mix_title_lunar_new_year()),
+            "mix.seasonal.valentines" | "valentines" => Some(t.mix_title_valentines()),
+            "mix.seasonal.carnival" | "carnival" => Some(t.mix_title_carnival()),
+            "mix.seasonal.celtic_spring" | "celtic_spring" => Some(t.mix_title_celtic_spring()),
+            "mix.seasonal.spring" | "spring" => Some(t.mix_title_spring()),
+            "mix.seasonal.summer" | "summer" => Some(t.mix_title_summer()),
+            "mix.seasonal.summer_solstice" | "summer_solstice" => {
+                Some(t.mix_title_summer_solstice())
+            }
+            "mix.seasonal.late_summer_reset" | "late_summer_reset" => {
+                Some(t.mix_title_late_summer_reset())
+            }
+            "mix.seasonal.autumn" | "autumn" => Some(t.mix_title_autumn()),
+            "mix.seasonal.halloween" | "halloween" => Some(t.mix_title_halloween()),
+            "mix.moment.drive" | "drive" => Some(t.mix_title_drive()),
+            "mix.moment.morning" | "morning" => Some(t.mix_title_morning()),
+            "mix.moment.focus" | "focus" => Some(t.mix_title_focus()),
+            "mix.moment.evening_unwind" | "evening_unwind" => Some(t.mix_title_evening_unwind()),
+            "mix.moment.dinner_groove" | "dinner_groove" => Some(t.mix_title_dinner_groove()),
+            "mix.moment.late_night" | "late_night" => Some(t.mix_title_late_night()),
+            "mix.moment.rainy_day" | "rainy_day" => Some(t.mix_title_rainy_day()),
+            "mix.moment.snow_day" | "snow_day" => Some(t.mix_title_snow_day()),
+            "mix.moment.storm_night" | "storm_night" => Some(t.mix_title_storm_night()),
+            "mix.moment.sunny_day" | "sunny_day" => Some(t.mix_title_sunny_day()),
+            "mix.moment.friday_night" | "friday_night" => Some(t.mix_title_friday_night()),
+            "mix.moment.sunday_morning" | "sunday_morning" => Some(t.mix_title_sunday_morning()),
+            "mix.moment.forgotten_gems" | "forgotten_gems" => Some(t.mix_title_forgotten_gems()),
+            "mix.moment.fresh_arrivals" | "fresh_arrivals" => Some(t.mix_title_fresh_arrivals()),
+            "mix.moment.decade_80s" | "decade_80s" => Some(t.mix_title_decade_80s()),
+            "mix.moment.decade_90s" | "decade_90s" => Some(t.mix_title_decade_90s()),
+            "mix.moment.decade_2000s" | "decade_2000s" => Some(t.mix_title_decade_2000s()),
+            "mix.rolling.conservative" | "mix.rolling.comfort" | "conservative" | "comfort" => {
+                Some(t.mix_title_rolling_comfort())
+            }
+            "mix.rolling.balanced" | "mix.rolling.weekly_radar" | "balanced" | "weekly_radar" => {
+                Some(t.mix_title_rolling_balanced())
+            }
+            "mix.rolling.adventurous" | "mix.rolling.deep_cuts" | "adventurous" | "deep_cuts" => {
+                Some(t.mix_title_rolling_adventurous())
+            }
+            "mix.taste_island.specialty.musical" | "taste_island_specialty_musical" => {
+                Some(t.mix_title_specialty_musical())
+            }
+            "mix.taste_island.specialty.holiday" | "taste_island_specialty_holiday" => {
+                Some(t.mix_title_specialty_holiday())
+            }
+            "mix.taste_island.specialty.kids" | "taste_island_specialty_kids" => {
+                Some(t.mix_title_specialty_kids())
+            }
+            _ => None,
+        }
+    };
+
+    let parse_core_island = |raw: &str| -> Option<String> {
+        let lower = raw.trim().to_ascii_lowercase();
+        let suffix = lower
+            .strip_prefix("taste_island_core_")
+            .or_else(|| lower.strip_prefix("mix.taste_island.core."))?;
+        let ordinal: u8 = suffix.parse().ok()?;
+        (ordinal >= 1).then(|| t.mix_title_daily_mix_numbered(ordinal))
+    };
+
+    if let Some(key) = i18n_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(title) = lookup(key) {
+            return title.to_string();
+        }
+        if let Some(title) = parse_core_island(key) {
+            return title;
+        }
+    }
+    if let Some(title) = lookup(slug) {
+        return title.to_string();
+    }
+    if let Some(title) = parse_core_island(slug) {
+        return title;
+    }
+    if i18n_key
+        .map(str::trim)
+        .is_some_and(|k| k.eq_ignore_ascii_case("mix.taste_island.core"))
+    {
+        return t.mix_title_daily_mix().to_string();
+    }
+
+    let fallback = i18n_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|k| k.rsplit('.').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(slug);
+    let humanized = humanize_mix_slug(fallback);
+    if humanized.is_empty() {
+        t.mix_title_curated_fallback().to_string()
+    } else {
+        humanized
+    }
+}
+
+/// Formats a localized human-readable title for a [`ContextualMixSummary`].
+pub fn format_mix_title_localized(summary: &ContextualMixSummary, t: Translator) -> String {
+    format_mix_title_by_key_localized(
         &summary.slug,
         Some(&summary.i18n_key),
         summary.custom_name.as_deref(),
+        t,
     )
 }
 
-/// Formats a descriptive subtitle for a [`ContextualMixSummary`].
-pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
+/// Formats a human-readable title for a [`ContextualMixSummary`].
+/// Uses the active Dioxus locale when called inside a component, falling back to English otherwise.
+pub fn format_mix_title(summary: &ContextualMixSummary) -> String {
+    format_mix_title_localized(summary, active_translator())
+}
+
+/// Formats a localized descriptive subtitle for a [`ContextualMixSummary`].
+pub fn format_mix_subtitle_localized(summary: &ContextualMixSummary, t: Translator) -> String {
     if let Some(custom) = summary
         .custom_description
         .as_deref()
@@ -66,147 +220,70 @@ pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
             return tags.join(" · ");
         }
         return match meta.specialty {
-            Some(TasteIslandSpecialty::Musical) => {
-                "Stage favorites, soundtracks, and showtunes from your library.".to_string()
-            }
-            Some(TasteIslandSpecialty::Holiday) => {
-                "Festive classics and holiday favorites from your collection.".to_string()
-            }
-            Some(TasteIslandSpecialty::Kids) => {
-                "Family favorites and sing-along picks from your library.".to_string()
-            }
-            None => "A personal mix drawn from favorites in your library.".to_string(),
+            Some(TasteIslandSpecialty::Musical) => t.mix_subtitle_specialty_musical().to_string(),
+            Some(TasteIslandSpecialty::Holiday) => t.mix_subtitle_specialty_holiday().to_string(),
+            Some(TasteIslandSpecialty::Kids) => t.mix_subtitle_specialty_kids().to_string(),
+            None => t.mix_subtitle_taste_island_core().to_string(),
         };
     }
 
     match summary.i18n_key.as_str() {
-        "mix.taste_island.specialty.musical" => {
-            "Stage favorites, soundtracks, and showtunes from your library.".to_string()
-        }
-        "mix.taste_island.specialty.holiday" => {
-            "Festive classics and holiday favorites from your collection.".to_string()
-        }
-        "mix.taste_island.specialty.kids" => {
-            "Family favorites and sing-along picks from your library.".to_string()
-        }
+        "mix.taste_island.specialty.musical" => t.mix_subtitle_specialty_musical().to_string(),
+        "mix.taste_island.specialty.holiday" => t.mix_subtitle_specialty_holiday().to_string(),
+        "mix.taste_island.specialty.kids" => t.mix_subtitle_specialty_kids().to_string(),
         key if key.starts_with("mix.taste_island.core") => {
-            "A personal mix drawn from favorites in your library.".to_string()
+            t.mix_subtitle_taste_island_core().to_string()
         }
-        "mix.seasonal.winter_holiday" => {
-            "Christmas favorites and festive classics, blended to your taste.".to_string()
-        }
-        "mix.seasonal.new_years_eve" => {
-            "High-energy dance floor staples and regional party picks to close the year.".to_string()
-        }
-        "mix.seasonal.cozy_winter" => {
-            "Fireside folk, gentle ambient, and acoustic warmth for cold winter days.".to_string()
-        }
-        "mix.seasonal.lunar_new_year" => {
-            "Celebratory regional pop and fresh festive picks for the new lunar cycle.".to_string()
-        }
-        "mix.seasonal.valentines" => {
-            "Smooth soul, jazz, R&B, and romantic classics set for an intimate evening.".to_string()
-        }
-        "mix.seasonal.carnival" => {
-            "Percussive rhythms, samba, funk, and vibrant carnival energy.".to_string()
-        }
-        "mix.seasonal.celtic_spring" => {
-            "Spirited Irish trad, Celtic folk, and lively acoustic pub anthems.".to_string()
-        }
-        "mix.seasonal.spring" => {
-            "Fresh indie, acoustic warmth, and bright new-season discoveries.".to_string()
-        }
-        "mix.seasonal.summer" => {
-            "Sun-soaked grooves, upbeat pop, and warm-weather classics.".to_string()
-        }
-        "mix.seasonal.summer_solstice" => {
-            "Golden-hour indie, festival electro, and long-evening summer sounds.".to_string()
-        }
-        "mix.seasonal.late_summer_reset" => {
-            "Hazy dream pop, indie grooves, and bittersweet September transitions.".to_string()
-        }
-        "mix.seasonal.autumn" => {
-            "Cozy acoustic textures, folk, jazz, and mellow indie cuts.".to_string()
-        }
-        "mix.seasonal.halloween" => {
-            "Atmospheric darkwave, post-punk, and nocturnal synth textures.".to_string()
-        }
-        "mix.moment.drive" => {
-            "Offline-prioritized favorites and upbeat momentum built for the road.".to_string()
-        }
-        "mix.moment.morning" => {
-            "Bright grooves and familiar lifts to ease into the day.".to_string()
-        }
-        "mix.moment.focus" => {
-            "Steady ambient, instrumental, and downtempo cuts for uninterrupted flow.".to_string()
-        }
-        "mix.moment.evening_unwind" => {
-            "Warm soul, acoustic folk, and mellow cuts to ease out of the day.".to_string()
-        }
-        "mix.moment.dinner_groove" => {
-            "Feel-good funk, bossa nova, and nu-disco grooves for cooking and company.".to_string()
-        }
-        "mix.moment.late_night" => {
-            "Low-lit dream pop, trip hop, and midnight library favorites.".to_string()
-        }
-        "mix.moment.rainy_day" => {
-            "Soft acoustic folk, piano, and warm reflective melodies for rainy weather.".to_string()
-        }
-        "mix.moment.snow_day" => {
-            "Hushed Nordic folk, gentle piano, and ambient warmth for snowy skies.".to_string()
-        }
-        "mix.moment.storm_night" => {
-            "Brooding post-rock, shoegaze, and moody trip hop built for stormy weather.".to_string()
-        }
-        "mix.moment.sunny_day" => {
-            "Bright funk, soul, indie pop, and sun-drenched grooves for clear skies.".to_string()
-        }
-        "mix.moment.friday_night" => {
-            "Upbeat electro, disco, and indie energy for Friday and Saturday nights.".to_string()
-        }
-        "mix.moment.sunday_morning" => {
-            "Unrushed jazz, warm soul, and acoustic favorites for a slow start.".to_string()
-        }
-        "mix.moment.forgotten_gems" => {
-            "Top-rated favorites from your library that you have not spun in months.".to_string()
-        }
-        "mix.moment.fresh_arrivals" => {
-            "Recently added tracks in your library waiting for their first proper listen."
-                .to_string()
-        }
-        "mix.moment.decade_80s" => {
-            "Your library's finest 1980s synth, new wave, and classic cuts.".to_string()
-        }
-        "mix.moment.decade_90s" => {
-            "Standout 1990s records and golden-era favorites from your collection.".to_string()
-        }
-        "mix.moment.decade_2000s" => {
-            "Essential 2000s indie, electronic, and throwback tracks from your library.".to_string()
-        }
+        "mix.seasonal.winter_holiday" => t.mix_subtitle_winter_holiday().to_string(),
+        "mix.seasonal.new_years_eve" => t.mix_subtitle_new_years_eve().to_string(),
+        "mix.seasonal.cozy_winter" => t.mix_subtitle_cozy_winter().to_string(),
+        "mix.seasonal.lunar_new_year" => t.mix_subtitle_lunar_new_year().to_string(),
+        "mix.seasonal.valentines" => t.mix_subtitle_valentines().to_string(),
+        "mix.seasonal.carnival" => t.mix_subtitle_carnival().to_string(),
+        "mix.seasonal.celtic_spring" => t.mix_subtitle_celtic_spring().to_string(),
+        "mix.seasonal.spring" => t.mix_subtitle_spring().to_string(),
+        "mix.seasonal.summer" => t.mix_subtitle_summer().to_string(),
+        "mix.seasonal.summer_solstice" => t.mix_subtitle_summer_solstice().to_string(),
+        "mix.seasonal.late_summer_reset" => t.mix_subtitle_late_summer_reset().to_string(),
+        "mix.seasonal.autumn" => t.mix_subtitle_autumn().to_string(),
+        "mix.seasonal.halloween" => t.mix_subtitle_halloween().to_string(),
+        "mix.moment.drive" => t.mix_subtitle_drive().to_string(),
+        "mix.moment.morning" => t.mix_subtitle_morning().to_string(),
+        "mix.moment.focus" => t.mix_subtitle_focus().to_string(),
+        "mix.moment.evening_unwind" => t.mix_subtitle_evening_unwind().to_string(),
+        "mix.moment.dinner_groove" => t.mix_subtitle_dinner_groove().to_string(),
+        "mix.moment.late_night" => t.mix_subtitle_late_night().to_string(),
+        "mix.moment.rainy_day" => t.mix_subtitle_rainy_day().to_string(),
+        "mix.moment.snow_day" => t.mix_subtitle_snow_day().to_string(),
+        "mix.moment.storm_night" => t.mix_subtitle_storm_night().to_string(),
+        "mix.moment.sunny_day" => t.mix_subtitle_sunny_day().to_string(),
+        "mix.moment.friday_night" => t.mix_subtitle_friday_night().to_string(),
+        "mix.moment.sunday_morning" => t.mix_subtitle_sunday_morning().to_string(),
+        "mix.moment.forgotten_gems" => t.mix_subtitle_forgotten_gems().to_string(),
+        "mix.moment.fresh_arrivals" => t.mix_subtitle_fresh_arrivals().to_string(),
+        "mix.moment.decade_80s" => t.mix_subtitle_decade_80s().to_string(),
+        "mix.moment.decade_90s" => t.mix_subtitle_decade_90s().to_string(),
+        "mix.moment.decade_2000s" => t.mix_subtitle_decade_2000s().to_string(),
         "mix.rolling.conservative" | "mix.rolling.comfort" => {
-            "High-rotation favorites and trusted genres from your library.".to_string()
+            t.mix_subtitle_rolling_comfort().to_string()
         }
         "mix.rolling.balanced" | "mix.rolling.weekly_radar" => {
-            "Fresh recommendations tuned to your recent listening momentum.".to_string()
+            t.mix_subtitle_rolling_balanced().to_string()
         }
         "mix.rolling.adventurous" | "mix.rolling.deep_cuts" => {
-            "Hidden gems and adventurous tracks beyond your usual rotation.".to_string()
+            t.mix_subtitle_rolling_adventurous().to_string()
         }
         _ => match summary.kind {
-            ContextualMixKind::Seasonal => {
-                "Seasonal discovery blend tuned to your taste without shifting your usual recommendations.".to_string()
-            }
-            ContextualMixKind::Moment => {
-                format!(
-                    "{}% library favorites blended with fresh picks for the moment.",
-                    summary.owned_pct
-                )
-            }
-            ContextualMixKind::Rolling => {
-                "Continuously updated mix shaped by your listening history.".to_string()
-            }
+            ContextualMixKind::Seasonal => t.mix_subtitle_fallback_seasonal().to_string(),
+            ContextualMixKind::Moment => t.mix_subtitle_fallback_moment(summary.owned_pct),
+            ContextualMixKind::Rolling => t.mix_subtitle_fallback_rolling().to_string(),
         },
     }
+}
+
+/// Formats a descriptive subtitle for a [`ContextualMixSummary`].
+pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
+    format_mix_subtitle_localized(summary, active_translator())
 }
 
 /// Formats up to 3 clean genre/mood tags for a Daily Mix card footer.
@@ -226,8 +303,8 @@ pub fn format_daily_mix_tags(summary: &ContextualMixSummary) -> Option<String> {
     }
 }
 
-/// Maps a decade mix slug (e.g. `"decade_80s"`, `"decade_2000s"`) to a clean era label (`"1980s"`, `"2000s"`).
-pub fn format_decade_label(slug: &str) -> Option<String> {
+/// Maps a decade mix slug (e.g. `"decade_80s"`, `"decade_2000s"`) to a localized era label.
+pub fn format_decade_label_localized(slug: &str, t: Translator) -> Option<String> {
     let lower = slug.trim().to_ascii_lowercase().replace('-', "_");
     let rest = lower
         .strip_prefix("mix.moment.")
@@ -235,35 +312,51 @@ pub fn format_decade_label(slug: &str) -> Option<String> {
         .unwrap_or(&lower);
     let suffix = rest.strip_prefix("decade_")?;
     match suffix {
-        "50s" | "1950s" => Some("1950s".to_string()),
-        "60s" | "1960s" => Some("1960s".to_string()),
-        "70s" | "1970s" => Some("1970s".to_string()),
-        "80s" | "1980s" => Some("1980s".to_string()),
-        "90s" | "1990s" => Some("1990s".to_string()),
-        "00s" | "2000s" => Some("2000s".to_string()),
-        "10s" | "2010s" => Some("2010s".to_string()),
-        "20s" | "2020s" => Some("2020s".to_string()),
-        other if other.ends_with('s') && other.len() == 5 && other[..4].chars().all(|c| c.is_ascii_digit()) => {
+        "50s" | "1950s" => Some(t.mix_decade_1950s().to_string()),
+        "60s" | "1960s" => Some(t.mix_decade_1960s().to_string()),
+        "70s" | "1970s" => Some(t.mix_decade_1970s().to_string()),
+        "80s" | "1980s" => Some(t.mix_decade_1980s().to_string()),
+        "90s" | "1990s" => Some(t.mix_decade_1990s().to_string()),
+        "00s" | "2000s" => Some(t.mix_decade_2000s().to_string()),
+        "10s" | "2010s" => Some(t.mix_decade_2010s().to_string()),
+        "20s" | "2020s" => Some(t.mix_decade_2020s().to_string()),
+        other
+            if other.ends_with('s')
+                && other.len() == 5
+                && other[..4].chars().all(|c| c.is_ascii_digit()) =>
+        {
             Some(other.to_string())
         }
         _ => None,
     }
 }
 
-/// Maps a rolling discovery profile name to warm listener-facing copy.
-pub fn format_rolling_profile_label(profile: &str) -> &'static str {
+/// Maps a decade mix slug (e.g. `"decade_80s"`, `"decade_2000s"`) to a clean era label (`"1980s"`, `"2000s"`).
+pub fn format_decade_label(slug: &str) -> Option<String> {
+    format_decade_label_localized(slug, active_translator())
+}
+
+/// Maps a rolling discovery profile name to localized listener-facing copy.
+pub fn format_rolling_profile_label_localized(profile: &str, t: Translator) -> &'static str {
     match profile.trim().to_ascii_lowercase().as_str() {
-        "conservative" | "comfort" | "comfort zone" => "Comfort Zone",
-        "balanced" | "weekly_radar" | "fresh picks" => "Fresh Picks",
-        "adventurous" | "deep_cuts" | "deep cuts" => "Deep Cuts",
-        _ => "Discovery",
+        "conservative" | "comfort" | "comfort zone" => t.mix_title_rolling_comfort(),
+        "balanced" | "weekly_radar" | "fresh picks" => t.mix_title_rolling_balanced(),
+        "adventurous" | "deep_cuts" | "deep cuts" => t.mix_title_rolling_adventurous(),
+        _ => t.mix_title_rolling_fallback(),
     }
 }
 
-/// Formats the compact schedule/window badge shown atop [`crate::SeasonalHeroCard`]
-/// and curated mix cards. Weather-reactive mixes intentionally omit raw temperature
-/// or forecast readouts so their appearance feels ambient rather than like a weather widget.
-pub fn format_mix_window_badge(summary: &ContextualMixSummary) -> Option<String> {
+/// Maps a rolling discovery profile name to warm listener-facing copy.
+pub fn format_rolling_profile_label(profile: &str) -> &'static str {
+    format_rolling_profile_label_localized(profile, active_translator())
+}
+
+/// Formats the localized compact schedule/window badge shown atop [`crate::SeasonalHeroCard`]
+/// and curated mix cards.
+pub fn format_mix_window_badge_localized(
+    summary: &ContextualMixSummary,
+    t: Translator,
+) -> Option<String> {
     if summary.is_taste_island() {
         let is_specialty = summary
             .taste_island
@@ -272,48 +365,69 @@ pub fn format_mix_window_badge(summary: &ContextualMixSummary) -> Option<String>
             .is_some()
             || summary.slug.starts_with("taste_island_specialty_");
         return Some(if is_specialty {
-            "SPECIALTY".to_string()
+            t.mix_badge_specialty().to_string()
         } else {
-            "DAILY MIX".to_string()
+            t.mix_badge_daily_mix().to_string()
         });
     }
     match (&summary.active_from, &summary.active_until) {
         (Some(from), Some(until)) => {
-            let from_lbl = format_short_iso_date(from);
-            let until_lbl = format_short_iso_date(until);
+            let from_lbl = format_short_badge_iso_date(t.0, from);
+            let until_lbl = format_short_badge_iso_date(t.0, until);
             Some(format!("{from_lbl} - {until_lbl}"))
         }
-        _ if summary.offline_priority => Some("OFFLINE PRIORITY".to_string()),
+        _ if summary.offline_priority => Some(t.mix_badge_offline_priority().to_string()),
         _ => match summary.kind {
-            ContextualMixKind::Seasonal => Some("SEASONAL PACK".to_string()),
-            ContextualMixKind::Moment => Some("MOMENT MIX".to_string()),
-            ContextualMixKind::Rolling => Some("ROLLING MIX".to_string()),
+            ContextualMixKind::Seasonal => Some(t.mix_badge_seasonal_pack().to_string()),
+            ContextualMixKind::Moment => Some(t.mix_badge_moment_mix().to_string()),
+            ContextualMixKind::Rolling => Some(t.mix_badge_rolling_mix().to_string()),
         },
     }
 }
 
-/// Formats a structured [`CandidateReason`] into concise client-side provenance copy.
-pub fn format_candidate_reason(reason: &CandidateReason) -> String {
+/// Formats the compact schedule/window badge shown atop [`crate::SeasonalHeroCard`]
+/// and curated mix cards. Weather-reactive mixes intentionally omit raw temperature
+/// or forecast readouts so their appearance feels ambient rather than like a weather widget.
+pub fn format_mix_window_badge(summary: &ContextualMixSummary) -> Option<String> {
+    format_mix_window_badge_localized(summary, active_translator())
+}
+
+fn localize_reason_mix_slug(mix_slug: &str, t: Translator) -> String {
+    if t.0 == Locale::En {
+        return humanize_mix_slug(mix_slug);
+    }
+    let localized = format_mix_title_by_key_localized(mix_slug, None, None, t);
+    if localized.is_empty() {
+        humanize_mix_slug(mix_slug)
+    } else {
+        localized
+    }
+}
+
+/// Formats a structured [`CandidateReason`] into localized client-side provenance copy.
+pub fn format_candidate_reason_localized(reason: &CandidateReason, t: Translator) -> String {
     match reason {
         CandidateReason::RegionalContextual {
             mix_slug,
             country_code,
         } => {
-            let mix = humanize_mix_slug(mix_slug);
+            let mix = localize_reason_mix_slug(mix_slug, t);
             match country_code
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                Some(cc) => format!("{} local pick · {mix}", cc.to_ascii_uppercase()),
-                None => format!("Local pick · {mix}"),
+                Some(cc) => t.discover_reason_regional_cc(cc.to_ascii_uppercase(), &mix),
+                None => t.discover_reason_regional_local(&mix),
             }
         }
         CandidateReason::InternationalContextual { mix_slug } => {
-            format!("International pick · {}", humanize_mix_slug(mix_slug))
+            let mix = localize_reason_mix_slug(mix_slug, t);
+            t.discover_reason_international(&mix)
         }
         CandidateReason::TasteWildcard { mix_slug, genre } => {
-            format!("{genre} crossover · {}", humanize_mix_slug(mix_slug))
+            let mix = localize_reason_mix_slug(mix_slug, t);
+            t.discover_reason_wildcard(genre, &mix)
         }
         CandidateReason::MomentMatch {
             mix_slug,
@@ -324,30 +438,121 @@ pub fn format_candidate_reason(reason: &CandidateReason) -> String {
                 format!("{mood} · {g}")
             }
             (Some(mood), _) if !mood.is_empty() => {
-                format!("{mood} · {}", humanize_mix_slug(mix_slug))
+                format!("{mood} · {}", localize_reason_mix_slug(mix_slug, t))
             }
             (_, Some(g)) if !g.is_empty() => {
-                format!("{g} · {}", humanize_mix_slug(mix_slug))
+                format!("{g} · {}", localize_reason_mix_slug(mix_slug, t))
             }
-            _ => format!("Matched {}", humanize_mix_slug(mix_slug)),
+            _ => t.discover_reason_moment_matched(localize_reason_mix_slug(mix_slug, t)),
         },
         CandidateReason::LibraryMatch {
             mix_slug,
             matched_genre,
         } => match matched_genre.as_deref().filter(|g| !g.is_empty()) {
-            Some(g) => format!("In your library · {g}"),
-            None => format!("In your library · {}", humanize_mix_slug(mix_slug)),
+            Some(g) => t.discover_reason_library_match(g),
+            None => t.discover_reason_library_match(localize_reason_mix_slug(mix_slug, t)),
         },
-        CandidateReason::RadioSeed { seed_artist } => {
-            format!("Radio seed · {seed_artist}")
-        }
-        CandidateReason::MoreFromArtist { artist } => {
-            format!("More from {artist}")
-        }
+        CandidateReason::RadioSeed { seed_artist } => t.discover_reason_radio_seed(seed_artist),
+        CandidateReason::MoreFromArtist { artist } => t.discover_reason_more_from(artist),
         CandidateReason::SimilarArtist { seed_artist, .. } => {
-            format!("Similar to {seed_artist}")
+            t.discover_reason_similar_to(seed_artist)
         }
     }
+}
+
+/// Formats a structured [`CandidateReason`] into concise client-side provenance copy.
+pub fn format_candidate_reason(reason: &CandidateReason) -> String {
+    format_candidate_reason_localized(reason, active_translator())
+}
+
+/// Formats a `ProfilePhase` into its localized compact short label (matching `nav.prep_*`).
+pub fn format_profile_phase_short_localized(phase: ProfilePhase, t: Translator) -> &'static str {
+    match phase {
+        ProfilePhase::Waiting => t.nav_prep_queued(),
+        ProfilePhase::PullingCandidates => t.nav_prep_scanning(),
+        ProfilePhase::GeneratingRecommendations => t.nav_prep_curating(),
+        ProfilePhase::SearchingSoulseek => t.nav_prep_searching(),
+        ProfilePhase::Downloading => t.nav_prep_downloading(),
+        ProfilePhase::Importing => t.nav_prep_importing(),
+        ProfilePhase::Done | ProfilePhase::Skipped => t.nav_prep_ready(),
+    }
+}
+
+/// Formats a `ProfilePhase` into its localized full status phrase.
+pub fn format_profile_phase_full_localized(phase: ProfilePhase, t: Translator) -> &'static str {
+    match phase {
+        ProfilePhase::Waiting => t.discover_phase_waiting(),
+        ProfilePhase::PullingCandidates => t.discover_phase_pulling_candidates(),
+        ProfilePhase::GeneratingRecommendations => t.discover_phase_generating_recommendations(),
+        ProfilePhase::SearchingSoulseek => t.discover_phase_searching_soulseek(),
+        ProfilePhase::Downloading => t.discover_phase_downloading(),
+        ProfilePhase::Importing => t.discover_phase_importing(),
+        ProfilePhase::Done => t.discover_phase_done(),
+        ProfilePhase::Skipped => t.discover_phase_skipped(),
+    }
+}
+
+/// Localized equivalent of [`ContextualMixSummary::preparation_status_label`].
+pub fn format_mix_prep_status_localized(
+    mix: &ContextualMixSummary,
+    t: Translator,
+) -> Option<String> {
+    let state = mix.preparation_state?;
+    match mix.preparation_phase {
+        Some(phase) if phase.is_active() => {
+            let label = format_profile_phase_short_localized(phase, t);
+            if matches!(phase, ProfilePhase::Waiting) {
+                return Some(label.to_string());
+            }
+            match (mix.preparation_current, mix.preparation_total) {
+                (Some(cur), Some(tot)) if tot > 0 => Some(format!("{label} {cur}/{tot}")),
+                _ => Some(label.to_string()),
+            }
+        }
+        _ => match state {
+            MixPreparationState::Preparing => Some(t.nav_prep_preparing().to_string()),
+            MixPreparationState::Pending => Some(t.nav_prep_pending().to_string()),
+        },
+    }
+}
+
+/// Localized equivalent of [`ContextualMixSummary::compact_preparation_pill_label`].
+pub fn format_mix_compact_prep_pill_localized(
+    mix: &ContextualMixSummary,
+    t: Translator,
+) -> Option<String> {
+    let state = mix.preparation_state?;
+    match mix.preparation_phase {
+        Some(phase) if phase.is_active() => {
+            Some(format_profile_phase_short_localized(phase, t).to_string())
+        }
+        _ => match state {
+            MixPreparationState::Preparing => Some(t.nav_prep_preparing().to_string()),
+            MixPreparationState::Pending => Some(t.nav_prep_pending().to_string()),
+        },
+    }
+}
+
+/// Formats an RFC 3339 or SQLite UTC timestamp into a locale-aware relative duration string
+/// using `soulbeet_i18n::format::*`.
+pub fn format_relative_timestamp_localized(ts: &str, t: Translator) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts).or_else(|_| {
+        chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S")
+            .map(|naive| naive.and_utc().fixed_offset())
+    }) else {
+        return ts.to_string();
+    };
+    let delta = chrono::Utc::now().signed_duration_since(parsed);
+    let mins = delta.num_minutes().max(0) as u64;
+    if mins < 60 {
+        return i18n_format::format_relative_minutes(t.0, mins);
+    }
+    let hours = delta.num_hours().max(0) as u64;
+    if hours < 24 {
+        return i18n_format::format_relative_hours(t.0, hours);
+    }
+    let days = delta.num_days().max(0) as u64;
+    i18n_format::format_relative_days(t.0, days)
 }
 
 /// Computes remaining days from a Discovery track's `created_at` and configured lifetime.
@@ -366,34 +571,26 @@ pub fn discovery_days_remaining(created_at: &str, lifetime_days: u32) -> Option<
     Some(lifetime_days.saturating_sub(elapsed_days))
 }
 
-fn format_short_iso_date(iso: &str) -> String {
-    let parts: Vec<&str> = iso.trim().split('-').collect();
-    if parts.len() >= 3 {
-        let month = match parts[1] {
-            "01" => "JAN",
-            "02" => "FEB",
-            "03" => "MAR",
-            "04" => "APR",
-            "05" => "MAY",
-            "06" => "JUN",
-            "07" => "JUL",
-            "08" => "AUG",
-            "09" => "SEP",
-            "10" => "OCT",
-            "11" => "NOV",
-            "12" => "DEC",
-            other => other,
-        };
-        let day = parts[2]
-            .split('T')
-            .next()
-            .unwrap_or(parts[2])
-            .trim_start_matches('0');
-        let day = if day.is_empty() { "0" } else { day };
-        format!("{month} {day}")
-    } else {
-        iso.to_ascii_uppercase()
+fn format_short_badge_iso_date(locale: Locale, iso: &str) -> String {
+    let trimmed = iso.trim();
+    let date_prefix = trimmed.get(..10).unwrap_or(trimmed);
+    let mut parts = date_prefix.split('-');
+    if let (Some(_year), Some(m_str), Some(d_str), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    {
+        if let (Ok(month), Ok(day)) = (m_str.parse::<u8>(), d_str.parse::<u8>()) {
+            let month_name = i18n_format::format_short_month(locale, month);
+            if !month_name.is_empty() && (1..=31).contains(&day) {
+                let month_upper = month_name.to_uppercase();
+                return match locale {
+                    Locale::De => format!("{day}. {month_upper}"),
+                    Locale::Fr | Locale::Es | Locale::Ru => format!("{day} {month_upper}"),
+                    _ => format!("{month_upper} {day}"),
+                };
+            }
+        }
     }
+    i18n_format::format_short_iso_date(locale, trimmed).to_uppercase()
 }
 
 /// Percent-encodes a query parameter component per RFC 3986 unreserved set.

@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::metadata::Track;
+use soulbeet_i18n::use_i18n;
 
 use crate::{IconSearch, TextInput};
 
@@ -48,6 +49,7 @@ pub fn DirectSearchEscape(
     #[props(default)] artist_hint: Option<String>,
     on_search_sources: EventHandler<DownloadQuery>,
 ) -> Element {
+    let t = use_i18n();
     let (init_artist, init_title) = split_artist_title(artist_hint.as_deref(), &query);
     let mut open = use_signal(|| false);
     let mut artist = use_signal(move || init_artist);
@@ -83,26 +85,26 @@ pub fn DirectSearchEscape(
                     class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-accent/40 transition-colors cursor-pointer",
                     onclick: move |_| open.set(true),
                     IconSearch { size: 13 }
-                    span { "Didn't find it? Search sources directly" }
+                    span { "{t.search_direct_escape_toggle()}" }
                 }
             } else {
                 div { class: "w-full max-w-md rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-3.5 text-left space-y-2.5",
                     p { class: "text-[12px] font-medium text-beet-text-secondary",
-                        "Search download sources directly"
+                        "{t.search_direct_escape_heading()}"
                     }
                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                         TextInput {
                             class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                            placeholder: "Artist",
-                            aria_label: "Direct search artist",
+                            placeholder: t.care_field_artist(),
+                            aria_label: t.search_direct_artist_aria(),
                             value: artist(),
                             oninput: move |v: String| artist.set(v),
                             on_enter: move |_| submit(),
                         }
                         TextInput {
                             class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                            placeholder: "Track title",
-                            aria_label: "Direct search title",
+                            placeholder: t.search_track_title_placeholder(),
+                            aria_label: t.search_direct_title_aria(),
                             value: title(),
                             oninput: move |v: String| title.set(v),
                             on_enter: move |_| submit(),
@@ -113,7 +115,7 @@ pub fn DirectSearchEscape(
                             r#type: "button",
                             class: "h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[12px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
                             onclick: move |_| open.set(false),
-                            "Cancel"
+                            "{t.modal_cancel()}"
                         }
                         button {
                             r#type: "button",
@@ -121,7 +123,7 @@ pub fn DirectSearchEscape(
                             class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[8px] bg-beet-accent-solid text-white text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                             onclick: move |_| submit(),
                             IconSearch { size: 13 }
-                            span { "Search sources" }
+                            span { "{t.search_sources_btn()}" }
                         }
                     }
                 }

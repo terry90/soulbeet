@@ -13,6 +13,7 @@ use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportTrack, ImportMatchStatus,
     PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl, ShareCollectionKind,
 };
+use soulbeet_i18n::use_i18n;
 use ui::{
     friendly_error, use_player, web_cover_art_url, AcquireStageBadge, ArtFallbackKind, CoverImage,
     IconAlertTriangle, IconCheck, IconDownload, IconListMusic, IconListPlus, IconLoader, IconPlay,
@@ -244,6 +245,7 @@ fn collection_counts(preview: &PlaylistImportPreview) -> (usize, usize) {
 
 #[component]
 pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let mut studio = use_studio();
     let player = use_player();
@@ -345,7 +347,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     div { class: "min-w-0 flex-1 space-y-0.5",
                         div { class: "flex items-center justify-between gap-2 flex-wrap",
                             h1 { class: "text-[17px] font-bold tracking-[-0.015em] text-beet-text-primary font-display leading-tight",
-                                "Send to Soulbeet"
+                                "{t.share_capture_title()}"
                             }
                             if let Some(badge) = platform_badge {
                                 span { class: "inline-flex items-center h-[24px] px-2.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary shrink-0",
@@ -354,7 +356,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                             }
                         }
                         p { class: "text-[12px] leading-[1.4] text-beet-text-tertiary",
-                            "Play or save shared music links"
+                            "{t.share_capture_subtitle()}"
                         }
                     }
                 }
@@ -370,7 +372,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                             },
                             label { class: "block space-y-1.5",
                                 span { class: "text-[12.5px] font-medium text-beet-text-secondary",
-                                    "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz link"
+                                    "{t.share_capture_input_label()}"
                                 }
                                 input {
                                     r#type: "text",
@@ -388,7 +390,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                 disabled: raw_input().trim().is_empty(),
                                 class: "{primary_btn_cls}",
                                 IconSearch { size: 16 }
-                                span { "Look Up Link" }
+                                span { "{t.share_capture_lookup_btn()}" }
                             }
                         }
                     },
@@ -399,7 +401,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                             aria_live: "polite",
                             class: "py-10 flex flex-col items-center justify-center gap-3 text-center text-beet-text-secondary",
                             IconLoader { size: 22, class: "text-beet-leaf-text".to_string() }
-                            p { class: "text-[13.5px]", "Looking up shared link..." }
+                            p { class: "text-[13.5px]", "{t.share_capture_looking_up()}" }
                         }
                     },
 
@@ -412,7 +414,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     class: "flex items-start gap-2.5 p-3.5 rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-solid/35 text-beet-crimson-text text-[13px] leading-[1.45]",
                                     IconAlertTriangle { size: 17, class: "mt-0.5 shrink-0".to_string() }
                                     div { class: "space-y-1 min-w-0",
-                                        p { class: "font-semibold", "Could not open that link" }
+                                        p { class: "font-semibold", "{t.share_capture_error_title()}" }
                                         p { class: "opacity-90", "{message}" }
                                     }
                                 }
@@ -426,7 +428,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             });
                                         },
                                         IconSearch { size: 16 }
-                                        span { "Search in Soulbeet" }
+                                        span { "{t.share_capture_search_soulbeet()}" }
                                     }
                                     if !raw_input().trim().is_empty() {
                                         button {
@@ -434,7 +436,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             class: "{secondary_btn_cls}",
                                             onclick: move |_| run_resolve.call(raw_input()),
                                             IconRefreshCw { size: 15 }
-                                            span { "Try Again" }
+                                            span { "{t.modal_try_again()}" }
                                         }
                                     }
                                 }
@@ -491,7 +493,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     div { class: "w-16 h-16 rounded-[10px] overflow-hidden shrink-0 border border-beet-border-subtle bg-beet-sunken",
                                         CoverImage {
                                             src: display_cover,
-                                            alt: format!("{title} cover art"),
+                                            alt: t.share_capture_cover_alt(&title),
                                             img_class: "w-16 h-16 object-cover".to_string(),
                                             kind: ArtFallbackKind::Track,
                                         }
@@ -500,11 +502,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                         div { class: "flex items-center gap-2 flex-wrap",
                                             if is_owned {
                                                 span { class: "inline-flex items-center h-[20px] px-2 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/25 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-leaf-text",
-                                                    "In Your Library"
+                                                    "{t.share_capture_in_library()}"
                                                 }
                                             } else {
                                                 span { class: "inline-flex items-center h-[20px] px-2 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-accent-text",
-                                                    "Not In Library"
+                                                    "{t.share_capture_not_in_library()}"
                                                 }
                                             }
                                             if let Some(dur) = duration_s.filter(|d| *d > 0) {
@@ -535,14 +537,14 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             span { class: "text-[12.5px] font-medium text-beet-text-primary leading-[1.4] break-words",
                                                 match &st.badge {
                                                     AcquireStageBadge::Acquiring { label: Some(lbl) } => lbl.clone(),
-                                                    AcquireStageBadge::Acquiring { label: None } => "Finding track match...".to_string(),
-                                                    AcquireStageBadge::Importing => "Adding to your library...".to_string(),
-                                                    AcquireStageBadge::Indexing => "Finishing up in your library...".to_string(),
+                                                    AcquireStageBadge::Acquiring { label: None } => t.share_capture_finding_match().to_string(),
+                                                    AcquireStageBadge::Importing => t.share_capture_adding_library().to_string(),
+                                                    AcquireStageBadge::Indexing => t.share_capture_finishing_library().to_string(),
                                                     AcquireStageBadge::NeedsManualChoice { message } => {
-                                                        message.clone().unwrap_or_else(|| "Choose a version to continue".to_string())
+                                                        message.clone().unwrap_or_else(|| t.share_capture_choose_continue().to_string())
                                                     }
                                                     AcquireStageBadge::Failed { message } => {
-                                                        message.clone().unwrap_or_else(|| "Could not download this track".to_string())
+                                                        message.clone().unwrap_or_else(|| t.share_capture_download_failed().to_string())
                                                     }
                                                 }
                                             }
@@ -552,7 +554,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 r#type: "button",
                                                 class: "min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
                                                 onclick: move |_| studio.open_acquire_picker(&key),
-                                                "Choose a version"
+                                                "{t.share_capture_choose_version()}"
                                             }
                                         }
                                     }
@@ -561,7 +563,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                         role: "status",
                                         class: "px-3.5 py-2.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[12.5px] font-medium flex items-center gap-2",
                                         IconCheck { size: 15 }
-                                        span { "Added to downloads. It will appear in your library shortly." }
+                                        span { "{t.share_capture_added_downloads()}" }
                                     }
                                 }
 
@@ -591,12 +593,12 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     .await;
                                                     st.apply_curation_overrides(&mut pt);
                                                     player.play_track(pt);
-                                                    st.show_toast(format!("Playing \"{title}\""));
+                                                    st.show_toast(t.share_capture_playing_toast(&title));
                                                     playing_owned.set(false);
                                                 });
                                             },
                                             IconPlay { size: 16, filled: true }
-                                            span { "Play Now" }
+                                            span { "{t.player_play_now()}" }
                                         }
                                         if let Some(song_id_q) = owned_id_for_queue {
                                             button {
@@ -621,11 +623,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                         .await;
                                                         st.apply_curation_overrides(&mut pt);
                                                         player.enqueue_next(pt);
-                                                        st.show_toast(format!("Added \"{title}\" to Up Next"));
+                                                        st.show_toast(t.share_capture_added_up_next(&title));
                                                     });
                                                 },
                                                 IconListPlus { size: 16 }
-                                                span { "Add to Queue" }
+                                                span { "{t.player_add_to_queue()}" }
                                             }
                                         }
                                     } else {
@@ -653,10 +655,10 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             },
                                             if in_flight {
                                                 IconLoader { size: 16 }
-                                                span { "Preparing Track..." }
+                                                span { "{t.share_capture_preparing_track()}" }
                                             } else {
                                                 IconPlay { size: 16, filled: true }
-                                                span { "Play Now" }
+                                                span { "{t.player_play_now()}" }
                                             }
                                         }
                                         button {
@@ -684,7 +686,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 );
                                             },
                                             IconDownload { size: 16 }
-                                            span { "Add to Library" }
+                                            span { "{t.share_capture_add_library()}" }
                                         }
                                     }
                                 }
@@ -698,8 +700,8 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     }) => {
                         let (owned_count, missing_count) = collection_counts(&preview);
                         let kind_label = match collection_kind {
-                            ShareCollectionKind::Playlist => "Playlist",
-                            ShareCollectionKind::Album => "Album",
+                            ShareCollectionKind::Playlist => t.library_playlist(),
+                            ShareCollectionKind::Album => t.share_capture_album(),
                         };
                         let preview_for_commit = preview.clone();
                         let shown_tracks: Vec<_> = preview.tracks.iter().take(6).cloned().collect();
@@ -711,7 +713,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                 div { class: "p-3.5 rounded-[14px] bg-beet-surface-low border border-beet-border-subtle space-y-1.5",
                                     div { class: "flex items-center gap-2 flex-wrap",
                                         span { class: "inline-flex items-center h-[20px] px-2 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-accent-text",
-                                            "{preview.tracks.len()} tracks"
+                                            "{t.player_track_count(preview.tracks.len() as u64)}"
                                         }
                                         span { class: "inline-flex items-center h-[20px] px-2 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary",
                                             "{kind_label}"
@@ -721,19 +723,19 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                         "{preview.title}"
                                     }
                                     p { class: "text-[12.5px] text-beet-text-secondary",
-                                        "{owned_count} already in library · {missing_count} to download"
+                                        "{t.share_capture_counts(owned_count, missing_count)}"
                                     }
                                 }
 
                                 // Editable playlist name
                                 label { class: "block space-y-1.5",
                                     span { class: "text-[12px] font-medium text-beet-text-secondary",
-                                        "Playlist name"
+                                        "{t.share_capture_playlist_name()}"
                                     }
                                     input {
                                         r#type: "text",
                                         value: "{playlist_name}",
-                                        placeholder: "My imported playlist",
+                                        placeholder: t.share_capture_playlist_placeholder(),
                                         disabled: importing(),
                                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-sunken border border-beet-border-default text-[13.5px] text-beet-text-primary focus:border-beet-leaf-solid outline-none",
                                         oninput: move |evt| playlist_name.set(evt.value()),
@@ -756,18 +758,18 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             }
                                             if matches!(track.match_status, ImportMatchStatus::InLibrary) {
                                                 span { class: "inline-flex items-center h-[19px] px-2 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/25 tabular-nums-mono text-[9.5px] font-semibold uppercase text-beet-leaf-text shrink-0",
-                                                    "Owned"
+                                                    "{t.share_capture_owned_badge()}"
                                                 }
                                             } else {
                                                 span { class: "inline-flex items-center h-[19px] px-2 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[9.5px] font-semibold uppercase text-beet-text-tertiary shrink-0",
-                                                    "Queue"
+                                                    "{t.share_capture_queue_badge()}"
                                                 }
                                             }
                                         }
                                     }
                                     if remaining_tracks > 0 {
                                         p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary text-center pt-1",
-                                            "+ {remaining_tracks} more tracks"
+                                            "{t.share_capture_more_tracks(remaining_tracks as u64)}"
                                         }
                                     }
                                 }
@@ -788,7 +790,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     onclick: move |_| {
                                         let name = playlist_name().trim().to_string();
                                         if name.is_empty() {
-                                            import_error.set(Some("Enter a name for this playlist.".to_string()));
+                                            import_error.set(Some(t.share_capture_enter_name().to_string()));
                                             return;
                                         }
                                         let tracks: Vec<CommitPlaylistImportTrack> = preview_for_commit
@@ -803,7 +805,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             })
                                             .collect();
                                         if tracks.is_empty() {
-                                            import_error.set(Some("This link did not contain any importable tracks.".to_string()));
+                                            import_error.set(Some(t.share_capture_no_tracks().to_string()));
                                             return;
                                         }
                                         let req = CommitPlaylistImportRequest {
@@ -825,11 +827,10 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             match auth.call(api::commit_playlist_import(req)).await {
                                                 Ok(resp) => {
                                                     st.refresh_playlists();
-                                                    st.show_toast(format!(
-                                                        "Playlist \"{}\" created ({} in library, {} downloading)",
-                                                        resp.playlist_name,
+                                                    st.show_toast(t.share_capture_created_toast(
+                                                        &resp.playlist_name,
                                                         resp.already_in_library,
-                                                        resp.queued_for_download
+                                                        resp.queued_for_download,
                                                     ));
                                                     nav.push(Route::ActivityPage {
                                                         tab: Some("imports".to_string()),
@@ -844,10 +845,10 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     },
                                     if importing() {
                                         IconLoader { size: 16 }
-                                        span { "Importing Playlist..." }
+                                        span { "{t.share_capture_importing_btn()}" }
                                     } else {
                                         IconListMusic { size: 16 }
-                                        span { "Import as Playlist" }
+                                        span { "{t.share_capture_import_btn()}" }
                                     }
                                 }
                             }

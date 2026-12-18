@@ -46,12 +46,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MatchPickerUiState
+import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
+import java.util.Locale
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -131,27 +135,27 @@ fun TransfersSheet(
                             modifier = Modifier.size(22.dp),
                         )
                         Text(
-                            text = "Transfers",
+                            text = stringResource(R.string.android_transfers_title),
                             style = type.titleLg,
                             color = colors.textPrimary,
                         )
                         if (snapshot?.connected == true && !state.config.offlineOnly) {
                             StatusPill(
-                                text = "LIVE",
+                                text = stringResource(R.string.android_transfers_live),
                                 containerColor = colors.leafSurface,
                                 borderColor = colors.leafSolid.copy(alpha = 0.4f),
                                 textColor = colors.leafText,
                             )
                         } else if (isConnecting) {
                             StatusPill(
-                                text = "CONNECTING",
+                                text = stringResource(R.string.android_transfers_connecting),
                                 containerColor = colors.surface,
                                 borderColor = colors.borderDefault,
                                 textColor = colors.textSecondary,
                             )
                         } else if (isDisconnected) {
                             StatusPill(
-                                text = "DISCONNECTED",
+                                text = stringResource(R.string.android_transfers_disconnected),
                                 containerColor = colors.surface,
                                 borderColor = colors.borderDefault,
                                 textColor = colors.textMuted,
@@ -168,7 +172,7 @@ fun TransfersSheet(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Clear Finished",
+                                text = stringResource(R.string.android_transfers_clear_finished),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -195,11 +199,11 @@ fun TransfersSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = if (needsAttention == 1) {
-                                    "1 transfer needs your attention. Tap Choose Match below to finish importing."
-                                } else {
-                                    "$needsAttention transfers need your attention. Tap Choose Match below to finish importing."
-                                },
+                                text = pluralStringResource(
+                                    R.plurals.android_plural_transfers_attention,
+                                    needsAttention,
+                                    needsAttention,
+                                ),
                                 style = type.bodySm,
                                 color = colors.gold,
                             )
@@ -210,8 +214,8 @@ fun TransfersSheet(
                 when {
                     state.config.offlineOnly -> {
                         EmptyTransfersCard(
-                            title = "Offline Only Mode",
-                            subtitle = "Switch back online to view active downloads and resolve release matches.",
+                            title = stringResource(R.string.android_common_offline_only_mode),
+                            subtitle = stringResource(R.string.android_transfers_offline_sub),
                         )
                     }
 
@@ -225,8 +229,8 @@ fun TransfersSheet(
 
                     groups.isEmpty() -> {
                         EmptyTransfersCard(
-                            title = "No Active Transfers",
-                            subtitle = "Downloads started from Search, Discover, or web will stream here live.",
+                            title = stringResource(R.string.android_transfers_empty_title),
+                            subtitle = stringResource(R.string.android_transfers_empty_sub),
                         )
                     }
 
@@ -279,7 +283,7 @@ private fun ConnectingTransfersCard() {
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "Connecting to transfers...",
+                text = stringResource(R.string.android_transfers_connecting_msg),
                 style = type.bodySm,
                 color = colors.textSecondary,
             )
@@ -307,13 +311,13 @@ private fun DisconnectedTransfersCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Disconnected from Transfers",
+                text = stringResource(R.string.android_transfers_disconnected_title),
                 style = type.body,
                 color = colors.textPrimary,
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "Live transfer updates are paused. Reconnect to check active downloads.",
+                text = stringResource(R.string.android_transfers_disconnected_sub),
                 style = type.bodySm,
                 color = colors.textSecondary,
                 textAlign = TextAlign.Center,
@@ -325,7 +329,7 @@ private fun DisconnectedTransfersCard(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
-                    text = "Reconnect",
+                    text = stringResource(R.string.android_transfers_reconnect),
                     style = type.bodySm,
                     color = colors.leafText,
                 )
@@ -419,7 +423,12 @@ private fun TransferGroupCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${group.completedCount} of ${group.totalCount} in library · $pct%",
+                            text = stringResource(
+                                R.string.android_transfers_group_progress,
+                                group.completedCount.toString(),
+                                group.totalCount.toString(),
+                                pct.toString(),
+                            ),
                             style = type.monoXs,
                             color = colors.textMuted,
                         )
@@ -490,7 +499,11 @@ private fun TransferGroupCard(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (isOpen) "Hide Match Picker" else "Choose Match",
+                                    text = if (isOpen) {
+                                        stringResource(R.string.android_transfers_hide_picker)
+                                    } else {
+                                        stringResource(R.string.android_transfers_choose_match)
+                                    },
                                     style = type.bodySm,
                                 )
                             }
@@ -511,7 +524,7 @@ private fun TransferGroupCard(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("Discard", style = type.bodySm, color = colors.textSecondary)
+                                Text(stringResource(R.string.android_common_discard), style = type.bodySm, color = colors.textSecondary)
                             }
                         }
                     }
@@ -564,9 +577,9 @@ private fun InlineMatchPickerSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Match Picker", style = type.body, color = colors.textPrimary)
+                Text(stringResource(R.string.android_transfers_match_picker), style = type.body, color = colors.textPrimary)
                 Text(
-                    text = "Pick the right release or import keeping existing tags.",
+                    text = stringResource(R.string.android_transfers_match_picker_sub),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -580,7 +593,7 @@ private fun InlineMatchPickerSection(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier.heightIn(min = 44.dp),
             ) {
-                Text("Import As-Is", style = type.bodySm, color = colors.textPrimary)
+                Text(stringResource(R.string.android_transfers_import_as_is), style = type.bodySm, color = colors.textPrimary)
             }
         }
 
@@ -596,13 +609,13 @@ private fun InlineMatchPickerSection(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp),
                     )
-                    Text("Loading release matches...", style = type.bodySm, color = colors.textSecondary)
+                    Text(stringResource(R.string.android_transfers_loading_matches), style = type.bodySm, color = colors.textSecondary)
                 }
             }
 
             picker.error != null -> {
                 Text(
-                    text = "Could not load matches: ${picker.error}",
+                    text = stringResource(R.string.android_transfers_load_matches_error, picker.error),
                     style = type.bodySm,
                     color = colors.crimsonText,
                 )
@@ -612,7 +625,7 @@ private fun InlineMatchPickerSection(
                 val candidates = picker.choices.candidates
                 if (candidates.isEmpty()) {
                     Text(
-                        text = "No automatic release matches found. Paste a MusicBrainz link/ID below or tap Import As-Is.",
+                        text = stringResource(R.string.android_transfers_no_auto_matches),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -646,7 +659,7 @@ private fun InlineMatchPickerSection(
                 onValueChange = { mbQuery = it },
                 placeholder = {
                     Text(
-                        text = "MusicBrainz link or ID",
+                        text = stringResource(R.string.android_transfers_mb_placeholder),
                         style = type.bodySm,
                         color = colors.textMuted,
                     )
@@ -677,7 +690,7 @@ private fun InlineMatchPickerSection(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Apply", style = type.bodySm, color = colors.accentText)
+                Text(stringResource(R.string.android_common_apply), style = type.bodySm, color = colors.accentText)
             }
         }
     }
@@ -691,14 +704,15 @@ private fun MatchCandidateRow(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val details = remember(candidate) {
-        buildList {
-            candidate.album?.takeIf { it.isNotBlank() }?.let(::add)
-            candidate.year?.let { add(it.toString()) }
-            candidate.country?.takeIf { it.isNotBlank() }?.let(::add)
-            candidate.tracks?.let { add("${it.matched}/${it.total} tracks") }
-        }.joinToString(" · ")
+    val tracksText = candidate.tracks?.let {
+        stringResource(R.string.android_transfers_matched_tracks, it.matched.toString(), it.total.toString())
     }
+    val details = buildList {
+        candidate.album?.takeIf { it.isNotBlank() }?.let(::add)
+        candidate.year?.let { add(it.toString()) }
+        candidate.country?.takeIf { it.isNotBlank() }?.let(::add)
+        tracksText?.let(::add)
+    }.joinToString(" · ")
     val pct = "${candidate.perMille.toInt() / 10}.${candidate.perMille.toInt() % 10}%"
 
     Surface(
@@ -736,7 +750,7 @@ private fun MatchCandidateRow(
                 }
                 if (candidate.differs.isNotEmpty()) {
                     Text(
-                        text = "Differs: ${candidate.differs.joinToString(", ")}",
+                        text = stringResource(R.string.android_transfers_differs, candidate.differs.joinToString(", ")),
                         style = type.monoXs,
                         color = colors.textMuted,
                         maxLines = 1,
@@ -767,7 +781,7 @@ private fun MatchCandidateRow(
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Use", style = type.bodySm)
+                    Text(stringResource(R.string.android_common_use), style = type.bodySm)
                 }
             }
         }
@@ -847,7 +861,7 @@ private fun TransferTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
-                        contentDescription = "Cancel transfer",
+                        contentDescription = stringResource(R.string.android_transfers_cancel_cd),
                         tint = colors.textSecondary,
                         modifier = Modifier.size(18.dp),
                     )
@@ -859,7 +873,7 @@ private fun TransferTrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Discard transfer",
+                        contentDescription = stringResource(R.string.android_transfers_discard_cd),
                         tint = colors.textMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -925,11 +939,11 @@ private fun StatusPill(
     }
 }
 
-private fun formatSpeed(bps: Double): String? {
+private fun formatSpeed(bps: Double, locale: Locale = Locale.getDefault()): String? {
     if (bps <= 0.0) return null
     return when {
-        bps >= 1_048_576.0 -> String.format("%.1f MB/s", bps / 1_048_576.0)
-        bps >= 1024.0 -> String.format("%.0f KB/s", bps / 1024.0)
-        else -> String.format("%.0f B/s", bps)
+        bps >= 1_048_576.0 -> String.format(locale, "%.1f MB/s", bps / 1_048_576.0)
+        bps >= 1024.0 -> String.format(locale, "%.0f KB/s", bps / 1024.0)
+        else -> String.format(locale, "%.0f B/s", bps)
     }
 }

@@ -2,18 +2,26 @@ use dioxus::prelude::*;
 use shared::backends::{BackendMeta, Delivery};
 use shared::failure::FailureCode;
 use shared::system::{DownloaderHealth, HealthLevel, NavidromeStatus, SystemHealth};
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{Chevron, FOCUS_RING};
 
 /// The status dot class and chip text for an importer health level.
 pub fn importer_chip(level: HealthLevel) -> (&'static str, &'static str) {
-    let dot = match level {
-        HealthLevel::Ready => "bg-beet-leaf-solid",
-        HealthLevel::Degraded => "bg-beet-gold",
-        HealthLevel::Broken => "bg-beet-crimson-text",
-        HealthLevel::Checking => "bg-beet-text-tertiary animate-pulse",
-    };
-    (dot, level.chip())
+    importer_chip_localized(level, Translator(Locale::En))
+}
+
+/// Locale-aware status dot class and chip text for an importer health level.
+pub fn importer_chip_localized(level: HealthLevel, t: Translator) -> (&'static str, &'static str) {
+    match level {
+        HealthLevel::Ready => ("bg-beet-leaf-solid", t.status_chip_ready()),
+        HealthLevel::Degraded => ("bg-beet-gold", t.status_chip_warn()),
+        HealthLevel::Broken => ("bg-beet-crimson-text", t.status_chip_broken()),
+        HealthLevel::Checking => (
+            "bg-beet-text-tertiary animate-pulse",
+            t.status_chip_checking(),
+        ),
+    }
 }
 
 /// What to do about an account that has no Navidrome login yet.
@@ -22,6 +30,15 @@ pub const NOT_LINKED_HINT: &str = "Not connected yet: use Connect Navidrome in S
 /// The Navidrome chip's hint: why Navidrome is offline when the health check
 /// says so, else what the user's link status says.
 pub fn navidrome_hint(health: &SystemHealth, status: NavidromeStatus) -> Option<String> {
+    navidrome_hint_localized(health, status, Translator(Locale::En))
+}
+
+/// Locale-aware Navidrome chip hint.
+pub fn navidrome_hint_localized(
+    health: &SystemHealth,
+    status: NavidromeStatus,
+    t: Translator,
+) -> Option<String> {
     if !health.navidrome_online {
         if let Some(failure) = &health.navidrome_failure {
             return Some(failure.message.clone());
@@ -29,11 +46,9 @@ pub fn navidrome_hint(health: &SystemHealth, status: NavidromeStatus) -> Option<
     }
     match status {
         NavidromeStatus::Connected => None,
-        NavidromeStatus::InvalidCredentials => {
-            Some("Your username was not found in Navidrome".to_string())
-        }
-        NavidromeStatus::Unknown => Some("Navidrome credentials not configured".to_string()),
-        NavidromeStatus::NotLinked => Some(NOT_LINKED_HINT.to_string()),
+        NavidromeStatus::InvalidCredentials => Some(t.status_navidrome_user_missing().to_string()),
+        NavidromeStatus::Unknown => Some(t.status_navidrome_creds_missing().to_string()),
+        NavidromeStatus::NotLinked => Some(t.status_not_linked_hint().to_string()),
         NavidromeStatus::Offline => None,
     }
 }
@@ -106,10 +121,19 @@ struct Service {
 /// A download backend's row: `{NAME} ONLINE`, `OFFLINE` or `RATE-LIMITED`, ` · LOSSY` after it
 /// for a backend that delivers lossy files only. `meta` is the backend's, None for one this build
 /// does not know.
+#[cfg(test)]
 fn downloader(health: &DownloaderHealth, meta: Option<&BackendMeta>) -> Service {
+    downloader_localized(health, meta, Translator(Locale::En))
+}
+
+fn downloader_localized(
+    health: &DownloaderHealth,
+    meta: Option<&BackendMeta>,
+    t: Translator,
+) -> Service {
     let name = health.name.to_uppercase();
     let lossy = if meta.is_some_and(|m| m.delivery == Delivery::LossyOnly) {
-        " · LOSSY"
+        t.status_chip_lossy_suffix()
     } else {
         ""
     };
@@ -123,12 +147,12 @@ fn downloader(health: &DownloaderHealth, meta: Option<&BackendMeta>) -> Service 
         (
             Severity::Fine,
             "bg-beet-leaf-solid animate-pulse motion-reduce:animate-none",
-            "ONLINE",
+            t.status_chip_online(),
         )
     } else if rate_limited {
-        (Severity::Warning, "bg-beet-gold", "RATE-LIMITED")
+        (Severity::Warning, "bg-beet-gold", t.status_chip_rate_limited())
     } else {
-        (Severity::Down, "bg-beet-crimson-text", "OFFLINE")
+        (Severity::Down, "bg-beet-crimson-text", t.status_chip_offline())
     };
     Service {
         name: health.name.clone(),
@@ -140,14 +164,24 @@ fn downloader(health: &DownloaderHealth, meta: Option<&BackendMeta>) -> Service 
 }
 
 /// Each download backend, beets and Navidrome as the status list shows them.
+#[cfg(test)]
 fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bool) -> Vec<Service> {
+    services_localized(health, navidrome_status, loaded, Translator(Locale::En))
+}
+
+fn services_localized(
+    health: &SystemHealth,
+    navidrome_status: NavidromeStatus,
+    loaded: bool,
+    t: Translator,
+) -> Vec<Service> {
     if !loaded {
         let mut services: Vec<Service> = if health.downloaders.is_empty() {
             vec![Service {
-                name: "Downloaders".to_string(),
+                name: t.status_downloaders().to_string(),
                 severity: Severity::Checking,
                 dot: Severity::Checking.dot(),
-                label: "DOWNLOADERS CHECKING".to_string(),
+                label: t.status_downloaders_checking().to_string(),
                 reason: None,
             }]
         } else {
@@ -159,7 +193,7 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
                     let lossy = if shared::backends::meta(&d.id)
                         .is_some_and(|m| m.delivery == Delivery::LossyOnly)
                     {
-                        " · LOSSY"
+                        t.status_chip_lossy_suffix()
                     } else {
                         ""
                     };
@@ -167,27 +201,28 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
                         name: d.name.clone(),
                         severity: Severity::Checking,
                         dot: Severity::Checking.dot(),
-                        label: format!("{name} CHECKING{lossy}"),
+                        label: format!("{name} {}{lossy}", t.status_chip_checking()),
                         reason: None,
                     }
                 })
                 .collect()
         };
 
-        let (importer_dot, importer_chip_label) = importer_chip(HealthLevel::Checking);
+        let (importer_dot, importer_chip_label) =
+            importer_chip_localized(HealthLevel::Checking, t);
         services.extend([
             Service {
-                name: "Library Importer".to_string(),
+                name: t.status_library_importer().to_string(),
                 severity: Severity::Checking,
                 dot: importer_dot,
-                label: format!("IMPORTER {importer_chip_label}"),
+                label: t.status_importer_chip(importer_chip_label),
                 reason: None,
             },
             Service {
                 name: "Navidrome".to_string(),
                 severity: Severity::Checking,
                 dot: Severity::Checking.dot(),
-                label: "NAVIDROME CHECKING".to_string(),
+                label: t.status_navidrome_chip(t.status_chip_checking()),
                 reason: None,
             },
         ]);
@@ -195,12 +230,12 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
     }
 
     let mut services: Vec<Service> = (health.downloaders.iter())
-        .map(|d| downloader(d, shared::backends::meta(&d.id)))
+        .map(|d| downloader_localized(d, shared::backends::meta(&d.id), t))
         .collect();
 
-    let (importer_dot, importer_chip_label) = importer_chip(health.importer.level);
+    let (importer_dot, importer_chip_label) = importer_chip_localized(health.importer.level, t);
     let beets = Service {
-        name: "Library Importer".to_string(),
+        name: t.status_library_importer().to_string(),
         severity: match health.importer.level {
             HealthLevel::Ready => Severity::Fine,
             HealthLevel::Checking => Severity::Checking,
@@ -208,7 +243,7 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
             HealthLevel::Broken => Severity::Down,
         },
         dot: importer_dot,
-        label: format!("IMPORTER {importer_chip_label}"),
+        label: t.status_importer_chip(importer_chip_label),
         reason: health
             .importer
             .issues
@@ -216,7 +251,7 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
             .map(|issue| issue.title.clone()),
     };
 
-    let nav_hint = navidrome_hint(health, navidrome_status);
+    let nav_hint = navidrome_hint_localized(health, navidrome_status, t);
     let user_not_linked = matches!(
         navidrome_status,
         NavidromeStatus::InvalidCredentials | NavidromeStatus::Unknown | NavidromeStatus::NotLinked
@@ -236,13 +271,12 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
             "bg-beet-crimson-text"
         },
         label: if health.navidrome_online {
-            "NAVIDROME ONLINE"
+            t.status_navidrome_chip(t.status_chip_online())
         } else if user_not_linked {
-            "NAVIDROME NOT LINKED"
+            t.status_navidrome_chip(t.status_chip_not_linked())
         } else {
-            "NAVIDROME OFFLINE"
-        }
-        .to_string(),
+            t.status_navidrome_chip(t.status_chip_offline())
+        },
         reason: nav_hint,
     };
 
@@ -252,7 +286,12 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bo
 
 /// The one line for all of `services`: the worst state, and what needs
 /// attention, or what is still being checked.
+#[cfg(test)]
 fn summary(services: &[Service]) -> (Severity, String) {
+    summary_localized(services, Translator(Locale::En))
+}
+
+fn summary_localized(services: &[Service], t: Translator) -> (Severity, String) {
     let worst = services
         .iter()
         .map(|service| service.severity)
@@ -266,19 +305,18 @@ fn summary(services: &[Service]) -> (Severity, String) {
             .collect::<Vec<_>>()
     };
     let line = match worst {
-        Severity::Fine => "All services online".to_string(),
+        Severity::Fine => t.status_all_online().to_string(),
         Severity::Checking => {
             let checking = names(Severity::Checking);
             if checking.len() == services.len() && services.len() > 1 {
-                "Checking services...".to_string()
+                t.status_checking_services().to_string()
             } else {
-                format!("Checking {}", checking.join(", "))
+                t.status_checking_named(checking.join(", "))
             }
         }
         Severity::Warning | Severity::Down => {
             let names = names(Severity::Warning);
-            let verb = if names.len() == 1 { "needs" } else { "need" };
-            format!("{} {verb} attention", names.join(", "))
+            t.status_needs_attention(names.len() as u64, names.join(", "))
         }
     };
     (worst, line)
@@ -292,13 +330,14 @@ pub fn SystemStatus(
     navidrome_status: NavidromeStatus,
     #[props(into, default)] loaded: Option<bool>,
 ) -> Element {
+    let t = use_i18n();
     let loaded = loaded.unwrap_or_else(|| {
         try_use_context::<crate::Health>()
             .map(|h| h.is_loaded())
             .unwrap_or(true)
     });
-    let services = services(&health, navidrome_status, loaded);
-    let (worst, line) = summary(&services);
+    let services = services_localized(&health, navidrome_status, loaded, t);
+    let (worst, line) = summary_localized(&services, t);
 
     rsx! {
       details { class: "group/status mt-2.5 w-full text-xs text-beet-text-secondary",

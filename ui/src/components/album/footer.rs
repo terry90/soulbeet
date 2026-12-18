@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::Button;
 
@@ -10,6 +11,7 @@ pub struct Props {
 
 #[component]
 pub fn AlbumFooter(props: Props) -> Element {
+    let t = use_i18n();
     rsx! {
       div { class: "p-4 border-t border-beet-border-subtle mt-auto",
         Button {
@@ -29,7 +31,7 @@ pub fn AlbumFooter(props: Props) -> Element {
                 d: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z",
               }
             }
-            "SEARCH SELECTED"
+            "{t.modal_search_selected()}"
           }
         }
       }

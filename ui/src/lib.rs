@@ -6,6 +6,10 @@ pub use auth::*;
 mod health_context;
 pub use health_context::*;
 
+mod locale_context;
+pub use locale_context::*;
+pub use soulbeet_i18n::{self, use_i18n, Locale, PlainKey, TextDir, Translator};
+
 mod settings_context;
 pub use settings_context::*;
 

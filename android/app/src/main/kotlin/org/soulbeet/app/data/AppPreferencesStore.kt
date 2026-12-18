@@ -26,6 +26,7 @@ import org.soulbeet.media.DEFAULT_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.DEFAULT_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
@@ -58,6 +59,7 @@ data class PersistedAppConfig(
     val deviceId: String = "",
     val deviceName: String = "",
     val oledMode: Boolean = false,
+    val localePreference: String? = null,
     val offlineOnly: Boolean = false,
     val liveWeatherLocationEnabled: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
@@ -138,6 +140,10 @@ class AppPreferencesStore(private val context: Context) {
         runBlocking { dataStore.data.first()[KEY_DOWNLOAD_TREE] }
     }
 
+    val localePreference: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_UI_LOCALE]?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     val configFlow: Flow<PersistedAppConfig> = dataStore.data.map { prefs ->
         val naviUrl = prefs[KEY_NAVI_URL].orEmpty()
         val naviUser = prefs[KEY_NAVI_USER].orEmpty()
@@ -183,6 +189,7 @@ class AppPreferencesStore(private val context: Context) {
             deviceId = prefs[KEY_DEVICE_ID].orEmpty(),
             deviceName = prefs[KEY_DEVICE_NAME].orEmpty().ifBlank { defaultDeviceName() },
             oledMode = prefs[KEY_OLED_MODE] ?: false,
+            localePreference = prefs[KEY_UI_LOCALE]?.trim()?.takeIf { it.isNotEmpty() },
             offlineOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
             liveWeatherLocationEnabled = prefs[KEY_LIVE_WEATHER_LOCATION_ENABLED] ?: false,
             librarySecondaryAction = secondaryAction,
@@ -213,6 +220,7 @@ class AppPreferencesStore(private val context: Context) {
     suspend fun getSnapshot(): PersistedAppConfig {
         val current = configFlow.first()
         writeOledModeSync(current.oledMode)
+        LocalizedContext.writeSavedLocaleTag(context, current.localePreference)
         if (current.deviceId.isNotBlank()) return current
         val newId = "android-${UUID.randomUUID()}"
         val name = defaultDeviceName()
@@ -295,7 +303,9 @@ class AppPreferencesStore(private val context: Context) {
             prefs.remove(KEY_NAVI_TOKEN)
             prefs.remove(KEY_NAVI_API_VERSION)
             prefs.remove(KEY_NAVI_CLIENT_NAME)
+            prefs.remove(KEY_UI_LOCALE)
         }
+        LocalizedContext.writeSavedLocaleTag(context, null)
         audioStorage.forgetFolders()
     }
 
@@ -309,6 +319,18 @@ class AppPreferencesStore(private val context: Context) {
     suspend fun setOledMode(enabled: Boolean) {
         dataStore.edit { it[KEY_OLED_MODE] = enabled }
         writeOledModeSync(enabled)
+    }
+
+    suspend fun setLocalePreference(tag: String?) {
+        val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+        dataStore.edit { prefs ->
+            if (cleanTag == null) {
+                prefs.remove(KEY_UI_LOCALE)
+            } else {
+                prefs[KEY_UI_LOCALE] = cleanTag
+            }
+        }
+        LocalizedContext.writeSavedLocaleTag(context, cleanTag)
     }
 
     private fun writeOledModeSync(enabled: Boolean) {
@@ -513,6 +535,7 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_DEVICE_ID = stringPreferencesKey("device_id")
         private val KEY_DEVICE_NAME = stringPreferencesKey("device_name")
         private val KEY_OLED_MODE = booleanPreferencesKey("oled_mode")
+        private val KEY_UI_LOCALE = stringPreferencesKey("ui_locale")
         private val KEY_OFFLINE_ONLY = booleanPreferencesKey("offline_only")
         private val KEY_LIVE_WEATHER_LOCATION_ENABLED = booleanPreferencesKey("live_weather_location_enabled")
         private val KEY_AUTO_SECONDARY_ACTION = stringPreferencesKey("auto_secondary_action")

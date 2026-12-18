@@ -8,15 +8,16 @@ pub fn use_auth() -> Auth {
 
 #[component]
 fn BootRetryScreen(message: String, on_retry: EventHandler<()>) -> Element {
+    let t = ui::use_i18n();
     rsx! {
         div { class: "flex flex-col items-center justify-center min-h-dvh bg-beet-canvas px-6 text-center",
             div { class: "w-full max-w-sm rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 space-y-4",
                 div { class: "space-y-1.5",
                     h1 { class: "text-[20px] font-semibold tracking-tight text-beet-text-primary font-display",
-                        "Could not reach Soulbeet"
+                        "{t.auth_boot_unreachable_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "The server did not respond. Your playback queue and session are intact until connection is restored."
+                        "{t.auth_boot_unreachable_body()}"
                     }
                     if !message.trim().is_empty() {
                         p { class: "text-[12px] text-beet-text-tertiary pt-1 break-words",
@@ -29,7 +30,7 @@ fn BootRetryScreen(message: String, on_retry: EventHandler<()>) -> Element {
                     class: "inline-flex items-center justify-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer",
                     onclick: move |_| on_retry.call(()),
                     IconRefreshCw { size: 15 }
-                    span { "Retry" }
+                    span { "{t.errors_retry()}" }
                 }
             }
         }
@@ -104,14 +105,32 @@ fn render_auth_provider(
         }
     });
 
-    // Clear per-tab playback session and local browser push subscription whenever auth
-    // finishes resolving as signed out (explicit sign-out, 401 session expiry, or landing
-    // on login) so another user signing into this browser never inherits the previous
-    // user's playback queue or Web Push alerts.
+    let mut was_logged_in = use_signal(|| false);
+    let mut locale_ctx = ui::try_use_locale_context();
+
+    // Clear per-tab playback session, local browser push subscription, and persisted
+    // browser locale whenever auth resolves as signed out so another user signing into
+    // this browser never inherits the previous user's queue, Web Push alerts, or language.
     use_effect(move || {
-        if *initialized.read() && !auth.is_logged_in() {
-            crate::web_player::clear_persisted_web_session();
-            crate::push_bridge::unsubscribe_local_best_effort();
+        let is_init = *initialized.read();
+        let logged_in = auth.is_logged_in();
+        if !is_init {
+            return;
+        }
+        if logged_in {
+            was_logged_in.set(true);
+            return;
+        }
+        crate::web_player::clear_persisted_web_session();
+        crate::push_bridge::unsubscribe_local_best_effort();
+        if *was_logged_in.peek() {
+            was_logged_in.set(false);
+            ui::clear_stored_locale();
+            if ui::parse_locale_query_param().is_none() {
+                if let Some(ref mut ctx) = locale_ctx {
+                    ctx.set_preference(None);
+                }
+            }
         }
     });
 
@@ -145,8 +164,9 @@ fn render_auth_provider(
     // A session still on the default password can only choose a new one,
     // so nothing that would call the server for more is mounted.
     if auth.password_change_required() {
+        let t = ui::use_i18n();
         return rsx! {
-            document::Title { "Choose Password · Soulbeet" }
+            document::Title { "{t.auth_choose_password_title()}" }
             ChoosePassword {}
         };
     }

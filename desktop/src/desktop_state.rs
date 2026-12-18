@@ -334,6 +334,8 @@ pub struct DesktopConfig {
     pub endless_trigger_remaining: u32,
     #[serde(default)]
     pub endless_include_discovery: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 fn default_device_id() -> String {
@@ -392,11 +394,20 @@ impl Default for DesktopConfig {
             endless_batch_size: default_endless_batch_size(),
             endless_trigger_remaining: default_endless_trigger_remaining(),
             endless_include_discovery: false,
+            locale: None,
         }
     }
 }
 
 impl DesktopConfig {
+    /// Returns the persisted explicit UI locale preference (`None` = Auto/System),
+    /// rejecting any dev-only pseudo-locale tags.
+    pub fn locale_preference(&self) -> Option<ui::Locale> {
+        self.locale
+            .as_deref()
+            .and_then(ui::Locale::from_bcp47)
+            .filter(|loc| !loc.is_pseudo())
+    }
     /// Returns the sanitized cached Endless playback settings.
     pub fn endless_settings(&self) -> EndlessSettings {
         EndlessSettings {
@@ -776,6 +787,7 @@ pub struct MiniPlayerSnapshot {
     pub duration_secs: f64,
     pub oled_mode: bool,
     pub offline_only: bool,
+    pub locale: ui::Locale,
 }
 
 /// User actions sent from the floating Mini-Player window back to the main Studio controller.
@@ -2494,6 +2506,7 @@ pub struct DesktopStudio {
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
     pub scrobbler: Signal<Arc<Mutex<ScrobbleTracker>>>,
+    pub locale_ctx: Option<ui::LocaleContext>,
 }
 
 /// Bounded FIFO buffer for `AcquireAndPlayEvent` frames that arrive over `/api/downloads/updates`
@@ -3198,6 +3211,10 @@ impl DesktopStudio {
         let pos = *player.position_signal().peek();
         let dur = *player.duration_signal().peek();
         let oled_mode = self.config.peek().oled_mode;
+        let locale = self
+            .locale_ctx
+            .map(|ctx| *ctx.locale.peek())
+            .unwrap_or(ui::Locale::En);
         let snap = MiniPlayerSnapshot {
             current_track: st.current_track,
             status: st.status,
@@ -3205,6 +3222,7 @@ impl DesktopStudio {
             duration_secs: dur,
             oled_mode,
             offline_only: st.offline_only,
+            locale,
         };
         let _ = self.mini_snapshot_tx.peek().send(snap);
     }
@@ -4933,7 +4951,8 @@ impl DesktopStudio {
                                               core: &Arc<SoulbeetCore>,
                                               gen_arc: &Arc<AtomicU64>,
                                               my_gen: u64,
-                                              mut studio_sync: DesktopStudio| {
+                                              mut studio_sync: DesktopStudio,
+                                              player: PlayerContext| {
                 let my_sync = domain_sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
                 let sync_gen_bg = domain_sync_gen.clone();
                 let core_sync = core.clone();
@@ -4950,6 +4969,7 @@ impl DesktopStudio {
                         && gen_arc_sync.load(Ordering::SeqCst) == my_gen
                         && !core_sync.is_offline_only()
                     {
+                        studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
                     }
@@ -5052,6 +5072,7 @@ impl DesktopStudio {
                                             &gen_arc,
                                             my_gen,
                                             studio,
+                                            player,
                                         );
                                     }
                                     Some(_) => {
@@ -5068,6 +5089,7 @@ impl DesktopStudio {
                                                 &gen_arc,
                                                 my_gen,
                                                 studio,
+                                                player,
                                             );
                                         }
                                     }
@@ -5109,6 +5131,7 @@ impl DesktopStudio {
                                     &gen_arc,
                                     my_gen,
                                     studio,
+                                    player,
                                 );
                             }
                             Ok(TransferEvent::Notification { notification, rev }) => {
@@ -5163,6 +5186,7 @@ impl DesktopStudio {
                                         &gen_arc,
                                         my_gen,
                                         studio,
+                                        player,
                                     );
                                 }
                             }
@@ -5178,6 +5202,7 @@ impl DesktopStudio {
                                     &gen_arc,
                                     my_gen,
                                     studio,
+                                    player,
                                 );
                             }
                             Err(broadcast::error::RecvError::Closed) => break,
@@ -5199,6 +5224,7 @@ impl DesktopStudio {
                                 &gen_arc,
                                 my_gen,
                                 studio,
+                                player,
                             );
                         } else if let Ok(Some(fresh_until)) = core.mixes_valid_until_unix_ms().await {
                             if mixes_valid_until_ms.is_none_or(|cur| fresh_until > cur) {
@@ -5312,6 +5338,90 @@ impl DesktopStudio {
         self.config.write().oled_mode = enabled;
         let _ = self.config.peek().save_to_disk();
         self.push_mini_snapshot(player);
+    }
+
+    /// Updates Desktop's UI language preference, persisting non-pseudo choices to `DesktopConfig`
+    /// and forwarding them to `SoulbeetCore` (`set_active_locale` + `set_locale_preference`).
+    pub fn set_locale_preference(&mut self, choice: Option<ui::Locale>, player: PlayerContext) {
+        if let Some(loc) = choice {
+            if loc.is_pseudo() {
+                if let Some(mut ctx) = self.locale_ctx {
+                    ctx.set_override(loc);
+                }
+                self.push_mini_snapshot(player);
+                return;
+            }
+        }
+
+        let persisted_tag = choice.map(|loc| loc.bcp47().to_string());
+        {
+            let mut cfg = self.config.write();
+            cfg.locale = persisted_tag.clone();
+            let _ = cfg.save_to_disk();
+        }
+
+        let effective = ui::LocaleContext::resolve_effective(choice, ui::detect_system_locale());
+        if let Some(mut ctx) = self.locale_ctx {
+            ctx.set_preference(choice);
+        }
+        self.push_mini_snapshot(player);
+
+        if let Some(core) = self.core.peek().clone() {
+            core.set_active_locale(effective.bcp47().to_string());
+            spawn(async move {
+                if let Err(err) = core.set_locale_preference(persisted_tag).await {
+                    tracing::warn!("Failed to persist locale preference in SoulbeetCore: {err}");
+                }
+            });
+        }
+    }
+
+    /// Mirrors `SoulbeetCore`'s authoritative locale preference (post-bootstrap/sync) back into
+    /// `DesktopConfig` and `LocaleContext`, keeping `core.set_active_locale` aligned with OS
+    /// detection when preference is `None` (Auto/System) and refreshing the Mini-Player snapshot
+    /// whenever the active locale changes.
+    fn sync_locale_from_core(&mut self, core: &SoulbeetCore, player: Option<PlayerContext>) {
+        let prev_active = self
+            .locale_ctx
+            .map(|ctx| *ctx.locale.peek())
+            .unwrap_or_else(|| core.active_locale());
+        let core_pref = core
+            .get_locale_preference()
+            .as_deref()
+            .and_then(ui::Locale::from_bcp47)
+            .filter(|loc| !loc.is_pseudo());
+        let core_pref_tag = core_pref.map(|loc| loc.bcp47().to_string());
+        if self.config.peek().locale != core_pref_tag {
+            let mut cfg = self.config.write();
+            cfg.locale = core_pref_tag;
+            let _ = cfg.save_to_disk();
+        }
+        let next_active = if let Some(mut ctx) = self.locale_ctx {
+            if ctx.locale.peek().is_pseudo() {
+                ctx.preference.set(core_pref);
+                return;
+            }
+            if *ctx.preference.peek() != core_pref {
+                ctx.set_preference(core_pref);
+            }
+            let effective = *ctx.locale.peek();
+            core.set_active_locale(effective.bcp47().to_string());
+            effective
+        } else {
+            let effective =
+                ui::LocaleContext::resolve_effective(core_pref, ui::detect_system_locale());
+            core.set_active_locale(effective.bcp47().to_string());
+            effective
+        };
+        if next_active != prev_active {
+            if let Some(p) = player {
+                self.push_mini_snapshot(p);
+            } else {
+                self.mini_snapshot_tx
+                    .peek()
+                    .send_modify(|snap| snap.locale = next_active);
+            }
+        }
     }
 
     // --- Offline-First Outbox Curation Actions ---
@@ -6673,7 +6783,9 @@ impl DesktopStudio {
             if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
                 studio.bootstrap.set(Some(boot));
             }
-            match core.sync_now(force_full).await {
+            let sync_result = core.sync_now(force_full).await;
+            studio.sync_locale_from_core(&core, None);
+            match sync_result {
                 Ok(report) => {
                     {
                         let mut st = studio.sync_status.write();
@@ -7740,6 +7852,8 @@ impl DesktopStudio {
             return;
         }
         self.config.set(next_config.clone());
+        let initial_boot_locale = initial_bootstrap.as_ref().and_then(|b| b.locale.clone());
+        let has_initial_bootstrap = initial_bootstrap.is_some();
         if initial_bootstrap.is_some() {
             self.bootstrap.set(initial_bootstrap);
         }
@@ -7756,6 +7870,55 @@ impl DesktopStudio {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.core.set(Some(core.clone()));
+                    // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
+                    // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
+                    // is authoritative: adopt it locally without ever pushing a prior user's stale
+                    // `next_config.locale` onto the newly signed-in account.
+                    if has_initial_bootstrap {
+                        let boot_loc = initial_boot_locale
+                            .as_deref()
+                            .and_then(ui::Locale::from_bcp47)
+                            .filter(|loc| !loc.is_pseudo());
+                        let boot_tag = boot_loc.map(|loc| loc.bcp47().to_string());
+                        if studio.config.peek().locale != boot_tag {
+                            let mut cfg = studio.config.write();
+                            cfg.locale = boot_tag.clone();
+                            let _ = cfg.save_to_disk();
+                        }
+                        if let Some(mut ctx) = studio.locale_ctx {
+                            if ctx.locale.peek().is_pseudo() {
+                                ctx.preference.set(boot_loc);
+                            } else {
+                                ctx.set_preference(boot_loc);
+                            }
+                        }
+                        if let Err(err) = core.adopt_server_locale(boot_tag.as_deref()).await {
+                            tracing::warn!("Failed to adopt server locale on sign-in: {err}");
+                        }
+                        let effective = studio
+                            .locale_ctx
+                            .map(|ctx| *ctx.locale.peek())
+                            .unwrap_or_else(|| {
+                                ui::LocaleContext::resolve_effective(
+                                    boot_loc,
+                                    ui::detect_system_locale(),
+                                )
+                            });
+                        core.set_active_locale(effective.bcp47().to_string());
+                        studio.push_mini_snapshot(player);
+                    } else {
+                        let local_pref = next_config.locale_preference();
+                        let effective = studio
+                            .locale_ctx
+                            .map(|ctx| *ctx.locale.peek())
+                            .unwrap_or_else(|| {
+                                ui::LocaleContext::resolve_effective(
+                                    local_pref,
+                                    ui::detect_system_locale(),
+                                )
+                            });
+                        core.set_active_locale(effective.bcp47().to_string());
+                    }
                     if let Ok(endless_settings) = core.get_endless_settings().await {
                         let clean = endless_settings.sanitized();
                         {
@@ -7844,6 +8007,9 @@ impl DesktopStudio {
             .store(false, Ordering::SeqCst);
         if let Some(core) = self.core.peek().clone() {
             spawn(async move {
+                if let Err(err) = core.clear_locale_state().await {
+                    tracing::warn!("Failed to clear locale state on disconnect: {err}");
+                }
                 core.connect_client().disconnect().await;
                 core.disconnect_transfers_ws().await;
             });
@@ -7867,8 +8033,16 @@ impl DesktopStudio {
         cfg.soulbeet_base_url = None;
         cfg.auth_token = None;
         cfg.navidrome = None;
+        cfg.locale = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
+        if let Some(mut ctx) = self.locale_ctx {
+            if ctx.locale.peek().is_pseudo() {
+                ctx.preference.set(None);
+            } else {
+                ctx.set_preference(None);
+            }
+        }
         self.bootstrap.set(None);
         self.pin_downloads.peek().cancel(None);
         self.core.set(None);
@@ -9499,7 +9673,21 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let inspector_sound_profile_offline = use_signal(|| false);
     let sound_profile_req_id = use_signal(|| Arc::new(AtomicU64::new(0)));
 
-    let (mini_snap_tx_raw, _) = use_hook(|| watch::channel(MiniPlayerSnapshot::default()));
+    let locale_ctx = ui::try_use_locale_context();
+    let initial_active_locale = locale_ctx
+        .map(|ctx| *ctx.locale.peek())
+        .unwrap_or_else(|| {
+            ui::LocaleContext::resolve_effective(
+                config.peek().locale_preference(),
+                ui::detect_system_locale(),
+            )
+        });
+    let (mini_snap_tx_raw, _) = use_hook(|| {
+        watch::channel(MiniPlayerSnapshot {
+            locale: initial_active_locale,
+            ..Default::default()
+        })
+    });
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
 
     let mini_action_pair = use_hook(|| {
@@ -9654,6 +9842,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mini_action_tx,
         media_controls,
         scrobbler,
+        locale_ctx,
     };
     use_context_provider(|| studio);
 
@@ -9695,6 +9884,18 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             let mut st = studio;
             st.connect_with_config(cfg, None, player_ctx);
         }
+    });
+
+    // 1b. Keep embedded SoulbeetCore active locale & floating Mini-Player synced on locale changes.
+    use_effect(move || {
+        let Some(ctx) = locale_ctx else {
+            return;
+        };
+        let active = (ctx.locale)();
+        if let Some(c) = core.read().clone() {
+            c.set_active_locale(active.bcp47().to_string());
+        }
+        studio.push_mini_snapshot(player_ctx);
     });
 
     // 2. Pump `MpvEvent` stream into `PlayerContext`, Telemetry, Scrobbler, MPRIS2, and Mini-Player
@@ -10432,6 +10633,29 @@ mod tests {
         );
         assert_eq!(client_cfg.cache_policy.max_bytes, 12 * 1024 * 1024 * 1024);
         assert_eq!(client_cfg.platform, CoreDevicePlatform::Desktop);
+    }
+
+    #[test]
+    fn desktop_config_locale_roundtrips_and_rejects_pseudo_preference() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("config.json");
+
+        let mut cfg = DesktopConfig {
+            locale: Some("fr".into()),
+            ..Default::default()
+        };
+        assert_eq!(cfg.locale_preference(), Some(ui::Locale::Fr));
+        cfg.save_to_path(&cfg_path).expect("save");
+        let loaded = DesktopConfig::load_from_path(&cfg_path).expect("load");
+        assert_eq!(loaded.locale.as_deref(), Some("fr"));
+        assert_eq!(loaded.locale_preference(), Some(ui::Locale::Fr));
+
+        // Pseudo-locale tags must never be treated as a persisted preference.
+        cfg.locale = Some("en-x-pseudo".into());
+        assert_eq!(cfg.locale_preference(), None);
+
+        // MiniPlayerSnapshot defaults to English.
+        assert_eq!(MiniPlayerSnapshot::default().locale, ui::Locale::En);
     }
 
     #[test]

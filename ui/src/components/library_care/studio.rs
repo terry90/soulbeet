@@ -15,6 +15,8 @@ use shared::library_care::{
     LowBitrateReport, LowBitrateTrackItem, DEFAULT_BACKFILL_LIMIT, MAX_DUPLICATE_DELETE_BATCH,
 };
 use shared::system::{ReadinessSeverity, SystemReadiness};
+use soulbeet_i18n::format::format_bytes;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     friendly_error, use_auth, IconArrowRight, IconCheck, IconCopy, IconDisc3, IconDownload,
@@ -22,7 +24,7 @@ use crate::{
     IconShieldCheck, IconSparkles, IconTrash2, IconX,
 };
 
-use super::{format_bytes, BatchDeleteGuardModal};
+use super::BatchDeleteGuardModal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CareSection {
@@ -39,13 +41,19 @@ enum BackfillFocus {
     Lyrics,
 }
 
-fn format_upgrade_status_label(raw: &str) -> &str {
+fn format_upgrade_status_label(t: Translator, raw: &str) -> &str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "queued" | "pending" | "scheduled" => "Queued",
-        "in_progress" | "running" | "searching" | "downloading" | "importing" => "Upgrading",
-        "completed" | "done" | "upgraded" => "Upgraded",
-        "failed" | "error" => "Retry needed",
-        "skipped" | "cancelled" => "Skipped",
+        "queued" | "pending" | "scheduled" => t.care_upgrade_queued(),
+        "in_progress" | "running" | "searching" | "downloading" | "importing" => {
+            t.care_upgrade_upgrading()
+        }
+        "completed" | "done" | "upgraded" => t.care_upgrade_upgraded(),
+        "failed" | "error" => t.care_upgrade_retry_needed(),
+        "skipped" | "cancelled" => t.care_status_skipped(),
+        "lossless" => t.player_lossless(),
+        "needs_match" => t.care_upgrade_needs_match(),
+        "discovery" => t.player_discovery_badge(),
+        "unavailable" => t.share_unavailable(),
         _ => raw,
     }
 }
@@ -59,14 +67,16 @@ fn join_artist_album(artist: &str, album: &str) -> String {
     }
 }
 
-fn backfill_status_label(status: BackfillItemStatus) -> (&'static str, &'static str) {
+fn backfill_status_label(t: Translator, status: BackfillItemStatus) -> (&'static str, &'static str) {
     match status {
-        BackfillItemStatus::AlreadyPresent => ("text-beet-text-tertiary", "Already complete"),
-        BackfillItemStatus::WouldWrite => ("text-beet-leaf-text", "Ready to add"),
-        BackfillItemStatus::Written => ("text-beet-leaf-text", "Added"),
-        BackfillItemStatus::NotFound => ("text-beet-text-tertiary", "Not found"),
-        BackfillItemStatus::Skipped => ("text-beet-text-tertiary", "Skipped"),
-        BackfillItemStatus::Error => ("text-beet-crimson-text", "Could not fetch"),
+        BackfillItemStatus::AlreadyPresent => {
+            ("text-beet-text-tertiary", t.care_status_already_complete())
+        }
+        BackfillItemStatus::WouldWrite => ("text-beet-leaf-text", t.care_status_ready_add()),
+        BackfillItemStatus::Written => ("text-beet-leaf-text", t.care_status_added()),
+        BackfillItemStatus::NotFound => ("text-beet-text-tertiary", t.care_status_not_found()),
+        BackfillItemStatus::Skipped => ("text-beet-text-tertiary", t.care_status_skipped()),
+        BackfillItemStatus::Error => ("text-beet-crimson-text", t.care_status_could_not_fetch()),
     }
 }
 
@@ -92,6 +102,7 @@ pub fn LibraryCareStudio(
     refresh_rev: u64,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
 
     let mut active_section = use_signal(|| CareSection::Backfill);
     let mut backfill_focus = use_signal(|| BackfillFocus::Artwork);
@@ -282,7 +293,7 @@ pub fn LibraryCareStudio(
 
     let run_backfill_preview = move |_| {
         if !backfill_artwork() && !backfill_lyrics() {
-            backfill_error.set(Some("Choose Cover Art, Synced Lyrics, or both.".into()));
+            backfill_error.set(Some(t.care_choose_art_or_lyrics().to_string()));
             return;
         }
         let req = build_backfill_request();
@@ -299,7 +310,7 @@ pub fn LibraryCareStudio(
 
     let start_backfill = move |_| {
         if !backfill_artwork() && !backfill_lyrics() {
-            backfill_error.set(Some("Choose Cover Art, Synced Lyrics, or both.".into()));
+            backfill_error.set(Some(t.care_choose_art_or_lyrics().to_string()));
             return;
         }
         backfill_user_acted.set(true);
@@ -314,7 +325,7 @@ pub fn LibraryCareStudio(
                         cb.call(Some(status));
                     }
                     if let Some(toast) = on_toast {
-                        toast.call("Started filling missing cover art and lyrics.".into());
+                        toast.call(t.care_started_backfill_toast().to_string());
                     }
                 }
                 Err(e) => backfill_error.set(Some(friendly_error(&e))),
@@ -421,26 +432,27 @@ pub fn LibraryCareStudio(
                 Ok(outcome) => {
                     let (badge, toast_msg) = match outcome {
                         ArchivalUpgradeOutcome::Enqueued { .. } => {
-                            ("Queued", "Queued lossless FLAC upgrade.".to_string())
+                            ("queued", t.care_upgrade_toast_queued().to_string())
                         }
                         ArchivalUpgradeOutcome::AlreadyScheduled { .. } => (
-                            "Queued",
-                            "A lossless upgrade is already queued for this track.".to_string(),
+                            "queued",
+                            t.care_upgrade_toast_already_queued().to_string(),
                         ),
-                        ArchivalUpgradeOutcome::AlreadyLossless { .. } => {
-                            ("Lossless", "This track is already lossless.".to_string())
-                        }
+                        ArchivalUpgradeOutcome::AlreadyLossless { .. } => (
+                            "lossless",
+                            t.care_upgrade_toast_already_lossless().to_string(),
+                        ),
                         ArchivalUpgradeOutcome::SkippedUnmatched => (
-                            "Needs match",
-                            "Match this track's details first so we can safely find the right lossless version.".to_string(),
+                            "needs_match",
+                            t.care_upgrade_toast_needs_match().to_string(),
                         ),
                         ArchivalUpgradeOutcome::SkippedNotKept => (
-                            "Discovery",
-                            "Keep this discovery pick in your library before upgrading.".to_string(),
+                            "discovery",
+                            t.care_upgrade_toast_discovery().to_string(),
                         ),
                         ArchivalUpgradeOutcome::Disabled | ArchivalUpgradeOutcome::NotFastAcquired => (
-                            "Unavailable",
-                            "Lossless upgrade is currently unavailable for this track.".to_string(),
+                            "unavailable",
+                            t.care_upgrade_toast_unavailable().to_string(),
                         ),
                     };
                     upgrade_status_overrides
@@ -501,16 +513,16 @@ pub fn LibraryCareStudio(
             div { class: "flex flex-wrap items-start justify-between gap-3",
                 div { class: "min-w-0 space-y-1",
                     h2 { class: "text-[20px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "Library Care"
+                        "{t.care_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary",
-                        "Keep your artwork, synced lyrics, tags, and audio quality clean with safe defaults."
+                        "{t.care_subtitle()}"
                     }
                 }
                 div { class: "flex flex-wrap items-center gap-2 min-w-0 max-w-full",
                     if show_folder_selector {
                         select {
-                            aria_label: "Filter by library folder",
+                            aria_label: "{t.care_filter_folder_aria()}",
                             value: selected_folder_id().unwrap_or_default(),
                             onchange: move |e| {
                                 let v = e.value();
@@ -519,7 +531,7 @@ pub fn LibraryCareStudio(
                                 scan_tick += 1;
                             },
                             class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] text-beet-text-primary cursor-pointer max-w-full",
-                            option { value: "", "All my folders" }
+                            option { value: "", "{t.care_all_my_folders()}" }
                             for f in folders.iter() {
                                 option { key: "{f.folder_id}", value: "{f.folder_id}", "{f.name}" }
                             }
@@ -532,10 +544,10 @@ pub fn LibraryCareStudio(
                         onclick: move |_| scan_tick += 1,
                         if audit_loading() {
                             IconLoader { size: 13 }
-                            span { "Scanning..." }
+                            span { "{t.care_scanning()}" }
                         } else {
                             IconRefreshCw { size: 13 }
-                            span { "Run Health Scan" }
+                            span { "{t.care_run_health_scan()}" }
                         }
                     }
                 }
@@ -547,13 +559,13 @@ pub fn LibraryCareStudio(
                     div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3",
                         div { class: "flex items-center gap-2.5 min-w-0 flex-1 text-[13px] text-beet-gold",
                             IconShieldAlert { size: 16, class: "shrink-0".to_string() }
-                            span { "Some background library features need attention in System Readiness." }
+                            span { "{t.care_readiness_banner()}" }
                         }
                         button {
                             r#type: "button",
                             class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-gold/35 text-[12px] font-semibold text-beet-gold hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                             onclick: move |_| nav_cb.call("/settings?tab=system".to_string()),
-                            span { "Open System Readiness" }
+                            span { "{t.care_open_readiness()}" }
                             IconArrowRight { size: 12 }
                         }
                     }
@@ -569,7 +581,7 @@ pub fn LibraryCareStudio(
             // 6 Clickable Health Summary Cards
             div { class: "grid grid-cols-2 md:grid-cols-3 gap-3",
                 SummaryCard {
-                    label: "Missing Cover Art",
+                    label: t.care_metric_missing_art(),
                     count: missing_art_count,
                     loading: audit_loading() && audit.is_none(),
                     active: active_section() == CareSection::Backfill && backfill_focus() == BackfillFocus::Artwork,
@@ -582,7 +594,7 @@ pub fn LibraryCareStudio(
                     icon: rsx! { IconDisc3 { size: 15 } },
                 }
                 SummaryCard {
-                    label: "Missing Lyrics",
+                    label: t.care_metric_missing_lyrics(),
                     count: missing_lyrics_count,
                     loading: audit_loading() && audit.is_none(),
                     active: active_section() == CareSection::Backfill && backfill_focus() == BackfillFocus::Lyrics,
@@ -595,7 +607,7 @@ pub fn LibraryCareStudio(
                     icon: rsx! { IconMic2 { size: 15 } },
                 }
                 SummaryCard {
-                    label: "Duplicate Groups",
+                    label: t.care_metric_duplicates(),
                     count: duplicate_groups_count,
                     loading: duplicates_loading() && duplicates.is_none(),
                     active: active_section() == CareSection::Duplicates,
@@ -604,7 +616,7 @@ pub fn LibraryCareStudio(
                     icon: rsx! { IconCopy { size: 15 } },
                 }
                 SummaryCard {
-                    label: "Low-Bitrate Tracks",
+                    label: t.care_metric_low_bitrate(),
                     count: low_bitrate_count,
                     loading: low_bitrate_loading() && low_bitrate.is_none(),
                     active: active_section() == CareSection::LowBitrate,
@@ -613,7 +625,7 @@ pub fn LibraryCareStudio(
                     icon: rsx! { IconSparkles { size: 15 } },
                 }
                 SummaryCard {
-                    label: "Split & Unindexed",
+                    label: t.care_metric_split_unindexed(),
                     count: split_and_files_count,
                     loading: audit_loading() && audit.is_none(),
                     active: active_section() == CareSection::SplitAndFiles,
@@ -622,7 +634,7 @@ pub fn LibraryCareStudio(
                     icon: rsx! { IconLibrary { size: 15 } },
                 }
                 SummaryCard {
-                    label: "Unmatched Details",
+                    label: t.care_metric_unmatched(),
                     count: unmatched_count,
                     loading: audit_loading() && audit.is_none(),
                     active: active_section() == CareSection::Unmatched,
@@ -639,10 +651,10 @@ pub fn LibraryCareStudio(
                         div { class: "flex flex-wrap items-start justify-between gap-3",
                             div { class: "space-y-1 min-w-0",
                                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Artwork & Synced Lyrics Backfill"
+                                    "{t.care_backfill_title()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary",
-                                    "Fill in missing album covers and synced lyrics gently in the background without moving files or changing ratings."
+                                    "{t.care_backfill_desc()}"
                                 }
                             }
                             div { class: "flex flex-wrap items-center gap-2 min-w-0 max-w-full",
@@ -653,9 +665,9 @@ pub fn LibraryCareStudio(
                                     onclick: run_backfill_preview,
                                     if backfill_preview_loading() {
                                         IconLoader { size: 13 }
-                                        span { "Previewing..." }
+                                        span { "{t.care_previewing()}" }
                                     } else {
-                                        span { "Preview Changes" }
+                                        span { "{t.care_preview_changes()}" }
                                     }
                                 }
                                 button {
@@ -665,10 +677,10 @@ pub fn LibraryCareStudio(
                                     onclick: start_backfill,
                                     if backfill_starting() {
                                         IconLoader { size: 13 }
-                                        span { "Starting..." }
+                                        span { "{t.care_starting()}" }
                                     } else {
                                         IconSparkles { size: 13 }
-                                        span { "Fill Missing Art & Lyrics" }
+                                        span { "{t.care_fill_missing_btn()}" }
                                     }
                                 }
                             }
@@ -692,7 +704,7 @@ pub fn LibraryCareStudio(
                                         }
                                     },
                                 }
-                                span { "Cover Art ({missing_art_count} missing)" }
+                                span { "{t.care_cover_art_missing(missing_art_count)}" }
                             }
                             label { class: "inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 text-beet-text-primary cursor-pointer",
                                 input {
@@ -710,7 +722,7 @@ pub fn LibraryCareStudio(
                                         }
                                     },
                                 }
-                                span { "Synced Lyrics ({missing_lyrics_count} missing)" }
+                                span { "{t.care_synced_lyrics_missing(missing_lyrics_count)}" }
                             }
                             label { class: "inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 text-beet-text-tertiary hover:text-beet-text-secondary cursor-pointer sm:ml-auto text-[12px]",
                                 input {
@@ -722,7 +734,7 @@ pub fn LibraryCareStudio(
                                         backfill_preview.set(None);
                                     },
                                 }
-                                span { "Replace existing art or lyrics" }
+                                span { "{t.care_replace_existing()}" }
                             }
                         }
 
@@ -741,11 +753,11 @@ pub fn LibraryCareStudio(
                                     0
                                 };
                                 let state_label = match job.state {
-                                    BackfillJobState::Running => "Working gently in background",
-                                    BackfillJobState::Scanning => "Refreshing music library",
-                                    BackfillJobState::Completed => "Backfill complete",
-                                    BackfillJobState::Cancelled => "Backfill cancelled",
-                                    BackfillJobState::Failed => "Backfill stopped early",
+                                    BackfillJobState::Running => t.care_backfill_working(),
+                                    BackfillJobState::Scanning => t.care_backfill_refreshing(),
+                                    BackfillJobState::Completed => t.care_backfill_complete(),
+                                    BackfillJobState::Cancelled => t.care_backfill_cancelled(),
+                                    BackfillJobState::Failed => t.care_backfill_stopped(),
                                 };
                                 let bar_cls = match job.state {
                                     BackfillJobState::Completed => "bg-beet-leaf-solid",
@@ -782,7 +794,7 @@ pub fn LibraryCareStudio(
                                                         class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 sm:h-8 px-2.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
                                                         onclick: cancel_backfill,
                                                         IconX { size: 12 }
-                                                        span { "Cancel" }
+                                                        span { "{t.modal_cancel()}" }
                                                     }
                                                 }
                                             }
@@ -794,13 +806,13 @@ pub fn LibraryCareStudio(
                                             }
                                         }
                                         div { class: "flex flex-wrap items-center gap-3 text-[11px] tabular-nums-mono text-beet-text-secondary",
-                                            span { class: "text-beet-leaf-text", "{job.artwork_written} cover art added" }
-                                            span { class: "text-beet-leaf-text", "{job.lyrics_written} lyrics added" }
+                                            span { class: "text-beet-leaf-text", "{t.care_backfill_art_added(job.artwork_written)}" }
+                                            span { class: "text-beet-leaf-text", "{t.care_backfill_lyrics_added(job.lyrics_written)}" }
                                             if job.not_found > 0 {
-                                                span { "{job.not_found} not found" }
+                                                span { "{t.care_backfill_not_found(job.not_found)}" }
                                             }
                                             if job.errors > 0 {
-                                                span { class: "text-beet-crimson-text", "{job.errors} errors" }
+                                                span { class: "text-beet-crimson-text", "{t.care_backfill_errors(job.errors as u64)}" }
                                             }
                                         }
                                         if let Some(err_msg) = job.error_message.as_deref() {
@@ -816,25 +828,25 @@ pub fn LibraryCareStudio(
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-3",
                                 div { class: "flex flex-wrap items-center justify-between gap-2",
                                     p { class: "text-[13px] font-semibold text-beet-text-primary",
-                                        "Dry-Run Preview ({prev.previewed_count} of {prev.total_matching} sampled)"
+                                        "{t.care_dry_run_preview(prev.previewed_count, prev.total_matching)}"
                                     }
                                     div { class: "flex flex-wrap items-center gap-2 text-[11px] tabular-nums-mono",
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface text-beet-leaf-text",
-                                            "{prev.would_write_artwork} art ready"
+                                            "{t.care_art_ready(prev.would_write_artwork)}"
                                         }
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface text-beet-leaf-text",
-                                            "{prev.would_write_lyrics} lyrics ready"
+                                            "{t.care_lyrics_ready(prev.would_write_lyrics)}"
                                         }
                                         if prev.not_found > 0 {
                                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high text-beet-text-secondary",
-                                                "{prev.not_found} not found"
+                                                "{t.care_backfill_not_found(prev.not_found)}"
                                             }
                                         }
                                     }
                                 }
                                 if prev.entries.is_empty() {
                                     p { class: "text-[12px] text-beet-text-secondary",
-                                        "Nothing to add for the current selection."
+                                        "{t.care_nothing_to_add()}"
                                     }
                                 } else {
                                     div { class: "divide-y divide-beet-border-subtle max-h-72 overflow-y-auto studio-scrollbar",
@@ -854,14 +866,14 @@ pub fn LibraryCareStudio(
                                                         div { class: "flex flex-wrap items-center gap-2 max-w-full tabular-nums-mono text-[11px]",
                                                             if let Some(st) = row.artwork_status {
                                                                 {
-                                                                    let (cls, label) = backfill_status_label(st);
-                                                                    rsx! { span { class: "whitespace-nowrap {cls}", "Art: {label}" } }
+                                                                    let (cls, label) = backfill_status_label(t, st);
+                                                                    rsx! { span { class: "whitespace-nowrap {cls}", "{t.care_art_prefix(label)}" } }
                                                                 }
                                                             }
                                                             if let Some(st) = row.lyrics_status {
                                                                 {
-                                                                    let (cls, label) = backfill_status_label(st);
-                                                                    rsx! { span { class: "whitespace-nowrap {cls}", "Lyrics: {label}" } }
+                                                                    let (cls, label) = backfill_status_label(t, st);
+                                                                    rsx! { span { class: "whitespace-nowrap {cls}", "{t.care_lyrics_prefix(label)}" } }
                                                                 }
                                                             }
                                                         }
@@ -881,10 +893,10 @@ pub fn LibraryCareStudio(
                         div { class: "flex flex-wrap items-start justify-between gap-3",
                             div { class: "space-y-1 min-w-0",
                                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Duplicate Songs"
+                                    "{t.care_duplicates_title()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary",
-                                    "Select up to {MAX_DUPLICATE_DELETE_BATCH} lower-quality copies of the same recordings. Review other versions individually."
+                                    "{t.care_duplicates_desc(MAX_DUPLICATE_DELETE_BATCH)}"
                                 }
                             }
                             if let Some(rep) = duplicates.as_ref() {
@@ -896,7 +908,7 @@ pub fn LibraryCareStudio(
                                                 class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
                                                 disabled: duplicate_selection_busy,
                                                 onclick: move |_| selected_duplicates.set(lower_quality_ids.clone()),
-                                                "Select Lower-Quality Copies"
+                                                "{t.care_select_lower_quality()}"
                                             }
                                         }
                                         button {
@@ -906,10 +918,10 @@ pub fn LibraryCareStudio(
                                             onclick: open_duplicate_delete_preview,
                                             if delete_preview_loading() {
                                                 IconLoader { size: 13 }
-                                                span { "Checking protection..." }
+                                                span { "{t.care_checking_protection()}" }
                                             } else {
                                                 IconTrash2 { size: 13 }
-                                                span { "Review & Remove ({selected_dup_count})" }
+                                                span { "{t.care_review_remove_n(selected_dup_count)}" }
                                             }
                                         }
                                     }
@@ -925,17 +937,17 @@ pub fn LibraryCareStudio(
                         if duplicates_loading() && duplicates.is_none() {
                             div { class: "py-8 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                                 IconLoader { size: 15 }
-                                span { "Scanning for duplicate songs..." }
+                                span { "{t.care_scanning_duplicates()}" }
                             }
                         } else if let Some(rep) = duplicates {
                             if rep.groups.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-1.5",
                                     IconShieldCheck { size: 24, class: "mx-auto text-beet-leaf-text".to_string() }
                                     p { class: "text-[14px] font-semibold text-beet-text-primary",
-                                        "No duplicate songs found"
+                                        "{t.care_no_duplicates_title()}"
                                     }
                                     p { class: "text-[12px] text-beet-text-secondary",
-                                        "Every song in your scanned library folders has a single clean copy."
+                                        "{t.care_no_duplicates_body()}"
                                     }
                                 }
                             } else {
@@ -956,9 +968,9 @@ pub fn LibraryCareStudio(
                                                 if group.same_recording != Some(true) {
                                                     span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 text-beet-gold text-[11px] font-medium shrink-0",
                                                         if group.same_recording == Some(false) {
-                                                            "Different recordings"
+                                                            "{t.care_different_recordings()}"
                                                         } else {
-                                                            "Check these versions"
+                                                            "{t.care_check_versions()}"
                                                         }
                                                     }
                                                 }
@@ -975,7 +987,7 @@ pub fn LibraryCareStudio(
                                                         let fmt_text = match (copy.format.as_deref(), copy.bitrate_kbps) {
                                                             (Some(f), Some(br)) if br > 0 => format!("{} · {br} kbps", f.to_ascii_uppercase()),
                                                             (Some(f), _) => f.to_ascii_uppercase(),
-                                                            _ => "Audio".to_string(),
+                                                            _ => t.care_audio_fallback().to_string(),
                                                         };
                                                         let card_cls = if is_checked {
                                                             "rounded-[10px] bg-beet-crimson-surface/50 border border-beet-crimson-text/45 p-3 space-y-1.5"
@@ -1016,18 +1028,18 @@ pub fn LibraryCareStudio(
                                                                             p { class: "tabular-nums-mono text-[11px] text-beet-text-secondary flex flex-wrap items-center gap-x-1.5 gap-y-0.5",
                                                                                 span { class: "whitespace-nowrap", "{fmt_text}" }
                                                                                 if let Some(sz) = copy.file_size_bytes {
-                                                                                    span { class: "whitespace-nowrap", "· {format_bytes(sz)}" }
+                                                                                    span { class: "whitespace-nowrap", "· {format_bytes(t.0, sz)}" }
                                                                                 }
                                                                             }
                                                                         }
                                                                     }
                                                                     if is_keep {
                                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold whitespace-nowrap shrink-0",
-                                                                            "Your best copy"
+                                                                            "{t.care_your_best_copy()}"
                                                                         }
                                                                     } else if !copy.is_own_folder || outside_scope {
                                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high text-beet-text-tertiary text-[10px] font-semibold whitespace-nowrap shrink-0",
-                                                                            "Other folder"
+                                                                            "{t.care_other_folder()}"
                                                                         }
                                                                     }
                                                                 }
@@ -1036,13 +1048,13 @@ pub fn LibraryCareStudio(
                                                                         span { "{fl}" }
                                                                     }
                                                                     if copy.starred {
-                                                                        span { class: "text-beet-gold", "Favorited" }
+                                                                        span { class: "text-beet-gold", "{t.care_favorited()}" }
                                                                     }
                                                                     if copy.rating > 0 {
-                                                                        span { class: "text-beet-gold tabular-nums-mono", "{copy.rating} stars" }
+                                                                        span { class: "text-beet-gold tabular-nums-mono", "{t.care_n_stars(copy.rating as u64)}" }
                                                                     }
                                                                     if copy.play_count > 0 {
-                                                                        span { class: "tabular-nums-mono", "{copy.play_count} plays" }
+                                                                        span { class: "tabular-nums-mono", "{t.care_n_plays(copy.play_count as u64)}" }
                                                                     }
                                                                 }
                                                             }
@@ -1063,10 +1075,10 @@ pub fn LibraryCareStudio(
                         div { class: "flex flex-wrap items-start justify-between gap-3",
                             div { class: "space-y-1 min-w-0",
                                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Low-Bitrate & Lossy Songs"
+                                    "{t.care_low_bitrate_title()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary",
-                                    "Queue safe lossless FLAC upgrades in the background. Tracks without a reported bitrate are excluded."
+                                    "{t.care_low_bitrate_desc()}"
                                 }
                             }
                             if let Some(nav_cb) = on_navigate_route {
@@ -1074,7 +1086,7 @@ pub fn LibraryCareStudio(
                                     r#type: "button",
                                     class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer shrink-0",
                                     onclick: move |_| nav_cb.call("/activity?tab=upgrades".to_string()),
-                                    span { "View Upgrade Queue" }
+                                    span { "{t.care_view_upgrade_queue()}" }
                                     IconArrowRight { size: 13 }
                                 }
                             }
@@ -1082,13 +1094,13 @@ pub fn LibraryCareStudio(
 
                         // Filter chips
                         div { class: "flex flex-wrap items-center gap-2",
-                            for (label, max_kbps, fmt) in [
-                                ("Under 256 kbps", Some(256u32), None),
-                                ("Under 192 kbps", Some(192u32), None),
-                                ("All Lossy", Some(320u32), None),
-                                ("MP3", None, Some("mp3")),
-                                ("M4A", None, Some("m4a")),
-                                ("OGG", None, Some("ogg")),
+                            for (key, label, max_kbps, fmt) in [
+                                ("u256", t.care_filter_under_256(), Some(256u32), None),
+                                ("u192", t.care_filter_under_192(), Some(192u32), None),
+                                ("lossy", t.care_filter_all_lossy(), Some(320u32), None),
+                                ("mp3", "MP3", None, Some("mp3")),
+                                ("m4a", "M4A", None, Some("m4a")),
+                                ("ogg", "OGG", None, Some("ogg")),
                             ] {
                                 {
                                     let fmt_opt = fmt.map(str::to_string);
@@ -1100,7 +1112,7 @@ pub fn LibraryCareStudio(
                                     };
                                     rsx! {
                                         button {
-                                            key: "{label}",
+                                            key: "{key}",
                                             r#type: "button",
                                             class: "{cls}",
                                             onclick: move |_| {
@@ -1121,17 +1133,17 @@ pub fn LibraryCareStudio(
                         } else if low_bitrate_loading() && low_bitrate.is_none() {
                             div { class: "py-8 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                                 IconLoader { size: 15 }
-                                span { "Checking audio formats..." }
+                                span { "{t.care_checking_formats()}" }
                             }
                         } else if let Some(rep) = low_bitrate {
                             if rep.items.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-1.5",
                                     IconShieldCheck { size: 24, class: "mx-auto text-beet-leaf-text".to_string() }
                                     p { class: "text-[14px] font-semibold text-beet-text-primary",
-                                        "No low-bitrate songs match this filter"
+                                        "{t.care_no_low_bitrate_title()}"
                                     }
                                     p { class: "text-[12px] text-beet-text-secondary",
-                                        "Your library quality looks great here."
+                                        "{t.care_no_low_bitrate_body()}"
                                     }
                                 }
                             } else {
@@ -1165,7 +1177,7 @@ pub fn LibraryCareStudio(
                                                         }
                                                         if let Some(st) = active_status {
                                                             span { class: "px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
-                                                                "{format_upgrade_status_label(&st)}"
+                                                                "{format_upgrade_status_label(t, &st)}"
                                                             }
                                                         } else if item.archival_eligible {
                                                             button {
@@ -1175,10 +1187,10 @@ pub fn LibraryCareStudio(
                                                                 onclick: move |_| trigger_upgrade_for_item(item_for_upgrade.clone()),
                                                                 if is_busy {
                                                                     IconLoader { size: 12 }
-                                                                    span { "Queueing..." }
+                                                                    span { "{t.care_queueing()}" }
                                                                 } else {
                                                                     IconDownload { size: 12 }
-                                                                    span { "Upgrade to FLAC" }
+                                                                    span { "{t.care_upgrade_to_flac()}" }
                                                                 }
                                                             }
                                                         } else if !item.has_musicbrainz_match && item.is_own_folder {
@@ -1187,7 +1199,7 @@ pub fn LibraryCareStudio(
                                                                 class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[12px] font-medium text-beet-text-primary cursor-pointer transition-colors",
                                                                 onclick: move |_| on_open_retag.call(sid_for_retag.clone()),
                                                                 IconPencil { size: 12 }
-                                                                span { "Fix match first" }
+                                                                span { "{t.care_fix_match_first()}" }
                                                             }
                                                         }
                                                     }
@@ -1207,16 +1219,16 @@ pub fn LibraryCareStudio(
                         div { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-5 space-y-3",
                             div { class: "space-y-1",
                                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Split Albums"
+                                    "{t.care_split_title()}"
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary",
-                                    "Albums whose tracks are spread across more than one library folder."
+                                    "{t.care_split_desc()}"
                                 }
                             }
                             if let Some(a) = audit.as_ref() {
                                 if a.split_albums.is_empty() {
                                     p { class: "text-[13px] text-beet-text-tertiary",
-                                        "No split albums detected."
+                                        "{t.care_no_split()}"
                                     }
                                 } else {
                                     div { class: "divide-y divide-beet-border-subtle rounded-[10px] bg-beet-surface border border-beet-border-subtle",
@@ -1230,7 +1242,7 @@ pub fn LibraryCareStudio(
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-1.5 min-w-0 max-w-full",
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap",
-                                                        "{item.track_count} tracks"
+                                                        "{t.player_track_count(item.track_count as u64)}"
                                                     }
                                                     for folder_name in item.folder_names.iter() {
                                                         span {
@@ -1252,10 +1264,10 @@ pub fn LibraryCareStudio(
                             div { class: "flex flex-wrap items-start justify-between gap-3",
                                 div { class: "space-y-1 min-w-0",
                                     h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                        "Unindexed Audio Files"
+                                        "{t.care_unindexed_title()}"
                                     }
                                     p { class: "text-[13px] text-beet-text-secondary",
-                                        "Audio files found in your folders that are not yet showing up in your library."
+                                        "{t.care_unindexed_desc()}"
                                     }
                                 }
                                 if let Some(nav_cb) = on_navigate_route {
@@ -1263,7 +1275,7 @@ pub fn LibraryCareStudio(
                                         r#type: "button",
                                         class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary cursor-pointer shrink-0",
                                         onclick: move |_| nav_cb.call("/activity?tab=imports".to_string()),
-                                        span { "Open Imports" }
+                                        span { "{t.care_open_imports()}" }
                                         IconArrowRight { size: 12 }
                                     }
                                 }
@@ -1271,7 +1283,7 @@ pub fn LibraryCareStudio(
                             if let Some(a) = audit.as_ref() {
                                 if a.untracked_on_disk.is_empty() && a.missing_in_navidrome.is_empty() {
                                     p { class: "text-[13px] text-beet-text-tertiary",
-                                        "All scanned files are cleanly indexed."
+                                        "{t.care_all_indexed()}"
                                     }
                                 } else {
                                     div { class: "divide-y divide-beet-border-subtle rounded-[10px] bg-beet-surface border border-beet-border-subtle max-h-72 overflow-y-auto studio-scrollbar",
@@ -1284,7 +1296,7 @@ pub fn LibraryCareStudio(
                                                     p { class: "text-[11px] text-beet-text-tertiary truncate", "{f.folder_name} · {f.relative_path}" }
                                                 }
                                                 span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface text-beet-gold text-[10px] font-semibold shrink-0",
-                                                    "Not indexed"
+                                                    "{t.care_not_indexed()}"
                                                 }
                                             }
                                         }
@@ -1297,7 +1309,7 @@ pub fn LibraryCareStudio(
                                                     p { class: "text-[11px] text-beet-text-secondary truncate", "{m.artist} · {m.album}" }
                                                 }
                                                 span { class: "px-2 py-0.5 rounded-full bg-beet-crimson-surface text-beet-crimson-text text-[10px] font-semibold shrink-0",
-                                                    "File missing"
+                                                    "{t.care_file_missing()}"
                                                 }
                                             }
                                         }
@@ -1312,10 +1324,10 @@ pub fn LibraryCareStudio(
                     div { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-5 space-y-4",
                         div { class: "space-y-1",
                             h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                "Unmatched Track Details"
+                                "{t.care_unmatched_title()}"
                             }
                             p { class: "text-[13px] text-beet-text-secondary",
-                                "Tracks that have not been matched to an official release yet. Matching them unlocks cleaner artwork, lyrics, and safe lossless upgrades."
+                                "{t.care_unmatched_desc()}"
                             }
                         }
                         if let Some(a) = audit.as_ref() {
@@ -1323,7 +1335,7 @@ pub fn LibraryCareStudio(
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-1.5",
                                     IconShieldCheck { size: 24, class: "mx-auto text-beet-leaf-text".to_string() }
                                     p { class: "text-[14px] font-semibold text-beet-text-primary",
-                                        "Every scanned track has verified details"
+                                        "{t.care_all_verified()}"
                                     }
                                 }
                             } else {
@@ -1347,7 +1359,7 @@ pub fn LibraryCareStudio(
                                                         class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[12px] font-medium text-beet-text-primary cursor-pointer transition-colors shrink-0",
                                                         onclick: move |_| on_open_retag.call(sid.clone()),
                                                         IconPencil { size: 12 }
-                                                        span { "Fix Match" }
+                                                        span { "{t.care_fix_match()}" }
                                                     }
                                                 }
                                             }

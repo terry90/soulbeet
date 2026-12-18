@@ -6,11 +6,13 @@
 
 use dioxus::prelude::*;
 use shared::recommendation::{
-    canonical_mix_title, ContextualMixDefinition, ContextualMixKind, HourWindow,
-    MixSelectionRules, UpsertContextualMixRequest, WeatherCondition,
+    ContextualMixDefinition, ContextualMixKind, HourWindow, MixSelectionRules,
+    UpsertContextualMixRequest, WeatherCondition,
 };
 use shared::vibe::VibeFilter;
+use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
+use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
     mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp,
     IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil, IconPlay,
@@ -19,7 +21,8 @@ use crate::{
 };
 
 use super::{
-    custom_mix_accent_gradient, format_days_of_week, format_hour_window, format_weather_label,
+    custom_mix_accent_gradient, format_day_short_localized, format_days_of_week_localized,
+    format_hour_window_localized, format_weather_label_localized, living_mix_accent_label,
     LIVING_MIX_ACCENTS,
 };
 
@@ -37,15 +40,16 @@ struct EditModalState {
     target_slug: String,
 }
 
-fn mix_display_title(def: &ContextualMixDefinition) -> String {
-    canonical_mix_title(
+fn mix_display_title(def: &ContextualMixDefinition, t: Translator) -> String {
+    format_mix_title_by_key_localized(
         &def.slug,
         Some(&def.i18n_key),
         def.custom_name.as_deref(),
+        t,
     )
 }
 
-fn mix_display_description(def: &ContextualMixDefinition) -> String {
+fn mix_display_description(def: &ContextualMixDefinition, t: Translator) -> String {
     if let Some(desc) = def
         .custom_description
         .as_deref()
@@ -57,13 +61,13 @@ fn mix_display_description(def: &ContextualMixDefinition) -> String {
     if let Some(vibe) = def.selection_rules.as_ref().and_then(|r| r.vibe.as_ref()) {
         let tags = vibe.summary_tags();
         if !tags.is_empty() {
-            return format!("Auto-refreshed around {}.", tags.join(", "));
+            return t.vibe_studio_desc_auto_tags(tags.join(", "));
         }
     }
     match def.kind {
-        ContextualMixKind::Seasonal => "Seasonal mix that surfaces during its calendar window.".to_string(),
-        ContextualMixKind::Rolling => "Continuously refreshed discovery mix tuned to your listening.".to_string(),
-        ContextualMixKind::Moment => "Adaptive mix that surfaces when the moment fits.".to_string(),
+        ContextualMixKind::Seasonal => t.vibe_studio_desc_seasonal().to_string(),
+        ContextualMixKind::Rolling => t.vibe_studio_desc_rolling().to_string(),
+        ContextualMixKind::Moment => t.vibe_studio_desc_moment().to_string(),
     }
 }
 
@@ -88,6 +92,7 @@ pub fn LivingMixesStudio(
     on_new_in_mixer: EventHandler<()>,
     on_retry: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mut filter_tab = use_signal(|| MixesFilterTab::All);
     let mut edit_modal = use_signal(|| None::<EditModalState>);
     let mut delete_target = use_signal(|| None::<ContextualMixDefinition>);
@@ -107,10 +112,10 @@ pub fn LivingMixesStudio(
                 IconWifiOff { size: 20, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
                 div { class: "space-y-1 min-w-0",
                     h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                        "Living Mixes Studio requires a server connection"
+                        "{t.vibe_studio_offline_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "Disable Offline Only mode to manage schedules, weather triggers, or personal Living Mixes."
+                        "{t.vibe_studio_offline_body()}"
                     }
                 }
             }
@@ -121,7 +126,7 @@ pub fn LivingMixesStudio(
         return rsx! {
             div {
                 role: "status",
-                aria_label: "Loading Living Mixes",
+                aria_label: "{t.vibe_studio_loading_aria()}",
                 class: "grid grid-cols-1 md:grid-cols-2 gap-3.5 animate-pulse motion-reduce:animate-none",
                 for idx in 0..4 {
                     div {
@@ -139,7 +144,7 @@ pub fn LivingMixesStudio(
                 div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 flex flex-wrap items-center justify-between gap-4",
                     div { class: "space-y-1 min-w-0",
                         h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                            "Could not load Living Mixes"
+                            "{t.vibe_studio_load_error_title()}"
                         }
                         p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
                     }
@@ -148,7 +153,7 @@ pub fn LivingMixesStudio(
                         class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_retry.call(()),
                         IconRefreshCw { size: 14 }
-                        span { "Try Again" }
+                        span { "{t.vibe_mood_try_again()}" }
                     }
                 }
             };
@@ -178,10 +183,10 @@ pub fn LivingMixesStudio(
             div { class: "flex flex-wrap items-end justify-between gap-3 min-w-0",
                 div { class: "min-w-0",
                     h2 { class: "text-[18px] font-bold tracking-[-0.015em] text-beet-text-primary",
-                        "Living Mixes Studio"
+                        "{t.vibe_studio_heading()}"
                     }
                     p { class: "text-[12.5px] text-beet-text-secondary mt-0.5",
-                        "Personal and built-in mixes that refresh automatically by time of day, weather, and mood."
+                        "{t.vibe_studio_subtitle()}"
                     }
                 }
                 button {
@@ -189,17 +194,17 @@ pub fn LivingMixesStudio(
                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12.5px] font-bold hover:brightness-105 cursor-pointer transition-[filter] shrink-0",
                     onclick: move |_| on_new_in_mixer.call(()),
                     IconPlus { size: 14 }
-                    span { "New Living Mix" }
+                    span { "{t.vibe_studio_new_mix()}" }
                 }
             }
 
             // Filter Strip + Calm Helper Copy
             div { class: "flex flex-wrap items-center justify-between gap-2.5",
                 div { class: "flex flex-wrap items-center gap-1.5",
-                    for (tab, label, count) in [
-                        (MixesFilterTab::All, "All Mixes", definitions.len()),
-                        (MixesFilterTab::Personal, "Your Mixes", personal_mixes.len()),
-                        (MixesFilterTab::BuiltIn, "Built-in", built_in_mixes.len()),
+                    for (tab, tab_key, label, count) in [
+                        (MixesFilterTab::All, "all", t.vibe_studio_tab_all(), definitions.len()),
+                        (MixesFilterTab::Personal, "personal", t.vibe_studio_tab_personal(), personal_mixes.len()),
+                        (MixesFilterTab::BuiltIn, "builtin", t.vibe_studio_tab_builtin(), built_in_mixes.len()),
                     ] {
                         {
                             let active = filter_tab() == tab;
@@ -210,7 +215,7 @@ pub fn LivingMixesStudio(
                             };
                             rsx! {
                                 button {
-                                    key: "lmtab-{label}",
+                                    key: "lmtab-{tab_key}",
                                     r#type: "button",
                                     class: "{cls}",
                                     onclick: move |_| filter_tab.set(tab),
@@ -222,7 +227,7 @@ pub fn LivingMixesStudio(
                     }
                 }
                 p { class: "text-[12px] text-beet-text-tertiary",
-                    "Mute any mix without deleting it, or duplicate built-in mixes to make them yours."
+                    "{t.vibe_studio_helper_copy()}"
                 }
             }
 
@@ -239,27 +244,27 @@ pub fn LivingMixesStudio(
                 section { class: "space-y-3 min-w-0",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[13px] font-bold uppercase tracking-wider text-beet-text-secondary",
-                            "Your Personal Mixes"
+                            "{t.vibe_studio_personal_heading()}"
                         }
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                            "{personal_active} of {personal_mixes.len()} active"
+                            "{t.vibe_studio_active_count(personal_active, personal_mixes.len())}"
                         }
                     }
 
                     if personal_mixes.is_empty() {
                         div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2.5",
                             p { class: "text-[14px] font-semibold text-beet-text-primary",
-                                "No personal Living Mixes yet"
+                                "{t.vibe_studio_empty_personal_title()}"
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary max-w-md mx-auto",
-                                "Shape a mood in Play a Mood and save it, or duplicate any built-in mix below to customize its schedule and feel."
+                                "{t.vibe_studio_empty_personal_body()}"
                             }
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
                                 onclick: move |_| on_new_in_mixer.call(()),
                                 IconSlidersHorizontal { size: 13 }
-                                span { "Open Play a Mood" }
+                                span { "{t.vibe_studio_open_play_a_mood()}" }
                             }
                         }
                     } else {
@@ -316,10 +321,10 @@ pub fn LivingMixesStudio(
                 section { class: "space-y-3 min-w-0",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[13px] font-bold uppercase tracking-wider text-beet-text-secondary",
-                            "Built-in Mixes"
+                            "{t.vibe_studio_builtin_heading()}"
                         }
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                            "{builtin_active} of {built_in_mixes.len()} active"
+                            "{t.vibe_studio_active_count(builtin_active, built_in_mixes.len())}"
                         }
                     }
                     div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0",
@@ -378,7 +383,7 @@ pub fn LivingMixesStudio(
             // Delete Confirmation Modal
             if let Some(target) = delete_target() {
                 {
-                    let target_title = mix_display_title(&target);
+                    let target_title = mix_display_title(&target, t);
                     let target_slug = target.slug.clone();
                     rsx! {
                         Modal {
@@ -386,7 +391,7 @@ pub fn LivingMixesStudio(
                             max_width_class: "max-w-md".to_string(),
                             header: rsx! {
                                 h2 { class: "text-[17px] font-bold text-beet-text-primary",
-                                    "Delete Living Mix?"
+                                    "{t.vibe_studio_delete_modal_title()}"
                                 }
                             },
                             footer: rsx! {
@@ -395,7 +400,7 @@ pub fn LivingMixesStudio(
                                         r#type: "button",
                                         class: "h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                         onclick: move |_| delete_target.set(None),
-                                        "Cancel"
+                                        "{t.settings_cancel()}"
                                     }
                                     button {
                                         r#type: "button",
@@ -404,10 +409,10 @@ pub fn LivingMixesStudio(
                                         onclick: move |_| on_delete_definition.call(target_slug.clone()),
                                         if mutating {
                                             IconLoader { size: 13, class: "animate-spin motion-reduce:animate-none".to_string() }
-                                            span { "Deleting..." }
+                                            span { "{t.vibe_studio_deleting()}" }
                                         } else {
                                             IconTrash2 { size: 13 }
-                                            span { "Delete Mix" }
+                                            span { "{t.vibe_studio_delete_mix_btn()}" }
                                         }
                                     }
                                 }
@@ -419,9 +424,15 @@ pub fn LivingMixesStudio(
                                     }
                                 }
                                 p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                                    "Remove "
-                                    strong { class: "text-beet-text-primary font-semibold", "{target_title}" }
-                                    " from your Living Mixes Studio? Your library songs will never be deleted."
+                                    for seg in t.vibe_studio_delete_confirm_body(&target_title) {
+                                        match seg {
+                                            RichSegment::Strong(text) => rsx! {
+                                                strong { class: "text-beet-text-primary font-semibold", "{text}" }
+                                            },
+                                            RichSegment::Code(text) => rsx! { code { "{text}" } },
+                                            RichSegment::Link(text) | RichSegment::Text(text) => rsx! { "{text}" },
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -445,8 +456,9 @@ fn LivingMixCard(
     on_tune: EventHandler<(ContextualMixDefinition, VibeFilter)>,
     on_request_delete: EventHandler<ContextualMixDefinition>,
 ) -> Element {
-    let title = mix_display_title(&def);
-    let desc = mix_display_description(&def);
+    let t = use_i18n();
+    let title = mix_display_title(&def, t);
+    let desc = mix_display_description(&def, t);
     let custom_accent = def
         .selection_rules
         .as_ref()
@@ -460,17 +472,17 @@ fn LivingMixCard(
     let schedule_label = if let Some(ref hw) = def.hour_window {
         format!(
             "{} · {}",
-            format_hour_window(hw),
-            format_days_of_week(&def.days_of_week)
+            format_hour_window_localized(hw, t),
+            format_days_of_week_localized(&def.days_of_week, t)
         )
     } else if !def.days_of_week.is_empty() {
-        format_days_of_week(&def.days_of_week)
+        format_days_of_week_localized(&def.days_of_week, t)
     } else if def.kind == ContextualMixKind::Seasonal {
-        "Seasonal window".to_string()
+        t.vibe_studio_schedule_seasonal().to_string()
     } else if def.always_surfaced {
-        "Always ready".to_string()
+        t.vibe_studio_schedule_always().to_string()
     } else {
-        "Contextual".to_string()
+        t.vibe_studio_schedule_contextual().to_string()
     };
 
     let vibe_filter = def
@@ -523,7 +535,7 @@ fn LivingMixCard(
                             role: "switch",
                             disabled: is_toggling,
                             aria_checked: if def.enabled { "true" } else { "false" },
-                            aria_label: if def.enabled { format!("Mute {title}") } else { format!("Enable {title}") },
+                            aria_label: if def.enabled { t.vibe_studio_mute_aria(&title) } else { t.vibe_studio_enable_aria(&title) },
                             class: if def.enabled {
                                 "relative inline-flex items-center w-10 h-6 rounded-full bg-beet-leaf-solid transition-colors cursor-pointer shrink-0 disabled:opacity-50"
                             } else {
@@ -551,10 +563,10 @@ fn LivingMixCard(
                             } else {
                                 "tabular-nums-mono text-[10.5px] font-semibold uppercase tracking-wider text-beet-text-tertiary"
                             },
-                            if def.enabled { "ACTIVE" } else { "MUTED" }
+                            if def.enabled { "{t.vibe_studio_status_active()}" } else { "{t.vibe_studio_status_muted()}" }
                         }
                         span { class: "tabular-nums-mono text-[10.5px] text-beet-text-tertiary",
-                            "· {def.target_tracks} songs"
+                            "· {t.vibe_modal_song_count(u64::from(def.target_tracks))}"
                         }
                     }
                 }
@@ -576,7 +588,7 @@ fn LivingMixCard(
                             WeatherCondition::Snowy => rsx! { IconSnowflake { size: 11 } },
                             WeatherCondition::Stormy => rsx! { IconCloudLightning { size: 11 } },
                         }
-                        span { "{format_weather_label(cond)}" }
+                        span { "{format_weather_label_localized(cond, t)}" }
                     }
                 }
                 for pill in rule_pills.iter() {
@@ -596,7 +608,7 @@ fn LivingMixCard(
                         class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-bold hover:brightness-105 cursor-pointer transition-[filter]",
                         onclick: move |_| on_play.call(slug_play.clone()),
                         IconPlay { size: 11, filled: true }
-                        span { "Play" }
+                        span { "{t.vibe_studio_play()}" }
                     }
 
                     if can_edit {
@@ -605,7 +617,7 @@ fn LivingMixCard(
                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
                             onclick: move |_| on_edit.call(def_edit.clone()),
                             IconPencil { size: 12 }
-                            span { "Edit" }
+                            span { "{t.vibe_studio_edit()}" }
                         }
                     }
 
@@ -616,7 +628,7 @@ fn LivingMixCard(
                                 class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                                 onclick: move |_| on_tune.call((def_tune.clone(), vf.clone())),
                                 IconSlidersHorizontal { size: 12 }
-                                span { "Tune" }
+                                span { "{t.vibe_studio_tune()}" }
                             }
                         }
                     }
@@ -627,7 +639,7 @@ fn LivingMixCard(
                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
                             onclick: move |_| on_duplicate.call(def_dup.clone()),
                             IconCopy { size: 12 }
-                            span { "Duplicate & Customize" }
+                            span { "{t.vibe_studio_duplicate_customize()}" }
                         }
                     }
                 }
@@ -635,19 +647,19 @@ fn LivingMixCard(
                 if can_delete {
                     button {
                         r#type: "button",
-                        aria_label: "Delete {title}",
+                        aria_label: "{t.vibe_studio_delete_aria(&title)}",
                         class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-[12px] font-medium text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
                         onclick: move |_| on_request_delete.call(def_del.clone()),
                         IconTrash2 { size: 12 }
-                        span { "Delete" }
+                        span { "{t.vibe_studio_delete()}" }
                     }
                 } else if def.built_in {
                     span { class: "text-[11px] text-beet-text-tertiary shrink-0",
-                        "Built-in mix"
+                        "{t.vibe_studio_builtin_badge()}"
                     }
                 } else if def.owner_user_id.is_none() {
                     span { class: "text-[11px] text-beet-text-tertiary shrink-0",
-                        "Shared mix"
+                        "{t.vibe_studio_shared_badge()}"
                     }
                 }
             }
@@ -663,10 +675,11 @@ fn EditLivingMixModal(
     on_close: EventHandler<()>,
     on_submit: EventHandler<UpsertContextualMixRequest>,
 ) -> Element {
+    let t = use_i18n();
     let initial_title = if state.is_duplicate {
-        format!("{} (Custom)", mix_display_title(&state.source_def))
+        t.vibe_modal_custom_copy_name(mix_display_title(&state.source_def, t))
     } else {
-        mix_display_title(&state.source_def)
+        mix_display_title(&state.source_def, t)
     };
     let initial_desc = state
         .source_def
@@ -743,13 +756,13 @@ fn EditLivingMixModal(
             header: rsx! {
                 div {
                     h2 { class: "text-[17px] font-bold text-beet-text-primary",
-                        if state.is_duplicate { "Duplicate & Customize Mix" } else { "Edit Living Mix" }
+                        if state.is_duplicate { "{t.vibe_modal_duplicate_title()}" } else { "{t.vibe_modal_edit_title()}" }
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
                         if state.is_duplicate {
-                            "Creates a personal copy you can rename, schedule, and adjust freely."
+                            "{t.vibe_modal_duplicate_subtitle()}"
                         } else {
-                            "Update how and when this mix surfaces in Discover."
+                            "{t.vibe_modal_edit_subtitle()}"
                         }
                     }
                 }
@@ -760,7 +773,7 @@ fn EditLivingMixModal(
                         r#type: "button",
                         class: "h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                         onclick: move |_| on_close.call(()),
-                        "Cancel"
+                        "{t.settings_cancel()}"
                     }
                     button {
                         r#type: "button",
@@ -836,10 +849,10 @@ fn EditLivingMixModal(
                         },
                         if saving {
                             IconLoader { size: 13, class: "animate-spin motion-reduce:animate-none".to_string() }
-                            span { "Saving..." }
+                            span { "{t.vibe_modal_saving()}" }
                         } else {
                             IconCheck { size: 14 }
-                            span { if state.is_duplicate { "Create Copy" } else { "Save Changes" } }
+                            span { if state.is_duplicate { "{t.vibe_modal_create_copy()}" } else { "{t.vibe_modal_save_changes()}" } }
                         }
                     }
                 }
@@ -861,10 +874,10 @@ fn EditLivingMixModal(
                     }
                     div { class: "min-w-0 flex-1",
                         p { class: "text-[14px] font-bold text-beet-text-primary truncate",
-                            if title_trimmed.is_empty() { "Untitled Mix" } else { "{title_trimmed}" }
+                            if title_trimmed.is_empty() { "{t.vibe_modal_untitled_mix()}" } else { "{title_trimmed}" }
                         }
                         p { class: "text-[11.5px] text-beet-text-secondary truncate",
-                            "{target_tracks()} songs"
+                            "{t.vibe_modal_song_count(u64::from(target_tracks()))}"
                         }
                     }
                 }
@@ -879,7 +892,7 @@ fn EditLivingMixModal(
                     label {
                         r#for: "edit-living-mix-name",
                         class: "block text-[12px] font-semibold text-beet-text-primary",
-                        "Mix Name"
+                        "{t.vibe_modal_mix_name()}"
                     }
                     input {
                         id: "edit-living-mix-name",
@@ -895,14 +908,14 @@ fn EditLivingMixModal(
                     label {
                         r#for: "edit-living-mix-note",
                         class: "block text-[12px] font-semibold text-beet-text-primary",
-                        "Short Note (Optional)"
+                        "{t.vibe_modal_short_note()}"
                     }
                     input {
                         id: "edit-living-mix-note",
                         r#type: "text",
                         maxlength: "160",
                         value: "{subtitle}",
-                        placeholder: "When should this mix feel right?",
+                        placeholder: "{t.vibe_modal_short_note_placeholder()}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                         oninput: move |evt| subtitle.set(evt.value()),
                     }
@@ -910,11 +923,12 @@ fn EditLivingMixModal(
 
                 // Accent swatches
                 div { class: "space-y-1.5",
-                    span { class: "block text-[12px] font-semibold text-beet-text-primary", "Sleeve Accent" }
+                    span { class: "block text-[12px] font-semibold text-beet-text-primary", "{t.vibe_modal_sleeve_accent()}" }
                     div { class: "flex flex-wrap gap-2",
-                        for (token, label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
+                        for (token, _label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
                             {
                                 let selected = accent() == token;
+                                let accent_label = living_mix_accent_label(token, t);
                                 let cls = if selected {
                                     "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-surface-highest border border-beet-leaf-solid/50 text-beet-text-primary cursor-pointer"
                                 } else {
@@ -930,7 +944,7 @@ fn EditLivingMixModal(
                                             class: "w-2.5 h-2.5 rounded-full shrink-0",
                                             style: "background-color: {hex};",
                                         }
-                                        span { "{label}" }
+                                        span { "{accent_label}" }
                                     }
                                 }
                             }
@@ -946,7 +960,7 @@ fn EditLivingMixModal(
                         class: "w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-beet-surface-high/40 cursor-pointer",
                         onclick: move |_| schedule_open.toggle(),
                         span { class: "text-[12.5px] font-semibold text-beet-text-primary",
-                            "Schedule & Weather (Optional)"
+                            "{t.vibe_modal_schedule_weather()}"
                         }
                         if schedule_open() {
                             IconChevronUp { size: 15, class: "text-beet-text-tertiary".to_string() }
@@ -958,18 +972,18 @@ fn EditLivingMixModal(
                     if schedule_open() {
                         div { class: "px-3.5 pb-3.5 pt-2 border-t border-beet-border-subtle space-y-3",
                             div { class: "space-y-1.5",
-                                label { r#for: "edit-mix-time", class: "block text-[11.5px] font-semibold text-beet-text-secondary", "Time of Day" }
+                                label { r#for: "edit-mix-time", class: "block text-[11.5px] font-semibold text-beet-text-secondary", "{t.vibe_modal_time_of_day()}" }
                                 select {
                                     id: "edit-mix-time",
                                     value: "{time_preset}",
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12.5px] text-beet-text-primary",
                                     onchange: move |evt| time_preset.set(evt.value()),
-                                    option { value: "anytime", "Anytime" }
-                                    option { value: "morning", "Morning (06:00 to 11:00)" }
-                                    option { value: "midday", "Midday (11:00 to 17:00)" }
-                                    option { value: "evening", "Evening (17:00 to 21:00)" }
-                                    option { value: "late_night", "Late Night (21:00 to 03:00)" }
-                                    option { value: "custom", "Custom Hours" }
+                                    option { value: "anytime", "{t.vibe_modal_time_anytime()}" }
+                                    option { value: "morning", "{t.vibe_modal_time_morning()}" }
+                                    option { value: "midday", "{t.vibe_modal_time_midday()}" }
+                                    option { value: "evening", "{t.vibe_modal_time_evening()}" }
+                                    option { value: "late_night", "{t.vibe_modal_time_late_night()}" }
+                                    option { value: "custom", "{t.vibe_modal_time_custom()}" }
                                 }
                                 if time_preset() == "custom" {
                                     div { class: "grid grid-cols-2 gap-2 pt-1",
@@ -977,7 +991,7 @@ fn EditLivingMixModal(
                                             label {
                                                 r#for: "edit-mix-start-hour",
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
-                                                "Start Hour (0-23)"
+                                                "{t.vibe_modal_start_hour()}"
                                             }
                                             input {
                                                 id: "edit-mix-start-hour",
@@ -997,7 +1011,7 @@ fn EditLivingMixModal(
                                             label {
                                                 r#for: "edit-mix-end-hour",
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
-                                                "End Hour (0-23)"
+                                                "{t.vibe_modal_end_hour()}"
                                             }
                                             input {
                                                 id: "edit-mix-end-hour",
@@ -1018,10 +1032,11 @@ fn EditLivingMixModal(
                             }
 
                             div { class: "space-y-1.5",
-                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "Days of Week" }
+                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "{t.vibe_modal_days_of_week()}" }
                                 div { class: "flex flex-wrap gap-1.5",
-                                    for (day_num, day_lbl) in [(1u8, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (7, "Sun")] {
+                                    for day_num in 1u8..=7u8 {
                                         {
+                                            let day_lbl = format_day_short_localized(day_num, t);
                                             let selected = days_now.contains(&day_num);
                                             let cls = if selected {
                                                 "h-7 px-2.5 rounded-full text-[11.5px] font-semibold bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text cursor-pointer"
@@ -1052,7 +1067,7 @@ fn EditLivingMixModal(
                             }
 
                             div { class: "space-y-1.5",
-                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "Weather Trigger" }
+                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "{t.vibe_modal_weather_trigger()}" }
                                 div { class: "flex flex-wrap gap-1.5",
                                     for cond in [WeatherCondition::Rainy, WeatherCondition::Sunny, WeatherCondition::Snowy, WeatherCondition::Stormy] {
                                         {
@@ -1076,7 +1091,7 @@ fn EditLivingMixModal(
                                                         }
                                                         weather_conditions.set(next);
                                                     },
-                                                    "{format_weather_label(cond)}"
+                                                    "{format_weather_label_localized(cond, t)}"
                                                 }
                                             }
                                         }
@@ -1085,7 +1100,7 @@ fn EditLivingMixModal(
                             }
 
                             div { class: "space-y-1.5",
-                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "Mix Size" }
+                                span { class: "block text-[11.5px] font-semibold text-beet-text-secondary", "{t.vibe_modal_mix_size()}" }
                                 div { class: "flex flex-wrap gap-1.5",
                                     for count in [15u32, 25, 40, 50] {
                                         {
@@ -1101,7 +1116,7 @@ fn EditLivingMixModal(
                                                     r#type: "button",
                                                     class: "{cls}",
                                                     onclick: move |_| target_tracks.set(count),
-                                                    "{count} songs"
+                                                    "{t.vibe_modal_song_count(u64::from(count))}"
                                                 }
                                             }
                                         }

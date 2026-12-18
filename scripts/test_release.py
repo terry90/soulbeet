@@ -9,6 +9,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from prepare_play_whatsnew import (
+    PLAY_LOCALE_MAP,
+    PLAY_MAX_CHARS,
+    extract_changelog_notes,
+    prepare_whatsnew,
+    truncate_play_notes,
+    validate_source_dir,
+)
 from publish_images import (
     ARCHES,
     MASTER,
@@ -342,6 +350,114 @@ class BuildContextTest(unittest.TestCase):
             self.assertIn("downloads", mounts)
             for path in mounts:
                 self.assertIn(f"{path}/", ignored)
+
+
+class PlayWhatsNewTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+
+    def test_extracts_matching_version_and_truncates_safely(self):
+        changelog = self.root / "CHANGELOG.md"
+        changelog.write_text(
+            "# Changelog\n\n"
+            "## Unreleased\n\n"
+            "## 1.1.0 - 2026-12-20\n\n"
+            "### Localization support\n\n"
+            "- **Five languages**: Added English, French, German, Spanish, and Russian.\n"
+            "[Docs](https://example.invalid/docs)\n\n"
+            "## 1.0.0 - 2026-12-12\n\n"
+            "- Initial release.\n",
+            encoding="utf-8",
+        )
+        notes = extract_changelog_notes(changelog, "v1.1.0-beta-0")
+        self.assertIn("Localization support", notes)
+        self.assertIn("Five languages: Added English", notes)
+        self.assertNotIn("Initial release", notes)
+        self.assertNotIn("[Docs]", notes)
+        self.assertLessEqual(len(notes), PLAY_MAX_CHARS)
+
+        long_text = "word " * 140
+        truncated = truncate_play_notes(long_text)
+        self.assertLessEqual(len(truncated), 495)
+        self.assertTrue(truncated.endswith("..."))
+
+    def test_multi_locale_overrides_are_version_scoped_and_tag_overrides_core(self):
+        changelog = self.root / "CHANGELOG.md"
+        changelog.write_text("## 1.1.0 - 2026-12-20\n\n- English notes.\n", encoding="utf-8")
+        src = self.root / "src"
+        out = self.root / "out"
+
+        # Stale previous release must never leak into v1.1.0.
+        old_dir = src / "1.0.0"
+        old_dir.mkdir(parents=True)
+        (old_dir / "whatsnew-fr-FR").write_text("Anciennes notes 1.0.0\n", encoding="utf-8")
+
+        core_dir = src / "1.1.0"
+        core_dir.mkdir(parents=True)
+        (core_dir / "whatsnew-fr-FR").write_text("Nouveautes 1.1.0 en francais.\n", encoding="utf-8")
+        (core_dir / "whatsnew-de-DE").write_text("Neuheiten 1.1.0 auf Deutsch.\n", encoding="utf-8")
+        (core_dir / "whatsnew-es-ES").write_text("Novedades 1.1.0 en espanol.\n", encoding="utf-8")
+        (core_dir / "whatsnew-ru-RU").write_text("Новое в 1.1.0 на русском.\n", encoding="utf-8")
+        (core_dir / "whatsnew-it-IT").write_text("   \n", encoding="utf-8")
+        (core_dir / "notes.txt").write_text("ignored\n", encoding="utf-8")
+
+        tag_dir = src / "v1.1.0-beta-0"
+        tag_dir.mkdir(parents=True)
+        (tag_dir / "whatsnew-fr-FR").write_text("Beta 0 en francais.\n", encoding="utf-8")
+
+        written = prepare_whatsnew(
+            tag="v1.1.0-beta-0",
+            out_dir=out,
+            changelog_path=changelog,
+            source_dir=src,
+        )
+        self.assertEqual(
+            set(written.keys()),
+            {"en-US", "fr-FR", "de-DE", "es-ES", "ru-RU"},
+        )
+        self.assertEqual((out / "whatsnew-en-US").read_text(encoding="utf-8").strip(), "- English notes.")
+        self.assertEqual((out / "whatsnew-fr-FR").read_text(encoding="utf-8").strip(), "Beta 0 en francais.")
+        self.assertEqual((out / "whatsnew-de-DE").read_text(encoding="utf-8").strip(), "Neuheiten 1.1.0 auf Deutsch.")
+        self.assertNotIn("it-IT", written)
+
+        # Release with no matching override directory only emits en-US (no stale leak).
+        written_next = prepare_whatsnew(
+            tag="v1.2.0",
+            out_dir=out,
+            changelog_path=changelog,
+            source_dir=src,
+        )
+        self.assertEqual(list(written_next.keys()), ["en-US"])
+        self.assertEqual([p.name for p in out.glob("whatsnew-*")], ["whatsnew-en-US"])
+
+    def test_strict_validation_catches_oversized_or_bad_filenames(self):
+        src = self.root / "src" / "1.1.0"
+        src.mkdir(parents=True)
+        (src / "whatsnew-fr-FR").write_text("a" * (PLAY_MAX_CHARS + 10), encoding="utf-8")
+        (src / "bad-name").write_text("oops", encoding="utf-8")
+        errors = validate_source_dir(self.root / "src")
+        self.assertEqual(len(errors), 2)
+        with self.assertRaises(ValueError):
+            prepare_whatsnew(
+                tag="v1.1.0",
+                out_dir=self.root / "out",
+                changelog_path=self.root / "missing.md",
+                source_dir=self.root / "src",
+                strict=True,
+            )
+
+    def test_play_workflows_use_shared_whatsnew_helper(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for name in ("release.yml", "publish-google-play.yml"):
+            text = (workflows / name).read_text(encoding="utf-8")
+            self.assertIn("python3 scripts/prepare_play_whatsnew.py --tag \"$RELEASE_TAG\" --out-dir play-whatsnew", text)
+            self.assertIn("whatsNewDirectory: play-whatsnew", text)
+        self.assertEqual(
+            PLAY_LOCALE_MAP,
+            {"en": "en-US", "fr": "fr-FR", "de": "de-DE", "es": "es-ES", "ru": "ru-RU"},
+        )
 
 
 if __name__ == "__main__":

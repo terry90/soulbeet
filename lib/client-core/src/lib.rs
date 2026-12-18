@@ -6,6 +6,7 @@ pub mod db;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+pub mod locale;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
@@ -42,6 +43,9 @@ use crate::auto_browse::AutoBrowseEngine;
 use crate::cache::CacheManager;
 use crate::connect::{ConnectClient, ConnectState};
 use crate::error::{CoreError, CoreResult};
+use crate::locale::{
+    normalize_preference_input, LocaleState, CURSOR_UI_LOCALE, CURSOR_UI_LOCALE_DIRTY,
+};
 use crate::models::{
     AudioQualityProfile, AutoBrowseNode, CachePolicy, CacheStats, ClientBootstrapDto, ClientConfig,
     ConnectCommandDto, DrainReport, LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack,
@@ -63,6 +67,7 @@ pub struct SoulbeetCore {
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
     offline_only: Arc<AtomicBool>,
+    locale: Arc<LocaleState>,
     sync: SyncEngine,
     cache: CacheManager,
     outbox: MutationOutbox,
@@ -88,6 +93,7 @@ impl SoulbeetCore {
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
+        let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
@@ -116,7 +122,8 @@ impl SoulbeetCore {
             soulbeet_auth.clone(),
             navidrome.clone(),
             cache.clone(),
-        );
+        )
+        .with_locale_state(locale.clone());
         let outbox = MutationOutbox::new(
             pool.clone(),
             http.clone(),
@@ -148,14 +155,16 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )
-        .with_audio_storage(cache.audio_storage.clone());
+        .with_audio_storage(cache.audio_storage.clone())
+        .with_locale_state(locale.clone());
         let transfers = Arc::new(TransfersClient::new(
             http,
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
-        let auto_browse =
-            AutoBrowseEngine::new(pool.clone()).with_audio_storage(cache.audio_storage.clone());
+        let auto_browse = AutoBrowseEngine::new(pool.clone())
+            .with_audio_storage(cache.audio_storage.clone())
+            .with_locale_state(locale.clone());
         let connect = Arc::new(ConnectClient::new(
             config.device_id.clone(),
             config.device_name.clone(),
@@ -171,6 +180,7 @@ impl SoulbeetCore {
             soulbeet_auth,
             navidrome,
             offline_only,
+            locale,
             sync,
             cache,
             outbox,
@@ -272,6 +282,111 @@ impl SoulbeetCore {
     /// contextual mix requests.
     pub fn set_weather_coordinates(&self, lat: Option<f64>, lon: Option<f64>) {
         self.sync.set_weather_coordinates(lat, lon);
+    }
+
+    // --- Locale Preference & Active Runtime Locale ---
+
+    /// Updates the user's explicit UI locale preference (`None` or `"auto"` reverts to OS/browser
+    /// default), persists it to local SQLite, marks `ui_locale_dirty = true`, and attempts a
+    /// best-effort `POST /api/settings` when online (clearing the dirty flag on HTTP 2xx).
+    pub async fn set_locale_preference(&self, locale: Option<String>) -> CoreResult<()> {
+        let normalized = normalize_preference_input(locale.as_deref())?;
+        let gen = self.locale.bump_pref_generation();
+        match normalized {
+            Some(loc) => {
+                let tag = loc.bcp47().to_string();
+                let active_gen = self.locale.set_active_in_memory(loc);
+                self.locale.set_preference_in_memory(Some(tag.clone()));
+                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, &tag).await?;
+                self.locale
+                    .persist_resolved_if_current(&self.pool, loc, active_gen)
+                    .await?;
+            }
+            None => {
+                self.locale.set_preference_in_memory(None);
+                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+            }
+        }
+        db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "1").await?;
+
+        if !self.is_offline_only() {
+            let _ = self
+                .sync
+                .push_locale_if_current(normalized.map(soulbeet_i18n::Locale::bcp47), gen)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Clears persisted locale cursors (`CURSOR_UI_LOCALE`, `CURSOR_UI_LOCALE_DIRTY`,
+    /// `CURSOR_RESOLVED_LOCALE`) and resets in-memory `LocaleState` back to `(None, Locale::En)`.
+    /// Called on sign-out / account disconnect so a prior user's preference never leaks into
+    /// a subsequent account signing in on the same device.
+    pub async fn clear_locale_state(&self) -> CoreResult<()> {
+        self.locale.bump_pref_generation();
+        self.locale.set_preference_in_memory(None);
+        let active_gen = self.locale.set_active_in_memory(soulbeet_i18n::Locale::En);
+        db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+        db::delete_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY).await?;
+        self.locale
+            .clear_resolved_if_current(&self.pool, active_gen)
+            .await?;
+        Ok(())
+    }
+
+    /// Adopts an authoritative server-provided locale preference (`None` = System/Auto) into
+    /// local SQLite and in-memory `LocaleState`, clearing `CURSOR_UI_LOCALE_DIRTY` without sending
+    /// a redundant `POST /api/settings`.
+    pub async fn adopt_server_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        let adopted = locale.and_then(|raw| normalize_preference_input(Some(raw)).ok().flatten());
+        self.locale.bump_pref_generation();
+        match adopted {
+            Some(loc) => {
+                let tag = loc.bcp47();
+                let active_gen = self.locale.set_active_in_memory(loc);
+                self.locale.set_preference_in_memory(Some(tag.to_string()));
+                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
+                self.locale
+                    .persist_resolved_if_current(&self.pool, loc, active_gen)
+                    .await?;
+            }
+            None => {
+                self.locale.set_preference_in_memory(None);
+                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+            }
+        }
+        db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
+        Ok(())
+    }
+
+    /// Returns the persisted explicit UI locale preference (`None` = System/Auto).
+    pub fn get_locale_preference(&self) -> Option<String> {
+        self.locale.preference()
+    }
+
+    /// Sets the effective runtime locale (e.g. from OS/Android configuration or resolved preference)
+    /// used by `auto_browse` and `endless`, persisting it to `CURSOR_RESOLVED_LOCALE`.
+    pub fn set_active_locale(&self, bcp47: String) {
+        let resolved =
+            soulbeet_i18n::Locale::from_bcp47(&bcp47).unwrap_or(soulbeet_i18n::Locale::En);
+        let gen = self.locale.set_active_in_memory(resolved);
+        let pool = self.pool.clone();
+        let locale_state = self.locale.clone();
+        self.runtime.spawn(async move {
+            let _ = locale_state
+                .persist_resolved_if_current(&pool, resolved, gen)
+                .await;
+        });
+    }
+
+    /// Returns the effective runtime locale BCP-47 tag (e.g. `"en"`, `"fr"`, `"de"`, `"es"`, `"ru"`).
+    pub fn get_active_locale(&self) -> String {
+        self.locale.active_bcp47()
+    }
+
+    /// Returns the typed effective runtime [`soulbeet_i18n::Locale`].
+    pub fn active_locale(&self) -> soulbeet_i18n::Locale {
+        self.locale.active()
     }
 
     /// Fetches live contextual mix summaries (including any active preparation status) from

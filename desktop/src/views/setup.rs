@@ -37,6 +37,7 @@ enum ServerProbeState {
 
 #[component]
 pub fn SetupView() -> Element {
+    let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let initial = studio.config.read().clone();
@@ -169,14 +170,24 @@ pub fn SetupView() -> Element {
         div { class: "flex-1 min-h-0 w-full bg-beet-canvas text-beet-text-primary flex items-start justify-center p-6 overflow-y-auto studio-scrollbar",
             div { class: "w-full max-w-xl my-auto rounded-[18px] bg-beet-surface border border-beet-border-default p-6 sm:p-8 space-y-5 shadow-2xl",
                 // Header
-                div { class: "flex items-center gap-3.5",
-                    Logo { size: 48 }
-                    div { class: "min-w-0",
-                        h1 { class: "text-[23px] font-bold tracking-[-0.025em] text-beet-text-primary leading-tight font-display",
-                            "Connect to your music library"
+                div { class: "flex items-start justify-between gap-3",
+                    div { class: "flex items-center gap-3.5 min-w-0",
+                        Logo { size: 48 }
+                        div { class: "min-w-0",
+                            h1 { class: "text-[23px] font-bold tracking-[-0.025em] text-beet-text-primary leading-tight font-display",
+                                "{t.setup_title()}"
+                            }
+                            p { class: "text-[13px] text-beet-text-secondary mt-1",
+                                "{t.setup_subtitle()}"
+                            }
                         }
-                        p { class: "text-[13px] text-beet-text-secondary mt-1",
-                            "Sign in with your household browser account or a quick pairing code."
+                    }
+                    div { class: "shrink-0",
+                        ui::CompactLanguagePicker {
+                            align_right: true,
+                            on_select: move |choice: Option<ui::Locale>| {
+                                studio.set_locale_preference(choice, player);
+                            },
                         }
                     }
                 }
@@ -195,16 +206,16 @@ pub fn SetupView() -> Element {
                         label {
                             r#for: "desktop-server-url",
                             class: "text-[12.5px] font-semibold text-beet-text-secondary",
-                            "Server address"
+                            "{t.setup_server_address_label()}"
                         }
                         if let Some(ref provider) = sso_provider {
                             span { class: "inline-flex items-center h-[22px] px-2.5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-accent-text",
-                                "{provider} detected"
+                                "{t.setup_provider_detected(provider)}"
                             }
                         } else if matches!(probe_state(), ServerProbeState::Checking) {
                             span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                 IconLoader { size: 12 }
-                                span { "Checking server..." }
+                                span { "{t.setup_checking_server()}" }
                             }
                         }
                     }
@@ -229,7 +240,7 @@ pub fn SetupView() -> Element {
                             class: "flex items-start gap-2 p-2.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 text-beet-gold text-[12px] leading-[1.45]",
                             IconAlertTriangle { size: 15, class: "mt-0.5 shrink-0".to_string() }
                             span {
-                                "This server address uses an unencrypted HTTP connection. Only sign in on a trusted home network, or enable HTTPS for remote access."
+                                "{t.setup_cleartext_warning()}"
                             }
                         }
                     }
@@ -238,8 +249,8 @@ pub fn SetupView() -> Element {
                 // 3-Way Mode Switcher
                 div {
                     role: "tablist",
-                    aria_label: "Sign-in method",
-                    class: "grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,0.85fr)] gap-1.5",
+                    aria_label: "{t.setup_method_aria()}",
+                    class: "grid grid-cols-3 gap-1.5",
                     button {
                         r#type: "button",
                         role: "tab",
@@ -255,7 +266,7 @@ pub fn SetupView() -> Element {
                             active_tab.set(SetupTab::BrowserSso);
                         },
                         IconGlobe { size: 15 }
-                        span { class: "truncate", "Browser Sign-In" }
+                        span { class: "truncate", "{t.setup_tab_browser()}" }
                     }
                     button {
                         r#type: "button",
@@ -272,7 +283,7 @@ pub fn SetupView() -> Element {
                             active_tab.set(SetupTab::PairingCode);
                         },
                         IconQrCode { size: 15 }
-                        span { class: "truncate", "Pairing Code" }
+                        span { class: "truncate", "{t.setup_tab_pairing()}" }
                     }
                     button {
                         r#type: "button",
@@ -289,7 +300,7 @@ pub fn SetupView() -> Element {
                             active_tab.set(SetupTab::Password);
                         },
                         IconKeyRound { size: 15 }
-                        span { class: "truncate", "Password" }
+                        span { class: "truncate", "{t.setup_tab_password()}" }
                     }
                 }
 
@@ -298,14 +309,12 @@ pub fn SetupView() -> Element {
                     SetupTab::BrowserSso => {
                         let provider_label = sso_provider.clone();
                         let button_text = match &provider_label {
-                            Some(name) => format!("Sign in with Browser ({name})"),
-                            None => "Sign in with Browser".to_string(),
+                            Some(name) => t.setup_browser_btn_provider(name),
+                            None => t.setup_browser_btn().to_string(),
                         };
                         let waiting_copy = match &provider_label {
-                            Some(name) => format!(
-                                "Finish signing in with {name} in your browser window. You can close that tab once it confirms."
-                            ),
-                            None => "Finish signing in in your browser window. You can close that tab once it confirms.".to_string(),
+                            Some(name) => t.setup_browser_waiting_provider_body(name),
+                            None => t.setup_browser_waiting_body().to_string(),
                         };
                         rsx! {
                             if sso_waiting() {
@@ -315,7 +324,7 @@ pub fn SetupView() -> Element {
                                     class: "p-4 rounded-[12px] bg-beet-surface-low border border-beet-border-default text-center space-y-3",
                                     div { class: "inline-flex items-center gap-2 text-[14.5px] font-semibold text-beet-text-primary",
                                         IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                                        span { "Waiting for browser confirmation..." }
+                                        span { "{t.setup_browser_waiting_title()}" }
                                     }
                                     p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                         "{waiting_copy}"
@@ -324,7 +333,7 @@ pub fn SetupView() -> Element {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center h-9 px-4 rounded-[9px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                                         onclick: move |_| cancel_browser_sso(),
-                                        "Cancel"
+                                        "{t.settings_cancel()}"
                                     }
                                 }
                             } else {
@@ -342,6 +351,7 @@ pub fn SetupView() -> Element {
                                             let url = soulbeet_url();
                                             let base_cfg = studio.config.peek().clone();
                                             let device_name = base_cfg.device_name.clone();
+                                            let active_locale = t.locale();
                                             let (tx, rx) = oneshot::channel::<()>();
                                             sso_cancel.set(Some(tx));
                                             form_error.set(None);
@@ -349,7 +359,7 @@ pub fn SetupView() -> Element {
                                             sso_waiting.set(true);
 
                                             spawn(async move {
-                                                let result = run_desktop_browser_sign_in(&url, &device_name, rx).await;
+                                                let result = run_desktop_browser_sign_in(&url, &device_name, rx, active_locale).await;
                                                 if *sso_gen.peek() != my_gen {
                                                     return;
                                                 }
@@ -360,8 +370,7 @@ pub fn SetupView() -> Element {
                                                     Ok((resolved_base, exchanged)) => {
                                                         if exchanged.password_change_required {
                                                             form_error.set(Some(
-                                                                "This account still uses the default password. Change it in Soulbeet Web first, then sign in here."
-                                                                    .to_string(),
+                                                                t.setup_default_password_error().to_string(),
                                                             ));
                                                             return;
                                                         }
@@ -382,11 +391,11 @@ pub fn SetupView() -> Element {
                                         span { "{button_text}" }
                                     }
                                     p { class: "text-[12.5px] text-beet-text-tertiary leading-[1.45]",
-                                        "Opens your default browser for a one-click household sign-in and brings you straight back to Soulbeet Desktop."
+                                        "{t.setup_browser_hint()}"
                                     }
                                     if sso_checked_and_absent {
                                         p { class: "text-[12px] text-beet-gold leading-[1.45]",
-                                            "Browser sign-in was not detected on this server. Try Pairing Code or Password instead."
+                                            "{t.setup_browser_not_detected()}"
                                         }
                                     }
                                 }
@@ -416,8 +425,7 @@ pub fn SetupView() -> Element {
                                         Ok((resolved_base, exchanged)) => {
                                             if exchanged.password_change_required {
                                                 form_error.set(Some(
-                                                    "This account still uses the default password. Change it in Soulbeet Web first, then pair again."
-                                                        .to_string(),
+                                                    t.setup_default_password_pair_error().to_string(),
                                                 ));
                                                 return;
                                             }
@@ -435,8 +443,8 @@ pub fn SetupView() -> Element {
                                 });
                             },
                             p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
-                                "Open Soulbeet Web on any signed-in device and go to "
-                                span { class: "font-semibold text-beet-text-primary", "Settings > Account & Apps > Link a Device" }
+                                "{t.setup_pairing_instructions_prefix()}"
+                                span { class: "font-semibold text-beet-text-primary", "{t.setup_pairing_instructions_path()}" }
                                 "."
                             }
                             input {
@@ -447,7 +455,7 @@ pub fn SetupView() -> Element {
                                 disabled: busy(),
                                 value: "{pairing_input}",
                                 placeholder: "K7P4-M9X2",
-                                aria_label: "8-character pairing code or pairing link",
+                                aria_label: "{t.setup_pairing_input_aria()}",
                                 class: "w-full h-[52px] px-4 rounded-[10px] bg-beet-surface-low border border-beet-border-default tabular-nums-mono text-[19px] font-semibold tracking-[0.14em] text-center text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-60",
                                 oninput: move |evt| {
                                     form_error.set(None);
@@ -460,14 +468,14 @@ pub fn SetupView() -> Element {
                                 class: "{primary_btn_class}",
                                 if busy() {
                                     IconLoader { size: 16 }
-                                    span { "Pairing Computer..." }
+                                    span { "{t.setup_pairing_submitting()}" }
                                 } else {
                                     IconQrCode { size: 17 }
-                                    span { "Pair This Computer" }
+                                    span { "{t.setup_pairing_submit()}" }
                                 }
                             }
                             p { class: "text-[12px] text-beet-text-tertiary leading-[1.4]",
-                                "You can enter the 8-character code above or paste a full pairing link directly."
+                                "{t.setup_pairing_hint()}"
                             }
                         }
                     },
@@ -487,7 +495,7 @@ pub fn SetupView() -> Element {
 
                                 if sb_url.is_empty() || uname.is_empty() || pass.is_empty() {
                                     form_error.set(Some(
-                                        "Enter your server address, username, and password.".to_string(),
+                                        t.setup_password_missing_fields().to_string(),
                                     ));
                                     return;
                                 }
@@ -500,8 +508,7 @@ pub fn SetupView() -> Element {
                                         Ok(res) => {
                                             if res.password_change_required {
                                                 form_error.set(Some(
-                                                    "This account still uses the default password. Change it in Soulbeet Web first, then sign in here."
-                                                        .to_string(),
+                                                    t.setup_default_password_error().to_string(),
                                                 ));
                                                 busy.set(false);
                                                 return;
@@ -532,7 +539,7 @@ pub fn SetupView() -> Element {
                             },
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
                                 label { class: "block space-y-1",
-                                    span { class: "text-[12px] text-beet-text-secondary", "Username" }
+                                    span { class: "text-[12px] text-beet-text-secondary", "{t.auth_username_label()}" }
                                     input {
                                         r#type: "text",
                                         value: "{login_username}",
@@ -547,7 +554,7 @@ pub fn SetupView() -> Element {
                                     }
                                 }
                                 label { class: "block space-y-1",
-                                    span { class: "text-[12px] text-beet-text-secondary", "Password" }
+                                    span { class: "text-[12px] text-beet-text-secondary", "{t.auth_password_label()}" }
                                     input {
                                         r#type: "password",
                                         value: "{login_password}",
@@ -568,10 +575,10 @@ pub fn SetupView() -> Element {
                                 class: "{primary_btn_class}",
                                 if busy() {
                                     IconLoader { size: 16 }
-                                    span { "Signing In..." }
+                                    span { "{t.setup_password_submitting()}" }
                                 } else {
                                     IconCheck { size: 16 }
-                                    span { "Sign In & Sync Library" }
+                                    span { "{t.setup_password_submit()}" }
                                 }
                             }
                         }
@@ -585,7 +592,7 @@ pub fn SetupView() -> Element {
                         aria_expanded: if advanced_open() { "true" } else { "false" },
                         class: "inline-flex items-center gap-1.5 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary cursor-pointer transition-colors",
                         onclick: move |_| advanced_open.toggle(),
-                        span { "Advanced: Direct music server override" }
+                        span { "{t.setup_advanced_toggle()}" }
                         IconChevronDown {
                             size: 14,
                             class: if advanced_open() {
@@ -599,12 +606,12 @@ pub fn SetupView() -> Element {
                     if advanced_open() {
                         div { class: "p-4 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle space-y-4",
                             p { class: "text-[12px] text-beet-text-secondary leading-[1.45]",
-                                "Optional access token or direct streaming host settings. Most households leave this automatic."
+                                "{t.setup_advanced_hint()}"
                             }
 
                             div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
                                 label { class: "sm:col-span-2 block space-y-1",
-                                    span { class: "text-[12px] text-beet-text-secondary", "Access Token or Session Cookie" }
+                                    span { class: "text-[12px] text-beet-text-secondary", "{t.setup_advanced_token_label()}" }
                                     input {
                                         r#type: "password",
                                         autocapitalize: "none",
@@ -612,7 +619,7 @@ pub fn SetupView() -> Element {
                                         spellcheck: "false",
                                         disabled: busy(),
                                         value: "{auth_token}",
-                                        placeholder: "Access token or session value",
+                                        placeholder: "{t.setup_advanced_token_placeholder()}",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
                                         oninput: move |evt| auth_token.set(evt.value()),
                                     }
@@ -621,19 +628,19 @@ pub fn SetupView() -> Element {
                                     label {
                                         r#for: "desktop-setup-auth-kind",
                                         class: "block text-[12px] text-beet-text-secondary",
-                                        "Credential Type"
+                                        "{t.setup_advanced_credential_type()}"
                                     }
                                     StudioSelect {
                                         id: "desktop-setup-auth-kind",
                                         name: "auth_kind",
-                                        aria_label: "Credential Type",
+                                        aria_label: t.setup_advanced_credential_type(),
                                         value: match auth_kind() {
                                             DesktopAuthKind::Bearer => "bearer",
                                             DesktopAuthKind::SessionCookie => "cookie",
                                         },
                                         options: vec![
-                                            SelectOption::new("bearer", "Access Token"),
-                                            SelectOption::new("cookie", "Session Cookie"),
+                                            SelectOption::new("bearer", t.setup_advanced_access_token()),
+                                            SelectOption::new("cookie", t.setup_advanced_session_cookie()),
                                         ],
                                         on_change: move |val: String| {
                                             auth_kind.set(if val == "cookie" {
@@ -648,11 +655,11 @@ pub fn SetupView() -> Element {
 
                             div { class: "pt-3 border-t border-beet-border-subtle space-y-2.5",
                                 p { class: "text-[12.5px] font-semibold text-beet-text-primary",
-                                    "Direct Music Server (Optional)"
+                                    "{t.setup_advanced_direct_title()}"
                                 }
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
                                     label { class: "block space-y-1",
-                                        span { class: "text-[12px] text-beet-text-secondary", "Music Server URL" }
+                                        span { class: "text-[12px] text-beet-text-secondary", "{t.setup_advanced_music_server_url()}" }
                                         input {
                                             r#type: "url",
                                             autocapitalize: "none",
@@ -666,7 +673,7 @@ pub fn SetupView() -> Element {
                                         }
                                     }
                                     label { class: "block space-y-1",
-                                        span { class: "text-[12px] text-beet-text-secondary", "Username" }
+                                        span { class: "text-[12px] text-beet-text-secondary", "{t.auth_username_label()}" }
                                         input {
                                             r#type: "text",
                                             autocapitalize: "none",
@@ -680,7 +687,7 @@ pub fn SetupView() -> Element {
                                         }
                                     }
                                     label { class: "block space-y-1",
-                                        span { class: "text-[12px] text-beet-text-secondary", "Server Token" }
+                                        span { class: "text-[12px] text-beet-text-secondary", "{t.setup_advanced_server_token()}" }
                                         input {
                                             r#type: "password",
                                             autocapitalize: "none",
@@ -688,13 +695,13 @@ pub fn SetupView() -> Element {
                                             spellcheck: "false",
                                             disabled: busy(),
                                             value: "{nav_token}",
-                                            placeholder: "Music server token",
+                                            placeholder: "{t.setup_advanced_server_token_placeholder()}",
                                             class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
                                             oninput: move |evt| nav_token.set(evt.value()),
                                         }
                                     }
                                     label { class: "block space-y-1",
-                                        span { class: "text-[12px] text-beet-text-secondary", "Server Salt" }
+                                        span { class: "text-[12px] text-beet-text-secondary", "{t.setup_advanced_server_salt()}" }
                                         input {
                                             r#type: "text",
                                             autocapitalize: "none",
@@ -702,7 +709,7 @@ pub fn SetupView() -> Element {
                                             spellcheck: "false",
                                             disabled: busy(),
                                             value: "{nav_salt}",
-                                            placeholder: "Music server salt",
+                                            placeholder: "{t.setup_advanced_server_salt_placeholder()}",
                                             class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
                                             oninput: move |evt| nav_salt.set(evt.value()),
                                         }
@@ -752,8 +759,7 @@ pub fn SetupView() -> Element {
 
                                         if !next.is_configured() {
                                             form_error.set(Some(
-                                                "Enter a Soulbeet server address and access token, or direct music server details."
-                                                    .to_string(),
+                                                t.setup_advanced_missing_fields().to_string(),
                                             ));
                                             busy.set(false);
                                             return;
@@ -773,10 +779,10 @@ pub fn SetupView() -> Element {
                                 },
                                 if busy() {
                                     IconLoader { size: 15 }
-                                    span { "Verifying..." }
+                                    span { "{t.setup_advanced_verifying()}" }
                                 } else {
                                     IconCheck { size: 15 }
-                                    span { "Connect with Advanced Settings" }
+                                    span { "{t.setup_advanced_submit()}" }
                                 }
                             }
                         }
@@ -786,7 +792,7 @@ pub fn SetupView() -> Element {
                 // Footer note
                 div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary pt-1",
                     IconMusic { size: 14, class: "text-beet-leaf-text".to_string() }
-                    span { "Gapless Playback · Volume Leveling · Private Local Config" }
+                    span { "{t.setup_footer_features()}" }
                 }
             }
         }

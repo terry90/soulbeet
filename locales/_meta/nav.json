@@ -1,0 +1,188 @@
+{
+  "nav.home": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for the Home dashboard"
+  },
+  "nav.discover": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for music discovery"
+  },
+  "nav.search": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for search"
+  },
+  "nav.library": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for the music library"
+  },
+  "nav.activity": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for activity and downloads"
+  },
+  "nav.settings": {
+    "slot": "mobile_tab",
+    "max_chars": 13,
+    "context": "Top-level navigation item for application settings"
+  },
+  "nav.whats_new": {
+    "slot": "nav_action",
+    "max_chars": 20,
+    "context": "Link to open the changelog and release notes modal"
+  },
+  "nav.playlists": {
+    "slot": "nav_tab",
+    "max_chars": 16,
+    "context": "Navigation item for user playlists"
+  },
+  "nav.downloads": {
+    "slot": "nav_tab",
+    "max_chars": 20,
+    "context": "Navigation item for downloads queue and history"
+  },
+  "nav.sign_out": {
+    "slot": "nav_action",
+    "max_chars": 20,
+    "context": "Action to sign out of the current session"
+  },
+  "nav.your_playlists": {
+    "slot": "sidebar_header",
+    "max_chars": 24,
+    "context": "Sidebar header above personal playlists"
+  },
+  "nav.soulbeet_mixes": {
+    "slot": "sidebar_header",
+    "max_chars": 24,
+    "context": "Sidebar header above Soulbeet-managed mixes",
+    "protected_terms": ["Soulbeet"]
+  },
+  "nav.connect_navidrome_playlists": {
+    "slot": "empty_hint",
+    "max_chars": 72,
+    "context": "Sidebar empty state prompting user to connect Navidrome",
+    "protected_terms": ["Navidrome"]
+  },
+  "nav.badge_seasonal": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact uppercase badge for seasonal mixes"
+  },
+  "nav.badge_rolling": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact uppercase badge for rolling discovery mixes"
+  },
+  "nav.badge_moment": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact uppercase badge for moment mixes"
+  },
+  "nav.badge_smart": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact uppercase badge for smart playlists"
+  },
+  "nav.prep_preparing": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: preparing"
+  },
+  "nav.prep_pending": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: pending"
+  },
+  "nav.prep_queued": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: queued"
+  },
+  "nav.prep_scanning": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: scanning"
+  },
+  "nav.prep_curating": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: curating"
+  },
+  "nav.prep_searching": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: searching"
+  },
+  "nav.prep_downloading": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: downloading"
+  },
+  "nav.prep_importing": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: importing"
+  },
+  "nav.prep_ready": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Mix preparation status badge: ready"
+  },
+  "nav.attention_pill": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Top bar attention pill showing transfers needing attention"
+  },
+  "nav.active_pill": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Top bar pill showing active transfers count"
+  },
+  "nav.transfers_pill": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Top bar pill label when no transfers are active"
+  },
+  "auth.boot_unreachable_title": {
+    "slot": "page_title",
+    "max_chars": 40,
+    "context": "Heading shown when Soulbeet server is unreachable on boot",
+    "protected_terms": ["Soulbeet"]
+  },
+  "auth.choose_password_title": {
+    "slot": "page_title",
+    "max_chars": 40,
+    "context": "Browser document title for forced password change screen",
+    "protected_terms": ["Soulbeet"]
+  },
+  "setup.tab_browser": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Desktop setup 3-way tab for browser SSO sign-in"
+  },
+  "setup.tab_pairing": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Desktop setup 3-way tab for pairing code sign-in"
+  },
+  "setup.tab_password": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Desktop setup 3-way tab for password sign-in"
+  },
+  "setup.handoff_title": {
+    "slot": "page_title",
+    "max_chars": 28,
+    "context": "HTML title for loopback browser OIDC callback page",
+    "protected_terms": ["Soulbeet"]
+  },
+  "setup.handoff_success_heading": {
+    "slot": "page_title",
+    "max_chars": 44,
+    "context": "Loopback callback heading after successful browser sign-in",
+    "protected_terms": ["Soulbeet"]
+  }
+}

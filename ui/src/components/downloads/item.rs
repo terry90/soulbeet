@@ -3,6 +3,10 @@ use std::pin::Pin;
 
 use dioxus::prelude::*;
 use shared::download::{DownloadProgress, DownloadState, ImportChoice, IndexState, SkipKind};
+use soulbeet_i18n::format::format_bytes;
+use soulbeet_i18n::{use_i18n, Translator};
+#[cfg(test)]
+use soulbeet_i18n::Locale;
 
 use super::diagnostics::JobDiagnosticsPanel;
 use super::picker::{ChoicesLoader, MatchPicker};
@@ -22,70 +26,70 @@ pub(crate) struct Badge {
     pub text: &'static str,
 }
 
-pub(crate) fn badge(state: &DownloadState) -> Badge {
+pub(crate) fn badge_t(t: Translator, state: &DownloadState) -> Badge {
     let (title, data_state, border, class, text) = match state {
         DownloadState::Queued => (
-            "Queued".to_string(),
+            t.downloads_state_queued().to_string(),
             "queued",
             "border-beet-border-subtle",
             "bg-beet-surface-high text-beet-text-tertiary border border-beet-border-subtle",
-            "Queued",
+            t.downloads_state_queued(),
         ),
         DownloadState::InProgress => (
-            "Downloading".to_string(),
+            t.downloads_state_downloading().to_string(),
             "downloading",
             "border-beet-leaf-solid/35",
             "bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
-            "Downloading",
+            t.downloads_state_downloading(),
         ),
         DownloadState::Completed => (
-            "Downloaded, preparing to organize".to_string(),
+            t.downloads_state_downloaded_title().to_string(),
             "downloaded",
             "border-beet-leaf-solid/30",
             "bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
-            "Downloaded",
+            t.downloads_state_downloaded(),
         ),
         DownloadState::ImportQueued(n) => (
-            waiting_text(*n),
+            waiting_text_t(t, *n),
             "waiting",
             "border-beet-accent-solid/30",
             "bg-beet-accent-surface text-beet-accent-text border border-beet-accent-solid/25",
-            "Waiting",
+            t.downloads_state_waiting(),
         ),
         DownloadState::Importing => (
-            "Organizing and tagging into your library".to_string(),
+            t.downloads_state_organizing_title().to_string(),
             "organizing",
             "border-beet-accent-solid/35",
             "bg-beet-accent-surface text-beet-accent-text border border-beet-accent-solid/30",
-            "Organizing",
+            t.downloads_state_organizing(),
         ),
         DownloadState::Imported => (
-            "In Library".to_string(),
+            t.downloads_state_in_library().to_string(),
             "imported",
             "border-beet-leaf-solid/30",
             "bg-beet-leaf-surface text-beet-leaf-glow border border-beet-leaf-solid/25",
-            "In Library",
+            t.downloads_state_in_library(),
         ),
         DownloadState::ImportSkipped => (
-            "Needs your match selection".to_string(),
+            t.downloads_state_needs_match_title().to_string(),
             "needs_match",
             "border-beet-gold/35",
             "bg-beet-gold-surface text-beet-gold border border-beet-gold/35",
-            "Needs Match",
+            t.downloads_state_needs_match(),
         ),
         DownloadState::Failed(_) => (
-            "Failed".to_string(),
+            t.downloads_state_failed().to_string(),
             "failed",
             "border-beet-crimson-text/35",
             "bg-beet-crimson-surface text-beet-crimson-text border border-beet-crimson-text/30",
-            "Failed",
+            t.downloads_state_failed(),
         ),
         DownloadState::Cancelled => (
-            "Cancelled".to_string(),
+            t.downloads_state_cancelled().to_string(),
             "cancelled",
             "border-beet-border-subtle",
             "bg-beet-surface-high text-beet-text-tertiary border border-beet-border-subtle",
-            "Cancelled",
+            t.downloads_state_cancelled(),
         ),
     };
     Badge {
@@ -97,28 +101,38 @@ pub(crate) fn badge(state: &DownloadState) -> Badge {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn badge(state: &DownloadState) -> Badge {
+    badge_t(Translator(Locale::En), state)
+}
+
 /// Whether this row was skipped only because the track is already present in the library.
 pub(crate) fn is_already_in_library(row: &DownloadProgress) -> bool {
     matches!(row.state, DownloadState::ImportSkipped)
         && row.skip == Some(SkipKind::AlreadyInLibrary)
 }
 
-pub(crate) fn already_in_library_badge() -> Badge {
+pub(crate) fn already_in_library_badge_t(t: Translator) -> Badge {
     Badge {
-        title: "Already in Library".to_string(),
+        title: t.downloads_state_already_in_library().to_string(),
         data_state: "already-in-library",
         border: "border-beet-leaf-solid/30",
         class: "bg-beet-leaf-surface text-beet-leaf-glow border border-beet-leaf-solid/25",
-        text: "In Library",
+        text: t.downloads_state_in_library(),
     }
 }
 
-pub(crate) fn row_badge(row: &DownloadProgress) -> Badge {
+pub(crate) fn row_badge_t(t: Translator, row: &DownloadProgress) -> Badge {
     if is_already_in_library(row) {
-        already_in_library_badge()
+        already_in_library_badge_t(t)
     } else {
-        badge(&row.state)
+        badge_t(t, &row.state)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn row_badge(row: &DownloadProgress) -> Badge {
+    row_badge_t(Translator(Locale::En), row)
 }
 
 /// The row's note and its text class: why it was skipped or failed, or what to
@@ -143,13 +157,13 @@ fn note<'a>(
 
 /// An imported row's line on Navidrome and its text class: whether it lists the file yet, or why
 /// not.
-fn index_line(row: &DownloadProgress) -> Option<(&'static str, &str)> {
+fn index_line_t(t: Translator, row: &DownloadProgress) -> Option<(&'static str, &str)> {
     if row.state != DownloadState::Imported {
         return None;
     }
     Some(match row.index.as_ref()? {
-        IndexState::Waiting => ("text-beet-text-secondary", "Adding to library"),
-        IndexState::Listed => ("text-beet-leaf-text", "In library"),
+        IndexState::Waiting => ("text-beet-text-secondary", t.downloads_adding_to_library()),
+        IndexState::Listed => ("text-beet-leaf-text", t.downloads_in_library_lower()),
         IndexState::Failed(failure) => ("text-beet-gold", failure.message.as_str()),
     })
 }
@@ -168,8 +182,8 @@ pub type ImportHandler =
 pub type DiscardHandler =
     Callback<(String, bool), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
-fn waiting_text(ahead: u32) -> String {
-    format!("Waiting for library ({ahead} ahead)")
+fn waiting_text_t(t: Translator, ahead: u32) -> String {
+    t.downloads_state_waiting_ahead(ahead)
 }
 
 /// Only rows whose import job the server kept are `retryable`, so a failed
@@ -286,60 +300,70 @@ impl AlbumBatchSummary {
         }
     }
 
-    pub(crate) fn summary_text(&self) -> String {
+    pub(crate) fn summary_text_t(&self, t: Translator) -> String {
         let mut parts = Vec::new();
         if self.in_library > 0 {
-            parts.push(format!("{}/{} tracks in library", self.in_library, self.total));
+            parts.push(t.downloads_batch_in_lib(self.total as u64, self.in_library));
         }
         if self.downloading > 0 {
-            parts.push(format!("{} downloading", self.downloading));
+            parts.push(t.downloads_batch_downloading(self.downloading));
         }
         if self.organizing > 0 {
-            parts.push(format!("{} organizing", self.organizing));
+            parts.push(t.downloads_batch_organizing(self.organizing));
         }
         if self.queued > 0 {
-            parts.push(format!("{} queued", self.queued));
+            parts.push(t.downloads_batch_queued(self.queued));
         }
         if self.needing_match > 0 {
-            parts.push(format!("{} needing match", self.needing_match));
+            parts.push(t.downloads_batch_needing_match(self.needing_match));
         }
         if self.failed > 0 {
-            parts.push(format!("{} failed", self.failed));
+            parts.push(t.downloads_batch_failed(self.failed));
         }
         if self.cancelled > 0 {
-            parts.push(format!("{} cancelled", self.cancelled));
+            parts.push(t.downloads_batch_cancelled(self.cancelled));
         }
         if parts.is_empty() {
-            format!("{} tracks", self.total)
+            t.player_track_count(self.total as u64)
         } else {
             parts.join(" · ")
         }
     }
 
-    pub(crate) fn badge(&self) -> Badge {
+    #[cfg(test)]
+    pub(crate) fn summary_text(&self) -> String {
+        self.summary_text_t(Translator(Locale::En))
+    }
+
+    pub(crate) fn badge_t(&self, t: Translator) -> Badge {
         if self.needing_match > 0 {
-            badge(&DownloadState::ImportSkipped)
+            badge_t(t, &DownloadState::ImportSkipped)
         } else if self.failed > 0 {
-            badge(&DownloadState::Failed(String::new()))
+            badge_t(t, &DownloadState::Failed(String::new()))
         } else if self.downloading > 0 {
-            badge(&DownloadState::InProgress)
+            badge_t(t, &DownloadState::InProgress)
         } else if self.organizing > 0 {
             if let Some(ahead) = self.waiting_ahead {
-                badge(&DownloadState::ImportQueued(ahead))
+                badge_t(t, &DownloadState::ImportQueued(ahead))
             } else {
-                badge(&DownloadState::Importing)
+                badge_t(t, &DownloadState::Importing)
             }
         } else if self.queued > 0 {
-            badge(&DownloadState::Queued)
+            badge_t(t, &DownloadState::Queued)
         } else if self.already_in_library == self.total && self.total > 0 {
-            already_in_library_badge()
+            already_in_library_badge_t(t)
         } else if self.in_library == self.total && self.total > 0 {
-            badge(&DownloadState::Imported)
+            badge_t(t, &DownloadState::Imported)
         } else if self.cancelled == self.total && self.total > 0 {
-            badge(&DownloadState::Cancelled)
+            badge_t(t, &DownloadState::Cancelled)
         } else {
-            badge(&DownloadState::Completed)
+            badge_t(t, &DownloadState::Completed)
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn badge(&self) -> Badge {
+        self.badge_t(Translator(Locale::En))
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -361,19 +385,19 @@ impl AlbumBatchSummary {
     }
 }
 
-fn queue_status_text(file: &DownloadProgress) -> Option<String> {
+fn queue_status_text_t(t: Translator, file: &DownloadProgress) -> Option<String> {
     if file.state != DownloadState::Queued {
         return None;
     }
     if file.queued_at_source {
         match file.queue_position {
-            Some(pos) if pos > 0 => Some(format!("Queued #{pos} at source")),
-            _ => Some("Queued at source".to_string()),
+            Some(pos) if pos > 0 => Some(t.downloads_queued_pos_source(pos)),
+            _ => Some(t.downloads_queued_at_source().to_string()),
         }
     } else {
         file.queue_position
             .filter(|&pos| pos > 0)
-            .map(|pos| format!("Queued #{pos}"))
+            .map(|pos| t.downloads_queued_pos(pos))
     }
 }
 
@@ -385,6 +409,7 @@ fn DiscardControl(
     mut picker_notice: Signal<Option<String>>,
     on_discard: DiscardHandler,
 ) -> Element {
+    let t = use_i18n();
     rsx! {
         div { class: "flex items-center gap-2 ml-auto",
             if confirming() {
@@ -408,20 +433,20 @@ fn DiscardControl(
                             }
                         });
                     },
-                    "Confirm delete"
+                    "{t.downloads_confirm_delete()}"
                 }
                 RowAction {
                     busy: busy(),
                     variant: RowActionVariant::Secondary,
                     onclick: move |_| confirming.set(false),
-                    "Cancel"
+                    "{t.modal_cancel()}"
                 }
             } else {
                 RowAction {
                     busy: busy(),
                     variant: RowActionVariant::Danger,
                     onclick: move |_| confirming.set(true),
-                    "Discard"
+                    "{t.downloads_discard()}"
                 }
             }
         }
@@ -438,6 +463,7 @@ fn TechnicalDetailsSection(
     job_id: Option<String>,
     failed: bool,
 ) -> Element {
+    let t = use_i18n();
     let has_content = backend_name.is_some()
         || !source.is_empty()
         || !remote_path.is_empty()
@@ -453,36 +479,36 @@ fn TechnicalDetailsSection(
         details { class: "group/tech pt-0.5 text-[12px]",
             summary { class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                 Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
-                span { "Technical details" }
+                span { "{t.downloads_tech_details()}" }
             }
             div { class: "mt-2 rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[11px] text-beet-text-tertiary",
                 if let Some(name) = backend_name {
                     div { class: "flex flex-wrap items-center gap-1.5",
-                        span { class: "text-beet-text-tertiary", "Service:" }
+                        span { class: "text-beet-text-tertiary", "{t.downloads_label_service()}" }
                         span { class: "text-beet-text-secondary", "{name}" }
                     }
                 }
                 if !source.is_empty() {
                     div { class: "flex flex-wrap items-center gap-1.5 break-all",
-                        span { class: "text-beet-text-tertiary", "Source:" }
+                        span { class: "text-beet-text-tertiary", "{t.downloads_label_source()}" }
                         span { class: "tabular-nums-mono text-beet-text-secondary", "{source}" }
                     }
                 }
                 if !remote_path.is_empty() {
                     div { class: "tabular-nums-mono break-all text-[11px]",
-                        span { class: "text-beet-text-tertiary", "File: " }
+                        span { class: "text-beet-text-tertiary", "{t.downloads_label_file()}" }
                         "{remote_path}"
                     }
                 }
                 if let Some(kept) = kept_path {
                     div { class: "tabular-nums-mono break-all text-[11px]",
-                        "Kept in {kept}"
+                        "{t.downloads_kept_in(&kept)}"
                     }
                 }
                 if let Some(tail) = import_output {
                     div { class: "pt-1 space-y-1",
                         div { class: "text-[11px] font-medium text-beet-text-secondary",
-                            "Importer output"
+                            "{t.downloads_importer_output()}"
                         }
                         pre { class: "p-2.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle max-h-48 overflow-y-auto studio-scrollbar text-[10px] tabular-nums-mono text-beet-text-secondary whitespace-pre-wrap break-all",
                             "{tail}"
@@ -511,6 +537,7 @@ pub fn DownloadAlbumCard(
     on_load_choices: ChoicesLoader,
     #[props(default)] on_discard: Option<DiscardHandler>,
 ) -> Element {
+    let t = use_i18n();
     let mut expanded = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut picker_notice = use_signal(|| None::<String>);
@@ -524,7 +551,7 @@ pub fn DownloadAlbumCard(
         border: border_class,
         class: badge_class,
         text: badge_text,
-    } = summary.badge();
+    } = summary.badge_t(t);
 
     // Representative row for shared album import actions (prefer ImportSkipped, then Failed)
     let shared_retry_row = rows
@@ -608,7 +635,7 @@ pub fn DownloadAlbumCard(
     let is_active = summary.is_active();
     let total = summary.total;
     let pct = summary.aggregate_percent;
-    let summary_text = summary.summary_text();
+    let summary_text = summary.summary_text_t(t);
 
     let all_navidrome_listed = total > 0
         && summary.in_library == total
@@ -658,8 +685,8 @@ pub fn DownloadAlbumCard(
                                     button {
                                         r#type: "button",
                                         class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text transition-colors cursor-pointer shrink-0",
-                                        title: "Cancel album downloads",
-                                        aria_label: "Cancel album downloads",
+                                        title: "{t.downloads_cancel_album()}",
+                                        aria_label: "{t.downloads_cancel_album()}",
                                         onclick: move |evt: Event<MouseData>| {
                                             evt.stop_propagation();
                                             let items = to_cancel.clone();
@@ -685,11 +712,11 @@ pub fn DownloadAlbumCard(
                         div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
                             span {
                                 if summary.downloading > 0 && summary.active_speed > 0.0 {
-                                    "{format_size(summary.active_speed as u64)}/s · {total} tracks"
+                                    "{format_bytes(t.0, summary.active_speed as u64)}/s · {t.player_track_count(total as u64)}"
                                 } else if summary.total_bytes > 0 {
-                                    "{format_size(summary.total_bytes)} · {total} tracks"
+                                    "{format_bytes(t.0, summary.total_bytes)} · {t.player_track_count(total as u64)}"
                                 } else {
-                                    "{total} tracks"
+                                    "{t.player_track_count(total as u64)}"
                                 }
                             }
                             span { "{pct}%" }
@@ -703,20 +730,20 @@ pub fn DownloadAlbumCard(
                     }
                 } else if summary.total_bytes > 0 {
                     div { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                        "{format_size(summary.total_bytes)} · {total} tracks"
+                        "{format_bytes(t.0, summary.total_bytes)} · {t.player_track_count(total as u64)}"
                     }
                 }
 
                 if let Some(ahead) = summary.waiting_ahead {
                     div { class: "text-[12px] text-beet-accent-text tabular-nums-mono",
-                        "{waiting_text(ahead)}"
+                        "{waiting_text_t(t, ahead)}"
                     }
                 }
 
                 if summary.organizing > 0 && summary.waiting_ahead.is_none() {
                     div { class: "flex items-center gap-2 text-[12px] text-beet-accent-text",
                         IconLoader { size: 13 }
-                        span { "Organizing and tagging album..." }
+                        span { "{t.downloads_organizing_album()}" }
                     }
                 }
 
@@ -725,9 +752,9 @@ pub fn DownloadAlbumCard(
                 }
 
                 if all_navidrome_listed {
-                    div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "In library" }
+                    div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "{t.downloads_in_library_lower()}" }
                 } else if any_navidrome_waiting {
-                    div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "Adding to library" }
+                    div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "{t.downloads_adding_to_library()}" }
                 }
 
                 // Single shared Match Picker & recovery actions for the album batch
@@ -753,8 +780,8 @@ pub fn DownloadAlbumCard(
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2",
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
+                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
+                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
                                     if let Some(handler) = on_discard {
                                         DiscardControl {
                                             item: album_item_for_discard,
@@ -791,9 +818,9 @@ pub fn DownloadAlbumCard(
                     onclick: move |_| expanded.toggle(),
                     span {
                         if is_expanded {
-                            "Hide {total} tracks"
+                            "{t.downloads_hide_n_tracks(total as u64)}"
                         } else {
-                            "Show {total} tracks"
+                            "{t.downloads_show_n_tracks(total as u64)}"
                         }
                     }
                     if is_expanded {
@@ -834,6 +861,7 @@ pub fn DownloadItem(
     #[props(default)] suppress_shared_import_actions: bool,
     #[props(default)] nested: bool,
 ) -> Element {
+    let t = use_i18n();
     // Set while an import request is in flight, and kept after an accepted one
     // until the row changes state, so a second click cannot race the first.
     let mut busy = use_signal(|| false);
@@ -879,7 +907,7 @@ pub fn DownloadItem(
         border: border_class,
         class: badge_class,
         text: badge_text,
-    } = row_badge(&file);
+    } = row_badge_t(t, &file);
 
     let percent = file.percent.round().clamp(0.0, 100.0) as i32;
     let show_active_progress = matches!(
@@ -889,7 +917,7 @@ pub fn DownloadItem(
             | DownloadState::Completed
             | DownloadState::ImportQueued(_)
     );
-    let queue_status = queue_status_text(&file);
+    let queue_status = queue_status_text_t(t, &file);
 
     // Clean up filename for display (extract file name and optional parent folder)
     let filename_str = file.item.replace('\\', "/");
@@ -905,7 +933,7 @@ pub fn DownloadItem(
     let display_name = normal_parts
         .last()
         .cloned()
-        .unwrap_or_else(|| "Unknown".to_string());
+        .unwrap_or_else(|| t.modal_unknown().to_string());
     let parent_folder = if !nested && normal_parts.len() >= 2 {
         Some(normal_parts[normal_parts.len() - 2].clone())
     } else {
@@ -965,8 +993,8 @@ pub fn DownloadItem(
                 button {
                   r#type: "button",
                   class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text transition-colors cursor-pointer shrink-0",
-                  title: "Cancel download",
-                  aria_label: "Cancel download",
+                  title: "{t.downloads_cancel_download()}",
+                  aria_label: "{t.downloads_cancel_download()}",
                   onclick: move |evt: Event<MouseData>| {
                       evt.stop_propagation();
                       let file = file_clone.clone();
@@ -993,9 +1021,9 @@ pub fn DownloadItem(
                 div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
                   span { class: "shrink-0",
                     if matches!(state, DownloadState::InProgress) && file.speed > 0.0 {
-                      "{format_size(file.speed as u64)}/s"
+                      "{format_bytes(t.0, file.speed as u64)}/s"
                     } else if file.size > 0 {
-                      "{format_size(file.size)}"
+                      "{format_bytes(t.0, file.size)}"
                     }
                   }
                   span { class: "shrink-0", "{percent}%" }
@@ -1013,7 +1041,7 @@ pub fn DownloadItem(
           if file.size > 0 || queue_status.is_some() {
             div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums-mono text-[11px] text-beet-text-tertiary",
               if file.size > 0 {
-                span { "{format_size(file.size)}" }
+                span { "{format_bytes(t.0, file.size)}" }
               }
               if let Some(status) = queue_status {
                 if file.size > 0 {
@@ -1025,24 +1053,24 @@ pub fn DownloadItem(
           }
         } else if file.size > 0 {
           div { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-            "{format_size(file.size)}"
+            "{format_bytes(t.0, file.size)}"
           }
         }
 
         if let DownloadState::ImportQueued(n) = state {
-          div { class: "text-[12px] text-beet-accent-text tabular-nums-mono", "{waiting_text(*n)}" }
+          div { class: "text-[12px] text-beet-accent-text tabular-nums-mono", "{waiting_text_t(t, *n)}" }
         }
         if matches!(state, DownloadState::Importing) {
           div { class: "flex items-center gap-2 text-[12px] text-beet-accent-text",
             IconLoader { size: 13 }
-            span { "Organizing and tagging..." }
+            span { "{t.downloads_organizing_track()}" }
           }
         }
         // The only element holding the reason: e2e matches it by text.
         if let Some((note_class, note)) = note {
           div { class: "text-[13px] {note_class} break-words leading-snug", "{note}" }
         }
-        if let Some((index_class, index)) = index_line(&file) {
+        if let Some((index_class, index)) = index_line_t(t, &file) {
           div { class: "text-[11px] {index_class} tabular-nums-mono break-words", "{index}" }
         }
         if show_import_actions {
@@ -1057,8 +1085,8 @@ pub fn DownloadItem(
               on_discard: None,
             }
             div { class: "flex flex-wrap items-center gap-2",
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
+              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
+              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
               if let Some(handler) = on_discard {
                 DiscardControl {
                   item: row_item_for_discard,
@@ -1084,22 +1112,6 @@ pub fn DownloadItem(
           }
         }
       }
-    }
-}
-
-fn format_size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.2} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.2} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.2} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{bytes} B")
     }
 }
 

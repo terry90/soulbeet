@@ -2,10 +2,11 @@
 
 use dioxus::prelude::*;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
+use soulbeet_i18n::Translator;
 
 use crate::{
-    friendly_error, use_auth, IconCheck, IconChevronDown, IconChevronUp, IconDisc3, IconInfo,
-    IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal, TextInput,
+    friendly_error, use_auth, use_i18n, IconCheck, IconChevronDown, IconChevronUp, IconDisc3,
+    IconInfo, IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal, TextInput,
 };
 
 fn folder_display_name(path: &str) -> String {
@@ -16,35 +17,26 @@ fn folder_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-fn pluralize(count: u64, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("{count} {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
+fn preview_summary_text(preview: &LibraryScanPreview, t: Translator) -> String {
+    let albums = t.settings_import_unindexed_albums(preview.album_units);
+    let tracks = t.settings_import_loose_tracks(preview.singleton_units);
+    let files = t.settings_import_files(preview.total_files);
+    t.settings_import_preview_summary(albums, tracks, files, preview.already_indexed_files)
 }
 
-fn preview_summary_text(preview: &LibraryScanPreview) -> String {
-    let albums = pluralize(preview.album_units, "unindexed album", "unindexed albums");
-    let tracks = pluralize(preview.singleton_units, "loose track", "loose tracks");
-    let files = pluralize(preview.total_files, "file", "files");
-    format!(
-        "Found {albums} and {tracks} ({files}), {} already indexed",
-        preview.already_indexed_files
-    )
-}
-
-fn enrich_preview_summary_text(preview: &LibraryScanPreview) -> String {
-    let albums = pluralize(preview.enrich_album_units, "album", "albums");
-    let tracks = pluralize(preview.enrich_singleton_units, "loose track", "loose tracks");
-    let files = pluralize(preview.enrich_total_files, "file", "files");
+fn enrich_preview_summary_text(preview: &LibraryScanPreview, t: Translator) -> String {
+    let albums = t.settings_import_albums(preview.enrich_album_units);
+    let tracks = t.settings_import_loose_tracks(preview.enrich_singleton_units);
+    let files = t.settings_import_files(preview.enrich_total_files);
     if preview.already_indexed_files > 0 {
-        format!(
-            "Will enrich {albums} and {tracks} ({files}) in place, including {} already indexed",
-            preview.already_indexed_files
+        t.settings_import_enrich_summary_indexed(
+            albums,
+            tracks,
+            files,
+            preview.already_indexed_files,
         )
     } else {
-        format!("Will enrich {albums} and {tracks} ({files}) in place")
+        t.settings_import_enrich_summary(albums, tracks, files)
     }
 }
 
@@ -98,6 +90,7 @@ pub fn LibraryImportModal(
     #[props(default)] on_started: Option<EventHandler<LibraryImportBatch>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
 
     let mut prev_open = use_signal(|| false);
     let mut scan_req_id = use_signal(|| 0u64);
@@ -282,7 +275,7 @@ pub fn LibraryImportModal(
                     r#type: "button",
                     class: "h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| close_modal(),
-                    "Done"
+                    "{t.settings_common_done()}"
                 }
             }
         }
@@ -294,7 +287,7 @@ pub fn LibraryImportModal(
                     disabled: starting(),
                     class: "h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: move |_| close_modal(),
-                    "Cancel"
+                    "{t.settings_cancel()}"
                 }
                 button {
                     r#type: "button",
@@ -303,13 +296,13 @@ pub fn LibraryImportModal(
                     onclick: handle_start,
                     if starting() {
                         IconLoader { size: 14 }
-                        span { "Starting..." }
+                        span { "{t.settings_import_starting()}" }
                     } else if current_mode == LibraryImportMode::EnrichInPlace {
                         IconLibrary { size: 14 }
-                        span { "Start Enrich" }
+                        span { "{t.settings_import_start_enrich()}" }
                     } else {
                         IconLibrary { size: 14 }
-                        span { "Start Import" }
+                        span { "{t.settings_import_start_import()}" }
                     }
                 }
             }
@@ -319,23 +312,23 @@ pub fn LibraryImportModal(
     let mode_options: [(LibraryImportMode, &str, &str); 4] = [
         (
             LibraryImportMode::TagInPlace,
-            "Tag In-Place",
-            "Update metadata tags on unindexed files without moving them. Keeps Navidrome play counts and ratings intact.",
+            t.settings_import_mode_tag_in_place_title(),
+            t.settings_import_mode_tag_in_place_desc(),
         ),
         (
             LibraryImportMode::EnrichInPlace,
-            "Re-tag & Enrich Existing Library",
-            "Refresh tags across your library to fill missing genres, artwork, lyrics, and volume leveling without moving files or resetting ratings.",
+            t.settings_import_mode_enrich_title(),
+            t.settings_import_mode_enrich_desc(),
         ),
         (
             LibraryImportMode::TagAndOrganize,
-            "Tag & Organize",
-            "Update metadata tags and organize files into Artist / Album / Track folders.",
+            t.settings_import_mode_organize_title(),
+            t.settings_import_mode_organize_desc(),
         ),
         (
             LibraryImportMode::RegisterAsIs,
-            "Register As-Is",
-            "Index files with their current tags and paths without modifying anything on disk.",
+            t.settings_import_mode_register_title(),
+            t.settings_import_mode_register_desc(),
         ),
     ];
 
@@ -345,10 +338,10 @@ pub fn LibraryImportModal(
             header: rsx! {
                 div { class: "space-y-1",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                        "Import Existing Library"
+                        "{t.settings_import_title()}"
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "Scan your music folder for unindexed albums and tracks."
+                        "{t.settings_import_subtitle()}"
                     }
                 }
             },
@@ -367,7 +360,7 @@ pub fn LibraryImportModal(
                                 class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| trigger_rescan(),
                                 IconRefreshCw { size: 14 }
-                                span { "Retry scan" }
+                                span { "{t.settings_import_retry_scan()}" }
                             }
                         }
                     }
@@ -377,10 +370,10 @@ pub fn LibraryImportModal(
                     div { class: "rounded-[12px] bg-beet-leaf-surface/60 border border-beet-leaf-solid/35 p-4 space-y-2",
                         div { class: "flex items-center gap-2 text-beet-leaf-text font-semibold text-[15px]",
                             IconCheck { size: 16 }
-                            span { "Library import started" }
+                            span { "{t.settings_import_started_heading()}" }
                         }
                         p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
-                            "Queued {pluralize(batch.total_units, \"item\", \"items\")} ({pluralize(batch.total_files, \"file\", \"files\")}). Track live progress and confirm any manual matches in Activity."
+                            "{t.settings_import_started_body(t.settings_import_items(batch.total_units), t.settings_import_files(batch.total_files))}"
                         }
                     }
                 } else {
@@ -391,18 +384,18 @@ pub fn LibraryImportModal(
                             aria_live: "polite",
                             class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                             IconLoader { size: 15, class: "text-beet-accent-text".to_string() }
-                            span { "Scanning library folder for unindexed music..." }
+                            span { "{t.settings_import_scanning()}" }
                         }
                     } else if let Some(ref scan) = current_preview {
                         div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
                             div { class: "space-y-1",
                                 div { class: "flex items-center justify-between gap-2",
                                     span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-beet-text-tertiary",
-                                        "Target Library"
+                                        "{t.settings_import_target_library()}"
                                     }
                                     if !scan.in_place {
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                            "External"
+                                            "{t.settings_import_badge_external()}"
                                         }
                                     }
                                 }
@@ -418,7 +411,7 @@ pub fn LibraryImportModal(
                                     p {
                                         class: "tabular-nums-mono text-[12px] text-beet-text-tertiary truncate",
                                         title: "{scan.source_path}",
-                                        "Source: {scan.source_path}"
+                                        "{t.settings_import_source_path(&scan.source_path)}"
                                     }
                                 }
                             }
@@ -429,19 +422,19 @@ pub fn LibraryImportModal(
                                         div { class: "flex items-start gap-2 text-[13px] text-beet-text-secondary",
                                             IconInfo { size: 15, class: "mt-0.5 shrink-0 text-beet-text-tertiary".to_string() }
                                             div { class: "space-y-1",
-                                                p { class: "font-medium text-beet-text-primary", "No audio files found" }
+                                                p { class: "font-medium text-beet-text-primary", "{t.settings_import_no_files_title()}" }
                                                 p { class: "text-[13px] text-beet-text-tertiary",
-                                                    "Add audio files to this folder, or choose another folder below."
+                                                    "{t.settings_import_no_files_desc()}"
                                                 }
                                             }
                                         }
                                     } else {
                                         div { class: "space-y-1",
                                             p { class: "text-[13px] text-beet-text-primary leading-[1.4]",
-                                                "{enrich_preview_summary_text(scan)}"
+                                                "{enrich_preview_summary_text(scan, t)}"
                                             }
                                             p { class: "text-[12px] text-beet-text-secondary leading-[1.4]",
-                                                "Files stay at their current paths so Navidrome ratings, play counts, and playlists remain intact."
+                                                "{t.settings_import_enrich_paths_note()}"
                                             }
                                         }
                                     }
@@ -450,12 +443,12 @@ pub fn LibraryImportModal(
                                         div { class: "flex items-start gap-2 text-[13px] text-beet-leaf-text",
                                             IconCheck { size: 15, class: "mt-0.5 shrink-0".to_string() }
                                             div { class: "space-y-1",
-                                                p { class: "font-medium", "Everything is already indexed" }
+                                                p { class: "font-medium", "{t.settings_import_already_indexed_title()}" }
                                                 p { class: "text-[13px] text-beet-text-secondary",
                                                     if scan.in_place && scan.enrich_total_units > 0 {
-                                                        "{pluralize(scan.already_indexed_files, \"file\", \"files\")} already indexed in your library. Select Re-tag & Enrich Existing Library below to fill missing genres, artwork, or lyrics in place."
+                                                        "{t.settings_import_already_indexed_enrich_hint(t.settings_import_files(scan.already_indexed_files))}"
                                                     } else {
-                                                        "{pluralize(scan.already_indexed_files, \"file\", \"files\")} already indexed in your library."
+                                                        "{t.settings_import_already_indexed_plain(t.settings_import_files(scan.already_indexed_files))}"
                                                     }
                                                 }
                                             }
@@ -464,9 +457,9 @@ pub fn LibraryImportModal(
                                         div { class: "flex items-start gap-2 text-[13px] text-beet-text-secondary",
                                             IconInfo { size: 15, class: "mt-0.5 shrink-0 text-beet-text-tertiary".to_string() }
                                             div { class: "space-y-1",
-                                                p { class: "font-medium text-beet-text-primary", "No audio files found" }
+                                                p { class: "font-medium text-beet-text-primary", "{t.settings_import_no_files_title()}" }
                                                 p { class: "text-[13px] text-beet-text-tertiary",
-                                                    "Add audio files to this folder, or choose another folder below."
+                                                    "{t.settings_import_no_files_desc()}"
                                                 }
                                             }
                                         }
@@ -474,7 +467,7 @@ pub fn LibraryImportModal(
                                 } else {
                                     div { class: "space-y-2",
                                         p { class: "text-[13px] text-beet-text-primary leading-[1.4]",
-                                            "{preview_summary_text(scan)}"
+                                            "{preview_summary_text(scan, t)}"
                                         }
 
                                         if !scan.sample_units.is_empty() {
@@ -489,10 +482,10 @@ pub fn LibraryImportModal(
                                                     },
                                                     if show_sample() {
                                                         IconChevronUp { size: 14 }
-                                                        span { "Hide sample ({scan.sample_units.len()})" }
+                                                        span { "{t.settings_import_hide_sample(scan.sample_units.len())}" }
                                                     } else {
                                                         IconChevronDown { size: 14 }
-                                                        span { "Show sample ({scan.sample_units.len()})" }
+                                                        span { "{t.settings_import_show_sample(scan.sample_units.len())}" }
                                                     }
                                                 }
 
@@ -506,12 +499,12 @@ pub fn LibraryImportModal(
                                                                     if unit.is_album_dir {
                                                                         span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                                                                             IconDisc3 { size: 11 }
-                                                                            "Album"
+                                                                            "{t.settings_import_unit_album()}"
                                                                         }
                                                                     } else {
                                                                         span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                                                                             IconMusic { size: 11 }
-                                                                            "Track"
+                                                                            "{t.settings_import_unit_track()}"
                                                                         }
                                                                     }
                                                                     span {
@@ -521,14 +514,14 @@ pub fn LibraryImportModal(
                                                                     }
                                                                 }
                                                                 span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary shrink-0",
-                                                                    "{pluralize(unit.file_count, \"file\", \"files\")}"
+                                                                    "{t.settings_import_files(unit.file_count)}"
                                                                 }
                                                             }
                                                         }
                                                     }
                                                     if scan.total_units as usize > scan.sample_units.len() {
                                                         p { class: "text-[12px] text-beet-text-tertiary mt-2",
-                                                            "Showing first {scan.sample_units.len()} of {scan.total_units} discovered items."
+                                                            "{t.settings_import_sample_truncated(scan.sample_units.len(), scan.total_units)}"
                                                         }
                                                     }
                                                 }
@@ -570,9 +563,9 @@ pub fn LibraryImportModal(
                             },
                             span {
                                 if custom_mode {
-                                    "Use personal library folder"
+                                    "{t.settings_import_use_personal_folder()}"
                                 } else {
-                                    "Import from another folder"
+                                    "{t.settings_import_import_another_folder()}"
                                 }
                             }
                             if custom_mode {
@@ -587,7 +580,7 @@ pub fn LibraryImportModal(
                                 label {
                                     r#for: "library-import-source-path",
                                     class: "block tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-beet-text-tertiary",
-                                    "Source folder path"
+                                    "{t.settings_import_source_folder_label()}"
                                 }
                                 div { class: "flex flex-col sm:flex-row gap-2",
                                     div { class: "flex-1 min-w-0",
@@ -607,20 +600,20 @@ pub fn LibraryImportModal(
                                         class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0",
                                         onclick: move |_| trigger_rescan(),
                                         IconRefreshCw { size: 14 }
-                                        span { "Rescan" }
+                                        span { "{t.settings_import_rescan()}" }
                                     }
                                 }
                                 if !scanning() && source_mismatch {
                                     p { class: "text-[12px] text-beet-gold leading-[1.4]",
                                         if custom_path_empty {
-                                            "Enter a folder path and click Rescan to preview this folder before importing."
+                                            "{t.settings_import_enter_path_hint()}"
                                         } else {
-                                            "Click Rescan to preview this folder before importing."
+                                            "{t.settings_import_click_rescan_hint()}"
                                         }
                                     }
                                 }
                                 p { class: "text-[12px] text-beet-text-tertiary leading-[1.4]",
-                                    "The source folder must be inside an admin-approved music root."
+                                    "{t.settings_import_approved_root_note()}"
                                 }
                             }
                         }
@@ -629,17 +622,17 @@ pub fn LibraryImportModal(
                     // 3. Mode Radio Cards
                     div { class: "space-y-2",
                         p { class: "text-[13px] font-medium text-beet-text-secondary",
-                            "Import Mode"
+                            "{t.settings_import_mode_heading()}"
                         }
                         if in_place == Some(false) {
                             div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-3 text-[13px] text-beet-text-secondary flex items-start gap-2 leading-[1.4]",
                                 IconInfo { size: 15, class: "mt-0.5 shrink-0 text-beet-accent-text".to_string() }
                                 span {
-                                    "External folders always copy and organize files into your personal library while leaving the source folder untouched."
+                                    "{t.settings_import_external_copy_note()}"
                                 }
                             }
                         }
-                        div { class: "space-y-2", role: "radiogroup", aria_label: "Library import mode",
+                        div { class: "space-y-2", role: "radiogroup", aria_label: t.settings_import_mode_aria(),
                             for (mode, title, desc) in mode_options {
                                 {
                                     let is_external_disabled = is_mode_disabled_for_external(in_place, mode);
@@ -689,7 +682,7 @@ pub fn LibraryImportModal(
                                                         }
                                                         if recommended {
                                                             span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold",
-                                                                "Recommended"
+                                                                "{t.settings_import_badge_recommended()}"
                                                             }
                                                         }
                                                     }
@@ -701,7 +694,7 @@ pub fn LibraryImportModal(
                                                         div { class: "mt-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 p-3 text-[12px] text-beet-gold flex items-start gap-2 leading-[1.4]",
                                                             IconInfo { size: 14, class: "mt-0.5 shrink-0".to_string() }
                                                             span {
-                                                                "Moving files into Artist / Album / Track folders may reset Navidrome play counts or ratings for moved tracks. Choose Tag In-Place to keep existing paths."
+                                                                "{t.settings_import_organize_warning()}"
                                                             }
                                                         }
                                                     }

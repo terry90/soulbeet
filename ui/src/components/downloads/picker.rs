@@ -3,6 +3,9 @@ use std::pin::Pin;
 
 use dioxus::prelude::*;
 use shared::download::{AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind};
+use soulbeet_i18n::{use_i18n, Translator};
+#[cfg(test)]
+use soulbeet_i18n::Locale;
 
 use super::MatchPickerFailure;
 use crate::{
@@ -20,13 +23,9 @@ fn percent(per_mille: u16) -> String {
     format!("{}.{}%", per_mille / 10, per_mille % 10)
 }
 
-fn plural(n: u32, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// How a candidate reads in the list. The source is named only when the
 /// list mixes sources.
-fn choice(candidate: &MatchCandidate, name_source: bool) -> Choice {
+fn choice_t(t: Translator, candidate: &MatchCandidate, name_source: bool) -> Choice {
     let c = candidate;
     let mut detail: Vec<String> = [
         c.album.clone(),
@@ -42,16 +41,11 @@ fn choice(candidate: &MatchCandidate, name_source: bool) -> Choice {
     }
     if let Some(fit) = c.tracks {
         detail.push(match fit.matched == fit.total {
-            true => plural(fit.total, "track", "tracks"),
-            false => format!(
-                "{} of {}",
-                fit.matched,
-                plural(fit.total, "track", "tracks")
-            ),
+            true => t.player_track_count(fit.total as u64),
+            false => t.downloads_picker_matched_of(fit.total as u64, fit.matched),
         });
         if fit.extra_files > 0 {
-            let files = plural(fit.extra_files, "file", "files");
-            detail.push(format!("{files} left behind"));
+            detail.push(t.downloads_picker_left_behind(fit.extra_files as u64));
         }
     }
     if name_source {
@@ -61,8 +55,13 @@ fn choice(candidate: &MatchCandidate, name_source: bool) -> Choice {
         title: format!("{} - {}", c.artist, c.title),
         aside: Some(percent(c.per_mille)),
         detail: (!detail.is_empty()).then(|| detail.join(" · ")),
-        note: (!c.differs.is_empty()).then(|| format!("differs: {}", c.differs.join(", "))),
+        note: (!c.differs.is_empty()).then(|| t.downloads_picker_differs(c.differs.join(", "))),
     }
+}
+
+#[cfg(test)]
+fn choice(candidate: &MatchCandidate, name_source: bool) -> Choice {
+    choice_t(Translator(Locale::En), candidate, name_source)
 }
 
 /// What "Import with this match" imports: a typed link or ID, else the
@@ -85,10 +84,10 @@ fn chosen(
         })
 }
 
-fn id_label(kind: MatchKind) -> &'static str {
+fn id_label(t: Translator, kind: MatchKind) -> &'static str {
     match kind {
-        MatchKind::Track => "MusicBrainz recording link or ID",
-        MatchKind::Album => "MusicBrainz release link or ID",
+        MatchKind::Track => t.downloads_picker_mb_recording(),
+        MatchKind::Album => t.downloads_picker_mb_release(),
     }
 }
 
@@ -147,6 +146,7 @@ pub struct MatchPickerProps {
 /// tracks and albums, Import as singletons for albums, and Discard).
 #[component]
 pub fn MatchPicker(props: MatchPickerProps) -> Element {
+    let t = use_i18n();
     let mut found = use_signal(|| None::<MatchChoices>);
     // (data_source, id) of the picked candidate, so a reload keeps the pick.
     let mut picked = use_signal(|| None::<(String, String)>);
@@ -221,8 +221,8 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     });
 
     let label = match &*found.read() {
-        Some(choices) => format!("matches ({})", choices.candidates.len()),
-        None => "matches".to_string(),
+        Some(choices) => t.downloads_picker_matches_n(choices.candidates.len()),
+        None => t.downloads_picker_matches().to_string(),
     };
     let on_choose = props.on_choose;
     let on_discard = props.on_discard;
@@ -243,22 +243,22 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                         let list: Vec<Choice> = choices
                             .candidates
                             .iter()
-                            .map(|c| choice(c, name_source))
+                            .map(|c| choice_t(t, c, name_source))
                             .collect();
                         let choice = chosen(&choices.candidates, picked.read().as_ref(), &typed.read());
                         let on_enter = choice.clone();
-                        let id_label = id_label(choices.kind);
+                        let id_label = id_label(t, choices.kind);
                         let busy = props.busy;
                         let is_album = choices.kind == MatchKind::Album;
                         rsx! {
                             div { class: "mt-2.5 rounded-[12px] bg-beet-surface-low border border-beet-border-default p-3.5 space-y-3",
                                 if list.is_empty() {
-                                    p { class: "text-[12px] text-beet-text-tertiary", "No automatic matches found." }
+                                    p { class: "text-[12px] text-beet-text-tertiary", "{t.downloads_picker_no_matches()}" }
                                 } else {
                                     ChoiceList {
                                         class: "max-h-80 overflow-y-auto studio-scrollbar",
                                         name: "matches-{props.item}",
-                                        label: "Suggested matches",
+                                        label: t.downloads_picker_suggested(),
                                         choices: list,
                                         selected,
                                         on_select: move |i: usize| {
@@ -299,7 +299,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                     }
                                                 }
                                             },
-                                            "Import with this match"
+                                            "{t.downloads_picker_import_match()}"
                                         }
                                         if is_album {
                                             RowAction {
@@ -310,7 +310,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                         on_choose.call(ImportChoice::AsSingletons);
                                                     }
                                                 },
-                                                "Import as singletons"
+                                                "{t.downloads_picker_import_singletons()}"
                                             }
                                         }
                                     }
@@ -321,7 +321,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                             let next = !*tag_form_open.peek();
                                             tag_form_open.set(next);
                                         },
-                                        if tag_form_open() { "Hide tag form" } else { "Tag & Import As-Is" }
+                                        if tag_form_open() { "{t.downloads_picker_hide_tag_form()}" } else { "{t.downloads_picker_tag_import()}" }
                                     }
                                 }
                                 if tag_form_open() {
@@ -380,36 +380,36 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
                                                     if is_album {
                                                         if choices.missing_tags {
-                                                            "One or more files lack embedded tags. Enter album details below; missing track titles and numbers will be inferred from filenames."
+                                                            "{t.downloads_picker_album_missing_tags()}"
                                                         } else {
-                                                            "Stamp shared album tags onto staged files and import directly without MusicBrainz. Missing track titles and numbers will be inferred from filenames."
+                                                            "{t.downloads_picker_album_stamp_tags()}"
                                                         }
                                                     } else if choices.missing_tags {
-                                                        "This file has no artist or title tags. Enter them below to tag and import directly."
+                                                        "{t.downloads_picker_track_missing_tags()}"
                                                     } else {
-                                                        "Add artist and title tags and import directly to your library without MusicBrainz."
+                                                        "{t.downloads_picker_track_stamp_tags()}"
                                                     }
                                                 }
                                                 if is_album {
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            placeholder: "Artist / Album Artist (required)",
-                                                            aria_label: "Artist / Album Artist",
+                                                            placeholder: t.downloads_picker_artist_album_artist_req(),
+                                                            aria_label: t.downloads_picker_artist_album_artist(),
                                                             value: tag_artist(),
                                                             oninput: move |v: String| tag_artist.set(v),
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            placeholder: "Album title (required)",
-                                                            aria_label: "Album title",
+                                                            placeholder: t.downloads_picker_album_title_req(),
+                                                            aria_label: t.downloads_picker_album_title(),
                                                             value: tag_album(),
                                                             oninput: move |v: String| tag_album.set(v),
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                     }
                                                     TextInput {
-                                                        placeholder: "Year (optional)",
-                                                        aria_label: "Year",
+                                                        placeholder: t.downloads_picker_year_opt(),
+                                                        aria_label: t.care_field_year(),
                                                         value: tag_year(),
                                                         oninput: move |v: String| tag_year.set(v),
                                                         on_enter: move |_| submit_tags(),
@@ -417,15 +417,15 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 } else {
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            placeholder: "Artist (required)",
-                                                            aria_label: "Artist",
+                                                            placeholder: t.downloads_picker_artist_req(),
+                                                            aria_label: t.care_field_artist(),
                                                             value: tag_artist(),
                                                             oninput: move |v: String| tag_artist.set(v),
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            placeholder: "Title (required)",
-                                                            aria_label: "Title",
+                                                            placeholder: t.downloads_picker_title_req(),
+                                                            aria_label: t.care_field_title(),
                                                             value: tag_title(),
                                                             oninput: move |v: String| tag_title.set(v),
                                                             on_enter: move |_| submit_tags(),
@@ -433,15 +433,15 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                     }
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            placeholder: "Album (optional)",
-                                                            aria_label: "Album",
+                                                            placeholder: t.downloads_picker_album_opt(),
+                                                            aria_label: t.care_field_album(),
                                                             value: tag_album(),
                                                             oninput: move |v: String| tag_album.set(v),
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            placeholder: "Year (optional)",
-                                                            aria_label: "Year",
+                                                            placeholder: t.downloads_picker_year_opt(),
+                                                            aria_label: t.care_field_year(),
                                                             value: tag_year(),
                                                             oninput: move |v: String| tag_year.set(v),
                                                             on_enter: move |_| submit_tags(),
@@ -453,7 +453,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                     disabled: !can_stamp,
                                                     variant: RowActionVariant::Primary,
                                                     onclick: move |_| submit_tags(),
-                                                    "Tag & Import As-Is"
+                                                    "{t.downloads_picker_tag_import()}"
                                                 }
                                             }
                                         }
@@ -462,7 +462,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                 if let Some(discard_cb) = on_discard {
                                     div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2.5",
                                         span { class: "text-[12px] text-beet-text-tertiary",
-                                            "Or remove this skipped download and free disk space."
+                                            "{t.downloads_picker_discard_hint()}"
                                         }
                                         if confirm_discard() {
                                             div { class: "flex flex-wrap items-center gap-2",
@@ -476,14 +476,14 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                             discard_cb.call(item_for_discard.clone());
                                                         }
                                                     },
-                                                    if busy { "Deleting..." } else { "Confirm delete" }
+                                                    if busy { "{t.modal_deleting()}" } else { "{t.downloads_confirm_delete()}" }
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     disabled: busy,
                                                     class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-surface-high/80 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50",
                                                     onclick: move |_| confirm_discard.set(false),
-                                                    "Cancel"
+                                                    "{t.modal_cancel()}"
                                                 }
                                             }
                                         } else {
@@ -492,7 +492,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 disabled: busy,
                                                 class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors cursor-pointer disabled:opacity-50",
                                                 onclick: move |_| confirm_discard.set(true),
-                                                "Discard & delete files"
+                                                "{t.downloads_picker_discard_files()}"
                                             }
                                         }
                                     }

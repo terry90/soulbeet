@@ -6,13 +6,15 @@
 
 use dioxus::prelude::*;
 use shared::recommendation::{
-    canonical_mix_title, ContextualMixDefinition, ContextualMixTrack, HourWindow, WeatherCondition,
+    ContextualMixDefinition, ContextualMixTrack, HourWindow, WeatherCondition,
 };
 use shared::vibe::{
     AudioAnalysisTier, SaveVibeMixRequest, VibeCapabilities, VibeFeel, VibeFilter, VibePreset,
     VibePreviewResponse, VibeRotation,
 };
+use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
+use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
     format_duration, render_mix_sleeve_stage, ArtFallbackKind, CoverImage, IconCheck,
     IconChevronDown, IconChevronUp, IconCloudLightning, IconCloudRain, IconInfo, IconLoader,
@@ -21,8 +23,10 @@ use crate::{
 };
 
 use super::{
-    custom_mix_accent_gradient, energy_word, format_days_of_week, format_hour_window,
-    format_weather_label, CoverArtMode, LIVING_MIX_ACCENTS,
+    custom_mix_accent_gradient, energy_word_localized, format_day_short_localized,
+    format_days_of_week_localized, format_hour_window_localized, format_vibe_feel_localized,
+    format_vibe_rotation_localized, format_weather_label_localized, living_mix_accent_label,
+    CoverArtMode, LIVING_MIX_ACCENTS,
 };
 
 const ENERGY_MIN_BOUND: u8 = 0;
@@ -87,29 +91,64 @@ fn clamp_bpm_max(raw: u16, current_min: u16) -> u16 {
     raw.clamp(lower, BPM_MAX_BOUND)
 }
 
-fn format_energy_range_label(min: Option<u8>, max: Option<u8>) -> String {
-    match (min, max) {
-        (None, None) => "Any energy".to_string(),
-        (Some(lo), Some(hi)) => {
-            let lo_word = energy_word(lo);
-            let hi_word = energy_word(hi);
-            if lo_word == hi_word {
-                lo_word.to_string()
-            } else {
-                format!("{lo_word} to {hi_word}")
-            }
-        }
-        (Some(lo), None) => format!("{} and up", energy_word(lo)),
-        (None, Some(hi)) => format!("Up to {}", energy_word(hi)),
+fn localize_preset_copy(preset: &VibePreset, t: Translator) -> (&str, &str) {
+    match preset.id.as_str() {
+        "late_night_calm" => (
+            t.vibe_preset_late_night_calm_title(),
+            t.vibe_preset_late_night_calm_subtitle(),
+        ),
+        "upbeat_sunny" => (
+            t.vibe_preset_upbeat_sunny_title(),
+            t.vibe_preset_upbeat_sunny_subtitle(),
+        ),
+        "focus_instrumental" => (
+            t.vibe_preset_focus_instrumental_title(),
+            t.vibe_preset_focus_instrumental_subtitle(),
+        ),
+        "deep_cuts" => (
+            t.vibe_preset_deep_cuts_title(),
+            t.vibe_preset_deep_cuts_subtitle(),
+        ),
+        _ => (preset.title.as_str(), preset.subtitle.as_str()),
     }
 }
 
-fn format_bpm_range_label(min: Option<u16>, max: Option<u16>) -> String {
+fn format_energy_range_label_localized(
+    min: Option<u8>,
+    max: Option<u8>,
+    t: Translator,
+) -> String {
     match (min, max) {
-        (None, None) => "Any pace".to_string(),
-        (Some(lo), Some(hi)) => format!("{lo} to {hi} BPM"),
-        (Some(lo), None) => format!("{lo}+ BPM"),
-        (None, Some(hi)) => format!("Up to {hi} BPM"),
+        (None, None) => t.vibe_energy_any().to_string(),
+        (Some(lo), Some(hi)) => {
+            let lo_word = energy_word_localized(lo, t);
+            let hi_word = energy_word_localized(hi, t);
+            if lo_word == hi_word {
+                lo_word.to_string()
+            } else {
+                t.vibe_energy_range(lo_word, hi_word)
+            }
+        }
+        (Some(lo), None) => t.vibe_energy_and_up(energy_word_localized(lo, t)),
+        (None, Some(hi)) => t.vibe_energy_up_to(energy_word_localized(hi, t)),
+    }
+}
+
+#[cfg(test)]
+fn format_energy_range_label(min: Option<u8>, max: Option<u8>) -> String {
+    format_energy_range_label_localized(min, max, crate::i18n::active_translator())
+}
+
+fn format_bpm_range_label_localized(
+    min: Option<u16>,
+    max: Option<u16>,
+    t: Translator,
+) -> String {
+    match (min, max) {
+        (None, None) => t.vibe_pace_any().to_string(),
+        (Some(lo), Some(hi)) => t.vibe_pace_range(lo, hi),
+        (Some(lo), None) => t.vibe_pace_min_plus(lo),
+        (None, Some(hi)) => t.vibe_pace_up_to(hi),
     }
 }
 
@@ -138,6 +177,7 @@ pub fn PlayAMoodPanel(
     on_retry_capabilities: EventHandler<()>,
     #[props(default)] on_clear_editing_mix: Option<EventHandler<()>>,
 ) -> Element {
+    let t = use_i18n();
     let mut show_save_modal = use_signal(|| false);
     let mut last_seen_save_tick = use_signal(|| save_success_tick);
 
@@ -154,10 +194,10 @@ pub fn PlayAMoodPanel(
                 IconWifiOff { size: 20, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
                 div { class: "space-y-1 min-w-0",
                     h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                        "Play a Mood requires a server connection"
+                        "{t.vibe_mood_offline_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "Disable Offline Only mode to mix across your full library or save Living Mixes. Track Sound Profile and Sounds Like This still work offline in the Track Inspector."
+                        "{t.vibe_mood_offline_body()}"
                     }
                 }
             }
@@ -168,7 +208,7 @@ pub fn PlayAMoodPanel(
         return rsx! {
             div {
                 role: "status",
-                aria_label: "Loading Play a Mood",
+                aria_label: "{t.vibe_mood_loading_aria()}",
                 class: "space-y-4 animate-pulse motion-reduce:animate-none",
                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3",
                     for idx in 0..4 {
@@ -195,7 +235,7 @@ pub fn PlayAMoodPanel(
                 div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 flex flex-wrap items-center justify-between gap-4",
                     div { class: "space-y-1 min-w-0",
                         h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                            "Could not load Play a Mood"
+                            "{t.vibe_mood_load_error_title()}"
                         }
                         p { class: "text-[13px] text-beet-text-secondary", "{err}" }
                     }
@@ -204,7 +244,7 @@ pub fn PlayAMoodPanel(
                         class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_retry_capabilities.call(()),
                         IconRefreshCw { size: 14 }
-                        span { "Try Again" }
+                        span { "{t.vibe_mood_try_again()}" }
                     }
                 }
             };
@@ -238,8 +278,9 @@ pub fn PlayAMoodPanel(
     let b_left_pct = (f32::from(b_min - BPM_MIN_BOUND) / bpm_span) * 100.0;
     let b_width_pct = ((f32::from(b_max.saturating_sub(b_min)) / bpm_span) * 100.0).max(2.0);
 
-    let energy_band_label = format_energy_range_label(filter.energy_min, filter.energy_max);
-    let pace_band_label = format_bpm_range_label(filter.bpm_min, filter.bpm_max);
+    let energy_band_label =
+        format_energy_range_label_localized(filter.energy_min, filter.energy_max, t);
+    let pace_band_label = format_bpm_range_label_localized(filter.bpm_min, filter.bpm_max, t);
 
     let matching_count = preview.as_ref().map(|p| p.matching_count).unwrap_or(0);
     let eligible_total = preview
@@ -270,10 +311,11 @@ pub fn PlayAMoodPanel(
     let has_active_filters = !filter.is_empty();
 
     let editing_mix_title = editing_mix.as_ref().map(|def| {
-        canonical_mix_title(
+        format_mix_title_by_key_localized(
             &def.slug,
             Some(&def.i18n_key),
             def.custom_name.as_deref(),
+            t,
         )
     });
 
@@ -283,15 +325,22 @@ pub fn PlayAMoodPanel(
             if let Some(ref edit_title) = editing_mix_title {
                 div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 px-3.5 py-2.5 text-[12.5px] text-beet-leaf-text",
                     span { class: "min-w-0 truncate",
-                        "Tuning Living Mix: "
-                        strong { class: "font-semibold text-beet-text-primary", "{edit_title}" }
+                        for seg in t.vibe_mood_tuning_banner(edit_title) {
+                            match seg {
+                                RichSegment::Strong(text) => rsx! {
+                                    strong { class: "font-semibold text-beet-text-primary", "{text}" }
+                                },
+                                RichSegment::Code(text) => rsx! { code { "{text}" } },
+                                RichSegment::Link(text) | RichSegment::Text(text) => rsx! { "{text}" },
+                            }
+                        }
                     }
                     if let Some(clear_cb) = on_clear_editing_mix {
                         button {
                             r#type: "button",
                             class: "text-[12px] font-semibold text-beet-text-secondary hover:text-beet-text-primary underline underline-offset-2 cursor-pointer shrink-0",
                             onclick: move |_| clear_cb.call(()),
-                            "Save as new instead"
+                            "{t.vibe_mood_save_as_new_instead()}"
                         }
                     }
                 }
@@ -302,10 +351,10 @@ pub fn PlayAMoodPanel(
                 div { class: "flex flex-wrap items-center justify-between gap-2",
                     div { class: "min-w-0",
                         h2 { class: "text-[14px] font-bold text-beet-text-primary",
-                            "Quick Moods"
+                            "{t.vibe_mood_quick_moods()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary",
-                            "Tap Play for an instant session, or select a mood to shape it below."
+                            "{t.vibe_mood_quick_moods_hint()}"
                         }
                     }
                     if has_active_filters {
@@ -314,7 +363,7 @@ pub fn PlayAMoodPanel(
                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong cursor-pointer transition-colors shrink-0",
                             onclick: move |_| on_filter_change.call(VibeFilter::default()),
                             IconRefreshCw { size: 12 }
-                            span { "Reset" }
+                            span { "{t.vibe_mood_reset()}" }
                         }
                     }
                 }
@@ -325,6 +374,8 @@ pub fn PlayAMoodPanel(
                             let is_selected = preset.filter == filter;
                             let preset_apply = preset.filter.clone();
                             let preset_play = preset.filter.clone();
+                            let (preset_title, preset_subtitle) = localize_preset_copy(preset, t);
+                            let play_preset_label = t.vibe_mood_play_preset_now(preset_title);
                             let card_cls = if is_selected {
                                 "rounded-[12px] bg-beet-leaf-surface border border-beet-leaf-solid/40 p-3 flex items-center justify-between gap-2.5 text-left transition-colors min-w-0"
                             } else {
@@ -349,18 +400,18 @@ pub fn PlayAMoodPanel(
                                                 },
                                             }
                                             span { class: "text-[13px] font-bold text-beet-text-primary truncate",
-                                                "{preset.title}"
+                                                "{preset_title}"
                                             }
                                         }
                                         p { class: "text-[11.5px] text-beet-text-secondary line-clamp-2 mt-0.5 leading-snug",
-                                            "{preset.subtitle}"
+                                            "{preset_subtitle}"
                                         }
                                     }
                                     button {
                                         r#type: "button",
                                         disabled: playing_now,
-                                        title: "Play {preset.title} now",
-                                        aria_label: "Play {preset.title} now",
+                                        title: "{play_preset_label}",
+                                        aria_label: "{play_preset_label}",
                                         class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-50 cursor-pointer transition-[filter] shrink-0",
                                         onclick: move |_| {
                                             on_filter_change.call(preset_play.clone());
@@ -385,10 +436,10 @@ pub fn PlayAMoodPanel(
                             IconInfo { size: 15, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
                             div { class: "space-y-0.5 min-w-0",
                                 p { class: "font-semibold text-beet-text-primary",
-                                    {status_note.unwrap_or("Mood tuning unlocks as your library scan completes.")}
+                                    {status_note.unwrap_or_else(|| t.vibe_mood_basic_audio_fallback())}
                                 }
                                 p { class: "text-beet-text-secondary",
-                                    "Energy, Pace, Styles, Era, and Rotation are live now. Feel chips appear automatically once 40 songs finish scanning."
+                                    "{t.vibe_mood_basic_audio_detail()}"
                                 }
                             }
                         }
@@ -397,10 +448,10 @@ pub fn PlayAMoodPanel(
                             IconSparkles { size: 15, class: "text-beet-accent-text shrink-0 mt-0.5".to_string() }
                             div { class: "space-y-0.5 min-w-0",
                                 p { class: "font-semibold text-beet-text-primary",
-                                    "Library Mood & Era Mixer"
+                                    "{t.vibe_mood_library_only_title()}"
                                 }
                                 p { class: "text-beet-text-secondary",
-                                    {status_note.unwrap_or("Filtering directly from your library genres, mood tags, tempo tags, eras, and listening history.")}
+                                    {status_note.unwrap_or_else(|| t.vibe_mood_library_only_fallback())}
                                 }
                             }
                         }
@@ -412,7 +463,7 @@ pub fn PlayAMoodPanel(
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-4",
                                 div { class: "min-w-0",
                                     div { class: "flex items-center justify-between gap-2 mb-1.5",
-                                        span { class: "text-[12.5px] font-semibold text-beet-text-primary", "Energy" }
+                                        span { class: "text-[12.5px] font-semibold text-beet-text-primary", "{t.vibe_mood_energy()}" }
                                         span { class: "text-[12px] font-semibold text-beet-leaf-text truncate", "{energy_band_label}" }
                                     }
                                     div { class: "beet-dual-slider",
@@ -428,7 +479,7 @@ pub fn PlayAMoodPanel(
                                             step: "2",
                                             value: "{e_min}",
                                             style: if e_min > 85 { "z-index: 2;" } else { "z-index: 1;" },
-                                            aria_label: "Minimum Energy",
+                                            aria_label: "{t.vibe_mood_min_energy_aria()}",
                                             oninput: move |evt: FormEvent| {
                                                 if let Ok(raw) = evt.value().parse::<u8>() {
                                                     let clamped = raw.min(e_max.saturating_sub(4));
@@ -445,7 +496,7 @@ pub fn PlayAMoodPanel(
                                             step: "2",
                                             value: "{e_max}",
                                             style: "z-index: 1;",
-                                            aria_label: "Maximum Energy",
+                                            aria_label: "{t.vibe_mood_max_energy_aria()}",
                                             oninput: move |evt: FormEvent| {
                                                 if let Ok(raw) = evt.value().parse::<u8>() {
                                                     let clamped = raw.max(e_min.saturating_add(4)).min(ENERGY_MAX_BOUND);
@@ -457,16 +508,16 @@ pub fn PlayAMoodPanel(
                                         }
                                     }
                                     div { class: "flex justify-between text-[11px] text-beet-text-tertiary mt-0.5",
-                                        span { "Quiet" }
-                                        span { "Warm" }
-                                        span { "Electric" }
+                                        span { "{t.vibe_energy_quiet()}" }
+                                        span { "{t.vibe_energy_warm()}" }
+                                        span { "{t.vibe_energy_electric()}" }
                                     }
                                 }
 
                                 div { class: "min-w-0",
                                     div { class: "flex items-center justify-between gap-2 mb-1.5",
                                         span { class: "text-[12.5px] font-semibold text-beet-text-primary",
-                                            "Pace"
+                                            "{t.vibe_mood_pace()}"
                                         }
                                         span { class: "tabular-nums-mono text-[12px] font-semibold text-beet-leaf-text shrink-0",
                                             "{pace_band_label}"
@@ -485,7 +536,7 @@ pub fn PlayAMoodPanel(
                                             step: "2",
                                             value: "{b_min}",
                                             style: if b_min > 160 { "z-index: 2;" } else { "z-index: 1;" },
-                                            aria_label: "Minimum Pace BPM",
+                                            aria_label: "{t.vibe_mood_min_pace_aria()}",
                                             oninput: move |evt: FormEvent| {
                                                 if let Ok(raw) = evt.value().parse::<u16>() {
                                                     let clamped = clamp_bpm_min(raw, b_max);
@@ -502,7 +553,7 @@ pub fn PlayAMoodPanel(
                                             step: "2",
                                             value: "{b_max}",
                                             style: "z-index: 1;",
-                                            aria_label: "Maximum Pace BPM",
+                                            aria_label: "{t.vibe_mood_max_pace_aria()}",
                                             oninput: move |evt: FormEvent| {
                                                 if let Ok(raw) = evt.value().parse::<u16>() {
                                                     let clamped = clamp_bpm_max(raw, b_min);
@@ -514,9 +565,9 @@ pub fn PlayAMoodPanel(
                                         }
                                     }
                                     div { class: "flex justify-between text-[11px] text-beet-text-tertiary mt-0.5",
-                                        span { "Slow" }
-                                        span { "Mid-tempo" }
-                                        span { "Fast" }
+                                        span { "{t.vibe_pace_slow()}" }
+                                        span { "{t.vibe_pace_mid_tempo()}" }
+                                        span { "{t.vibe_pace_fast()}" }
                                     }
                                 }
                             }
@@ -527,12 +578,12 @@ pub fn PlayAMoodPanel(
                     if tier == AudioAnalysisTier::FullAudio {
                         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-2.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
-                                span { class: "text-[12.5px] font-semibold text-beet-text-primary", "Feel" }
+                                span { class: "text-[12.5px] font-semibold text-beet-text-primary", "{t.vibe_mood_feel()}" }
                                 span { class: "text-[11.5px] text-beet-text-tertiary",
                                     if filter.feels.is_empty() {
-                                        "Any feel"
+                                        "{t.vibe_mood_any_feel()}"
                                     } else {
-                                        "{filter.feels.len()} selected (max 6)"
+                                        "{t.vibe_mood_selected_max(filter.feels.len(), 6)}"
                                     }
                                 }
                             }
@@ -542,6 +593,7 @@ pub fn PlayAMoodPanel(
                                         let selected = filter.feels.contains(&feel);
                                         let at_cap = !selected && filter.feels.len() >= 6;
                                         let f_next = filter.clone();
+                                        let feel_lbl = format_vibe_feel_localized(feel, t);
                                         let chip_cls = if selected {
                                             "inline-flex items-center h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text cursor-pointer transition-colors"
                                         } else {
@@ -563,7 +615,7 @@ pub fn PlayAMoodPanel(
                                                     }
                                                     on_filter_change.call(next);
                                                 },
-                                                "{feel.label()}"
+                                                "{feel_lbl}"
                                             }
                                         }
                                     }
@@ -576,12 +628,12 @@ pub fn PlayAMoodPanel(
                     if !available_styles.is_empty() {
                         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-2.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
-                                span { class: "text-[12.5px] font-semibold text-beet-text-primary", "Style" }
+                                span { class: "text-[12.5px] font-semibold text-beet-text-primary", "{t.vibe_mood_style()}" }
                                 span { class: "text-[11.5px] text-beet-text-tertiary",
                                     if filter.styles.is_empty() {
-                                        "All library styles"
+                                        "{t.vibe_mood_all_library_styles()}"
                                     } else {
-                                        "{filter.styles.len()} selected (max 12)"
+                                        "{t.vibe_mood_selected_max(filter.styles.len(), 12)}"
                                     }
                                 }
                             }
@@ -635,7 +687,7 @@ pub fn PlayAMoodPanel(
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-4",
                             // Era Selector
                             div { class: "space-y-2 min-w-0",
-                                span { class: "block text-[12.5px] font-semibold text-beet-text-primary", "Era" }
+                                span { class: "block text-[12.5px] font-semibold text-beet-text-primary", "{t.vibe_mood_era()}" }
                                 div { class: "flex flex-wrap gap-1.5",
                                     {
                                         let any_selected = filter.year_range.is_none();
@@ -655,7 +707,7 @@ pub fn PlayAMoodPanel(
                                                     next.year_range = None;
                                                     on_filter_change.call(next);
                                                 },
-                                                "Any Era"
+                                                "{t.vibe_mood_any_era()}"
                                             }
                                         }
                                     }
@@ -690,18 +742,13 @@ pub fn PlayAMoodPanel(
 
                             // Rotation Selector
                             div { class: "space-y-2 min-w-0",
-                                span { class: "block text-[12.5px] font-semibold text-beet-text-primary", "Rotation" }
+                                span { class: "block text-[12.5px] font-semibold text-beet-text-primary", "{t.vibe_mood_rotation()}" }
                                 div { class: "flex flex-wrap gap-1.5",
                                     for rot in VibeRotation::ALL.iter().copied() {
                                         {
                                             let selected = filter.rotation == rot;
                                             let f_rot = filter.clone();
-                                            let label = match rot {
-                                                VibeRotation::AllLibrary => "Everything",
-                                                VibeRotation::FavoritesOnly => "Favorites",
-                                                VibeRotation::Unheard => VibeRotation::Unheard.label(),
-                                                VibeRotation::Rediscover => "Rediscover",
-                                            };
+                                            let label = format_vibe_rotation_localized(rot, t);
                                             let cls = if selected {
                                                 "inline-flex items-center h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text cursor-pointer transition-colors"
                                             } else {
@@ -709,7 +756,7 @@ pub fn PlayAMoodPanel(
                                             };
                                             rsx! {
                                                 button {
-                                                    key: "rot-{label}",
+                                                    key: "rot-{rot.label()}",
                                                     r#type: "button",
                                                     aria_pressed: if selected { "true" } else { "false" },
                                                     class: "{cls}",
@@ -735,11 +782,7 @@ pub fn PlayAMoodPanel(
                         div { class: "flex items-start justify-between gap-2 min-w-0",
                             div { class: "flex items-center gap-2 min-w-0",
                                 p { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight",
-                                    if matching_count == 1 {
-                                        "1 song matches"
-                                    } else {
-                                        "{matching_count} songs match"
-                                    }
+                                    "{t.vibe_mood_songs_match(u64::from(matching_count))}"
                                 }
                                 if preview_loading {
                                     IconLoader {
@@ -750,17 +793,17 @@ pub fn PlayAMoodPanel(
                             }
                             if eligible_total > 0 {
                                 span { class: "inline-flex items-center px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 tabular-nums-mono text-[10.5px] font-semibold text-beet-leaf-text shrink-0",
-                                    "{share_pct}% OF LIBRARY"
+                                    "{t.vibe_mood_pct_of_library(share_pct)}"
                                 }
                             }
                         }
                         p { class: "text-[12px] text-beet-text-secondary leading-snug",
                             if matching_count > 0 {
-                                "Ready for instant playback from your library"
+                                "{t.vibe_mood_ready_instant()}"
                             } else if preview_loading {
-                                "Checking your library..."
+                                "{t.vibe_mood_checking_library()}"
                             } else {
-                                "Try widening a slider or clearing a chip"
+                                "{t.vibe_mood_widen_hint()}"
                             }
                         }
                     }
@@ -799,7 +842,7 @@ pub fn PlayAMoodPanel(
                                             div { class: "w-9 h-9 rounded-[6px] overflow-hidden shrink-0",
                                                 CoverImage {
                                                     src: art_url,
-                                                    alt: "{track.title} cover",
+                                                    alt: t.vibe_mood_cover_alt(&track.title),
                                                     kind: ArtFallbackKind::Track,
                                                     icon_size: 14,
                                                 }
@@ -830,7 +873,7 @@ pub fn PlayAMoodPanel(
                     } else if !preview_loading {
                         div { class: "rounded-[10px] bg-beet-surface-low border border-beet-border-subtle py-7 px-4 text-center space-y-2.5",
                             p { class: "text-[13px] text-beet-text-secondary",
-                                "No songs match this exact combination yet."
+                                "{t.vibe_mood_no_matches()}"
                             }
                             if has_active_filters {
                                 button {
@@ -838,7 +881,7 @@ pub fn PlayAMoodPanel(
                                     class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
                                     onclick: move |_| on_filter_change.call(VibeFilter::default()),
                                     IconRefreshCw { size: 12 }
-                                    span { "Reset Filters" }
+                                    span { "{t.vibe_mood_reset_filters()}" }
                                 }
                             }
                         }
@@ -853,10 +896,10 @@ pub fn PlayAMoodPanel(
                             onclick: move |_| on_play_now.call(filter_for_play.clone()),
                             if playing_now {
                                 IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
-                                span { "Starting..." }
+                                span { "{t.vibe_mood_starting()}" }
                             } else {
                                 IconPlay { size: 14, filled: true }
-                                span { "Play Now" }
+                                span { "{t.vibe_mood_play_now()}" }
                             }
                         }
                         button {
@@ -867,9 +910,9 @@ pub fn PlayAMoodPanel(
                             IconSparkles { size: 14, class: "text-beet-accent-text".to_string() }
                             span {
                                 if editing_mix.is_some() {
-                                    "Update Living Mix"
+                                    "{t.vibe_mood_update_living_mix()}"
                                 } else {
-                                    "Save as Living Mix"
+                                    "{t.vibe_mood_save_living_mix()}"
                                 }
                             }
                         }
@@ -904,9 +947,17 @@ pub fn SaveLivingMixModal(
     on_close: EventHandler<()>,
     on_save: EventHandler<SaveVibeMixRequest>,
 ) -> Element {
+    let t = use_i18n();
     let default_name = editing_mix
         .as_ref()
-        .map(|def| canonical_mix_title(&def.slug, Some(&def.i18n_key), def.custom_name.as_deref()))
+        .map(|def| {
+            format_mix_title_by_key_localized(
+                &def.slug,
+                Some(&def.i18n_key),
+                def.custom_name.as_deref(),
+                t,
+            )
+        })
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| filter.suggested_title());
     let initial_subtitle = editing_mix
@@ -980,16 +1031,16 @@ pub fn SaveLivingMixModal(
     let schedule_summary = {
         let mut parts: Vec<String> = Vec::new();
         if let Some(ref hw) = hour_win {
-            parts.push(format_hour_window(hw));
+            parts.push(format_hour_window_localized(hw, t));
         }
         if !days_now.is_empty() {
-            parts.push(format_days_of_week(&days_now));
+            parts.push(format_days_of_week_localized(&days_now, t));
         }
         for w in &weather_now {
-            parts.push(format_weather_label(*w).to_string());
+            parts.push(format_weather_label_localized(*w, t).to_string());
         }
         if parts.is_empty() {
-            "Always ready in Discover".to_string()
+            t.vibe_modal_always_ready_discover().to_string()
         } else {
             parts.join(" · ")
         }
@@ -1014,10 +1065,10 @@ pub fn SaveLivingMixModal(
             header: rsx! {
                 div {
                     h2 { class: "text-[17px] font-bold text-beet-text-primary",
-                        if is_update { "Update Living Mix" } else { "Save as Living Mix" }
+                        if is_update { "{t.vibe_mood_update_living_mix()}" } else { "{t.vibe_mood_save_living_mix()}" }
                     }
                     p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "Refreshes automatically from your library using these mood rules."
+                        "{t.vibe_modal_save_subtitle()}"
                     }
                 }
             },
@@ -1027,7 +1078,7 @@ pub fn SaveLivingMixModal(
                         r#type: "button",
                         class: "h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[12.5px] font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                         onclick: move |_| on_close.call(()),
-                        "Cancel"
+                        "{t.settings_cancel()}"
                     }
                     button {
                         r#type: "button",
@@ -1054,10 +1105,10 @@ pub fn SaveLivingMixModal(
                         },
                         if saving {
                             IconLoader { size: 13, class: "animate-spin motion-reduce:animate-none".to_string() }
-                            span { "Saving..." }
+                            span { "{t.vibe_modal_saving()}" }
                         } else {
                             IconCheck { size: 14 }
-                            span { if is_update { "Save Changes" } else { "Create Living Mix" } }
+                            span { if is_update { "{t.vibe_modal_save_changes()}" } else { "{t.vibe_modal_create_living_mix()}" } }
                         }
                     }
                 }
@@ -1079,14 +1130,10 @@ pub fn SaveLivingMixModal(
                     }
                     div { class: "min-w-0 flex-1 space-y-1",
                         p { class: "text-[14.5px] font-bold text-beet-text-primary truncate",
-                            if title_trimmed.is_empty() { "Untitled Living Mix" } else { "{title_trimmed}" }
+                            if title_trimmed.is_empty() { "{t.vibe_modal_untitled_living_mix()}" } else { "{title_trimmed}" }
                         }
                         p { class: "text-[12px] text-beet-text-secondary",
-                            if matching_count == 1 {
-                                "1 song currently matches"
-                            } else {
-                                "{matching_count} songs currently match"
-                            }
+                            "{t.vibe_modal_songs_currently_match(u64::from(matching_count))}"
                         }
                         p { class: "text-[11px] text-beet-leaf-text truncate",
                             "{schedule_summary}"
@@ -1105,13 +1152,13 @@ pub fn SaveLivingMixModal(
                     label {
                         r#for: "save-living-mix-name",
                         class: "block text-[12px] font-semibold text-beet-text-primary",
-                        "Mix Name"
+                        "{t.vibe_modal_mix_name()}"
                     }
                     input {
                         id: "save-living-mix-name",
                         r#type: "text",
                         maxlength: "80",
-                        placeholder: "e.g. Rainy Midnight Study",
+                        placeholder: "{t.vibe_modal_mix_name_placeholder()}",
                         value: "{title}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                         oninput: move |evt| title.set(evt.value()),
@@ -1123,13 +1170,13 @@ pub fn SaveLivingMixModal(
                     label {
                         r#for: "save-living-mix-note",
                         class: "block text-[12px] font-semibold text-beet-text-primary",
-                        "Short Note (Optional)"
+                        "{t.vibe_modal_short_note()}"
                     }
                     input {
                         id: "save-living-mix-note",
                         r#type: "text",
                         maxlength: "160",
-                        placeholder: "When should this mix feel right?",
+                        placeholder: "{t.vibe_modal_short_note_placeholder()}",
                         value: "{subtitle}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                         oninput: move |evt| subtitle.set(evt.value()),
@@ -1139,12 +1186,13 @@ pub fn SaveLivingMixModal(
                 // Accent Color Picker
                 div { class: "space-y-1.5",
                     span { class: "block text-[12px] font-semibold text-beet-text-primary",
-                        "Sleeve Accent"
+                        "{t.vibe_modal_sleeve_accent()}"
                     }
                     div { class: "flex flex-wrap gap-2",
-                        for (token, label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
+                        for (token, _label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
                             {
                                 let selected = accent() == token;
+                                let accent_label = living_mix_accent_label(token, t);
                                 let cls = if selected {
                                     "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-surface-highest border border-beet-leaf-solid/50 text-beet-text-primary cursor-pointer transition-colors"
                                 } else {
@@ -1161,7 +1209,7 @@ pub fn SaveLivingMixModal(
                                             class: "w-2.5 h-2.5 rounded-full shrink-0",
                                             style: "background-color: {hex};",
                                         }
-                                        span { "{label}" }
+                                        span { "{accent_label}" }
                                     }
                                 }
                             }
@@ -1178,7 +1226,7 @@ pub fn SaveLivingMixModal(
                         onclick: move |_| schedule_open.toggle(),
                         div { class: "min-w-0",
                             span { class: "block text-[12.5px] font-semibold text-beet-text-primary",
-                                "Schedule & Weather (Optional)"
+                                "{t.vibe_modal_schedule_weather()}"
                             }
                             span { class: "block text-[11px] text-beet-text-tertiary truncate",
                                 "{schedule_summary}"
@@ -1198,24 +1246,24 @@ pub fn SaveLivingMixModal(
                                 label {
                                     r#for: "save-mix-time",
                                     class: "block text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "Time of Day"
+                                    "{t.vibe_modal_time_of_day()}"
                                 }
                                 select {
                                     id: "save-mix-time",
                                     value: "{time_preset}",
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12.5px] text-beet-text-primary",
                                     onchange: move |evt| time_preset.set(evt.value()),
-                                    option { value: "anytime", "Anytime" }
-                                    option { value: "morning", "Morning (06:00 to 11:00)" }
-                                    option { value: "midday", "Midday (11:00 to 17:00)" }
-                                    option { value: "evening", "Evening (17:00 to 21:00)" }
-                                    option { value: "late_night", "Late Night (21:00 to 03:00)" }
-                                    option { value: "custom", "Custom Hours" }
+                                    option { value: "anytime", "{t.vibe_modal_time_anytime()}" }
+                                    option { value: "morning", "{t.vibe_modal_time_morning()}" }
+                                    option { value: "midday", "{t.vibe_modal_time_midday()}" }
+                                    option { value: "evening", "{t.vibe_modal_time_evening()}" }
+                                    option { value: "late_night", "{t.vibe_modal_time_late_night()}" }
+                                    option { value: "custom", "{t.vibe_modal_time_custom()}" }
                                 }
                                 if time_preset() == "custom" {
                                     div { class: "grid grid-cols-2 gap-2 pt-1",
                                         div {
-                                            label { class: "block text-[11px] text-beet-text-tertiary mb-1", "Start Hour (0-23)" }
+                                            label { class: "block text-[11px] text-beet-text-tertiary mb-1", "{t.vibe_modal_start_hour()}" }
                                             input {
                                                 r#type: "number",
                                                 min: "0",
@@ -1230,7 +1278,7 @@ pub fn SaveLivingMixModal(
                                             }
                                         }
                                         div {
-                                            label { class: "block text-[11px] text-beet-text-tertiary mb-1", "End Hour (0-23)" }
+                                            label { class: "block text-[11px] text-beet-text-tertiary mb-1", "{t.vibe_modal_end_hour()}" }
                                             input {
                                                 r#type: "number",
                                                 min: "0",
@@ -1251,11 +1299,12 @@ pub fn SaveLivingMixModal(
                             // Days of week
                             div { class: "space-y-1.5",
                                 span { class: "block text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "Days of Week"
+                                    "{t.vibe_modal_days_of_week()}"
                                 }
                                 div { class: "flex flex-wrap gap-1.5",
-                                    for (day_num, day_lbl) in [(1u8, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (7, "Sun")] {
+                                    for day_num in 1u8..=7u8 {
                                         {
+                                            let day_lbl = format_day_short_localized(day_num, t);
                                             let selected = days_now.contains(&day_num);
                                             let cls = if selected {
                                                 "h-7 px-2.5 rounded-full text-[11.5px] font-semibold bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text cursor-pointer"
@@ -1289,7 +1338,7 @@ pub fn SaveLivingMixModal(
                             // Weather Triggers
                             div { class: "space-y-1.5",
                                 span { class: "block text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "Weather Trigger (leave empty for any weather)"
+                                    "{t.vibe_modal_weather_trigger_hint()}"
                                 }
                                 div { class: "flex flex-wrap gap-1.5",
                                     for cond in [WeatherCondition::Rainy, WeatherCondition::Sunny, WeatherCondition::Snowy, WeatherCondition::Stormy] {
@@ -1321,7 +1370,7 @@ pub fn SaveLivingMixModal(
                                                         WeatherCondition::Snowy => rsx! { IconSnowflake { size: 12 } },
                                                         WeatherCondition::Stormy => rsx! { IconCloudLightning { size: 12 } },
                                                     }
-                                                    span { "{format_weather_label(cond)}" }
+                                                    span { "{format_weather_label_localized(cond, t)}" }
                                                 }
                                             }
                                         }
@@ -1332,7 +1381,7 @@ pub fn SaveLivingMixModal(
                             // Target Track Count
                             div { class: "space-y-1.5",
                                 span { class: "block text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "Mix Size"
+                                    "{t.vibe_modal_mix_size()}"
                                 }
                                 div { class: "flex flex-wrap gap-1.5",
                                     for count in [15u32, 25, 40, 50] {
@@ -1349,7 +1398,7 @@ pub fn SaveLivingMixModal(
                                                     r#type: "button",
                                                     class: "{cls}",
                                                     onclick: move |_| target_tracks.set(count),
-                                                    "{count} songs"
+                                                    "{t.vibe_modal_song_count(u64::from(count))}"
                                                 }
                                             }
                                         }

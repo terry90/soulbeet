@@ -17,6 +17,7 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportResolveAction,
 };
 use shared::playlist_import::ImportJobSummary;
+use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, use_player,
     Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary,
@@ -64,12 +65,12 @@ impl ActivityTab {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, t: Translator) -> &'static str {
         match self {
-            Self::Transfers => "Transfers",
-            Self::Imports => "Imports",
-            Self::Upgrades => "Upgrades",
-            Self::History => "History",
+            Self::Transfers => t.activity_tab_transfers(),
+            Self::Imports => t.activity_tab_imports(),
+            Self::Upgrades => t.activity_tab_upgrades(),
+            Self::History => t.activity_tab_history(),
         }
     }
 }
@@ -102,11 +103,11 @@ impl TabBadge {
         }
     }
 
-    fn label_title(self) -> &'static str {
+    fn label_title(self, t: Translator) -> &'static str {
         match self.tone {
-            TabBadgeTone::Attention => "Needs attention",
-            TabBadgeTone::Active => "Active",
-            TabBadgeTone::Error => "Failed",
+            TabBadgeTone::Attention => t.activity_badge_attention(),
+            TabBadgeTone::Active => t.activity_badge_active(),
+            TabBadgeTone::Error => t.activity_badge_failed(),
         }
     }
 }
@@ -324,40 +325,43 @@ fn append_share_entries(
     }
 }
 
-fn library_import_mode_label(mode: LibraryImportMode) -> &'static str {
+fn library_import_mode_label(mode: LibraryImportMode, t: Translator) -> &'static str {
     match mode {
-        LibraryImportMode::TagAndOrganize => "Tag & Organize",
-        LibraryImportMode::TagInPlace => "Tag In-Place",
-        LibraryImportMode::RegisterAsIs => "Register As-Is",
-        LibraryImportMode::EnrichInPlace => "Enrich In-Place",
+        LibraryImportMode::TagAndOrganize => t.activity_mode_tag_organize(),
+        LibraryImportMode::TagInPlace => t.activity_mode_tag_inplace(),
+        LibraryImportMode::RegisterAsIs => t.activity_mode_register_asis(),
+        LibraryImportMode::EnrichInPlace => t.activity_mode_enrich_inplace(),
     }
 }
 
-fn library_import_status_badge(status: LibraryImportBatchStatus) -> (&'static str, &'static str) {
+fn library_import_status_badge(
+    status: LibraryImportBatchStatus,
+    t: Translator,
+) -> (&'static str, &'static str) {
     match status {
         LibraryImportBatchStatus::Queued => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Queued",
+            t.downloads_state_queued(),
         ),
         LibraryImportBatchStatus::Running => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "Running",
+            t.activity_status_running(),
         ),
         LibraryImportBatchStatus::Paused => (
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            "Paused",
+            t.activity_status_paused(),
         ),
         LibraryImportBatchStatus::Completed => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "Completed",
+            t.downloads_state_completed(),
         ),
         LibraryImportBatchStatus::Cancelled => (
             "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary",
-            "Cancelled",
+            t.downloads_state_cancelled(),
         ),
         LibraryImportBatchStatus::Failed => (
             "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-            "Failed",
+            t.downloads_state_failed(),
         ),
     }
 }
@@ -382,22 +386,18 @@ fn upsert_library_batch(list: &mut Vec<LibraryImportBatch>, batch: LibraryImport
     }
 }
 
-fn format_item_reason(item: &LibraryImportItem) -> Option<String> {
+fn format_item_reason(item: &LibraryImportItem, t: Translator) -> Option<String> {
     if let Some(ref failure) = item.failure {
         if !failure.message.trim().is_empty() {
             return Some(failure.message.clone());
         }
     }
     item.skip_kind.as_deref().map(|kind| match kind {
-        "already_in_library" => "Already present in your library".to_string(),
-        "no_match" => "No confident MusicBrainz match found".to_string(),
-        "as_is_missing_tags" => {
-            "Audio file is missing required artist or title tags for as-is import".to_string()
-        }
-        "choice_invalid" => {
-            "Selected MusicBrainz match was invalid or did not match these files".to_string()
-        }
-        other => format!("Skipped ({other})"),
+        "already_in_library" => t.activity_reason_already_present().to_string(),
+        "no_match" => t.activity_reason_no_mb_match().to_string(),
+        "as_is_missing_tags" => t.activity_reason_missing_tags().to_string(),
+        "choice_invalid" => t.activity_reason_invalid_mb().to_string(),
+        other => t.activity_reason_skipped(other),
     })
 }
 
@@ -409,6 +409,7 @@ fn LibraryImportItemRow(
     resolve_error: Option<String>,
     on_resolve: EventHandler<(String, LibraryImportResolveAction)>,
 ) -> Element {
+    let t = use_i18n();
     let mut picker_notice = use_signal(|| None::<String>);
     let mut latest_choices = use_signal(|| item.choices.clone());
     let is_album_dir = item.is_album_dir;
@@ -449,20 +450,16 @@ fn LibraryImportItemRow(
     });
 
     let item_id_for_dismiss = item.id.clone();
-    let reason = format_item_reason(&item);
+    let reason = format_item_reason(&item, t);
     let action_cursor = if busy {
         "cursor-wait"
     } else {
         "cursor-pointer disabled:cursor-not-allowed"
     };
     let unit_badge = if item.is_album_dir {
-        if item.file_count == 1 {
-            "Album · 1 track".to_string()
-        } else {
-            format!("Album · {} tracks", item.file_count)
-        }
+        t.activity_album_n_tracks(item.file_count)
     } else {
-        "Single track".to_string()
+        t.activity_single_track().to_string()
     };
 
     rsx! {
@@ -506,7 +503,7 @@ fn LibraryImportItemRow(
                         aria_busy: busy,
                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::AsIs),
-                        "Retry as-is"
+                        "{t.activity_retry_as_is()}"
                     }
                 } else {
                     button {
@@ -515,7 +512,7 @@ fn LibraryImportItemRow(
                         aria_busy: busy,
                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::Auto),
-                        "Retry"
+                        "{t.modal_retry()}"
                     }
                     button {
                         r#type: "button",
@@ -523,7 +520,7 @@ fn LibraryImportItemRow(
                         aria_busy: busy,
                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary enabled:hover:bg-beet-surface-high enabled:hover:text-beet-text-primary enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::AsIs),
-                        "Import as-is"
+                        "{t.downloads_import_as_is()}"
                     }
                 }
                 button {
@@ -539,7 +536,7 @@ fn LibraryImportItemRow(
                         ));
                     },
                     IconX { size: 14 }
-                    span { "Dismiss" }
+                    span { "{t.modal_dismiss()}" }
                 }
             }
 
@@ -565,11 +562,11 @@ fn LibraryImportItemRow(
                 summary {
                     class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                     Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
-                    span { "Technical details" }
+                    span { "{t.downloads_tech_details()}" }
                 }
                 div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
                     div { class: "flex flex-wrap items-center gap-2 break-all",
-                        span { class: "text-beet-text-tertiary", "Path:" }
+                        span { class: "text-beet-text-tertiary", "{t.activity_path_label()}" }
                         span { class: "tabular-nums-mono text-beet-text-secondary", "{item.source_path}" }
                     }
                 }
@@ -578,43 +575,43 @@ fn LibraryImportItemRow(
     }
 }
 
-fn import_job_badge(state: &str) -> (&'static str, &'static str) {
+fn import_job_badge(state: &str, t: Translator) -> (&'static str, &'static str) {
     match state {
         "queued" => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Queued",
+            t.downloads_state_queued(),
         ),
         "searching" => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "Searching",
+            t.activity_job_searching(),
         ),
         "downloading" | "importing" | "indexing" => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "Downloading",
+            t.downloads_state_downloading(),
         ),
         "needs_source_choice" => (
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            "Needs choice",
+            t.activity_job_needs_choice(),
         ),
         "needs_decision" => (
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            "Needs decision",
+            t.activity_job_needs_decision(),
         ),
         "done" => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "Imported",
+            t.activity_job_imported(),
         ),
         "failed" => (
             "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-            "Failed",
+            t.downloads_state_failed(),
         ),
         "cancelled" => (
             "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary",
-            "Skipped",
+            t.care_status_skipped(),
         ),
         _ => (
             "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary",
-            "Dismissed",
+            t.activity_job_dismissed(),
         ),
     }
 }
@@ -623,22 +620,22 @@ fn is_active_import_state(state: &str) -> bool {
     !matches!(state, "done" | "failed" | "cancelled" | "dismissed")
 }
 
-fn link_mode_badge(mode: LinkMode) -> (&'static str, &'static str, &'static str) {
+fn link_mode_badge(mode: LinkMode, t: Translator) -> (&'static str, &'static str, &'static str) {
     match mode {
         LinkMode::Hardlink => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "Linked",
-            "Shared without using extra storage",
+            t.activity_link_linked(),
+            t.activity_link_linked_tip(),
         ),
         LinkMode::Reflink => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "Instant copy",
-            "Instant space-saving copy",
+            t.activity_link_instant(),
+            t.activity_link_instant_tip(),
         ),
         LinkMode::Copy => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Copy",
-            "Full file copy",
+            t.activity_link_copy(),
+            t.activity_link_copy_tip(),
         ),
     }
 }
@@ -651,13 +648,13 @@ fn friendly_folder_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-fn friendly_trigger_label(reason: &str) -> &str {
+fn friendly_trigger_label(reason: &str, t: Translator) -> &str {
     match reason {
-        "keep" | "kept" => "Kept",
-        "star" | "starred" => "Starred",
-        "promote" | "promoted" => "Promoted",
-        "auto_upgrade" => "Auto-upgrade",
-        "manual" => "Manual retry",
+        "keep" | "kept" => t.activity_trigger_kept(),
+        "star" | "starred" => t.activity_trigger_starred(),
+        "promote" | "promoted" => t.activity_trigger_promoted(),
+        "auto_upgrade" => t.activity_trigger_auto(),
+        "manual" => t.activity_trigger_manual(),
         other => other,
     }
 }
@@ -681,6 +678,7 @@ fn format_share_timestamp(raw: &str) -> String {
 
 #[component]
 pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -852,7 +850,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 Err(e) => {
                     let msg = friendly_error(&e);
                     expanded_error.set(Some(msg.clone()));
-                    studio.show_toast(format!("Could not load more items: {msg}"));
+                    studio.show_toast(t.activity_err_load_more_items(&msg));
                 }
             }
             expanded_loading_more.set(false);
@@ -913,10 +911,15 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             };
             match res {
                 Ok(updated) => upsert_library_batch(&mut library_batches.write(), updated),
-                Err(e) => studio.show_toast(format!(
-                    "Could not {action} library import: {}",
-                    friendly_error(&e)
-                )),
+                Err(e) => {
+                    let err = friendly_error(&e);
+                    let msg = match action {
+                        "pause" => t.activity_err_pause_import(&err),
+                        "resume" => t.activity_err_resume_import(&err),
+                        _ => t.activity_err_cancel_import(&err),
+                    };
+                    studio.show_toast(msg);
+                }
             }
             mutating_batch.set(None);
         });
@@ -962,7 +965,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     Err(e) => {
                         let msg = friendly_error(&e);
                         resolve_error_for_item.set(Some((item_id, msg.clone())));
-                        studio.show_toast(format!("Could not resolve item: {msg}"));
+                        studio.show_toast(t.activity_err_resolve_item(&msg));
                     }
                 }
                 resolving_item.set(None);
@@ -1033,10 +1036,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     share_next_cursor.set(page.next_cursor);
                 }
                 Err(e) => {
-                    studio.show_toast(format!(
-                        "Could not load more shares: {}",
-                        friendly_error(&e)
-                    ));
+                    studio.show_toast(t.activity_err_load_more_shares(friendly_error(&e)));
                 }
             }
             share_loading_more.set(false);
@@ -1107,10 +1107,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                         }
                     }
                     Err(e) => {
-                        studio.show_toast(format!(
-                            "Could not update import job: {}",
-                            friendly_error(&e)
-                        ));
+                        studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
                     }
                 }
                 resolving_job.set(None);
@@ -1178,16 +1175,16 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             header { class: "space-y-4",
                 div { class: "space-y-1",
                     h1 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "Activity"
+                        "{t.activity_title()}"
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "Track live transfers, library and playlist imports, archival FLAC upgrades, and sharing history."
+                        "{t.activity_subtitle()}"
                     }
                 }
 
                 div {
                     role: "tablist",
-                    aria_label: "Activity sections",
+                    aria_label: t.activity_sections_aria(),
                     class: "w-full sm:w-auto flex sm:inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar",
                     for (idx, tab) in ActivityTab::ALL.iter().copied().enumerate() {
                         {
@@ -1236,13 +1233,13 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             ActivityTab::History => rsx! { IconClock { size: 15 } },
                                         }
                                     }
-                                    span { "{tab.label()}" }
+                                    span { "{tab.label(t)}" }
                                     if let Some(b) = badge {
                                         span {
-                                            title: "{b.label_title()}",
+                                            title: "{b.label_title(t)}",
                                             class: "inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-5 px-1 sm:px-1.5 rounded-full border tabular-nums-mono text-[10px] sm:text-[11px] font-semibold {b.class()}",
                                             "{b.count}"
-                                            span { class: "sr-only", " {b.label_title()}" }
+                                            span { class: "sr-only", " {b.label_title(t)}" }
                                         }
                                     }
                                 }
@@ -1272,7 +1269,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                             // Unified Live Transfers & Instant Play items
                             section { class: "space-y-3",
                                 h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                    "Live Transfers"
+                                    "{t.activity_live_transfers()}"
                                 }
                                 InlineTransfers {
                                     downloads: studio.downloads,
@@ -1310,7 +1307,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                             div { class: "flex flex-wrap items-center justify-between gap-3",
                                 div { class: "flex items-center gap-2",
                                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                        "Library Imports"
+                                        "{t.activity_library_imports()}"
                                     }
                                     if total_batches > 0 {
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
@@ -1324,7 +1321,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer",
                                         onclick: move |_| import_modal_open.set(true),
                                         IconLibrary { size: 14 }
-                                        span { "Import Existing Library" }
+                                        span { "{t.activity_import_existing()}" }
                                     }
                                     button {
                                         r#type: "button",
@@ -1335,7 +1332,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             size: 14,
                                             class: if library_batches_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { "Refresh" }
+                                        span { "{t.modal_refresh()}" }
                                     }
                                 }
                             }
@@ -1344,23 +1341,23 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 div {
                                     role: "alert",
                                     class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                                    "Could not load library imports: {err}"
+                                    "{t.activity_err_load_imports(&err)}"
                                 }
                             } else if library_batches_loading() && all_batches.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                                     IconLoader { size: 14 }
-                                    span { "Loading library imports..." }
+                                    span { "{t.activity_loading_imports()}" }
                                 }
                             } else if all_batches.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    "No library imports yet. Click Import Existing Library to scan your music folder and organize albums into your library."
+                                    "{t.activity_no_imports()}"
                                 }
                             } else {
                                 div { class: "space-y-3",
                                     for batch in visible_batches.iter() {
                                         {
-                                            let (status_cls, status_text) = library_import_status_badge(batch.status);
-                                            let mode_text = library_import_mode_label(batch.mode);
+                                            let (status_cls, status_text) = library_import_status_badge(batch.status, t);
+                                            let mode_text = library_import_mode_label(batch.mode, t);
                                             let progress_cls = library_import_progress_bar_class(batch.status);
                                             let pct = (batch.completed_units.min(batch.total_units) * 100)
                                                 .checked_div(batch.total_units)
@@ -1414,7 +1411,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_pause.clone(), "pause")),
                                                                     IconPause { size: 14 }
-                                                                    span { "Pause" }
+                                                                    span { "{t.activity_pause()}" }
                                                                 }
                                                                 button {
                                                                     r#type: "button",
@@ -1422,7 +1419,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_cancel.clone(), "cancel")),
                                                                     IconX { size: 14 }
-                                                                    span { "Cancel" }
+                                                                    span { "{t.modal_cancel()}" }
                                                                 }
                                                             } else if batch.status == LibraryImportBatchStatus::Paused {
                                                                 button {
@@ -1431,7 +1428,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-[filter]",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_resume.clone(), "resume")),
                                                                     IconPlay { size: 14 }
-                                                                    span { "Resume" }
+                                                                    span { "{t.activity_resume()}" }
                                                                 }
                                                                 button {
                                                                     r#type: "button",
@@ -1439,7 +1436,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_cancel.clone(), "cancel")),
                                                                     IconX { size: 14 }
-                                                                    span { "Cancel" }
+                                                                    span { "{t.modal_cancel()}" }
                                                                 }
                                                             }
                                                         }
@@ -1449,7 +1446,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                     div { class: "space-y-2",
                                                         div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[12px] font-medium tracking-[0.02em] text-beet-text-secondary",
                                                             span {
-                                                                "{batch.completed_units} / {batch.total_units} items · {batch.total_files} files"
+                                                                "{t.activity_batch_progress(batch.completed_units, batch.total_units, t.downloads_diag_files(batch.total_files as u64))}"
                                                             }
                                                             span { class: "text-beet-text-primary",
                                                                 "{pct}%"
@@ -1457,7 +1454,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         }
                                                         div {
                                                             role: "progressbar",
-                                                            aria_label: "Library import progress",
+                                                            aria_label: t.activity_progress_aria(),
                                                             aria_valuemin: "0",
                                                             aria_valuemax: "100",
                                                             aria_valuenow: "{pct}",
@@ -1469,26 +1466,26 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         }
                                                         div { class: "flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums-mono text-[12px] tracking-[0.02em] text-beet-text-tertiary",
                                                             span { class: "text-beet-leaf-text whitespace-nowrap",
-                                                                "{batch.imported_units} imported"
+                                                                "{t.activity_count_imported(batch.imported_units)}"
                                                             }
                                                             if batch.needs_decision_units > 0 {
                                                                 span { class: "text-beet-gold font-medium whitespace-nowrap",
-                                                                    "{batch.needs_decision_units} need attention"
+                                                                    "{t.activity_count_need_attention(batch.needs_decision_units)}"
                                                                 }
                                                             }
                                                             if batch.skipped_units > 0 {
                                                                 span { class: "text-beet-text-secondary whitespace-nowrap",
-                                                                    "{batch.skipped_units} skipped"
+                                                                    "{t.activity_count_skipped(batch.skipped_units)}"
                                                                 }
                                                             }
                                                             if batch.failed_units > 0 {
                                                                 span { class: "text-beet-crimson-text font-medium whitespace-nowrap",
-                                                                    "{batch.failed_units} failed"
+                                                                    "{t.downloads_batch_failed(batch.failed_units)}"
                                                                 }
                                                             }
                                                             if batch.already_indexed_files > 0 {
                                                                 span { class: "whitespace-nowrap",
-                                                                    "{batch.already_indexed_files} already indexed"
+                                                                    "{t.activity_count_already_indexed(batch.already_indexed_files)}"
                                                                 }
                                                             }
                                                         }
@@ -1530,7 +1527,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                     load_expanded_items.call((batch_id_needs.clone(), LibraryImportItemStatus::NeedsDecision));
                                                                                 }
                                                                             },
-                                                                            span { "Review Attention ({batch.needs_decision_units})" }
+                                                                            span { "{t.activity_review_attention_n(batch.needs_decision_units)}" }
                                                                             Chevron { class: "{chevron_cls}" }
                                                                         }
                                                                     }
@@ -1561,7 +1558,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                     load_expanded_items.call((batch_id_failed.clone(), LibraryImportItemStatus::Failed));
                                                                                 }
                                                                             },
-                                                                            span { "Review Failed ({batch.failed_units})" }
+                                                                            span { "{t.activity_review_failed_n(batch.failed_units)}" }
                                                                             Chevron { class: "{chevron_cls}" }
                                                                         }
                                                                     }
@@ -1582,11 +1579,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                             if expanded_loading() && current_expanded_items.is_empty() {
                                                                 div { class: "flex items-center gap-2 py-3 text-[13px] text-beet-text-tertiary",
                                                                     IconLoader { size: 14 }
-                                                                    span { "Loading items..." }
+                                                                    span { "{t.activity_loading_items()}" }
                                                                 }
                                                             } else if current_expanded_items.is_empty() {
                                                                 p { class: "text-[13px] text-beet-text-tertiary py-1",
-                                                                    "No items remaining in this category."
+                                                                    "{t.activity_no_items_remaining()}"
                                                                 }
                                                             } else {
                                                                 div { class: "space-y-2",
@@ -1614,7 +1611,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 if has_more_expanded_items(current_expanded_items.len(), current_expanded_total) {
                                                                     div { class: "pt-3 flex flex-wrap items-center justify-between gap-2 border-t border-beet-border-subtle",
                                                                         span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                                                            "Showing {current_expanded_items.len()} of {current_expanded_total}"
+                                                                            "{t.activity_showing_of(current_expanded_items.len(), current_expanded_total)}"
                                                                         }
                                                                         button {
                                                                             r#type: "button",
@@ -1623,9 +1620,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                             onclick: move |_| load_more_expanded_items.call(()),
                                                                             if expanded_loading_more() {
                                                                                 IconLoader { size: 14 }
-                                                                                span { "Loading..." }
+                                                                                span { "{t.modal_loading()}" }
                                                                             } else {
-                                                                                span { "Load More Items" }
+                                                                                span { "{t.activity_load_more_items()}" }
                                                                             }
                                                                         }
                                                                     }
@@ -1638,21 +1635,21 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         summary {
                                                             class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                                                             Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
-                                                            span { "Technical details" }
+                                                            span { "{t.downloads_tech_details()}" }
                                                         }
                                                         div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
                                                             div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                span { class: "text-beet-text-tertiary", "Source:" }
+                                                                span { class: "text-beet-text-tertiary", "{t.downloads_label_source()}" }
                                                                 span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.source_path}" }
                                                             }
                                                             if is_external {
                                                                 div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                    span { class: "text-beet-text-tertiary", "Target:" }
+                                                                    span { class: "text-beet-text-tertiary", "{t.activity_target_label()}" }
                                                                     span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.target_path}" }
                                                                 }
                                                             }
                                                             div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                span { class: "text-beet-text-tertiary", "Batch:" }
+                                                                span { class: "text-beet-text-tertiary", "{t.activity_batch_label()}" }
                                                                 span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.id}" }
                                                             }
                                                         }
@@ -1672,9 +1669,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                     show_all_batches.set(!cur);
                                                 },
                                                 if show_all_batches() {
-                                                    "Show Fewer"
+                                                    "{t.activity_show_fewer()}"
                                                 } else {
-                                                    "Show All {total_batches} Imports"
+                                                    "{t.activity_show_all_imports(total_batches)}"
                                                 }
                                             }
                                         }
@@ -1688,7 +1685,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                             div { class: "flex flex-wrap items-center justify-between gap-3",
                                 div { class: "flex items-center gap-2",
                                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                        "Playlist Imports"
+                                        "{t.activity_playlist_imports()}"
                                     }
                                     if !import_job_list.is_empty() {
                                         span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
@@ -1714,18 +1711,18 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 import_jobs.set(list);
                                                             }
                                                             if removed > 0 {
-                                                                studio.show_toast(format!("Cleared {removed} finished import jobs"));
+                                                                studio.show_toast(t.activity_cleared_finished(removed));
                                                             }
                                                         }
                                                         Err(e) => {
-                                                            studio.show_toast(format!("Clear failed: {}", friendly_error(&e)));
+                                                            studio.show_toast(t.activity_clear_failed(friendly_error(&e)));
                                                         }
                                                     }
                                                     clearing_imports.set(false);
                                                 });
                                             },
                                             IconTrash2 { size: 14 }
-                                            span { "Clear Finished" }
+                                            span { "{t.activity_clear_finished()}" }
                                         }
                                     }
                                     button {
@@ -1737,7 +1734,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             size: 14,
                                             class: if refreshing_imports() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { "Refresh" }
+                                        span { "{t.modal_refresh()}" }
                                     }
                                 }
                             }
@@ -1748,17 +1745,17 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     aria_busy: "true",
                                     class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                                     IconLoader { size: 14 }
-                                    span { "Loading playlist imports..." }
+                                    span { "{t.activity_loading_playlist_imports()}" }
                                 }
                             } else if import_job_list.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    "No playlist imports yet. Import a Spotify, YouTube Music, Deezer, or ListenBrainz playlist from Library to follow track matching and downloads here."
+                                    "{t.activity_no_playlist_imports()}"
                                 }
                             } else {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle",
                                     for job in import_job_list.iter() {
                                         {
-                                            let (badge_cls, status_text) = import_job_badge(&job.state);
+                                            let (badge_cls, status_text) = import_job_badge(&job.state, t);
                                             let is_resolving = resolving_job().is_some();
                                             let jid_skip = job.job_id.clone();
                                             let jid_retry = job.job_id.clone();
@@ -1801,17 +1798,17 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                     if let Ok(list) = auth.call(api::list_import_jobs()).await {
                                                                                         import_jobs.set(list);
                                                                                     }
-                                                                                    studio.show_toast("Import job queued for retry");
+                                                                                    studio.show_toast(t.activity_job_retry_queued());
                                                                                 }
                                                                                 Err(e) => {
-                                                                                    studio.show_toast(format!("Retry failed: {}", friendly_error(&e)));
+                                                                                    studio.show_toast(t.activity_retry_failed(friendly_error(&e)));
                                                                                 }
                                                                             }
                                                                             resolving_job.set(None);
                                                                         });
                                                                     },
                                                                     IconRefreshCw { size: 14 }
-                                                                    span { "Retry" }
+                                                                    span { "{t.modal_retry()}" }
                                                                 }
                                                             }
                                                             span { class: "px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_cls}",
@@ -1823,7 +1820,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                     if job.state == "needs_source_choice" {
                                                         div { class: "pt-3 border-t border-beet-border-subtle space-y-2",
                                                             p { class: "text-[13px] text-beet-text-secondary",
-                                                                "Select a source to download or skip this track:"
+                                                                "{t.activity_select_source_or_skip()}"
                                                             }
                                                             div { class: "flex flex-wrap items-center gap-2",
                                                                 for cand in job.candidates.iter() {
@@ -1842,7 +1839,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                 span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
                                                                                 if cand.is_lossy {
                                                                                     span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                                                                                        "Lossy"
+                                                                                        "{t.activity_lossy_badge()}"
                                                                                     }
                                                                                 }
                                                                             }
@@ -1854,7 +1851,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     disabled: is_resolving,
                                                                     class: "inline-flex items-center h-9 px-3 rounded-[8px] bg-beet-surface hover:bg-beet-crimson-surface border border-beet-border-subtle hover:border-beet-crimson-text/30 text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                                                                     onclick: move |_| resolve_import_job.call((jid_skip.clone(), None)),
-                                                                    "Skip"
+                                                                    "{t.activity_skip()}"
                                                                 }
                                                             }
                                                         }
@@ -1881,7 +1878,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 div { class: "flex items-center justify-between gap-3",
                                     div { class: "flex items-center gap-2 min-w-0",
                                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary truncate",
-                                            "Archival FLAC Upgrades"
+                                            "{t.activity_archival_title()}"
                                         }
                                         if !upgrades.is_empty() {
                                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary shrink-0",
@@ -1898,11 +1895,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             size: 14,
                                             class: if refreshing_upgrades() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { "Refresh" }
+                                        span { "{t.modal_refresh()}" }
                                     }
                                 }
                                 p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    "Lossy fast-acquired tracks automatically queued for lossless archival replacement when Kept or Starred."
+                                    "{t.activity_archival_desc()}"
                                 }
                             }
 
@@ -1912,11 +1909,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     aria_busy: "true",
                                     class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                                     IconLoader { size: 14 }
-                                    span { "Loading archival upgrades..." }
+                                    span { "{t.activity_loading_upgrades()}" }
                                 }
                             } else if upgrades.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    "No archival FLAC upgrade jobs scheduled yet."
+                                    "{t.activity_no_upgrades()}"
                                 }
                             } else {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle",
@@ -1925,23 +1922,23 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             let (badge_cls, status_text) = match job.status {
                                                 ArchivalUpgradeStatus::Completed => (
                                                     "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-                                                    "Upgraded",
+                                                    t.care_upgrade_upgraded(),
                                                 ),
                                                 ArchivalUpgradeStatus::SkippedAlreadyLossless => (
                                                     "bg-beet-leaf-surface border-beet-leaf-solid/25 text-beet-leaf-text",
-                                                    "Already Lossless",
+                                                    t.activity_already_lossless(),
                                                 ),
                                                 ArchivalUpgradeStatus::Searching | ArchivalUpgradeStatus::Downloading => (
                                                     "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-                                                    "Upgrading",
+                                                    t.care_upgrade_upgrading(),
                                                 ),
                                                 ArchivalUpgradeStatus::Queued => (
                                                     "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-                                                    "Queued",
+                                                    t.downloads_state_queued(),
                                                 ),
                                                 ArchivalUpgradeStatus::Failed => (
                                                     "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-                                                    "Failed",
+                                                    t.downloads_state_failed(),
                                                 ),
                                             };
                                             let upgrade_failed = job.status == ArchivalUpgradeStatus::Failed;
@@ -1969,7 +1966,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 "{job.title}"
                                                             }
                                                             p { class: "text-[13px] leading-[1.4] text-beet-text-secondary truncate",
-                                                                "{job.artist} · {job.original_codec.to_ascii_uppercase()} -> FLAC · {friendly_trigger_label(&job.trigger_reason)}"
+                                                                "{job.artist} · {job.original_codec.to_ascii_uppercase()} -> FLAC · {friendly_trigger_label(&job.trigger_reason, t)}"
                                                             }
                                                         }
                                                         span { class: "px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_cls}",
@@ -2001,38 +1998,38 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                 }
                                                                                 let msg = match outcome {
                                                                                     shared::download::ArchivalUpgradeOutcome::Enqueued { .. } => {
-                                                                                        "Archival FLAC upgrade queued"
+                                                                                        t.activity_toast_upgrade_queued()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::AlreadyScheduled { .. } => {
-                                                                                        "Upgrade is already queued or completed"
+                                                                                        t.activity_toast_upgrade_already()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::AlreadyLossless { .. } => {
-                                                                                        "Track is already lossless"
+                                                                                        t.activity_toast_upgrade_lossless()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::SkippedUnmatched => {
-                                                                                        "Could not match this track reliably enough to upgrade safely"
+                                                                                        t.activity_toast_upgrade_no_match()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::SkippedNotKept => {
-                                                                                        "Keep this Discovery track before upgrading"
+                                                                                        t.activity_toast_upgrade_discovery()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::NotFastAcquired => {
-                                                                                        "Track is not eligible for archival upgrade"
+                                                                                        t.activity_toast_upgrade_ineligible()
                                                                                     }
                                                                                     shared::download::ArchivalUpgradeOutcome::Disabled => {
-                                                                                        "Automatic FLAC upgrades are turned off"
+                                                                                        t.activity_toast_upgrade_disabled()
                                                                                     }
                                                                                 };
                                                                                 studio.show_toast(msg);
                                                                             }
                                                                             Err(e) => {
-                                                                                studio.show_toast(format!("Retry failed: {}", friendly_error(&e)));
+                                                                                studio.show_toast(t.activity_retry_failed(friendly_error(&e)));
                                                                             }
                                                                         }
                                                                         retrying_upgrade_id.set(None);
                                                                     });
                                                                 },
                                                                 IconRefreshCw { size: 14 }
-                                                                span { "Retry" }
+                                                                span { "{t.modal_retry()}" }
                                                             }
                                                         }
                                                     }
@@ -2059,7 +2056,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 div { class: "space-y-1",
                                     div { class: "flex items-center gap-2",
                                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                            "Shared Music"
+                                            "{t.share_shared_music()}"
                                         }
                                         if !share_entries.read().is_empty() {
                                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
@@ -2072,18 +2069,18 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                         }
                                     }
                                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                                        "Tracks and albums shared with other household listeners."
+                                        "{t.activity_shares_desc()}"
                                     }
                                 }
                                 div { class: "flex items-center justify-between sm:justify-end gap-2",
                                     div {
                                         role: "group",
-                                        aria_label: "Share direction filter",
+                                        aria_label: t.activity_share_filter_aria(),
                                         class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
-                                        for (dir, label) in [
-                                            (ShareDirection::All, "All"),
-                                            (ShareDirection::Incoming, "Received"),
-                                            (ShareDirection::Outgoing, "Sent"),
+                                        for (dir, dir_key, label) in [
+                                            (ShareDirection::All, "all", t.search_filter_all()),
+                                            (ShareDirection::Incoming, "incoming", t.activity_share_received()),
+                                            (ShareDirection::Outgoing, "outgoing", t.activity_share_sent()),
                                         ] {
                                             {
                                                 let active = share_direction() == dir;
@@ -2094,7 +2091,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                 };
                                                 rsx! {
                                                     button {
-                                                        key: "share-dir-{label}",
+                                                        key: "share-dir-{dir_key}",
                                                         r#type: "button",
                                                         aria_pressed: if active { "true" } else { "false" },
                                                         class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer {cls}",
@@ -2114,7 +2111,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                             size: 14,
                                             class: if share_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { "Refresh" }
+                                        span { "{t.modal_refresh()}" }
                                     }
                                 }
                             }
@@ -2123,19 +2120,19 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 div {
                                     role: "alert",
                                     class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                                    "Could not load shared music history: {err}"
+                                    "{t.activity_err_load_shares(&err)}"
                                 }
                             } else if share_loading() && share_entries.read().is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
                                     IconLoader { size: 14 }
-                                    span { "Loading share history..." }
+                                    span { "{t.activity_loading_shares()}" }
                                 }
                             } else if share_entries.read().is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
                                     match share_direction() {
-                                        ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to share it with another household user's library.",
-                                        ShareDirection::Incoming => "No tracks have been shared with you yet.",
-                                        ShareDirection::Outgoing => "You have not shared any tracks yet.",
+                                        ShareDirection::All => t.activity_no_shares_all(),
+                                        ShareDirection::Incoming => t.activity_no_shares_received(),
+                                        ShareDirection::Outgoing => t.activity_no_shares_sent(),
                                     }
                                 }
                             } else {
@@ -2157,24 +2154,24 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         );
                                                         let (direction_label, dir_cls, detail_text) = if is_migration {
                                                             (
-                                                                "Migrated".to_string(),
+                                                                t.activity_migrated().to_string(),
                                                                 "bg-beet-surface-high border-beet-border-default text-beet-text-primary",
-                                                                Some("Migrated from legacy folder"),
+                                                                Some(t.activity_migrated_from_legacy()),
                                                             )
                                                         } else if is_outgoing {
                                                             (
-                                                                format!("Sent to {}", entry.recipient_username),
+                                                                t.activity_sent_to(&entry.recipient_username),
                                                                 "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
                                                                 None,
                                                             )
                                                         } else {
                                                             (
-                                                                format!("Received from {}", entry.sender_username),
+                                                                t.activity_received_from(&entry.sender_username),
                                                                 "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
                                                                 None,
                                                             )
                                                         };
-                                                        let (_mode_cls, mode_label, mode_tip) = link_mode_badge(entry.link_mode);
+                                                        let (_mode_cls, mode_label, mode_tip) = link_mode_badge(entry.link_mode, t);
                                                         let timestamp = format_share_timestamp(&entry.created_at);
                                                         let subtitle = match (entry.artist.trim(), entry.album.trim()) {
                                                             ("", "") => None,
@@ -2305,9 +2302,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         onclick: move |_| load_more_shares.call(()),
                                                         if share_loading_more() {
                                                             IconLoader { size: 14 }
-                                                            span { "Loading..." }
+                                                            span { "{t.modal_loading()}" }
                                                         } else {
-                                                            span { "Load More Shares" }
+                                                            span { "{t.activity_load_more_shares()}" }
                                                         }
                                                     }
                                                 }

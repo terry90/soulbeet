@@ -2,6 +2,7 @@
 //! and global keyboard shortcut target guards.
 
 use dioxus::prelude::*;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +29,16 @@ impl PaletteCategory {
             Self::Curation => "Curation",
             Self::Mixes => "Mixes & Radio",
             Self::Search => "Catalog",
+        }
+    }
+
+    pub fn label_localized(self, t: Translator) -> &'static str {
+        match self {
+            Self::Navigation => t.palette_cat_navigate(),
+            Self::Playback => t.palette_cat_playback(),
+            Self::Curation => t.palette_cat_curation(),
+            Self::Mixes => t.palette_cat_mixes_radio(),
+            Self::Search => t.palette_cat_catalog(),
         }
     }
 }
@@ -105,7 +116,17 @@ pub fn filter_palette_commands<'a>(
     commands: &'a [PaletteCommand],
     raw_query: &str,
 ) -> Vec<&'a PaletteCommand> {
-    let query = raw_query.trim().to_ascii_lowercase();
+    filter_palette_commands_localized(commands, raw_query, Translator(Locale::En))
+}
+
+/// Locale-aware variant of [`filter_palette_commands`] that also matches against
+/// localized category labels.
+pub fn filter_palette_commands_localized<'a>(
+    commands: &'a [PaletteCommand],
+    raw_query: &str,
+    t: Translator,
+) -> Vec<&'a PaletteCommand> {
+    let query = raw_query.trim().to_lowercase();
     if query.is_empty() {
         return commands.iter().collect();
     }
@@ -115,18 +136,19 @@ pub fn filter_palette_commands<'a>(
         .iter()
         .enumerate()
         .filter_map(|(idx, cmd)| {
-            let label = cmd.label.to_ascii_lowercase();
+            let label = cmd.label.to_lowercase();
             let subtitle = cmd
                 .subtitle
                 .as_deref()
-                .map(str::to_ascii_lowercase)
+                .map(str::to_lowercase)
                 .unwrap_or_default();
             let category = cmd.category.label().to_ascii_lowercase();
+            let localized_category = cmd.category.label_localized(t).to_lowercase();
             let haystack = format!(
-                "{label} {subtitle} {category} {}",
+                "{label} {subtitle} {category} {localized_category} {}",
                 cmd.keywords
                     .iter()
-                    .map(|k| k.to_ascii_lowercase())
+                    .map(|k| k.to_lowercase())
                     .collect::<Vec<_>>()
                     .join(" ")
             );
@@ -184,6 +206,7 @@ fn CommandPaletteDialog(
     on_search_query: Option<EventHandler<String>>,
     on_close: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let mut query = use_signal(String::new);
     let mut selected_idx = use_signal(|| 0usize);
     let id = use_hook(|| format!("cmdk-{}", NEXT_PALETTE_ID.fetch_add(1, Ordering::Relaxed)));
@@ -222,10 +245,11 @@ fn CommandPaletteDialog(
 
     let current_query = query();
     let trimmed_query = current_query.trim().to_string();
-    let filtered: Vec<PaletteCommand> = filter_palette_commands(&commands, &current_query)
-        .into_iter()
-        .cloned()
-        .collect();
+    let filtered: Vec<PaletteCommand> =
+        filter_palette_commands_localized(&commands, &current_query, t)
+            .into_iter()
+            .cloned()
+            .collect();
 
     let has_search_fallback = on_search_query.is_some() && !trimmed_query.is_empty();
     let total_rows = filtered.len() + usize::from(has_search_fallback);
@@ -243,7 +267,7 @@ fn CommandPaletteDialog(
             id: "{id}",
             role: "dialog",
             aria_modal: "true",
-            aria_label: "Command Palette",
+            aria_label: t.palette_aria_label(),
             class: "m-0 h-full w-full max-h-none max-w-none bg-transparent text-inherit backdrop:bg-beet-sunken/75 backdrop:backdrop-blur-sm",
             onmounted: open,
             oncancel: move |evt| {
@@ -266,7 +290,7 @@ fn CommandPaletteDialog(
                             id: "{id}-input",
                             r#type: "text",
                             value: "{current_query}",
-                            placeholder: "Jump to view, control playback, or search catalog…",
+                            placeholder: t.palette_placeholder(),
                             autocomplete: "off",
                             class: "beet-pill-input flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
                             oninput: move |evt| {
@@ -319,11 +343,11 @@ fn CommandPaletteDialog(
                     // Results List
                     div {
                         role: "listbox",
-                        aria_label: "Matching commands",
+                        aria_label: t.palette_matching_aria(),
                         class: "flex-1 min-h-0 max-h-[52dvh] overflow-y-auto studio-scrollbar p-2 space-y-1",
                         if filtered.is_empty() && !has_search_fallback {
                             div { class: "py-10 text-center text-[13px] text-beet-text-tertiary",
-                                "No matching commands."
+                                "{t.palette_no_matches()}"
                             }
                         } else {
                             for (idx, cmd) in filtered.iter().enumerate() {
@@ -349,7 +373,7 @@ fn CommandPaletteDialog(
                                             },
                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                 span { class: "px-1.5 py-0.5 rounded bg-beet-sunken text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider shrink-0",
-                                                    "{cmd.category.label()}"
+                                                    "{cmd.category.label_localized(t)}"
                                                 }
                                                 div { class: "min-w-0",
                                                     p { class: "text-[14px] font-medium truncate text-beet-text-primary",
@@ -398,7 +422,7 @@ fn CommandPaletteDialog(
                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                 IconSearch { size: 15, class: "text-beet-accent-text".to_string() }
                                                 span { class: "text-[14px] font-medium truncate",
-                                                    "Search library & catalog for “{trimmed_query}”"
+                                                    "{t.palette_search_for(&trimmed_query)}"
                                                 }
                                             }
                                             IconArrowRight { size: 15 }
@@ -413,9 +437,9 @@ fn CommandPaletteDialog(
                     div { class: "px-4 py-2 border-t border-beet-border-subtle bg-beet-surface-low flex items-center justify-between text-[11px] tabular-nums-mono text-beet-text-tertiary",
                         span { class: "inline-flex items-center gap-1.5",
                             IconCommand { size: 12 }
-                            "↑↓ Navigate · Enter Run · Esc Close"
+                            "{t.palette_footer_hints()}"
                         }
-                        span { "{filtered.len()} commands" }
+                        span { "{t.palette_command_count(filtered.len() as u64)}" }
                     }
                 }
             }

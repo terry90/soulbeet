@@ -16,6 +16,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.R
+import org.soulbeet.media.LocalizedContext
 
 /**
  * Manages local Android OS notifications for incoming household music shares (`soulbeet_shares`).
@@ -51,13 +53,16 @@ object ShareNotificationManager {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        val nm = localizedCtx.getSystemService(NotificationManager::class.java)
+            ?: context.getSystemService(NotificationManager::class.java)
+            ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            CHANNEL_NAME,
+            localizedCtx.getString(R.string.android_notif_channel_shared_music),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Alerts when household members share music with you"
+            description = localizedCtx.getString(R.string.android_notif_channel_shared_music_desc)
         }
         nm.createNotificationChannel(channel)
     }
@@ -138,12 +143,13 @@ object ShareNotificationManager {
         val cleanNotifId = notificationId.trim()
         val cleanBatchId = batchId.trim()
         if (cleanNotifId.isEmpty() || cleanBatchId.isEmpty()) return false
-        ensureChannel(context)
-        if (!hasPostNotificationsPermission(context)) return false
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        ensureChannel(localizedCtx)
+        if (!hasPostNotificationsPermission(localizedCtx)) return false
 
-        val intent = buildShareIntent(context, cleanBatchId, cleanNotifId)
+        val intent = buildShareIntent(localizedCtx, cleanBatchId, cleanNotifId)
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            localizedCtx,
             requestCodeFor(cleanNotifId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -152,7 +158,7 @@ object ShareNotificationManager {
             putString(EXTRA_NOTIFICATION_ID, cleanNotifId)
             putString(EXTRA_BATCH_ID, cleanBatchId)
         }
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(localizedCtx, CHANNEL_ID)
             .setSmallIcon(org.soulbeet.media.R.drawable.ic_auto_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -191,19 +197,25 @@ object ShareNotificationManager {
         silent: Boolean = false,
     ): Boolean {
         if (count <= 0) return false
-        ensureChannel(context)
-        if (!hasPostNotificationsPermission(context)) return false
+        val localizedCtx = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        ensureChannel(localizedCtx)
+        if (!hasPostNotificationsPermission(localizedCtx)) return false
 
-        val intent = buildNotificationsInboxIntent(context)
+        val intent = buildNotificationsInboxIntent(localizedCtx)
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            localizedCtx,
             SUMMARY_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = if (count == 1) "1 new shared item" else "$count new shared items"
+        val title = localizedCtx.resources.getQuantityString(
+            R.plurals.android_plural_notif_new_shared,
+            count,
+            count,
+        )
         val cleanLines = lines.map { it.trim() }.filter { it.isNotEmpty() }
-        val previewText = cleanLines.firstOrNull() ?: "Tap to view shared music"
+        val previewText = cleanLines.firstOrNull()
+            ?: localizedCtx.getString(R.string.android_notif_tap_view_shared)
         val inboxStyle = NotificationCompat.InboxStyle()
             .setBigContentTitle(title)
         val shownLines = cleanLines.take(MAX_SUMMARY_LINES)
@@ -212,10 +224,12 @@ object ShareNotificationManager {
         }
         val remaining = (count - shownLines.size).coerceAtLeast(0)
         if (remaining > 0 && shownLines.isNotEmpty()) {
-            inboxStyle.setSummaryText("+$remaining more")
+            inboxStyle.setSummaryText(
+                localizedCtx.getString(R.string.android_notif_plus_more, remaining),
+            )
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(localizedCtx, CHANNEL_ID)
             .setSmallIcon(org.soulbeet.media.R.drawable.ic_auto_notification)
             .setContentTitle(title)
             .setContentText(previewText)

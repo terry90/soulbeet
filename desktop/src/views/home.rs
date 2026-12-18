@@ -1,9 +1,9 @@
-//! Desktop Studio Home View — powered directly by local SQLite `SoulbeetCore` (0ms offline).
+//! Desktop Studio Home View: powered directly by local SQLite `SoulbeetCore` (0ms offline).
 
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
-    use_player, ArtFallbackKind, CoverImage, IconCloudCheck, IconCompass, IconDownload,
+    use_i18n, use_player, ArtFallbackKind, CoverImage, IconCloudCheck, IconCompass, IconDownload,
     IconListPlus, IconPlay, IconRefreshCw, IconSparkles, StudioNavSection, TrackRow, TrackRowState,
 };
 
@@ -14,6 +14,7 @@ use crate::desktop_state::{
 
 #[component]
 pub fn HomeView() -> Element {
+    let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
@@ -43,10 +44,10 @@ pub fn HomeView() -> Element {
             div { class: "flex flex-wrap items-center justify-between gap-4",
                 div {
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "Jump Back In"
+                        "{t.home_jump_back_in()}"
                     }
                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
-                        "{data.total_track_count} IN LIBRARY · {data.cached_track_count} CACHED OFFLINE"
+                        "{t.home_desktop_library_stats(data.total_track_count, data.cached_track_count)}"
                     }
                 }
                 div { class: "flex items-center gap-2",
@@ -56,7 +57,7 @@ pub fn HomeView() -> Element {
                             class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text hover:brightness-110 text-[13px] font-semibold cursor-pointer transition-[filter]",
                             onclick: move |_| studio.active_section.set(StudioNavSection::Discover),
                             IconSparkles { size: 14 }
-                            span { "{data.pending_discovery_count} Pending Discovery → Triage" }
+                            span { "{t.home_desktop_pending_triage_cta(data.pending_discovery_count)}" }
                         }
                     }
                     button {
@@ -65,7 +66,7 @@ pub fn HomeView() -> Element {
                         class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| studio.sync_now(false),
                         IconRefreshCw { size: 14 }
-                        span { if sync_st.syncing { "Syncing…" } else { "Sync Now" } }
+                        span { if sync_st.syncing { "{t.discover_syncing()}" } else { "{t.home_desktop_sync_now()}" } }
                     }
                 }
             }
@@ -75,10 +76,10 @@ pub fn HomeView() -> Element {
                 div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     IconCompass { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
                     h3 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "Your local library is empty"
+                        "{t.home_desktop_empty_title()}"
                     }
                     p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
-                        "Run a sync to mirror your Navidrome artists, albums, playlists, and Soulbeet Discovery triage queue for 0ms offline browsing."
+                        "{t.home_desktop_empty_body()}"
                     }
                     button {
                         r#type: "button",
@@ -86,7 +87,7 @@ pub fn HomeView() -> Element {
                         class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
                         onclick: move |_| studio.sync_now(true),
                         IconRefreshCw { size: 15 }
-                        span { "Run Full Sync" }
+                        span { "{t.home_desktop_run_full_sync()}" }
                     }
                 }
             }
@@ -95,7 +96,7 @@ pub fn HomeView() -> Element {
             if !data.recent_albums.is_empty() {
                 section { class: "space-y-3",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Recent Albums"
+                        "{t.home_desktop_recent_albums()}"
                     }
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-3",
                         for album in data.recent_albums.iter() {
@@ -120,8 +121,8 @@ pub fn HomeView() -> Element {
                                             }
                                             button {
                                                 r#type: "button",
-                                                title: format!("Play {}", album.name),
-                                                aria_label: format!("Play {}", album.name),
+                                                title: t.mix_card_play_aria(&album.name),
+                                                aria_label: t.mix_card_play_aria(&album.name),
                                                 class: "absolute bottom-2 right-2 w-9 h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shadow-lg cursor-pointer hover:brightness-105",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
@@ -148,8 +149,8 @@ pub fn HomeView() -> Element {
                                             }
                                             button {
                                                 r#type: "button",
-                                                title: "Pin album offline",
-                                                aria_label: format!("Pin {} offline", album.name),
+                                                title: "{t.home_desktop_pin_album_offline()}",
+                                                aria_label: t.home_desktop_pin_album_aria(&album.name),
                                                 class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
@@ -174,15 +175,15 @@ pub fn HomeView() -> Element {
                 section { class: "space-y-3",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "Starred Favorites"
+                            "{t.home_starred_favorites()}"
                         }
                         div { class: "flex items-center gap-2",
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer",
-                                onclick: move |_| studio.pin_target_offline(PinTarget::Starred, "Starred".into()),
+                                onclick: move |_| studio.pin_target_offline(PinTarget::Starred, t.home_starred_favorites().into()),
                                 IconCloudCheck { size: 13 }
-                                span { "Pin Starred" }
+                                span { "{t.home_desktop_pin_starred()}" }
                             }
                             {
                                 let tracks_play = data.starred_tracks.clone();
@@ -190,9 +191,9 @@ pub fn HomeView() -> Element {
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer",
-                                        onclick: move |_| studio.play_collection(player, tracks_play.clone(), 0, "Starred Favorites"),
+                                        onclick: move |_| studio.play_collection(player, tracks_play.clone(), 0, t.home_starred_favorites()),
                                         IconPlay { size: 12, filled: true }
-                                        span { "Play All" }
+                                        span { "{t.home_desktop_play_all()}" }
                                     }
                                 }
                             }
@@ -250,8 +251,8 @@ pub fn HomeView() -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            title: "Add to playlist",
-                                            aria_label: format!("Add {} to playlist", track.title),
+                                            title: "{t.home_desktop_add_to_playlist()}",
+                                            aria_label: t.home_desktop_add_to_playlist_aria(&track.title),
                                             class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
                                             onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                             IconListPlus { size: 14 }
@@ -268,7 +269,7 @@ pub fn HomeView() -> Element {
             if !data.recent_tracks.is_empty() {
                 section { class: "space-y-3",
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                        "Recently Played & Added"
+                        "{t.home_desktop_recently_played_added()}"
                     }
                     div { class: "space-y-1", role: "list",
                         for (idx, track) in data.recent_tracks.iter().take(12).enumerate() {
@@ -324,8 +325,8 @@ pub fn HomeView() -> Element {
                                         if can_add_playlist {
                                             button {
                                                 r#type: "button",
-                                                title: "Add to playlist",
-                                                aria_label: format!("Add {} to playlist", track.title),
+                                                title: "{t.home_desktop_add_to_playlist()}",
+                                                aria_label: "{t.home_desktop_add_to_playlist_aria(&track.title)}",
                                                 class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
                                                 onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                                 IconListPlus { size: 14 }

@@ -5,6 +5,7 @@ use shared::library_care::{
     DirectTagEdits, RetagCandidateChoice, TrackInspectView, TrackRetagMode, TrackRetagRequest,
     TrackRetagResponse,
 };
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     friendly_error, use_auth, IconCheck, IconLoader, IconPencil, IconRefreshCw, IconShieldAlert,
@@ -17,31 +18,31 @@ enum RetagTab {
     FindBetterMatch,
 }
 
-fn retag_status_badge(status: &str) -> (&'static str, &'static str) {
+fn retag_status_badge(t: Translator, status: &str) -> (&'static str, &'static str) {
     match status {
         "would_retag" => (
             "bg-beet-accent-surface border-beet-accent/30 text-beet-accent-text",
-            "Ready to update",
+            t.care_retag_ready_update(),
         ),
         "retagged" => (
             "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-            "Saved",
+            t.care_retag_saved(),
         ),
         "retagged_relocated" => (
             "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-            "Saved & organized",
+            t.care_retag_saved_organized(),
         ),
         "retagged_pending_scan" => (
             "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
-            "Saved (refreshing)",
+            t.care_retag_saved_refreshing(),
         ),
         "error" => (
             "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-            "Could not update",
+            t.care_retag_could_not_update(),
         ),
         _ => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "Updated",
+            t.care_retag_updated(),
         ),
     }
 }
@@ -65,6 +66,7 @@ pub fn TrackRetagModal(
     #[props(default)] on_saved: Option<EventHandler<TrackRetagResponse>>,
 ) -> Element {
     let auth = use_auth();
+    let t = use_i18n();
     let song_id_for_load = song_id.clone();
 
     let mut active_tab = use_signal(|| RetagTab::EditDetails);
@@ -150,7 +152,7 @@ pub fn TrackRetagModal(
         if !yr_raw.is_empty() {
             let parsed = yr_raw
                 .parse::<u32>()
-                .map_err(|_| "Year must be a valid number (for example 1997).".to_string())?;
+                .map_err(|_| t.care_retag_invalid_year().to_string())?;
             if Some(parsed) != view.year {
                 edits.year = Some(parsed);
             }
@@ -159,7 +161,7 @@ pub fn TrackRetagModal(
         if !trk_raw.is_empty() {
             let parsed = trk_raw
                 .parse::<u32>()
-                .map_err(|_| "Track number must be a whole number.".to_string())?;
+                .map_err(|_| t.care_retag_invalid_track().to_string())?;
             if Some(parsed) != view.track_number {
                 edits.track_number = Some(parsed);
             }
@@ -168,7 +170,7 @@ pub fn TrackRetagModal(
         if !disc_raw.is_empty() {
             let parsed = disc_raw
                 .parse::<u32>()
-                .map_err(|_| "Disc number must be a whole number.".to_string())?;
+                .map_err(|_| t.care_retag_invalid_disc().to_string())?;
             if Some(parsed) != view.disc_number {
                 edits.disc_number = Some(parsed);
             }
@@ -189,7 +191,7 @@ pub fn TrackRetagModal(
         let mode = match active_tab() {
             RetagTab::EditDetails => match build_direct_edits(&view) {
                 Ok(edits) if edits.is_empty() => {
-                    action_error.set(Some("Change at least one field before saving.".into()));
+                    action_error.set(Some(t.care_retag_change_one().to_string()));
                     return;
                 }
                 Ok(edits) => TrackRetagMode::Direct(edits),
@@ -231,7 +233,7 @@ pub fn TrackRetagModal(
                         preview_response.set(Some(resp.clone()));
                         if any_succeeded {
                             success_notice
-                                .set(Some("Track details updated and saved cleanly.".into()));
+                                .set(Some(t.care_retag_saved_toast().to_string()));
                             if let Some(cb) = on_saved {
                                 cb.call(resp);
                             }
@@ -240,9 +242,7 @@ pub fn TrackRetagModal(
                                 .entries
                                 .iter()
                                 .find_map(|e| e.error.clone())
-                                .unwrap_or_else(|| {
-                                    "Could not update tags for this track right now.".to_string()
-                                });
+                                .unwrap_or_else(|| t.care_retag_failed().to_string());
                             action_error.set(Some(first_err));
                         }
                     }
@@ -263,7 +263,7 @@ pub fn TrackRetagModal(
     let subtitle = current_inspect
         .as_ref()
         .map(|v| format!("{} · {}", v.title, v.artist))
-        .unwrap_or_else(|| "Inspecting track details...".to_string());
+        .unwrap_or_else(|| t.care_retag_inspecting().to_string());
 
     rsx! {
         Modal {
@@ -280,7 +280,7 @@ pub fn TrackRetagModal(
                     }
                     div { class: "min-w-0",
                         h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
-                            "Fix Metadata & Match"
+                            "{t.care_retag_title()}"
                         }
                         p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                             "{subtitle}"
@@ -295,7 +295,7 @@ pub fn TrackRetagModal(
                         disabled: submitting(),
                         class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                         onclick: move |_| on_close.call(()),
-                        "Close"
+                        "{t.modal_close()}"
                     }
                     if editable {
                         div { class: "flex flex-wrap items-center gap-2 ml-auto",
@@ -311,9 +311,9 @@ pub fn TrackRetagModal(
                                 }
                                 span {
                                     if active_tab() == RetagTab::FindBetterMatch {
-                                        "Find Matches"
+                                        "{t.care_retag_find_matches()}"
                                     } else {
-                                        "Preview Changes"
+                                        "{t.care_preview_changes()}"
                                     }
                                 }
                             }
@@ -324,10 +324,10 @@ pub fn TrackRetagModal(
                                 onclick: move |_| run_retag(false),
                                 if submitting() {
                                     IconLoader { size: 13 }
-                                    span { "Saving..." }
+                                    span { "{t.modal_saving()}" }
                                 } else {
                                     IconCheck { size: 14 }
-                                    span { "Apply Changes" }
+                                    span { "{t.care_retag_apply()}" }
                                 }
                             }
                         }
@@ -338,7 +338,7 @@ pub fn TrackRetagModal(
             if loading() {
                 div { class: "py-10 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                     IconLoader { size: 16 }
-                    span { "Loading track details..." }
+                    span { "{t.care_retag_loading()}" }
                 }
             } else if let Some(err) = load_error() {
                 div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
@@ -350,16 +350,16 @@ pub fn TrackRetagModal(
                     if !view.is_own_folder {
                         div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 p-3 flex items-start gap-2.5 text-[12px] text-beet-gold",
                             IconShieldAlert { size: 15, class: "shrink-0 mt-0.5".to_string() }
-                            p { "This track lives in another library folder you do not own, so its tags are read-only here." }
+                            p { "{t.care_retag_readonly()}" }
                         }
                     } else if view.is_pending_discovery {
                         div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 p-3 flex items-start gap-2.5 text-[12px] text-beet-gold",
                             IconShieldAlert { size: 15, class: "shrink-0 mt-0.5".to_string() }
-                            p { "Keep this discovery pick in your permanent library before editing its tags." }
+                            p { "{t.care_retag_discovery_note()}" }
                         }
                     } else if view.visible_to_other_users {
                         div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-3 text-[12px] text-beet-text-secondary leading-relaxed",
-                            "Shared with other household listeners. Soulbeet automatically makes a separate copy of your file before updating tags so nobody else's copy is affected."
+                            "{t.care_retag_shared_cow()}"
                         }
                     }
 
@@ -377,7 +377,7 @@ pub fn TrackRetagModal(
                                 preview_response.set(None);
                                 action_error.set(None);
                             },
-                            "Edit Details"
+                            "{t.care_retag_tab_edit()}"
                         }
                         button {
                             r#type: "button",
@@ -392,7 +392,7 @@ pub fn TrackRetagModal(
                                 action_error.set(None);
                             },
                             IconSparkles { size: 12 }
-                            "Find Better Match"
+                            "{t.care_retag_tab_match()}"
                         }
                     }
 
@@ -419,19 +419,19 @@ pub fn TrackRetagModal(
                                 "px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 text-beet-gold"
                             },
                             if view.has_musicbrainz_match {
-                                "Verified catalog match"
+                                "{t.care_retag_verified()}"
                             } else {
-                                "Unmatched metadata"
+                                "{t.care_retag_unmatched()}"
                             }
                         }
                         if view.has_cover_art {
                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary",
-                                "Has cover art"
+                                "{t.care_retag_has_art()}"
                             }
                         }
                         if view.has_synced_lyrics {
                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary",
-                                "Has lyrics"
+                                "{t.care_retag_has_lyrics()}"
                             }
                         }
                     }
@@ -439,7 +439,7 @@ pub fn TrackRetagModal(
                     if active_tab() == RetagTab::EditDetails {
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
                             label { class: "space-y-1",
-                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Title" }
+                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_title()}" }
                                 input {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
@@ -449,7 +449,7 @@ pub fn TrackRetagModal(
                                 }
                             }
                             label { class: "space-y-1",
-                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Artist" }
+                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_artist()}" }
                                 input {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
@@ -459,7 +459,7 @@ pub fn TrackRetagModal(
                                 }
                             }
                             label { class: "space-y-1",
-                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Album" }
+                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_album()}" }
                                 input {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
@@ -469,7 +469,7 @@ pub fn TrackRetagModal(
                                 }
                             }
                             label { class: "space-y-1",
-                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Album Artist" }
+                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_album_artist()}" }
                                 input {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
@@ -479,7 +479,7 @@ pub fn TrackRetagModal(
                                 }
                             }
                             label { class: "space-y-1",
-                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Genre" }
+                                span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_genre()}" }
                                 input {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
@@ -490,7 +490,7 @@ pub fn TrackRetagModal(
                             }
                             div { class: "grid grid-cols-3 gap-2",
                                 label { class: "space-y-1",
-                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Year" }
+                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_year()}" }
                                     input {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
@@ -500,7 +500,7 @@ pub fn TrackRetagModal(
                                     }
                                 }
                                 label { class: "space-y-1",
-                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Track #" }
+                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_track_num()}" }
                                     input {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
@@ -510,7 +510,7 @@ pub fn TrackRetagModal(
                                     }
                                 }
                                 label { class: "space-y-1",
-                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "Disc #" }
+                                    span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_disc_num()}" }
                                     input {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
@@ -524,7 +524,7 @@ pub fn TrackRetagModal(
                     } else {
                         div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
                             p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                                "Look up the best matching release on MusicBrainz to fill in accurate titles, years, and catalog details. Verified matches also unlock automatic lossless upgrades."
+                                "{t.care_retag_mb_hint()}"
                             }
                             if view.album_id.is_some() {
                                 label { class: "inline-flex items-center gap-2 text-[13px] text-beet-text-primary cursor-pointer",
@@ -538,7 +538,7 @@ pub fn TrackRetagModal(
                                             preview_response.set(None);
                                         },
                                     }
-                                    span { "Match the whole album together" }
+                                    span { "{t.care_retag_whole_album()}" }
                                 }
                             }
                         }
@@ -559,11 +559,11 @@ pub fn TrackRetagModal(
                                     disabled: !can_relocate || submitting(),
                                     onchange: move |e| relocate.set(e.checked()),
                                 }
-                                span { "Keep folders and filenames organized to match updated tags" }
+                                span { "{t.care_retag_organize_files()}" }
                             }
                             if !can_relocate {
                                 p { class: "text-[11px] text-beet-text-tertiary pl-6",
-                                    "File moves are turned off until Automatic Library Refresh is set up in Settings > System & Health."
+                                    "{t.care_retag_moves_off()}"
                                 }
                             }
                         }
@@ -587,14 +587,14 @@ pub fn TrackRetagModal(
                         div { class: "space-y-2.5",
                             p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                 if resp.dry_run {
-                                    "Preview Results"
+                                    "{t.care_retag_preview_results()}"
                                 } else {
-                                    "Saved Updates"
+                                    "{t.care_retag_saved_updates()}"
                                 }
                             }
                             for entry in resp.entries.iter() {
                                 {
-                                    let (pill_cls, pill_label) = retag_status_badge(&entry.status);
+                                    let (pill_cls, pill_label) = retag_status_badge(t, &entry.status);
                                     let display_title = if entry.title.trim().is_empty() {
                                         view.title.as_str()
                                     } else {
@@ -640,7 +640,7 @@ pub fn TrackRetagModal(
                                                 if !choices.candidates.is_empty() {
                                                     div { class: "space-y-1.5 pt-1",
                                                         p { class: "text-[11px] font-medium text-beet-text-tertiary",
-                                                            "Select a release match to apply:"
+                                                            "{t.care_retag_select_release()}"
                                                         }
                                                         for cand in choices.candidates.iter().take(6) {
                                                             {
@@ -658,16 +658,16 @@ pub fn TrackRetagModal(
                                                                     cand.album.clone(),
                                                                     cand.year.map(|y| y.to_string()),
                                                                     cand.country.clone(),
-                                                                    cand.tracks.map(|t| format!("{}/{} tracks", t.matched, t.total)),
+                                                                    cand.tracks.map(|tr| t.care_retag_matched_tracks(tr.total as u64, tr.matched)),
                                                                 ]
                                                                 .into_iter()
                                                                 .flatten()
                                                                 .collect::<Vec<_>>()
                                                                 .join(" · ");
                                                                 let quality_tag = if cand.per_mille >= 960 {
-                                                                    Some("Exact match")
+                                                                    Some(t.care_retag_exact_match())
                                                                 } else if cand.per_mille >= 850 {
-                                                                    Some("Close match")
+                                                                    Some(t.care_retag_close_match())
                                                                 } else {
                                                                     None
                                                                 };

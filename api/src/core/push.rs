@@ -21,7 +21,7 @@ use p256::{
 };
 use reqwest::redirect::Policy;
 use sha2::Sha256;
-use shared::notifications::UserNotificationDto;
+use shared::notifications::{ShareNotificationPayload, UserNotificationDto};
 use sqlx::SqlitePool;
 use tracing::{debug, warn};
 use url::{Host, Url};
@@ -74,6 +74,33 @@ pub(crate) struct ValidatedSubscription {
     pub p256dh: String,
     pub auth: String,
     pub user_agent: Option<String>,
+    pub locale: Option<String>,
+}
+
+/// Resolves the effective locale for a Web Push notification using the precedence:
+/// `user_settings.locale -> push_subscriptions.locale -> Locale::En`.
+pub fn resolve_push_locale(
+    user_locale: Option<&str>,
+    sub_locale: Option<&str>,
+) -> soulbeet_i18n::Locale {
+    for candidate in [user_locale, sub_locale].into_iter().flatten() {
+        if let Some(locale) = soulbeet_i18n::Locale::from_bcp47(candidate) {
+            if !locale.is_pseudo() {
+                return locale;
+            }
+        }
+    }
+    soulbeet_i18n::Locale::En
+}
+
+fn normalize_subscription_locale(raw: Option<&str>) -> Option<String> {
+    let tag = raw?.trim();
+    if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    soulbeet_i18n::Locale::from_bcp47(tag)
+        .filter(|loc| !loc.is_pseudo())
+        .map(|loc| loc.bcp47().to_string())
 }
 
 /// Decodes a base64url string (accepting optional trailing `=` padding).
@@ -91,6 +118,7 @@ pub(crate) fn validate_subscription(
     p256dh: &str,
     auth: &str,
     user_agent: Option<&str>,
+    locale: Option<&str>,
 ) -> Result<ValidatedSubscription, String> {
     let platform = platform.trim();
     if platform != "web" && platform != "android_unifiedpush" {
@@ -152,12 +180,15 @@ pub(crate) fn validate_subscription(
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, MAX_USER_AGENT_CHARS, false));
 
+    let cleaned_locale = normalize_subscription_locale(locale);
+
     Ok(ValidatedSubscription {
         platform: platform.to_string(),
         endpoint: endpoint.to_string(),
         p256dh: URL_SAFE_NO_PAD.encode(&p256dh_bytes),
         auth: URL_SAFE_NO_PAD.encode(&auth_bytes),
         user_agent: cleaned_ua,
+        locale: cleaned_locale,
     })
 }
 
@@ -476,14 +507,83 @@ pub(crate) fn encrypt_aes128gcm(
     encrypt_aes128gcm_with_params(&ua_pub_bytes, &auth_bytes, &as_secret, &salt, plaintext)
 }
 
-/// Builds the compact JSON payload sent via Web Push, respecting the 3500-byte ceiling.
-pub(crate) fn build_push_payload_bytes(
+/// Renders a localized `(title, body)` for a [`ShareNotificationPayload`] in `locale`.
+pub(crate) fn format_share_notification(
+    payload: &ShareNotificationPayload,
+    locale: soulbeet_i18n::Locale,
+) -> (String, String) {
+    let t = soulbeet_i18n::Translator(locale);
+    let sender = {
+        let s = payload.sender_username.trim();
+        if s.is_empty() {
+            t.notifications_someone()
+        } else {
+            s
+        }
+    };
+    let lead_title = {
+        let s = payload.lead_title.trim();
+        if s.is_empty() {
+            t.notifications_untitled_track()
+        } else {
+            s
+        }
+    };
+    let lead_artist = {
+        let s = payload.lead_artist.trim();
+        if s.is_empty() {
+            t.notifications_unknown_artist()
+        } else {
+            s
+        }
+    };
+    let lead_album = {
+        let s = payload.lead_album.trim();
+        if s.is_empty() {
+            t.notifications_album_fallback()
+        } else {
+            s
+        }
+    };
+    let n = payload.track_count as u64;
+
+    if payload.is_album {
+        let title = t.notifications_share_album_title(sender);
+        let body = if payload.already_owned_count > 0 {
+            t.notifications_share_album_body_new_tracks(n, lead_album, lead_artist)
+        } else if n > 1 {
+            t.notifications_share_album_body_tracks(n, lead_album, lead_artist)
+        } else {
+            t.notifications_share_album_body_plain(lead_album, lead_artist)
+        };
+        (title, body)
+    } else if n <= 1 {
+        (
+            t.notifications_share_track_title(sender),
+            t.notifications_share_track_body(lead_title, lead_artist),
+        )
+    } else {
+        (
+            t.notifications_share_tracks_title(n, sender),
+            t.notifications_share_multi_body(n - 1, lead_title),
+        )
+    }
+}
+
+/// Builds the compact JSON payload sent via Web Push in `locale`, respecting the 3500-byte ceiling.
+pub(crate) fn build_push_payload_bytes_for_locale(
     recipient_user_id: &str,
     notification: &UserNotificationDto,
+    locale: soulbeet_i18n::Locale,
 ) -> Result<Vec<u8>, String> {
-    let title = truncate_chars(&notification.title, MAX_TITLE_CHARS, true);
-    let body = truncate_chars(&notification.body, MAX_BODY_CHARS, true);
-    let batch_id = notification.share_payload().map(|p| p.batch_id);
+    let share_payload = notification.share_payload();
+    let (raw_title, raw_body) = match &share_payload {
+        Some(payload) => format_share_notification(payload, locale),
+        None => (notification.title.clone(), notification.body.clone()),
+    };
+    let title = truncate_chars(&raw_title, MAX_TITLE_CHARS, true);
+    let body = truncate_chars(&raw_body, MAX_BODY_CHARS, true);
+    let batch_id = share_payload.map(|p| p.batch_id);
     let url = match &batch_id {
         Some(bid) => format!("/shared/{bid}?notif={}", notification.id),
         None => "/".to_string(),
@@ -505,6 +605,15 @@ pub(crate) fn build_push_payload_bytes(
         ));
     }
     Ok(bytes)
+}
+
+/// Builds the compact JSON payload sent via Web Push in English, respecting the 3500-byte ceiling.
+#[allow(dead_code)]
+pub(crate) fn build_push_payload_bytes(
+    recipient_user_id: &str,
+    notification: &UserNotificationDto,
+) -> Result<Vec<u8>, String> {
+    build_push_payload_bytes_for_locale(recipient_user_id, notification, soulbeet_i18n::Locale::En)
 }
 
 /// Applies push delivery status accounting rules to `push_subscriptions`:
@@ -681,13 +790,15 @@ pub(crate) async fn dispatch_notification_push_in(
         }
     };
 
-    let plaintext = match build_push_payload_bytes(&recipient_user_id, &notification) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!("Could not build Web Push payload: {e}");
-            return;
-        }
-    };
+    let user_locale: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT locale FROM user_settings WHERE user_id = ?",
+    )
+    .bind(&recipient_user_id)
+    .fetch_optional(&db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
 
     let subject = current_vapid_subject();
     let now = chrono::Utc::now().timestamp();
@@ -696,12 +807,23 @@ pub(crate) async fn dispatch_notification_push_in(
         let db = &db;
         let keypair = &keypair;
         let subject = &subject;
-        let plaintext = &plaintext;
+        let recipient_user_id = &recipient_user_id;
+        let notification = &notification;
+        let user_locale = user_locale.as_deref();
         async move {
+            let locale = resolve_push_locale(user_locale, sub.locale.as_deref());
+            let plaintext =
+                match build_push_payload_bytes_for_locale(recipient_user_id, notification, locale) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        warn!("Could not build Web Push payload for subscription {}: {e}", sub.id);
+                        return;
+                    }
+                };
             let Ok(_permit) = PUSH_DISPATCH_SEMAPHORE.acquire().await else {
                 return;
             };
-            send_single_push_with_client(db, client, keypair, subject, &sub, plaintext, now).await;
+            send_single_push_with_client(db, client, keypair, subject, &sub, &plaintext, now).await;
         }
     });
 
@@ -897,14 +1019,16 @@ mod tests {
         let valid_p256 = secret_key_to_public_b64(&ua_secret);
         let valid_auth = URL_SAFE_NO_PAD.encode([1u8; 16]);
 
-        assert!(validate_subscription(
+        let validated = validate_subscription(
             "web",
             "https://fcm.googleapis.com/fcm/send/token-1",
             &valid_p256,
             &valid_auth,
             Some("Firefox/130"),
+            Some("fr-CA"),
         )
-        .is_ok());
+        .unwrap();
+        assert_eq!(validated.locale.as_deref(), Some("fr"));
 
         for bad_endpoint in [
             "http://fcm.googleapis.com/fcm/send/1",
@@ -920,7 +1044,8 @@ mod tests {
             "",
         ] {
             assert!(
-                validate_subscription("web", bad_endpoint, &valid_p256, &valid_auth, None).is_err(),
+                validate_subscription("web", bad_endpoint, &valid_p256, &valid_auth, None, None)
+                    .is_err(),
                 "expected rejection for {bad_endpoint}"
             );
         }
@@ -931,7 +1056,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &valid_p256,
             &valid_auth,
-            None
+            None,
+            None,
         )
         .is_err());
         assert!(validate_subscription(
@@ -939,7 +1065,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &URL_SAFE_NO_PAD.encode([4u8; 65]),
             &valid_auth,
-            None
+            None,
+            None,
         )
         .is_err());
         assert!(validate_subscription(
@@ -947,7 +1074,8 @@ mod tests {
             "https://fcm.googleapis.com/fcm/send/1",
             &valid_p256,
             &URL_SAFE_NO_PAD.encode([1u8; 12]),
-            None
+            None,
+            None,
         )
         .is_err());
     }
@@ -970,6 +1098,7 @@ mod tests {
             "https://push.example/1",
             &pub_b64,
             &auth_b64,
+            None,
             None,
             100,
         )
@@ -1029,6 +1158,7 @@ mod tests {
             &kp2.public_key_b64,
             &URL_SAFE_NO_PAD.encode([3u8; 16]),
             None,
+            None,
             100,
         )
         .await
@@ -1069,6 +1199,7 @@ mod tests {
                 &pub_b64,
                 &auth_b64,
                 None,
+                None,
                 100,
             )
             .await
@@ -1092,5 +1223,118 @@ mod tests {
         let after = push_subscription::list_for_user_in(&db, "u1").await.unwrap();
         assert_eq!(after.len(), 3);
         assert!(after.iter().all(|s| s.failure_count == 1));
+    }
+
+    #[test]
+    fn resolve_push_locale_precedence() {
+        use soulbeet_i18n::Locale;
+
+        // user_settings.locale takes priority over subscription.locale.
+        assert_eq!(resolve_push_locale(Some("fr"), Some("de")), Locale::Fr);
+        assert_eq!(resolve_push_locale(Some("es-MX"), Some("de")), Locale::Es);
+        // Falls back to subscription.locale when user_settings.locale is None or invalid/pseudo.
+        assert_eq!(resolve_push_locale(None, Some("de-AT")), Locale::De);
+        assert_eq!(resolve_push_locale(Some("xx"), Some("fr")), Locale::Fr);
+        assert_eq!(
+            resolve_push_locale(Some("en-x-pseudo"), Some("es")),
+            Locale::Es
+        );
+        // Falls back to Locale::En when neither is valid.
+        assert_eq!(resolve_push_locale(None, None), Locale::En);
+        assert_eq!(resolve_push_locale(Some("xx"), Some("pseudo")), Locale::En);
+    }
+
+    #[test]
+    fn localized_push_payloads_render_across_fr_de_es_ru() {
+        use shared::notifications::NotificationKind;
+        use soulbeet_i18n::Locale;
+
+        let album_payload = ShareNotificationPayload {
+            batch_id: "b-1".into(),
+            sender_user_id: "u-alice".into(),
+            sender_username: "alice".into(),
+            is_album: true,
+            track_count: 5,
+            already_owned_count: 1,
+            lead_title: "Teardrop".into(),
+            lead_artist: "Massive Attack".into(),
+            lead_album: "Mezzanine".into(),
+            lead_song_id: Some("s-1".into()),
+            cover_art_id: Some("s-1".into()),
+        };
+        let album_dto = UserNotificationDto {
+            id: "n-1".into(),
+            kind: NotificationKind::ShareReceived,
+            title: "alice shared an album".into(),
+            body: "Mezzanine · Massive Attack (5 new tracks)".into(),
+            payload: serde_json::to_value(&album_payload).unwrap(),
+            created_at: "2026-12-12T12:00:00Z".into(),
+            read_at: None,
+        };
+
+        let cases = [
+            (
+                Locale::Fr,
+                "alice a partagé un album",
+                "Mezzanine · Massive Attack (5 nouveaux titres)",
+            ),
+            (
+                Locale::De,
+                "alice hat ein Album geteilt",
+                "Mezzanine · Massive Attack (5 neue Titel)",
+            ),
+            (
+                Locale::Es,
+                "alice compartió un álbum",
+                "Mezzanine · Massive Attack (5 canciones nuevas)",
+            ),
+            (
+                Locale::Ru,
+                "alice поделился альбомом",
+                "Mezzanine · Massive Attack (5 новых треков)",
+            ),
+        ];
+        for (locale, expected_title, expected_body) in cases {
+            let bytes = build_push_payload_bytes_for_locale("u-bob", &album_dto, locale).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v["title"], expected_title, "locale={locale:?}");
+            assert_eq!(v["body"], expected_body, "locale={locale:?}");
+            assert_eq!(v["url"], "/shared/b-1?notif=n-1");
+        }
+
+        // Verify Russian 4-form CLDR pluralization for multi-track shares (2 -> трека, 5 -> треков).
+        let multi_2 = UserNotificationDto {
+            payload: serde_json::to_value(ShareNotificationPayload {
+                is_album: false,
+                track_count: 2,
+                already_owned_count: 0,
+                ..album_payload.clone()
+            })
+            .unwrap(),
+            ..album_dto.clone()
+        };
+        let ru_2: serde_json::Value = serde_json::from_slice(
+            &build_push_payload_bytes_for_locale("u-bob", &multi_2, Locale::Ru).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ru_2["title"], "alice поделился: 2 трека");
+        assert_eq!(ru_2["body"], "Teardrop и ещё 1");
+
+        let single_track = UserNotificationDto {
+            payload: serde_json::to_value(ShareNotificationPayload {
+                is_album: false,
+                track_count: 1,
+                already_owned_count: 0,
+                ..album_payload
+            })
+            .unwrap(),
+            ..album_dto
+        };
+        let fr_1: serde_json::Value = serde_json::from_slice(
+            &build_push_payload_bytes_for_locale("u-bob", &single_track, Locale::Fr).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fr_1["title"], "alice a partagé un titre");
+        assert_eq!(fr_1["body"], "Teardrop · Massive Attack");
     }
 }

@@ -1,0 +1,200 @@
+{
+  "player.queue_title": {
+    "slot": "panel_title",
+    "max_chars": 20,
+    "context": "Title for the playback queue drawer or sheet"
+  },
+  "player.queue_short": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Compact button label for Queue in tight 5-column mobile Now Playing utility row"
+  },
+  "player.lyrics": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Button label to show track lyrics"
+  },
+  "player.devices": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Button label to open the remote Connect device picker"
+  },
+  "player.radio": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Button label to start track radio"
+  },
+  "player.share": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Button label to share the current track or album"
+  },
+  "player.inspect": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Button label to inspect audio stream and metadata details"
+  },
+  "player.inspector_tab": {
+    "slot": "now_playing_utility",
+    "max_chars": 14,
+    "context": "Drawer tab label for Track Inspector"
+  },
+  "player.play_here": {
+    "slot": "device_action",
+    "max_chars": 24,
+    "context": "Action to transfer remote playback back to this device"
+  },
+  "player.local": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Badge indicating audio is playing locally on this device"
+  },
+  "player.lossless": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Audio quality badge for lossless playback",
+    "protected_terms": ["Lossless"]
+  },
+  "player.play": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Play transport button label"
+  },
+  "player.pause": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Pause transport button label"
+  },
+  "player.next": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Next track transport button label"
+  },
+  "player.previous": {
+    "slot": "player_control",
+    "max_chars": 16,
+    "context": "Previous track transport button label"
+  },
+  "player.now_playing": {
+    "slot": "panel_title",
+    "max_chars": 24,
+    "context": "Heading for the active playback view"
+  },
+  "player.now_playing_upper": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase header label inside mobile Now Playing sheet"
+  },
+  "player.playing_on": {
+    "slot": "status_banner",
+    "max_chars": 40,
+    "context": "Banner showing which remote Connect device is currently playing"
+  },
+  "player.track_count": {
+    "slot": "metadata_count",
+    "max_chars": 24,
+    "context": "Pluralized track count label"
+  },
+  "player.queue_summary": {
+    "slot": "status_subtitle",
+    "max_chars": 56,
+    "context": "Pluralized summary of tracks queued from a named playlist"
+  },
+  "player.source_notice": {
+    "slot": "inspector_note",
+    "max_chars": 80,
+    "context": "Rich-text audio pipeline notice showing quality and backend",
+    "tags": ["strong", "code"]
+  },
+  "player.connect_brand": {
+    "slot": "panel_title",
+    "max_chars": 24,
+    "context": "Brand heading for multi-device Connect popover",
+    "protected_terms": ["Soulbeet"]
+  },
+  "player.connect_offline_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase badge when Connect hub is offline"
+  },
+  "player.connect_online_count": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase badge showing count of online Connect devices"
+  },
+  "player.connect_this_device": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Parenthetical badge indicating the current device in Connect list"
+  },
+  "player.connect_active_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase badge for active Connect playback device"
+  },
+  "player.connect_controlling_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase badge for remotely controlled Connect device"
+  },
+  "player.connect_transfer": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact button to transfer playback to another Connect device"
+  },
+  "player.keep": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Discovery curation button to keep track in library"
+  },
+  "player.drop": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Discovery curation button to drop/dismiss track"
+  },
+  "player.preview_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact badge for Discovery preview playback"
+  },
+  "player.in_queue_count": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase queue header showing total queued track count"
+  },
+  "player.shuffled_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Uppercase badge shown in queue header when shuffle is active"
+  },
+  "player.endless_on": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact switch state label when Endless mode is active"
+  },
+  "player.endless_off": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact switch state label when Endless mode is inactive"
+  },
+  "player.endless_feel_tight": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Endless feel selector option: close to current sound"
+  },
+  "player.endless_feel_balanced": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Endless feel selector option: balanced drift"
+  },
+  "player.endless_feel_adventurous": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Endless feel selector option: broader discovery"
+  },
+  "player.disc_badge": {
+    "slot": "compact_pill",
+    "max_chars": 18,
+    "context": "Compact uppercase pill indicating a Discovery track in queue row"
+  }
+}

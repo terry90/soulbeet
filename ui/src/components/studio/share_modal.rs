@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use api::{ShareResultEntryDto, ShareTracksInput, ShareTracksResponseDto};
 use dioxus::prelude::*;
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
     friendly_error, use_auth, IconCheck, IconDisc3, IconLoader, IconMusic, IconShare2, Modal,
@@ -29,24 +30,32 @@ pub enum ShareModalTarget {
 
 /// Formats a single share entry into a human-friendly outcome message.
 pub fn format_share_entry_summary(entry: &ShareResultEntryDto) -> String {
+    format_share_entry_summary_localized(entry, Translator(Locale::En))
+}
+
+/// Locale-aware variant of [`format_share_entry_summary`].
+pub fn format_share_entry_summary_localized(
+    entry: &ShareResultEntryDto,
+    t: Translator,
+) -> String {
     match entry.status.as_str() {
         "shared" => {
             let mode_detail = match entry.link_mode.as_deref() {
-                Some("hardlink") | Some("reflink") => "no extra storage used",
-                Some("copy") => "copy",
+                Some("hardlink") | Some("reflink") => t.share_mode_no_extra(),
+                Some("copy") => t.share_mode_copy(),
                 Some(other) => other,
-                None => "linked",
+                None => t.share_mode_linked(),
             };
-            format!("Shared with {} ({mode_detail})", entry.recipient_username)
+            t.share_outcome_shared(&entry.recipient_username, mode_detail)
         }
-        "would_share" => format!("Would share with {}", entry.recipient_username),
-        "already_in_library" => format!("Already in {}'s library", entry.recipient_username),
+        "would_share" => t.share_outcome_would_share(&entry.recipient_username),
+        "already_in_library" => t.share_outcome_already(&entry.recipient_username),
         _ => {
             let reason = entry
                 .error
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Could not share track");
+                .unwrap_or_else(|| t.share_outcome_failed_fallback());
             format!("{}: {reason}", entry.recipient_username)
         }
     }
@@ -114,28 +123,35 @@ fn summarize_by_recipient(entries: &[ShareResultEntryDto]) -> Vec<RecipientBatch
     out
 }
 
+#[cfg(test)]
 fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
+    format_recipient_batch_line_localized(summary, Translator(Locale::En))
+}
+
+fn format_recipient_batch_line_localized(
+    summary: &RecipientBatchSummary,
+    t: Translator,
+) -> String {
     let mut parts = Vec::new();
     if summary.shared > 0 {
         let mode_label = match summary.link_modes.as_slice() {
             [only] if only == "hardlink" || only == "reflink" => {
-                " (no extra storage used)".to_string()
+                format!(" ({})", t.share_mode_no_extra())
             }
-            [only] if only == "copy" => " (copy)".to_string(),
+            [only] if only == "copy" => format!(" ({})", t.share_mode_copy()),
             [] => String::new(),
             modes => format!(" ({})", modes.join(", ")),
         };
-        let noun = if summary.shared == 1 { "track" } else { "tracks" };
-        parts.push(format!("{} {noun} shared{mode_label}", summary.shared));
+        parts.push(t.share_batch_shared(summary.shared as u64, &mode_label));
     }
     if summary.already_in_library > 0 {
-        parts.push(format!("{} already in library", summary.already_in_library));
+        parts.push(t.share_batch_already(summary.already_in_library));
     }
     if summary.failed > 0 {
-        parts.push(format!("{} failed", summary.failed));
+        parts.push(t.share_batch_failed(summary.failed));
     }
     if parts.is_empty() {
-        format!("{}: no changes", summary.username)
+        t.share_batch_no_changes(&summary.username)
     } else {
         format!("{}: {}", summary.username, parts.join(", "))
     }
@@ -143,30 +159,17 @@ fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
 
 /// Formats a Navidrome `scan_status` wire token into human-friendly copy and a text color class.
 pub fn format_scan_status(scan: &str) -> (&'static str, String) {
+    format_scan_status_localized(scan, Translator(Locale::En))
+}
+
+/// Locale-aware variant of [`format_scan_status`].
+pub fn format_scan_status_localized(scan: &str, t: Translator) -> (&'static str, String) {
     match scan.trim() {
-        "completed" => (
-            "text-beet-leaf-text",
-            "Library updated. Shared tracks are ready to play.".to_string(),
-        ),
-        "no_scan_account" => (
-            "text-beet-gold",
-            "Shared cleanly. New tracks will appear on the next scheduled library refresh."
-                .to_string(),
-        ),
-        "timed_out" => (
-            "text-beet-gold",
-            "Library refresh is still running in the background. Shared tracks will appear shortly."
-                .to_string(),
-        ),
-        "failed" => (
-            "text-beet-crimson-text",
-            "Shared cleanly, though automatic library refresh could not finish. Refresh your library in Settings > System & Health."
-                .to_string(),
-        ),
-        other => (
-            "text-beet-text-tertiary",
-            format!("Library refresh status: {other}"),
-        ),
+        "completed" => ("text-beet-leaf-text", t.share_scan_updated().to_string()),
+        "no_scan_account" => ("text-beet-gold", t.share_scan_scheduled().to_string()),
+        "timed_out" => ("text-beet-gold", t.share_scan_running().to_string()),
+        "failed" => ("text-beet-crimson-text", t.share_scan_failed().to_string()),
+        other => ("text-beet-text-tertiary", t.share_scan_other(other)),
     }
 }
 
@@ -177,6 +180,7 @@ pub fn format_scan_status(scan: &str) -> (&'static str, String) {
 /// local selection state and re-queries recipient ownership cleanly.
 #[component]
 pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Element {
+    let t = use_i18n();
     let auth = use_auth();
 
     let (query_song_id, query_album_id) = match &target {
@@ -234,10 +238,10 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
             artist,
             track_count,
             ..
-        } => {
-            let noun = if *track_count == 1 { "track" } else { "tracks" };
-            (title.clone(), format!("{artist} · {track_count} {noun}"))
-        }
+        } => (
+            title.clone(),
+            format!("{artist} · {}", t.player_track_count(*track_count as u64)),
+        ),
     };
 
     let target_blocked = matches!(
@@ -315,7 +319,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     r#type: "button",
                     class: "inline-flex items-center justify-center min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| on_close.call(()),
-                    "Done"
+                    "{t.modal_done()}"
                 }
             }
         }
@@ -326,7 +330,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     r#type: "button",
                     class: "inline-flex items-center justify-center min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                     onclick: move |_| on_close.call(()),
-                    "Close"
+                    "{t.modal_close()}"
                 }
             }
         }
@@ -342,7 +346,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             on_close.call(());
                         }
                     },
-                    "Cancel"
+                    "{t.modal_cancel()}"
                 }
                 button {
                     r#type: "button",
@@ -351,13 +355,13 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     onclick: run_share,
                     if sharing() {
                         IconLoader { size: 14 }
-                        span { "Sharing..." }
+                        span { "{t.share_sharing()}" }
                     } else {
                         IconShare2 { size: 14 }
                         if selected_count > 1 {
-                            span { "Share with {selected_count} users" }
+                            span { "{t.share_share_with_n(selected_count as u64)}" }
                         } else {
-                            span { "Share" }
+                            span { "{t.share_share_btn()}" }
                         }
                     }
                 }
@@ -376,10 +380,10 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 div { class: "space-y-0.5",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary flex items-center gap-2",
                         IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { if is_album { "Share Album" } else { "Share Track" } }
+                        span { if is_album { "{t.share_title_album()}" } else { "{t.share_title_track()}" } }
                     }
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Links directly into recipients' personal libraries with zero duplicate storage."
+                        "{t.share_subtitle()}"
                     }
                 }
             },
@@ -418,17 +422,17 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             if resp.shared_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
                                     IconCheck { size: 12 }
-                                    "{resp.shared_count} shared"
+                                    "{t.share_shared_pill(resp.shared_count)}"
                                 }
                             }
                             if resp.already_in_library_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{resp.already_in_library_count} already in library"
+                                    "{t.share_batch_already(resp.already_in_library_count)}"
                                 }
                             }
                             if resp.failed_count > 0 {
                                 span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{resp.failed_count} failed"
+                                    "{t.share_batch_failed(resp.failed_count)}"
                                 }
                             }
                         }
@@ -437,7 +441,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
                                     {
-                                        let line = format_share_entry_summary(entry);
+                                        let line = format_share_entry_summary_localized(entry, t);
                                         let row_cls = match entry.status.as_str() {
                                             "shared" => "bg-beet-leaf-surface/60 border-beet-leaf-solid/30 text-beet-leaf-text",
                                             "already_in_library" => "bg-beet-surface border-beet-border-subtle text-beet-text-secondary",
@@ -463,7 +467,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                     div { class: "space-y-1.5 max-h-60 overflow-y-auto studio-scrollbar pr-1",
                                         for summary in summaries.iter() {
                                             {
-                                                let line = format_recipient_batch_line(summary);
+                                                let line = format_recipient_batch_line_localized(summary, t);
                                                 let row_cls = if summary.failed > 0 && summary.shared == 0 {
                                                     "bg-beet-crimson-surface/60 border-beet-crimson-text/30 text-beet-crimson-text"
                                                 } else if summary.shared > 0 {
@@ -493,7 +497,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
 
                         if let Some(scan) = resp.scan_status.as_deref() {
                             {
-                                let (scan_cls, scan_text) = format_scan_status(scan);
+                                let (scan_cls, scan_text) = format_scan_status_localized(scan, t);
                                 rsx! {
                                     p { class: "text-[11px] leading-relaxed {scan_cls}",
                                         "{scan_text}"
@@ -507,7 +511,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                         None => rsx! {
                             div { class: "py-6 flex items-center justify-center gap-2 text-[13px] text-beet-text-tertiary",
                                 IconLoader { size: 15 }
-                                span { "Checking library and recipients..." }
+                                span { "{t.share_checking_recipients()}" }
                             }
                         },
                         Some(Err(e)) => rsx! {
@@ -517,21 +521,21 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                     r#type: "button",
                                     class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[12px] font-medium transition-colors cursor-pointer",
                                     onclick: move |_| check_res.restart(),
-                                    "Retry"
+                                    "{t.modal_retry()}"
                                 }
                             }
                         },
                         Some(Ok(check)) if check.shareable_track_count == 0 => {
                             let blocked_title = if is_album {
-                                "Cannot share this album"
+                                t.share_cannot_share_album()
                             } else {
-                                "Cannot share this track"
+                                t.share_cannot_share_track()
                             };
                             let blocked_detail = check
                                 .blocked_message
                                 .as_deref()
                                 .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("This item is not eligible for sharing from your personal library.");
+                                .unwrap_or_else(|| t.share_not_eligible());
                             rsx! {
                                 div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 p-4 space-y-1.5 text-beet-gold",
                                     p { class: "text-[13px] font-semibold", "{blocked_title}" }
@@ -542,10 +546,10 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                         Some(Ok(check)) if check.recipients.is_empty() => rsx! {
                             div { class: "rounded-[8px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
                                 p { class: "text-[13px] font-medium text-beet-text-primary",
-                                    "No recipients available"
+                                    "{t.share_no_recipients_title()}"
                                 }
                                 p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                    "No other household users currently have a music library configured with Track Sharing enabled. Other users can enable it in Settings > Library."
+                                    "{t.share_no_recipients_body()}"
                                 }
                             }
                         },
@@ -561,13 +565,12 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             let everyone_has_it = shareable_ids.is_empty();
                             let partial_notice = if check.unshareable_track_count > 0 {
                                 let skipped = check.unshareable_track_count;
-                                let noun = if skipped == 1 { "track" } else { "tracks" };
                                 let detail = check
                                     .blocked_message
                                     .as_deref()
                                     .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or("Some tracks cannot be shared and will be skipped.");
-                                Some(format!("{skipped} {noun} will be skipped. {detail}"))
+                                    .unwrap_or_else(|| t.share_some_skipped_default());
+                                Some(t.share_tracks_will_be_skipped(skipped as u64, detail))
                             } else {
                                 None
                             };
@@ -580,7 +583,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                     }
                                     div { class: "flex items-center justify-between text-[12px]",
                                         span { class: "font-medium text-beet-text-secondary",
-                                            "Share with"
+                                            "{t.share_share_with_label()}"
                                         }
                                         if shareable_ids.len() > 1 {
                                             button {
@@ -597,7 +600,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                         selected_ids.set(shareable_ids.iter().cloned().collect());
                                                     }
                                                 },
-                                                if all_selected { "Clear All" } else { "Select All" }
+                                                if all_selected { "{t.modal_clear_all()}" } else { "{t.modal_select_all()}" }
                                             }
                                         }
                                     }
@@ -611,7 +614,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                     recip
                                                         .owned_track_count
                                                         .zip(recip.total_track_count)
-                                                        .map(|(o, t)| format!("Has {o} of {t}"))
+                                                        .map(|(o, tot)| t.share_has_of_total(o, tot))
                                                 } else {
                                                     None
                                                 };
@@ -627,7 +630,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                                 }
                                                             }
                                                             span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] font-medium text-beet-text-secondary shrink-0",
-                                                                "Already in library"
+                                                                "{t.share_already_in_library()}"
                                                             }
                                                         }
                                                     }
@@ -681,9 +684,9 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                     if everyone_has_it {
                                         p { class: "text-[12px] text-beet-text-tertiary",
                                             if is_album {
-                                                "Everyone already has all tracks of this album in their library."
+                                                "{t.share_everyone_has_album()}"
                                             } else {
-                                                "Everyone already has this track in their library."
+                                                "{t.share_everyone_has_track()}"
                                             }
                                         }
                                     }

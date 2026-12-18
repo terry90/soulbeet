@@ -18,6 +18,9 @@ use crate::db::{
     upsert_playlist_authoritative_exec, upsert_playlist_exec, upsert_track_exec,
 };
 use crate::error::{CoreError, CoreResult};
+use crate::locale::{
+    LocaleState, CURSOR_RESOLVED_LOCALE, CURSOR_UI_LOCALE, CURSOR_UI_LOCALE_DIRTY,
+};
 use crate::models::{
     ClientBootstrapDto, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
     NavidromeCredentials, SoulbeetAuth, SyncReport,
@@ -145,6 +148,7 @@ pub struct SyncEngine {
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
     weather_coords: Arc<std::sync::RwLock<Option<(f64, f64)>>>,
     cache: CacheManager,
+    locale: Arc<LocaleState>,
     sync_lock: Arc<TokioMutex<()>>,
     single_song_protection: Arc<StdMutex<SingleSongSyncProtection>>,
 }
@@ -166,9 +170,84 @@ impl SyncEngine {
             navidrome,
             weather_coords: Arc::new(std::sync::RwLock::new(None)),
             cache,
+            locale: Arc::new(LocaleState::default()),
             sync_lock: Arc::new(TokioMutex::new(())),
             single_song_protection: Arc::new(StdMutex::new(SingleSongSyncProtection::default())),
         }
+    }
+
+    pub(crate) fn with_locale_state(mut self, locale: Arc<LocaleState>) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    /// Best-effort push of a locale preference (`None` -> `"auto"`) to `POST /api/settings`.
+    /// Clears `CURSOR_UI_LOCALE_DIRTY` only if the server accepts the update AND no newer local
+    /// preference change occurred concurrently (`pref_generation() == expected_gen`).
+    pub(crate) async fn push_locale_if_current(
+        &self,
+        locale_tag: Option<&str>,
+        expected_gen: u64,
+    ) -> CoreResult<bool> {
+        let Some(base) = self.soulbeet_base_url.as_deref() else {
+            return Ok(false);
+        };
+        let wire_locale = locale_tag.unwrap_or("auto");
+        let url = format!("{}/api/settings", base.trim_end_matches('/'));
+        let body = serde_json::json!({
+            "update": {
+                "locale": wire_locale,
+            }
+        });
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .json(&body);
+        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+            let (name, val) = auth.header_name_and_value();
+            req = req.header(name, val);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if self.locale.pref_generation() == expected_gen {
+                    set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Ok(resp) => {
+                tracing::warn!(
+                    status = resp.status().as_u16(),
+                    "POST /api/settings locale update returned non-success; keeping dirty flag"
+                );
+                Ok(false)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "POST /api/settings locale update failed; keeping dirty flag: {err}"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// Flushes a locally dirty `ui_locale` preference to `POST /api/settings` before accepting
+    /// server state from `GET /api/client/bootstrap`.
+    /// Returns `Ok(true)` when no dirty preference remains (either none was dirty or flush succeeded).
+    pub(crate) async fn flush_dirty_locale(&self) -> CoreResult<bool> {
+        let dirty = get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
+            .await?
+            .as_deref()
+            == Some("1");
+        if !dirty {
+            return Ok(true);
+        }
+        let expected_gen = self.locale.pref_generation();
+        let local_pref = get_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+        self.push_locale_if_current(local_pref.as_deref(), expected_gen)
+            .await
     }
 
     fn reset_recent_single_song_protection(&self) {
@@ -230,6 +309,8 @@ impl SyncEngine {
         let Some(base) = self.soulbeet_base_url.as_deref() else {
             return Ok(None);
         };
+        let flushed_locale = self.flush_dirty_locale().await.unwrap_or(false);
+        let locale_gen_before = self.locale.pref_generation();
         let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
         if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
@@ -274,6 +355,34 @@ impl SyncEngine {
             },
         )
         .await?;
+
+        let still_dirty = !flushed_locale
+            || self.locale.pref_generation() != locale_gen_before
+            || get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
+                .await?
+                .as_deref()
+                == Some("1");
+        if !still_dirty {
+            let adopted = dto
+                .locale
+                .as_deref()
+                .and_then(soulbeet_i18n::Locale::from_bcp47)
+                .filter(|loc| !loc.is_pseudo());
+            match adopted {
+                Some(loc) => {
+                    let tag = loc.bcp47();
+                    set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
+                    set_cursor(&self.pool, CURSOR_RESOLVED_LOCALE, tag).await?;
+                    self.locale.set_preference_in_memory(Some(tag.to_string()));
+                    self.locale.set_active_in_memory(loc);
+                }
+                None => {
+                    delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
+                    self.locale.set_preference_in_memory(None);
+                }
+            }
+        }
+
         Ok(Some(dto))
     }
 

@@ -36,10 +36,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.QuickResumeItem
+import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.partitionDiscoverMixes
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -113,7 +116,7 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Jump Back In",
+                            text = stringResource(R.string.android_home_jump_back_in),
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
@@ -170,7 +173,6 @@ fun HomeScreen(
             // 3. Compact 1-Line Pending Discovery Triage Banner (when pending > 0)
             if (state.pendingDiscoveryCount > 0) {
                 item(key = "triage_banner") {
-                    val trackWord = if (state.pendingDiscoveryCount == 1) "track" else "tracks"
                     Surface(
                         onClick = onOpenTriage,
                         color = colors.accentSurface,
@@ -195,7 +197,11 @@ fun HomeScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "${state.pendingDiscoveryCount} fresh discovery $trackWord to review",
+                                text = pluralStringResource(
+                                    R.plurals.android_plural_home_discovery_review,
+                                    state.pendingDiscoveryCount,
+                                    state.pendingDiscoveryCount,
+                                ),
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -204,7 +210,7 @@ fun HomeScreen(
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Open Discover",
+                                contentDescription = stringResource(R.string.android_home_open_discover_cd),
                                 tint = colors.accentText,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -228,7 +234,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Right Now",
+                                text = stringResource(R.string.android_home_right_now),
                                 style = type.titleMd,
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -236,7 +242,7 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                text = "LIVE MOMENTS",
+                                text = stringResource(R.string.android_home_live_moments),
                                 style = type.monoXs,
                                 color = colors.textMuted,
                                 maxLines = 1,
@@ -276,7 +282,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Daily Mixes",
+                                text = stringResource(R.string.android_home_daily_mixes),
                                 style = type.titleMd,
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -284,7 +290,7 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                text = "YOUR SOUND",
+                                text = stringResource(R.string.android_home_your_sound_upper),
                                 style = type.monoXs,
                                 color = colors.textMuted,
                                 maxLines = 1,
@@ -321,7 +327,11 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = if (isMixFallback) "Discovery & Mixes" else "Your Playlists",
+                            text = if (isMixFallback) {
+                                stringResource(R.string.android_home_discovery_mixes)
+                            } else {
+                                stringResource(R.string.android_home_your_playlists)
+                            },
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
@@ -376,8 +386,9 @@ fun HomeScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
+                                                val countInt = pl.songCount.toInt()
                                                 Text(
-                                                    text = "${pl.songCount} tracks",
+                                                    text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
                                                     style = type.monoSm,
                                                     color = colors.textMuted,
                                                     maxLines = 1,
@@ -386,10 +397,10 @@ fun HomeScreen(
                                                 )
                                                 if (isSmartMix) {
                                                     val (tagLabel, tagIcon, tagColor) = when (pl.kind) {
-                                                        "seasonal" -> Triple("SEASONAL", Icons.Filled.CalendarMonth, colors.gold)
-                                                        "moment" -> Triple("MOMENT", Icons.Filled.Schedule, colors.leafText)
-                                                        "discovery" -> Triple("ROLLING", Icons.Filled.AutoAwesome, colors.accentText)
-                                                        else -> Triple("SMART", Icons.Filled.AutoAwesome, colors.accentText)
+                                                        "seasonal" -> Triple(stringResource(R.string.android_mix_badge_seasonal), Icons.Filled.CalendarMonth, colors.gold)
+                                                        "moment" -> Triple(stringResource(R.string.android_mix_badge_moment), Icons.Filled.Schedule, colors.leafText)
+                                                        "discovery" -> Triple(stringResource(R.string.android_mix_badge_rolling), Icons.Filled.AutoAwesome, colors.accentText)
+                                                        else -> Triple(stringResource(R.string.android_mix_badge_smart), Icons.Filled.AutoAwesome, colors.accentText)
                                                     }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
@@ -424,7 +435,7 @@ fun HomeScreen(
             if (state.recentTracks.isNotEmpty()) {
                 item(key = "recent_header") {
                     Text(
-                        text = "Quick Play",
+                        text = stringResource(R.string.android_home_quick_play),
                         style = type.titleMd,
                         color = colors.textPrimary,
                         modifier = Modifier.animateItem(),
@@ -493,15 +504,15 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = if (state.isCompletingInitialSync || state.isSyncing) {
-                                        "Syncing your library..."
+                                        stringResource(R.string.android_home_syncing_library)
                                     } else {
-                                        "Loading your studio..."
+                                        stringResource(R.string.android_home_loading_studio)
                                     },
                                     style = type.titleMd,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = "Populating Jump Back In, mixes, and offline playlists.",
+                                    text = stringResource(R.string.android_home_loading_sub),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -524,12 +535,12 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "Your studio is ready",
+                                    text = stringResource(R.string.android_home_empty_title),
                                     style = type.titleMd,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = "Sync your Navidrome library to populate Jump Back In, Discovery, and offline playlists.",
+                                    text = stringResource(R.string.android_home_empty_body),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -544,7 +555,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Sync Library Now",
+                                        text = stringResource(R.string.android_home_sync_now_cta),
                                         style = type.body,
                                         color = colors.leafText,
                                     )

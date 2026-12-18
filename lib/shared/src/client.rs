@@ -19,6 +19,8 @@ pub struct ClientBootstrap {
     pub active_culture_profile: Option<CultureProfileSummary>,
     #[serde(default)]
     pub active_seasonal_packs: Vec<SeasonalPackSummary>,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// Scoped Navidrome OpenSubsonic connection parameters for direct media streaming, cover art,

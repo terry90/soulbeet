@@ -1096,6 +1096,29 @@ class FormattingAndThemeTest {
 
     @Test
     fun playlistSleeveResolutionAndCleanFallbackInitialsHandleSmartPlaylists() {
+        // Explicit i18nKey resolves canonical sleeves even when playlist titles are localized.
+        assertEquals(
+            "drive",
+            resolvePlaylistSleeveSlug("Mix de conduite", slug = null, kind = "moment", i18nKey = "mix.moment.drive"),
+        )
+        assertEquals(
+            "winter_holiday",
+            resolvePlaylistSleeveSlug("Weihnachtsmix", slug = null, kind = "seasonal", i18nKey = "mix.seasonal.winter_holiday"),
+        )
+        assertEquals(
+            "taste_island_core_2",
+            resolvePlaylistSleeveSlug("Täglicher Mix 2", slug = null, kind = "discovery", i18nKey = "mix.taste_island.core.2"),
+        )
+        assertEquals(
+            "taste_island_specialty_holiday",
+            resolvePlaylistSleeveSlug("Fêtes et Noël", slug = null, kind = "discovery", i18nKey = "mix.taste_island.specialty.holiday"),
+        )
+        assertEquals(
+            "taste_island_core_3",
+            resolvePlaylistSleeveSlug("Mix du jour 3", slug = "taste_island_core_3", kind = "discovery", i18nKey = "mix.taste_island.core"),
+        )
+        assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user", i18nKey = "mix.custom.road_trip"))
+
         // Explicit slugs resolve to canonical sleeve slugs.
         assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Custom Name", slug = "mix.seasonal.winter_holiday"))
         assertEquals("drive_mix", resolvePlaylistSleeveSlug("My Commute", slug = "drive_mix"))

@@ -13,15 +13,15 @@ use crate::connect::ConnectState;
 use crate::endless::EndlessSettings;
 use crate::error::CoreError;
 use crate::models::{
-    AudioQualityProfile, AutoBrowseKind, AutoBrowseNode, CachePolicy, CacheStats,
-    ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto, ConnectQueueItemDto,
-    ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport, LibraryStats,
-    LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials,
-    OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary, PersistedPlaybackSession,
-    PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteAlbumDetail,
-    RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist, RemoteCatalogResults,
-    RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport, TrackListQuery, TrackPage,
-    TrackSort, VoiceMatchKind, VoiceMatchResult,
+    AudioQualityProfile, AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, CachePolicy,
+    CacheStats, ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto,
+    ConnectQueueItemDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport,
+    LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
+    NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
+    PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource,
+    RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
+    RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
+    TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::share::{
     ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTargetCheck,
@@ -303,6 +303,7 @@ pub struct FfiClientBootstrap {
     pub promote_threshold: u8,
     pub auto_delete_enabled: bool,
     pub discovery_enabled: bool,
+    pub locale: Option<String>,
 }
 
 impl From<ClientBootstrapDto> for FfiClientBootstrap {
@@ -315,6 +316,7 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
             promote_threshold: v.promote_threshold,
             auto_delete_enabled: v.auto_delete_enabled,
             discovery_enabled: v.discovery_enabled,
+            locale: v.locale,
         }
     }
 }
@@ -1205,6 +1207,35 @@ impl From<AutoBrowseKind> for FfiAutoNodeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiAutoBrowseGroupKind {
+    RightNow,
+    DailyMixes,
+    Discover,
+    ContinueListening,
+    QuickStations,
+    Genres,
+    ArtistRadio,
+    Artists,
+    Albums,
+}
+
+impl From<AutoBrowseGroupKind> for FfiAutoBrowseGroupKind {
+    fn from(v: AutoBrowseGroupKind) -> Self {
+        match v {
+            AutoBrowseGroupKind::RightNow => Self::RightNow,
+            AutoBrowseGroupKind::DailyMixes => Self::DailyMixes,
+            AutoBrowseGroupKind::Discover => Self::Discover,
+            AutoBrowseGroupKind::ContinueListening => Self::ContinueListening,
+            AutoBrowseGroupKind::QuickStations => Self::QuickStations,
+            AutoBrowseGroupKind::Genres => Self::Genres,
+            AutoBrowseGroupKind::ArtistRadio => Self::ArtistRadio,
+            AutoBrowseGroupKind::Artists => Self::Artists,
+            AutoBrowseGroupKind::Albums => Self::Albums,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiAutoBrowseNode {
     pub id: String,
@@ -1218,6 +1249,7 @@ pub struct FfiAutoBrowseNode {
     pub is_offline_ready: bool,
     pub is_pending_discovery: bool,
     pub group_title: Option<String>,
+    pub group_kind: Option<FfiAutoBrowseGroupKind>,
     pub sleeve_slug: Option<String>,
 }
 
@@ -1235,6 +1267,7 @@ impl From<AutoBrowseNode> for FfiAutoBrowseNode {
             is_offline_ready: v.is_offline_ready,
             is_pending_discovery: v.is_pending_discovery,
             group_title: v.group_title,
+            group_kind: v.group_kind.map(Into::into),
             sleeve_slug: v.sleeve_slug,
         }
     }
@@ -3634,6 +3667,30 @@ impl SoulbeetCoreHandle {
             Ok(dto.map(Into::into))
         })
         .await
+    }
+
+    // --- Locale Preference & Active Runtime Locale ---
+
+    pub async fn set_locale_preference(&self, locale: Option<String>) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_locale_preference(locale)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub fn get_locale_preference(&self) -> Option<String> {
+        self.core.get_locale_preference()
+    }
+
+    pub fn set_active_locale(&self, bcp47: String) {
+        self.core.set_active_locale(bcp47);
+    }
+
+    pub fn get_active_locale(&self) -> String {
+        self.core.get_active_locale()
     }
 
     // --- Sync ---

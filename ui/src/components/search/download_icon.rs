@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use crate::IconSlidersHorizontal;
 
@@ -24,6 +25,7 @@ pub struct DownloadIconProps {
 
 #[component]
 pub fn DownloadIcon(props: DownloadIconProps) -> Element {
+    let t = use_i18n();
     let state = &props.state;
     let on_download = props.on_download;
     let on_pick_source = props.on_pick_source;
@@ -35,7 +37,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:brightness-110 transition-all cursor-pointer max-w-[180px] sm:max-w-[240px]",
-                    aria_label: "Download",
+                    aria_label: t.search_download_aria(),
                     title: "{msg}",
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
@@ -64,13 +66,13 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[11px] font-medium text-beet-text-primary hover:text-beet-accent-text transition-colors cursor-pointer shrink-0",
-                        title: "Pick a source manually",
+                        title: t.track_row_pick_source_manual(),
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             pick.call(());
                         },
                         IconSlidersHorizontal { size: 12 }
-                        span { "Pick source" }
+                        span { "{t.downloads_pick_source()}" }
                     }
                 }
             }
@@ -80,9 +82,9 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text cursor-default",
-                    aria_label: "Download",
+                    aria_label: t.search_download_aria(),
                     disabled: true,
-                    title: "Queued for download",
+                    title: t.search_queued_download_title(),
                     svg {
                         class: "w-3.5 h-3.5 shrink-0",
                         fill: "none",
@@ -95,7 +97,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                             d: "M4.5 12.75l6 6 9-13.5",
                         }
                     }
-                    span { class: "text-[11px] font-medium", "Queued" }
+                    span { class: "text-[11px] font-medium", "{t.downloads_state_queued()}" }
                 }
             }
         },
@@ -104,7 +106,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                 button {
                     r#type: "button",
                     class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/dl disabled:cursor-not-allowed",
-                    aria_label: "Download",
+                    aria_label: t.search_download_aria(),
                     disabled: !is_interactive,
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
@@ -113,8 +115,8 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                         }
                     },
                     title: match state {
-                        DownloadRowState::Disabled => "Configure your music library folder in Settings".to_string(),
-                        _ => "Auto-download".to_string(),
+                        DownloadRowState::Disabled => t.search_configure_folder_title(),
+                        _ => t.search_auto_download_title(),
                     },
 
                     match state {

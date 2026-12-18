@@ -48,6 +48,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.R as MediaR
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
@@ -71,10 +72,11 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
         PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = context, snapshot = snapshot)
+            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot)
         }
     }
 }
@@ -144,14 +146,14 @@ private fun SoulbeetWidgetContent(
                 ) {
                     Image(
                         provider = ImageProvider(R.drawable.ic_launcher_foreground),
-                        contentDescription = "Soulbeet",
+                        contentDescription = context.getString(R.string.app_name),
                         modifier = GlanceModifier.size(34.dp),
                     )
                 }
                 Spacer(GlanceModifier.width(12.dp))
                 Column(modifier = GlanceModifier.defaultWeight()) {
                     Text(
-                        text = "Sign in to Soulbeet",
+                        text = context.getString(R.string.android_widget_sign_in_title),
                         style = TextStyle(
                             color = ColorProvider(WidgetTextPrimary),
                             fontSize = 15.sp,
@@ -161,7 +163,7 @@ private fun SoulbeetWidgetContent(
                     )
                     Spacer(GlanceModifier.height(2.dp))
                     Text(
-                        text = "Tap to pair with your music library",
+                        text = context.getString(R.string.android_widget_sign_in_sub),
                         style = TextStyle(
                             color = ColorProvider(WidgetTextSecondary),
                             fontSize = 12.sp,
@@ -174,14 +176,14 @@ private fun SoulbeetWidgetContent(
             val artBitmap = SoulbeetWidgetUpdater.loadDownsampledCoverBitmap(snapshot.coverArtPath)
             val hasTrack = snapshot.trackId.isNotBlank() || snapshot.title.isNotBlank()
             val displayTitle = if (hasTrack) {
-                snapshot.title.ifBlank { "Soulbeet" }
+                snapshot.title.ifBlank { context.getString(R.string.app_name) }
             } else {
-                "Ready to Play"
+                context.getString(R.string.android_widget_ready_to_play)
             }
             val displaySubtitle = if (hasTrack) {
-                snapshot.artist.ifBlank { "Your Library" }
+                snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
             } else {
-                "Tap Play to resume listening"
+                context.getString(R.string.android_widget_tap_play_resume)
             }
 
             Column(
@@ -214,7 +216,7 @@ private fun SoulbeetWidgetContent(
                         } else {
                             Image(
                                 provider = ImageProvider(R.drawable.ic_launcher_foreground),
-                                contentDescription = "Soulbeet",
+                                contentDescription = context.getString(R.string.app_name),
                                 modifier = GlanceModifier.size(34.dp),
                             )
                         }
@@ -288,9 +290,9 @@ private fun SoulbeetWidgetContent(
                             else -> WidgetTextMuted
                         }
                         val contextLabel = when {
-                            snapshot.isPendingDiscovery -> "Keep"
-                            snapshot.isStarred -> "Starred"
-                            else -> "Star"
+                            snapshot.isPendingDiscovery -> context.getString(R.string.android_curation_keep)
+                            snapshot.isStarred -> context.getString(R.string.android_widget_starred)
+                            else -> context.getString(R.string.android_widget_star)
                         }
                         Row(
                             modifier = GlanceModifier
@@ -335,7 +337,11 @@ private fun SoulbeetWidgetContent(
                             provider = ImageProvider(
                                 if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
                             ),
-                            contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                            contentDescription = if (snapshot.isPlaying) {
+                                context.getString(R.string.android_player_pause_cd)
+                            } else {
+                                context.getString(R.string.android_player_play_cd)
+                            },
                             modifier = GlanceModifier.size(20.dp),
                         )
                     }
@@ -353,7 +359,7 @@ private fun SoulbeetWidgetContent(
                     ) {
                         Image(
                             provider = ImageProvider(R.drawable.ic_widget_next),
-                            contentDescription = "Next track",
+                            contentDescription = context.getString(R.string.android_player_next_cd),
                             modifier = GlanceModifier.size(18.dp),
                         )
                     }

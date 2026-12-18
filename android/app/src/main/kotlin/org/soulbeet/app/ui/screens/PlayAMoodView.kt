@@ -67,6 +67,10 @@ import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.HourWindowUi
+import androidx.annotation.StringRes
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import org.soulbeet.app.R
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.VibeFeelUi
 import org.soulbeet.app.data.VibeFilterUi
@@ -79,43 +83,38 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.localizedEnergyWord
+import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.app.ui.localizedWeekdayShort
 import kotlin.math.roundToInt
 
 private data class TimeWindowPreset(
-    val label: String,
+    @StringRes val labelRes: Int,
     val window: HourWindowUi?,
 )
 
 private val TIME_WINDOW_PRESETS = listOf(
-    TimeWindowPreset("Any time", null),
-    TimeWindowPreset("Morning (06-11)", HourWindowUi(6, 11)),
-    TimeWindowPreset("Afternoon (11-17)", HourWindowUi(11, 17)),
-    TimeWindowPreset("Evening (17-21)", HourWindowUi(17, 21)),
-    TimeWindowPreset("Late Night (21-03)", HourWindowUi(21, 3)),
+    TimeWindowPreset(R.string.android_mood_time_any, null),
+    TimeWindowPreset(R.string.android_mood_time_morning, HourWindowUi(6, 11)),
+    TimeWindowPreset(R.string.android_mood_time_afternoon, HourWindowUi(11, 17)),
+    TimeWindowPreset(R.string.android_mood_time_evening, HourWindowUi(17, 21)),
+    TimeWindowPreset(R.string.android_mood_time_late_night, HourWindowUi(21, 3)),
 )
 
-private val WEEKDAY_ITEMS = listOf(
-    1 to "Mon",
-    2 to "Tue",
-    3 to "Wed",
-    4 to "Thu",
-    5 to "Fri",
-    6 to "Sat",
-    7 to "Sun",
-)
+private val WEEKDAY_NUMS = listOf(1, 2, 3, 4, 5, 6, 7)
 
 private data class AccentOption(
     val token: String,
-    val label: String,
+    @StringRes val labelRes: Int,
     val swatchColor: Color,
 )
 
 private val ACCENT_OPTIONS = listOf(
-    AccentOption("leaf", "Mint", Color(0xFF00E58D)),
-    AccentOption("accent", "Magenta", Color(0xFFF472F4)),
-    AccentOption("gold", "Amber", Color(0xFFFFD166)),
-    AccentOption("sky", "Sky", Color(0xFF7DD3FC)),
-    AccentOption("coral", "Coral", Color(0xFFFB7185)),
+    AccentOption("leaf", R.string.android_mood_accent_mint, Color(0xFF00E58D)),
+    AccentOption("accent", R.string.android_mood_accent_magenta, Color(0xFFF472F4)),
+    AccentOption("gold", R.string.android_mood_accent_amber, Color(0xFFFFD166)),
+    AccentOption("sky", R.string.android_mood_accent_sky, Color(0xFF7DD3FC)),
+    AccentOption("coral", R.string.android_mood_accent_coral, Color(0xFFFB7185)),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -159,9 +158,9 @@ fun PlayAMoodView(
             ) {
                 Text(
                     text = if (tier == AudioAnalysisTierUi.LIBRARY_ONLY) {
-                        "Library Mood & Era Mixer"
+                        stringResource(R.string.android_mood_library_mixer_title)
                     } else {
-                        "Play a Mood"
+                        stringResource(R.string.android_discover_mode_play_mood)
                     },
                     style = type.titleMd,
                     color = colors.textPrimary,
@@ -169,7 +168,7 @@ fun PlayAMoodView(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Pick a quick mood below or dial in a session from your library.",
+                    text = stringResource(R.string.android_mood_subtitle),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -187,7 +186,7 @@ fun PlayAMoodView(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Reset",
+                        text = stringResource(R.string.android_common_reset),
                         style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -217,14 +216,14 @@ fun PlayAMoodView(
                         verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Text(
-                            text = "Tuning \"${tuning.displayTitle}\"",
+                            text = stringResource(R.string.android_mood_tuning_title, tuning.displayTitle),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.leafText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Tap Update Mix below to save changes in place.",
+                            text = stringResource(R.string.android_mood_tuning_sub),
                             style = type.monoXs,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -237,7 +236,7 @@ fun PlayAMoodView(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
-                            contentDescription = "Stop tuning ${tuning.displayTitle}",
+                            contentDescription = stringResource(R.string.android_mood_stop_tuning_cd, tuning.displayTitle),
                             tint = colors.leafText,
                             modifier = Modifier.size(18.dp),
                         )
@@ -249,7 +248,7 @@ fun PlayAMoodView(
         // Offline or Capability Status Note
         if (isOfflineOnly) {
             MoodStatusBanner(
-                text = "Offline mode is on. Connect to your server to mix moods across your library.",
+                text = stringResource(R.string.android_mood_offline),
                 isHighlight = false,
             )
         } else if (!caps?.statusNote.isNullOrBlank()) {
@@ -280,7 +279,7 @@ fun PlayAMoodView(
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedButton(onClick = onRetryLoad) {
-                        Text(text = "Retry", style = type.bodySm, color = colors.leafText)
+                        Text(text = stringResource(R.string.android_common_retry), style = type.bodySm, color = colors.leafText)
                     }
                 }
             }
@@ -300,7 +299,7 @@ fun PlayAMoodView(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    text = "Quick Moods",
+                    text = stringResource(R.string.android_mood_quick_moods),
                     style = type.body.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                 )
@@ -351,14 +350,15 @@ fun PlayAMoodView(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Fine-Tune Your Mix",
+                        text = stringResource(R.string.android_mood_fine_tune),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
                     )
                     val tierTag = when (tier) {
-                        AudioAnalysisTierUi.FULL_AUDIO -> "FULL AUDIO"
-                        AudioAnalysisTierUi.BASIC_AUDIO -> "BASIC SCAN"
-                        AudioAnalysisTierUi.LIBRARY_ONLY -> "LIBRARY TAGS"
+                        AudioAnalysisTierUi.FULL_AUDIO -> stringResource(R.string.android_mood_tier_full)
+                        AudioAnalysisTierUi.BASIC_AUDIO -> stringResource(R.string.android_mood_tier_basic)
+                        AudioAnalysisTierUi.LIBRARY_ONLY -> stringResource(R.string.android_mood_tier_library)
                     }
                     Surface(
                         color = colors.surface,
@@ -381,12 +381,12 @@ fun PlayAMoodView(
                     val energyLow = (filter.energyMin ?: 0).toFloat().coerceIn(0f, 100f)
                     val energyHigh = (filter.energyMax ?: 100).toFloat().coerceIn(energyLow, 100f)
                     val energyActive = filter.energyMin != null || filter.energyMax != null
-                    val loWord = VibeFilterUi.energyWord(energyLow.roundToInt())
-                    val hiWord = VibeFilterUi.energyWord(energyHigh.roundToInt())
+                    val loWord = localizedEnergyWord(energyLow.roundToInt())
+                    val hiWord = localizedEnergyWord(energyHigh.roundToInt())
                     val energySummary = when {
-                        !energyActive -> "Any energy"
+                        !energyActive -> stringResource(R.string.android_mood_energy_any)
                         loWord == hiWord -> loWord
-                        else -> "$loWord to $hiWord"
+                        else -> stringResource(R.string.android_mood_energy_range, loWord, hiWord)
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -396,7 +396,7 @@ fun PlayAMoodView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Energy",
+                                text = stringResource(R.string.android_mood_energy),
                                 style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
@@ -433,9 +433,9 @@ fun PlayAMoodView(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Quiet", style = type.monoXs, color = colors.textMuted)
-                            Text("Warm", style = type.monoXs, color = colors.textMuted)
-                            Text("Electric", style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_energy_quiet), style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_energy_warm), style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_energy_electric), style = type.monoXs, color = colors.textMuted)
                         }
                     }
 
@@ -443,9 +443,13 @@ fun PlayAMoodView(
                     val bpmHigh = (filter.bpmMax ?: 180).toFloat().coerceIn(bpmLow, 180f)
                     val bpmActive = filter.bpmMin != null || filter.bpmMax != null
                     val bpmSummary = if (!bpmActive) {
-                        "Any pace"
+                        stringResource(R.string.android_mood_pace_any)
                     } else {
-                        "${bpmLow.roundToInt()}-${bpmHigh.roundToInt()} BPM"
+                        stringResource(
+                            R.string.android_mood_bpm_range,
+                            bpmLow.roundToInt().toString(),
+                            bpmHigh.roundToInt().toString(),
+                        )
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -455,7 +459,7 @@ fun PlayAMoodView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Pace",
+                                text = stringResource(R.string.android_mood_pace),
                                 style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
@@ -492,9 +496,9 @@ fun PlayAMoodView(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("60 BPM", style = type.monoXs, color = colors.textMuted)
-                            Text("120 BPM", style = type.monoXs, color = colors.textMuted)
-                            Text("180 BPM", style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_bpm_single, "60"), style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_bpm_single, "120"), style = type.monoXs, color = colors.textMuted)
+                            Text(stringResource(R.string.android_mood_bpm_single, "180"), style = type.monoXs, color = colors.textMuted)
                         }
                     }
                 }
@@ -503,7 +507,7 @@ fun PlayAMoodView(
                 if (tier == AudioAnalysisTierUi.FULL_AUDIO) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Feel",
+                            text = stringResource(R.string.android_mood_feel),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                         )
@@ -514,7 +518,7 @@ fun PlayAMoodView(
                             VibeFeelUi.PRIMARY.forEach { feel ->
                                 val selected = feel in filter.feels
                                 StudioFilterChip(
-                                    label = feel.label,
+                                    label = feel.localizedLabel(),
                                     selected = selected,
                                     enabled = !isOfflineOnly,
                                     onClick = {
@@ -533,7 +537,10 @@ fun PlayAMoodView(
                     }
                 } else if (tier == AudioAnalysisTierUi.BASIC_AUDIO) {
                     Text(
-                        text = "Mood feel chips unlock automatically once 40 tracks finish scanning (${caps?.fullProfileTracks ?: 0} / 40).",
+                        text = stringResource(
+                            R.string.android_mood_feel_unlock_hint,
+                            (caps?.fullProfileTracks ?: 0L).toInt(),
+                        ),
                         style = type.bodySm,
                         color = colors.textMuted,
                     )
@@ -544,7 +551,7 @@ fun PlayAMoodView(
                 if (styles.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Styles",
+                            text = stringResource(R.string.android_mood_styles),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                         )
@@ -580,7 +587,7 @@ fun PlayAMoodView(
                 if (decades.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Era",
+                            text = stringResource(R.string.android_mood_era),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
                         )
@@ -589,7 +596,7 @@ fun PlayAMoodView(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             StudioFilterChip(
-                                label = "Any Era",
+                                label = stringResource(R.string.android_mood_any_era),
                                 selected = filter.yearRange == null,
                                 enabled = !isOfflineOnly,
                                 onClick = { onUpdateFilter(filter.copy(yearRange = null)) },
@@ -616,7 +623,7 @@ fun PlayAMoodView(
                 // Rotation Filter Chips
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Rotation",
+                        text = stringResource(R.string.android_mood_rotation),
                         style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
                     )
@@ -626,7 +633,7 @@ fun PlayAMoodView(
                     ) {
                         VibeRotationUi.entries.forEach { rot ->
                             StudioFilterChip(
-                                label = rot.label,
+                                label = rot.localizedLabel(),
                                 selected = filter.rotation == rot,
                                 enabled = !isOfflineOnly,
                                 onClick = { onUpdateFilter(filter.copy(rotation = rot)) },
@@ -722,7 +729,7 @@ private fun MoodPresetCard(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play ${preset.title}",
+                        contentDescription = stringResource(R.string.android_common_play_item_cd, preset.title),
                         tint = if (selected) colors.leafInk else colors.leafText,
                         modifier = Modifier.size(20.dp),
                     )
@@ -771,9 +778,13 @@ private fun LiveMoodMatchCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val countHeadline = when {
-                        vibeState.previewLoading && preview == null -> "Finding matching songs..."
-                        preview != null -> "$matchingCount ${if (matchingCount == 1) "song" else "songs"} match"
-                        else -> "Pick a mood to preview"
+                        vibeState.previewLoading && preview == null -> stringResource(R.string.android_mood_finding_songs)
+                        preview != null -> pluralStringResource(
+                            R.plurals.android_plural_songs_match,
+                            matchingCount,
+                            matchingCount,
+                        )
+                        else -> stringResource(R.string.android_mood_pick_to_preview)
                     }
                     Text(
                         text = countHeadline,
@@ -862,7 +873,7 @@ private fun LiveMoodMatchCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Play Now",
+                        text = stringResource(R.string.android_common_play_now),
                         style = type.body.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         softWrap = false,
@@ -884,7 +895,11 @@ private fun LiveMoodMatchCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (vibeState.tuningMix != null) "Update Mix" else "Save Mix",
+                        text = if (vibeState.tuningMix != null) {
+                            stringResource(R.string.android_mood_update_mix)
+                        } else {
+                            stringResource(R.string.android_mood_save_mix)
+                        },
                         style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                         color = if (!isOfflineOnly && matchingCount > 0) colors.textPrimary else colors.textMuted,
                         maxLines = 1,
@@ -910,14 +925,14 @@ private fun LiveMoodMatchCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "No songs match this exact combination.",
+                            text = stringResource(R.string.android_mood_no_matches),
                             style = type.bodySm,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Relax filters",
+                            text = stringResource(R.string.android_mood_relax_filters),
                             style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.accentText,
                             maxLines = 1,
@@ -933,7 +948,7 @@ private fun LiveMoodMatchCard(
                 HorizontalDivider(color = colors.borderSubtle)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "PREVIEW",
+                        text = stringResource(R.string.android_mood_preview_upper),
                         style = type.monoXs,
                         color = colors.textMuted,
                         modifier = Modifier.padding(bottom = 4.dp),
@@ -1137,9 +1152,9 @@ fun SaveLivingMixSheet(
             ) {
                 Text(
                     text = when {
-                        isDuplicateDraft -> "Duplicate & Customize"
-                        editingMix != null -> "Edit Living Mix"
-                        else -> "Save as Living Mix"
+                        isDuplicateDraft -> stringResource(R.string.android_living_duplicate)
+                        editingMix != null -> stringResource(R.string.android_mood_edit_living_mix)
+                        else -> stringResource(R.string.android_mood_save_living_mix)
                     },
                     style = type.titleMd,
                     color = colors.textPrimary,
@@ -1152,7 +1167,7 @@ fun SaveLivingMixSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
-                        contentDescription = "Close",
+                        contentDescription = stringResource(R.string.android_common_close),
                         tint = colors.textSecondary,
                     )
                 }
@@ -1184,8 +1199,8 @@ fun SaveLivingMixSheet(
             OutlinedTextField(
                 value = title,
                 onValueChange = { if (it.length <= 80) title = it },
-                label = { Text("Mix Name", style = type.bodySm) },
-                placeholder = { Text("e.g. Late Night Vinyl", style = type.bodySm) },
+                label = { Text(stringResource(R.string.android_mood_mix_name), style = type.bodySm) },
+                placeholder = { Text(stringResource(R.string.android_mood_mix_name_placeholder), style = type.bodySm) },
                 singleLine = true,
                 enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1203,8 +1218,8 @@ fun SaveLivingMixSheet(
             OutlinedTextField(
                 value = subtitle,
                 onValueChange = { if (it.length <= 160) subtitle = it },
-                label = { Text("Short Note (optional)", style = type.bodySm) },
-                placeholder = { Text("A calm description for your mix card", style = type.bodySm) },
+                label = { Text(stringResource(R.string.android_mood_short_note), style = type.bodySm) },
+                placeholder = { Text(stringResource(R.string.android_mood_short_note_placeholder), style = type.bodySm) },
                 maxLines = 2,
                 enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1222,7 +1237,7 @@ fun SaveLivingMixSheet(
             // Sleeve Color Accent
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Card Accent",
+                    text = stringResource(R.string.android_mood_card_accent),
                     style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                 )
@@ -1232,7 +1247,7 @@ fun SaveLivingMixSheet(
                 ) {
                     ACCENT_OPTIONS.forEach { option ->
                         StudioFilterChip(
-                            label = option.label,
+                            label = stringResource(option.labelRes),
                             leadingDotColor = option.swatchColor,
                             selected = selectedAccent == option.token,
                             enabled = !isSaving,
@@ -1269,21 +1284,22 @@ fun SaveLivingMixSheet(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = "Schedule & Weather (optional)",
+                                text = stringResource(R.string.android_mood_schedule_weather),
                                 style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
+                            val localizedWeatherSummary = selectedWeather.map { it.localizedLabel() }.joinToString(", ")
                             Text(
                                 text = if (selectedHourWindow == null && selectedDays.isEmpty() && selectedWeather.isEmpty()) {
-                                    "Always surfaced in Discover"
+                                    stringResource(R.string.android_mood_always_surfaced)
                                 } else {
                                     buildList {
                                         selectedHourWindow?.let { add(it.formatLabel()) }
                                         if (selectedDays.isNotEmpty()) {
                                             add(ContextualMixDefinitionUi.formatDaysSummary(selectedDays.toList()))
                                         }
-                                        if (selectedWeather.isNotEmpty()) {
-                                            add(selectedWeather.joinToString(", ") { it.label })
+                                        if (localizedWeatherSummary.isNotEmpty()) {
+                                            add(localizedWeatherSummary)
                                         }
                                     }.joinToString(" · ")
                                 },
@@ -1295,7 +1311,11 @@ fun SaveLivingMixSheet(
                         }
                         Icon(
                             imageVector = if (scheduleExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = if (scheduleExpanded) "Collapse schedule" else "Expand schedule",
+                            contentDescription = if (scheduleExpanded) {
+                                stringResource(R.string.android_mood_collapse_schedule_cd)
+                            } else {
+                                stringResource(R.string.android_mood_expand_schedule_cd)
+                            },
                             tint = colors.textSecondary,
                         )
                     }
@@ -1310,7 +1330,7 @@ fun SaveLivingMixSheet(
                             HorizontalDivider(color = colors.borderSubtle)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Time of Day",
+                                    text = stringResource(R.string.android_mood_time_of_day),
                                     style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                                     color = colors.textSecondary,
                                 )
@@ -1320,7 +1340,7 @@ fun SaveLivingMixSheet(
                                 ) {
                                     TIME_WINDOW_PRESETS.forEach { preset ->
                                         StudioFilterChip(
-                                            label = preset.label,
+                                            label = stringResource(preset.labelRes),
                                             selected = selectedHourWindow == preset.window,
                                             enabled = !isSaving,
                                             onClick = { selectedHourWindow = preset.window },
@@ -1331,7 +1351,7 @@ fun SaveLivingMixSheet(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Days of Week",
+                                    text = stringResource(R.string.android_mood_days_of_week),
                                     style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                                     color = colors.textSecondary,
                                 )
@@ -1339,10 +1359,10 @@ fun SaveLivingMixSheet(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    WEEKDAY_ITEMS.forEach { (dayNum, label) ->
+                                    WEEKDAY_NUMS.forEach { dayNum ->
                                         val active = dayNum in selectedDays
                                         StudioFilterChip(
-                                            label = label,
+                                            label = localizedWeekdayShort(dayNum),
                                             selected = active,
                                             enabled = !isSaving,
                                             onClick = {
@@ -1359,7 +1379,7 @@ fun SaveLivingMixSheet(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Weather Trigger",
+                                    text = stringResource(R.string.android_mood_weather_trigger),
                                     style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                                     color = colors.textSecondary,
                                 )
@@ -1370,7 +1390,7 @@ fun SaveLivingMixSheet(
                                     WeatherConditionUi.entries.forEach { cond ->
                                         val active = cond in selectedWeather
                                         StudioFilterChip(
-                                            label = cond.label,
+                                            label = cond.localizedLabel(),
                                             selected = active,
                                             enabled = !isSaving,
                                             onClick = {
@@ -1450,9 +1470,9 @@ fun SaveLivingMixSheet(
                 }
                 Text(
                     text = when {
-                        isDuplicateDraft -> "Create Copy"
-                        editingMix != null -> "Save Changes"
-                        else -> "Save Living Mix"
+                        isDuplicateDraft -> stringResource(R.string.android_mood_create_copy)
+                        editingMix != null -> stringResource(R.string.android_common_save_changes)
+                        else -> stringResource(R.string.android_mood_save_living_btn)
                     },
                     style = type.body.copy(fontWeight = FontWeight.Bold),
                 )

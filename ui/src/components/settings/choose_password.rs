@@ -3,6 +3,7 @@
 
 use api::auth::PasswordProof;
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
 
 use super::panel::{Messages, Panel, SECONDARY_BUTTON_CLASS};
 use super::sign_in_methods::PasswordSection;
@@ -14,25 +15,23 @@ use crate::components::friendly_error;
 /// a new password is chosen, the app opens at the address the browser is on.
 #[component]
 pub fn ChoosePassword() -> Element {
+    let t = use_i18n();
     let mut auth = use_auth();
     let mut sign_out_error = use_signal(String::new);
 
     let sign_out = move |_| async move {
         sign_out_error.set(String::new());
         if let Err(e) = auth.logout().await {
-            sign_out_error.set(format!(
-                "Sign-out failed, you are still signed in. {}",
-                friendly_error(&e)
-            ));
+            sign_out_error.set(t.settings_choose_password_sign_out_failed(friendly_error(&e)));
         }
     };
 
     rsx! {
       div { class: "flex flex-col items-center justify-center min-h-dvh px-4 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2rem+env(safe-area-inset-bottom,0px))] bg-beet-canvas text-beet-text-primary font-display",
         div { class: "w-full max-w-[420px]",
-          Panel { title: "Choose a new password",
+          Panel { title: t.settings_choose_password_title(),
             p { class: "text-[13px] text-beet-text-secondary leading-[1.4] mb-4",
-              "This account still has the default password, which anyone can guess. Choose a new one to continue."
+              "{t.settings_choose_password_description()}"
             }
             PasswordSection {
               proof: PasswordProof::Password,
@@ -43,7 +42,7 @@ pub fn ChoosePassword() -> Element {
               r#type: "button",
               class: "{SECONDARY_BUTTON_CLASS} mt-6",
               onclick: sign_out,
-              "Sign out"
+              "{t.settings_choose_password_sign_out()}"
             }
           }
         }

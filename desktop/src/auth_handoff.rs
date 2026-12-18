@@ -147,22 +147,22 @@ pub async fn fetch_login_options(base_url: &str) -> Result<DesktopLoginOptions, 
 }
 
 /// Maps server error codes returned on the native browser callback redirect to clear messages.
-pub fn browser_sign_in_error_message(code: &str) -> &'static str {
+pub fn browser_sign_in_error_message_localized(code: &str, t: ui::Translator) -> &'static str {
     match code.trim() {
-        "denied" => "Browser sign-in was cancelled or refused by your account provider.",
-        "not_registered" => {
-            "No Soulbeet account is linked to this browser sign-in. Sign in with your password first, then link your account in Web Settings."
-        }
-        "account_exists" => {
-            "A Soulbeet account with this username already exists. Sign in with its password first, then link browser sign-in in Web Settings."
-        }
-        "conflict" => "This username is already linked to another sign-in identity.",
-        "disabled" => "Browser sign-in is not configured on this server.",
-        "password_change_required" => {
-            "This account still uses the default password. Change it in Soulbeet Web first, then sign in here."
-        }
-        _ => "Browser sign-in could not be completed. Check your server and try again.",
+        "denied" => t.setup_handoff_err_denied(),
+        "not_registered" => t.setup_handoff_err_not_registered(),
+        "account_exists" => t.setup_handoff_err_account_exists(),
+        "conflict" => t.setup_handoff_err_conflict(),
+        "disabled" => t.setup_handoff_err_disabled(),
+        "password_change_required" => t.setup_default_password_error(),
+        _ => t.setup_handoff_err_generic(),
     }
+}
+
+/// Maps server error codes returned on the native browser callback redirect to English messages.
+#[allow(dead_code)]
+pub fn browser_sign_in_error_message(code: &str) -> &'static str {
+    browser_sign_in_error_message_localized(code, ui::Translator(ui::Locale::En))
 }
 
 /// Builds the browser login URL pointing at Soulbeet's existing server sign-in endpoint.
@@ -234,16 +234,24 @@ pub async fn bind_loopback_listener() -> Result<(TcpListener, u16), String> {
     Ok((listener, port))
 }
 
-fn callback_html_page(success: bool, heading: &str, detail: &str) -> String {
+fn callback_html_page(locale: ui::Locale, success: bool, heading: &str, detail: &str) -> String {
+    let t = ui::Translator(locale);
+    let lang = locale.bcp47();
+    let dir = locale.dir().as_str();
+    let title = t.setup_handoff_title();
     let accent = if success { "#00E58D" } else { "#FF668C" };
-    let badge = if success { "CONNECTED" } else { "SIGN-IN CANCELLED" };
+    let badge = if success {
+        t.setup_handoff_badge_connected()
+    } else {
+        t.setup_handoff_badge_cancelled()
+    };
     format!(
         r#"<!DOCTYPE html>
-<html lang="en">
+<html lang="{lang}" dir="{dir}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Soulbeet Desktop</title>
+<title>{title}</title>
 <style>
   body {{
     margin: 0;
@@ -356,25 +364,24 @@ pub async fn await_loopback_callback(
     listener: TcpListener,
     expected_state: &str,
     cancel_rx: oneshot::Receiver<()>,
+    locale: ui::Locale,
 ) -> Result<String, String> {
+    let t = ui::Translator(locale);
     let deadline = tokio::time::Instant::now() + LOOPBACK_TIMEOUT;
     tokio::pin!(cancel_rx);
 
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Err(
-                "Timed out waiting for browser sign-in. Click Sign in with Browser to try again."
-                    .to_string(),
-            );
+            return Err(t.setup_handoff_timeout().to_string());
         }
 
         let accept_res = tokio::select! {
             _ = &mut cancel_rx => {
-                return Err("Browser sign-in cancelled.".to_string());
+                return Err(t.setup_handoff_cancelled().to_string());
             }
             _ = tokio::time::sleep_until(deadline) => {
-                return Err("Timed out waiting for browser sign-in. Click Sign in with Browser to try again.".to_string());
+                return Err(t.setup_handoff_timeout().to_string());
             }
             accepted = listener.accept() => accepted,
         };
@@ -420,9 +427,10 @@ pub async fn await_loopback_callback(
 
         if state.as_deref() != Some(expected_state) {
             let html = callback_html_page(
+                locale,
                 false,
-                "Sign-in verification failed",
-                "This browser tab did not match the active Soulbeet sign-in request. Return to Soulbeet Desktop and try again.",
+                t.setup_handoff_state_mismatch_heading(),
+                t.setup_handoff_state_mismatch_detail(),
             );
             write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
                 .await;
@@ -430,11 +438,12 @@ pub async fn await_loopback_callback(
         }
 
         if let Some(err_code) = error {
-            let msg = browser_sign_in_error_message(&err_code);
+            let msg = browser_sign_in_error_message_localized(&err_code, t);
             let html = callback_html_page(
+                locale,
                 false,
-                "Could not complete sign-in",
-                "You can close this tab and return to Soulbeet Desktop.",
+                t.setup_handoff_error_heading(),
+                t.setup_handoff_close_tab_detail(),
             );
             write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
             return Err(msg.to_string());
@@ -442,22 +451,24 @@ pub async fn await_loopback_callback(
 
         if let Some(handoff_code) = code.filter(|c| !c.trim().is_empty()) {
             let html = callback_html_page(
+                locale,
                 true,
-                "You're signed in to Soulbeet",
-                "You can close this tab and return to Soulbeet Desktop.",
+                t.setup_handoff_success_heading(),
+                t.setup_handoff_close_tab_detail(),
             );
             write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
             return Ok(handoff_code);
         }
 
         let html = callback_html_page(
+            locale,
             false,
-            "Sign-in was incomplete",
-            "You can close this tab and return to Soulbeet Desktop to try again.",
+            t.setup_handoff_incomplete_heading(),
+            t.setup_handoff_incomplete_detail(),
         );
         write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
             .await;
-        return Err("The server did not return a sign-in code. Try signing in again.".to_string());
+        return Err(t.setup_handoff_no_code().to_string());
     }
 }
 
@@ -533,6 +544,7 @@ pub async fn run_desktop_browser_sign_in(
     base_url: &str,
     device_name: &str,
     cancel_rx: oneshot::Receiver<()>,
+    locale: ui::Locale,
 ) -> Result<(String, NativeAuthExchangeResponse), String> {
     let base = normalize_server_url(base_url)?;
     let params = generate_browser_auth_params();
@@ -545,7 +557,7 @@ pub async fn run_desktop_browser_sign_in(
     )?;
     open_system_browser(&login_url)?;
 
-    let code = await_loopback_callback(listener, &params.client_state, cancel_rx).await?;
+    let code = await_loopback_callback(listener, &params.client_state, cancel_rx, locale).await?;
     let exchanged =
         exchange_native_handoff_code(&base, &code, &params.code_verifier, device_name).await?;
     Ok((base, exchanged))
@@ -678,7 +690,13 @@ mod tests {
         let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
         let server_task = tokio::spawn(async move {
-            await_loopback_callback(listener, "expected-state-1234567890", cancel_rx).await
+            await_loopback_callback(
+                listener,
+                "expected-state-1234567890",
+                cancel_rx,
+                ui::Locale::En,
+            )
+            .await
         });
 
         let client = reqwest::Client::new();
@@ -711,10 +729,25 @@ mod tests {
             Some("no-referrer")
         );
         let html = cb.text().await.unwrap();
+        assert!(html.contains(r#"<html lang="en" dir="ltr">"#), "{html}");
         assert!(html.contains("You're signed in to Soulbeet"));
 
         let code = server_task.await.unwrap().unwrap();
         assert_eq!(code, "handoff-xyz");
+    }
+
+    #[test]
+    fn callback_html_page_renders_localized_lang_dir_and_copy() {
+        let t_fr = ui::Translator(ui::Locale::Fr);
+        let html = callback_html_page(
+            ui::Locale::Fr,
+            true,
+            t_fr.setup_handoff_success_heading(),
+            t_fr.setup_handoff_close_tab_detail(),
+        );
+        assert!(html.contains(r#"<html lang="fr" dir="ltr">"#), "{html}");
+        assert!(html.contains("CONNECTÉ"), "{html}");
+        assert!(html.contains("Vous êtes connecté à Soulbeet"), "{html}");
     }
 
     #[tokio::test]
@@ -724,7 +757,7 @@ mod tests {
         let (listener, port) = bind_loopback_listener().await.unwrap();
         let (_tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            await_loopback_callback(listener, "good-state-1234567890", rx).await
+            await_loopback_callback(listener, "good-state-1234567890", rx, ui::Locale::En).await
         });
         let wrong_state = reqwest::get(format!(
             "http://127.0.0.1:{port}/callback?code=abc&state=wrong-state"
@@ -750,7 +783,7 @@ mod tests {
         let (listener, port) = bind_loopback_listener().await.unwrap();
         let (_tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            await_loopback_callback(listener, "frag-state-1234567890", rx).await
+            await_loopback_callback(listener, "frag-state-1234567890", rx, ui::Locale::En).await
         });
         let mut raw = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
@@ -772,7 +805,7 @@ mod tests {
         let (listener, port) = bind_loopback_listener().await.unwrap();
         let (_tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            await_loopback_callback(listener, "good-state-1234567890", rx).await
+            await_loopback_callback(listener, "good-state-1234567890", rx, ui::Locale::En).await
         });
         let resp = reqwest::get(format!(
             "http://127.0.0.1:{port}/callback?error=denied&state=good-state-1234567890"
@@ -787,7 +820,7 @@ mod tests {
         let (listener, _port) = bind_loopback_listener().await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            await_loopback_callback(listener, "good-state-1234567890", rx).await
+            await_loopback_callback(listener, "good-state-1234567890", rx, ui::Locale::En).await
         });
         let _ = tx.send(());
         let err = task.await.unwrap().unwrap_err();
@@ -833,6 +866,7 @@ mod tests {
                 discovery_enabled: true,
                 active_culture_profile: None,
                 active_seasonal_packs: Vec::new(),
+                locale: None,
             },
         };
         let mock_body = serde_json::to_string(&mock_resp).unwrap();

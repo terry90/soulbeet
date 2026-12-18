@@ -1,13 +1,18 @@
 use dioxus::prelude::*;
 use shared::recommendation::CultureSteering;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     mix_sleeve_theme, render_mix_sleeve_stage, IconCloudCheck, IconDownload, IconPlay,
     MixSleeveLayout,
 };
 
-/// Formats the cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
-pub fn format_culture_split(local_ratio: f32, local_label: &str) -> String {
+/// Formats the localized cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
+pub fn format_culture_split_localized(
+    local_ratio: f32,
+    local_label: &str,
+    t: Translator,
+) -> String {
     let clamped = if local_ratio.is_finite() {
         local_ratio.clamp(0.0, 1.0)
     } else {
@@ -16,12 +21,21 @@ pub fn format_culture_split(local_ratio: f32, local_label: &str) -> String {
     let local_pct = (clamped * 100.0).round() as u8;
     let intl_pct = 100u8.saturating_sub(local_pct);
     let label = local_label.trim();
-    let code = if label.is_empty() {
-        "LOCAL".to_string()
+    let code = if label.is_empty() || label.eq_ignore_ascii_case("LOCAL") {
+        t.discover_culture_local_short().to_string()
     } else {
         label.to_ascii_uppercase()
     };
-    format!("{local_pct}% {code} · {intl_pct}% INTL")
+    t.discover_culture_split(local_pct, &code, intl_pct, t.discover_culture_intl_short())
+}
+
+/// Formats the cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
+pub fn format_culture_split(local_ratio: f32, local_label: &str) -> String {
+    format_culture_split_localized(
+        local_ratio,
+        local_label,
+        crate::i18n::active_translator(),
+    )
 }
 
 /// Normalizes spacing and range dashes in `window_badge` while preserving
@@ -64,6 +78,7 @@ pub fn SeasonalHeroCard(
     #[props(default)] on_steer: Option<EventHandler<CultureSteering>>,
     #[props(default)] class: String,
 ) -> Element {
+    let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let hero_instance_id = use_hook(super::mix_sleeve_card::next_svg_instance_id);
 
@@ -90,18 +105,24 @@ pub fn SeasonalHeroCard(
         .as_deref()
         .map(format_clean_window)
         .filter(|s| !s.is_empty());
-    let track_word = if track_count == 1 { "TRACK" } else { "TRACKS" };
+    let tracks_upper_label = t.mix_card_tracks_upper(u64::from(track_count));
     let clean_code = local_label.trim().to_ascii_uppercase();
     let more_local_label = if clean_code.is_empty() || clean_code == "LOCAL" {
-        "More Local".to_string()
+        t.discover_culture_more_local().to_string()
     } else {
-        format!("More {clean_code}")
+        t.discover_culture_more_code(&clean_code)
     };
-    let split_label = format_culture_split(local_ratio, &local_label);
+    let split_label = format_culture_split_localized(local_ratio, &local_label, t);
     let steering_options = [
         (CultureSteering::MoreLocal, more_local_label),
-        (CultureSteering::Balanced, "Balanced".to_string()),
-        (CultureSteering::MoreInternational, "More Intl".to_string()),
+        (
+            CultureSteering::Balanced,
+            t.discover_culture_balanced().to_string(),
+        ),
+        (
+            CultureSteering::MoreInternational,
+            t.discover_culture_more_intl().to_string(),
+        ),
     ];
     let has_detail_route = on_open.is_some();
     let show_inline_controls = !has_detail_route;
@@ -113,12 +134,18 @@ pub fn SeasonalHeroCard(
         .map(str::to_string);
     let play_disabled = track_count == 0;
     let card_aria_label = match (clean_window.as_deref(), clean_preparing.as_deref()) {
-        (Some(win), Some(prep)) if track_count == 0 => format!("Open {title}, {win}, {prep}"),
-        (None, Some(prep)) if track_count == 0 => format!("Open {title}, {prep}"),
-        (Some(win), Some(prep)) => format!("Open {title}, {win}, {track_count} {track_word}, {prep}"),
-        (None, Some(prep)) => format!("Open {title}, {track_count} {track_word}, {prep}"),
-        (Some(win), None) => format!("Open {title}, {win}, {track_count} {track_word}"),
-        (None, None) => format!("Open {title}, {track_count} {track_word}"),
+        (Some(win), Some(prep)) if track_count == 0 => {
+            t.mix_card_open_win_status_aria(&title, win, prep)
+        }
+        (None, Some(prep)) if track_count == 0 => t.mix_card_open_status_aria(&title, prep),
+        (Some(win), Some(prep)) => {
+            t.mix_card_open_win_tracks_status_aria(&title, win, &tracks_upper_label, prep)
+        }
+        (None, Some(prep)) => {
+            t.mix_card_open_tracks_status_aria(&title, &tracks_upper_label, prep)
+        }
+        (Some(win), None) => t.mix_card_open_win_tracks_aria(&title, win, &tracks_upper_label),
+        (None, None) => t.mix_card_open_tracks_aria(&title, &tracks_upper_label),
     };
     let (prep_pill_cls, prep_dot_cls) = if preparing_active {
         (
@@ -229,7 +256,7 @@ pub fn SeasonalHeroCard(
                             }
                         }
                         if track_count > 0 || clean_preparing.is_none() {
-                            span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                            span { class: "text-beet-text-tertiary", "{tracks_upper_label}" }
                         }
                     }
                 }
@@ -313,7 +340,7 @@ pub fn SeasonalHeroCard(
                         span { class: "text-beet-text-secondary", "{split_label}" }
                         if track_count > 0 || clean_preparing.is_none() {
                             span { class: "text-beet-text-disabled", "·" }
-                            span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                            span { class: "text-beet-text-tertiary", "{tracks_upper_label}" }
                         }
                     }
                 }
@@ -331,7 +358,7 @@ pub fn SeasonalHeroCard(
                                     }
                                 },
                                 IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
-                                span { "Play Mix" }
+                                span { "{t.discover_culture_play_mix()}" }
                             }
                             if let Some(pin_cb) = on_pin_offline {
                                 button {
@@ -345,10 +372,10 @@ pub fn SeasonalHeroCard(
                                     onclick: move |_| pin_cb.call(()),
                                     if is_pinned_offline {
                                         IconCloudCheck { size: 16 }
-                                        span { "Pinned Offline" }
+                                        span { "{t.discover_culture_pinned_offline()}" }
                                     } else {
                                         IconDownload { size: 16 }
-                                        span { "Pin Offline" }
+                                        span { "{t.discover_culture_pin_offline()}" }
                                     }
                                 }
                             }
@@ -357,7 +384,7 @@ pub fn SeasonalHeroCard(
                         if let Some(steer_cb) = on_steer {
                             div {
                                 role: "group",
-                                aria_label: "Culture mix steering",
+                                aria_label: "{t.discover_culture_steering_aria()}",
                                 class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken/80 border border-beet-border-subtle",
                                 for (option, label) in steering_options {
                                     {
@@ -386,7 +413,7 @@ pub fn SeasonalHeroCard(
 
                 if exclude_from_core_taste {
                     p { class: "text-[12px] text-beet-text-tertiary",
-                        "Excluded from core taste until kept"
+                        "{t.discover_culture_excluded_from_core()}"
                     }
                 }
             }

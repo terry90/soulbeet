@@ -125,7 +125,7 @@ where
         Ok(settings) => {
             error.set(String::new());
             if let Some(ref mut notice) = saved_notice {
-                notice.set("Saved".to_string());
+                notice.set(crate::components::error_display::current_translator().settings_saved().to_string());
             }
             show(&settings);
             true
@@ -152,11 +152,10 @@ where
 {
     match text.trim().parse::<T>() {
         Ok(n) if range.contains(&n) => Ok(n),
-        _ => Err(format!(
-            "{what} must be a whole number from {} to {}",
-            range.start(),
-            range.end()
-        )),
+        _ => {
+            let t = crate::components::error_display::current_translator();
+            Err(t.settings_validation_whole_number_range(what, range.start(), range.end()))
+        }
     }
 }
 

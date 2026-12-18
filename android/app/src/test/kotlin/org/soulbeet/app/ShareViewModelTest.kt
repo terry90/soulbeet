@@ -919,6 +919,10 @@ class ShareViewModelTest {
         override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = 0L
         override suspend fun enqueueMutationWithKey(mutation: FfiOutboxMutation, idempotencyKey: String): Long = 0L
         override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
+        override fun getActiveLocale(): String = "en"
+        override fun getLocalePreference(): String? = null
+        override fun setActiveLocale(bcp47: String) = Unit
+        override suspend fun setLocalePreference(locale: String?) = Unit
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
             FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null

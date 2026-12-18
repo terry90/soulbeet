@@ -14,6 +14,8 @@ pub use track_sound_profile::TrackSoundProfileSection;
 pub use your_sound_portrait::YourSoundPortraitPanel;
 
 use shared::recommendation::{HourWindow, WeatherCondition};
+use shared::vibe::{VibeFeel, VibeRotation};
+use soulbeet_i18n::Translator;
 
 /// Cover art URL routing mode shared across Web and Desktop surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,6 +67,15 @@ impl DiscoverSubPanel {
         }
     }
 
+    pub fn label_localized(self, t: Translator) -> &'static str {
+        match self {
+            Self::ForYou => t.vibe_panel_for_you(),
+            Self::PlayAMood => t.vibe_panel_play_a_mood(),
+            Self::LivingMixes => t.vibe_panel_living_mixes(),
+            Self::YourSound => t.vibe_panel_your_sound(),
+        }
+    }
+
     pub const fn query_value(self) -> Option<&'static str> {
         match self {
             Self::ForYou => None,
@@ -111,58 +122,92 @@ pub fn custom_mix_accent_gradient(accent: Option<&str>) -> &'static str {
     }
 }
 
+/// Localized accent label for a custom Living Mix sleeve color token.
+pub fn living_mix_accent_label(token: &str, t: Translator) -> &'static str {
+    match token {
+        "leaf" | "mint" => t.vibe_accent_mint(),
+        "accent" | "magenta" => t.vibe_accent_magenta(),
+        "gold" | "amber" => t.vibe_accent_amber(),
+        "sky" => t.vibe_accent_sky(),
+        "coral" => t.vibe_accent_coral(),
+        _ => t.vibe_accent_mint(),
+    }
+}
+
+/// Maps an integer energy percentage (`0..=100`) to localized warm human music copy.
+pub fn energy_word_localized(pct: u8, t: Translator) -> &'static str {
+    match pct {
+        0..=20 => t.vibe_energy_quiet(),
+        21..=40 => t.vibe_energy_mellow(),
+        41..=62 => t.vibe_energy_warm(),
+        63..=82 => t.vibe_energy_lively(),
+        _ => t.vibe_energy_electric(),
+    }
+}
+
 /// Maps an integer energy percentage (`0..=100`) to warm human music copy.
 pub fn energy_word(pct: u8) -> &'static str {
-    match pct {
-        0..=20 => "Quiet",
-        21..=40 => "Mellow",
-        41..=62 => "Warm",
-        63..=82 => "Lively",
-        _ => "Electric",
-    }
+    energy_word_localized(pct, crate::i18n::active_translator())
+}
+
+/// Formats an `HourWindow` into a localized 24-hour range label.
+pub fn format_hour_window_localized(win: &HourWindow, t: Translator) -> String {
+    let start = format!("{:02}:00", win.start_hour);
+    let end = format!("{:02}:00", win.end_hour);
+    t.vibe_hours_range(&start, &end)
 }
 
 /// Formats an `HourWindow` into a readable 24-hour range label.
 pub fn format_hour_window(win: &HourWindow) -> String {
-    format!("{:02}:00 to {:02}:00", win.start_hour, win.end_hour)
+    format_hour_window_localized(win, crate::i18n::active_translator())
 }
 
-/// Formats ISO weekdays (`1` = Mon .. `7` = Sun) into a concise human phrase.
-pub fn format_days_of_week(days: &[u8]) -> String {
+/// Localized short weekday label for ISO weekday (`1` = Mon .. `7` = Sun).
+pub fn format_day_short_localized(day: u8, t: Translator) -> &'static str {
+    match day {
+        1 => t.vibe_day_mon(),
+        2 => t.vibe_day_tue(),
+        3 => t.vibe_day_wed(),
+        4 => t.vibe_day_thu(),
+        5 => t.vibe_day_fri(),
+        6 => t.vibe_day_sat(),
+        7 => t.vibe_day_sun(),
+        _ => "",
+    }
+}
+
+/// Formats ISO weekdays (`1` = Mon .. `7` = Sun) into a localized concise human phrase.
+pub fn format_days_of_week_localized(days: &[u8], t: Translator) -> String {
     if days.is_empty() || days.len() >= 7 {
-        return "Every day".to_string();
+        return t.vibe_days_every_day().to_string();
     }
     let mut sorted: Vec<u8> = days.iter().copied().filter(|d| (1..=7).contains(d)).collect();
     sorted.sort_unstable();
     sorted.dedup();
     if sorted == [1, 2, 3, 4, 5] {
-        return "Weekdays".to_string();
+        return t.vibe_days_weekdays().to_string();
     }
     if sorted == [6, 7] {
-        return "Weekends".to_string();
+        return t.vibe_days_weekends().to_string();
     }
     if sorted == [5, 6] {
-        return "Fri & Sat".to_string();
+        return t.vibe_days_fri_sat().to_string();
     }
     let labels: Vec<&'static str> = sorted
         .into_iter()
-        .map(|d| match d {
-            1 => "Mon",
-            2 => "Tue",
-            3 => "Wed",
-            4 => "Thu",
-            5 => "Fri",
-            6 => "Sat",
-            7 => "Sun",
-            _ => "",
-        })
+        .map(|d| format_day_short_localized(d, t))
         .filter(|s| !s.is_empty())
         .collect();
     if labels.is_empty() {
-        "Every day".to_string()
+        t.vibe_days_every_day().to_string()
     } else {
         labels.join(", ")
     }
+}
+
+/// Formats ISO weekdays (`1` = Mon .. `7` = Sun) into a concise human phrase.
+pub fn format_days_of_week(days: &[u8]) -> String {
+    format_days_of_week_localized(days, crate::i18n::active_translator())
 }
 
 /// Warm display label for a weather trigger.
@@ -172,6 +217,45 @@ pub const fn format_weather_label(cond: WeatherCondition) -> &'static str {
         WeatherCondition::Snowy => "Snowy days",
         WeatherCondition::Stormy => "Stormy weather",
         WeatherCondition::Sunny => "Sunny skies",
+    }
+}
+
+/// Localized display label for a weather trigger.
+pub fn format_weather_label_localized(cond: WeatherCondition, t: Translator) -> &'static str {
+    match cond {
+        WeatherCondition::Rainy => t.vibe_weather_rainy(),
+        WeatherCondition::Snowy => t.vibe_weather_snowy(),
+        WeatherCondition::Stormy => t.vibe_weather_stormy(),
+        WeatherCondition::Sunny => t.vibe_weather_sunny(),
+    }
+}
+
+/// Localized display label for a `VibeFeel` mood chip.
+pub fn format_vibe_feel_localized(feel: VibeFeel, t: Translator) -> &'static str {
+    match feel {
+        VibeFeel::Acoustic => t.vibe_feel_acoustic(),
+        VibeFeel::Instrumental => t.vibe_feel_instrumental(),
+        VibeFeel::Vocals => t.vibe_feel_vocals(),
+        VibeFeel::Danceable => t.vibe_feel_danceable(),
+        VibeFeel::Chill => t.vibe_feel_chill(),
+        VibeFeel::Warm => t.vibe_feel_warm(),
+        VibeFeel::Upbeat => t.vibe_feel_upbeat(),
+        VibeFeel::Melancholic => t.vibe_feel_melancholic(),
+        VibeFeel::Moody => t.vibe_feel_moody(),
+        VibeFeel::LateNight => t.vibe_feel_late_night(),
+        VibeFeel::Party => t.vibe_feel_party(),
+        VibeFeel::Intimate => t.vibe_feel_intimate(),
+        VibeFeel::HighEnergy => t.vibe_feel_high_energy(),
+    }
+}
+
+/// Localized display label for a `VibeRotation` selector chip.
+pub fn format_vibe_rotation_localized(rot: VibeRotation, t: Translator) -> &'static str {
+    match rot {
+        VibeRotation::AllLibrary => t.vibe_rotation_everything(),
+        VibeRotation::FavoritesOnly => t.vibe_rotation_favorites(),
+        VibeRotation::Unheard => t.vibe_rotation_unheard(),
+        VibeRotation::Rediscover => t.vibe_rotation_rediscover(),
     }
 }
 

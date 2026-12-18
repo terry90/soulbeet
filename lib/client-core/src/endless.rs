@@ -8,12 +8,14 @@ use serde_json::json;
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::recommendation::{SeedRadioRequest, SeedRadioResponse, SeedRadioTrack};
 use shared::replaygain::ReplayGainInfo;
+use soulbeet_i18n::{Locale, Translator};
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
 use crate::audio_storage::AudioStorage;
 use crate::db;
 use crate::error::{CoreError, CoreResult};
+use crate::locale::LocaleState;
 use crate::models::{LocalTrack, SoulbeetAuth};
 use crate::sync;
 
@@ -120,6 +122,7 @@ impl ServerEndlessSettingsWire {
 pub struct EndlessEngine {
     pool: SqlitePool,
     audio_storage: AudioStorage,
+    locale: Arc<LocaleState>,
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -135,6 +138,7 @@ impl EndlessEngine {
         Self {
             pool,
             audio_storage: AudioStorage::default(),
+            locale: Arc::new(LocaleState::default()),
             http,
             soulbeet_base_url,
             soulbeet_auth,
@@ -144,6 +148,15 @@ impl EndlessEngine {
     pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
         self.audio_storage = audio_storage;
         self
+    }
+
+    pub(crate) fn with_locale_state(mut self, locale: Arc<LocaleState>) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    pub fn active_locale(&self) -> soulbeet_i18n::Locale {
+        self.locale.active()
     }
 
     fn base_url(&self) -> Option<&str> {
@@ -264,7 +277,13 @@ impl EndlessEngine {
             .audio_storage
             .offline_exclusions(&self.pool, offline_only)
             .await?;
-        endless_next_filtered(&self.pool, excluded.as_deref(), local_req).await
+        endless_next_filtered(
+            &self.pool,
+            excluded.as_deref(),
+            local_req,
+            self.active_locale(),
+        )
+        .await
     }
 
     /// Starts an instant radio station from either a seed track ID or a seed artist name.
@@ -306,6 +325,7 @@ impl EndlessEngine {
             locally_excluded.extend(disliked);
         }
 
+        let t = Translator(self.active_locale());
         if !offline_only {
             if let Some(base) = self.base_url() {
                 let url = format!("{base}/api/radio/start");
@@ -331,7 +351,7 @@ impl EndlessEngine {
                                     .into_iter()
                                     .filter(|t| !locally_excluded.contains(&t.song_id))
                                     .take(effective_limit)
-                                    .map(seed_radio_track_to_endless)
+                                    .map(|track| seed_radio_track_to_endless(track, t))
                                     .collect();
                                 return Ok(filtered);
                             }
@@ -374,7 +394,11 @@ impl EndlessEngine {
 
             let mut out = Vec::with_capacity(effective_limit);
             if let Some(seed_track) = eligible_seed {
-                out.push(local_track_to_endless(&seed_track, "Radio seed", 1.0));
+                out.push(local_track_to_endless(
+                    &seed_track,
+                    t.endless_reason_radio_seed(),
+                    1.0,
+                ));
             }
             let remaining = effective_limit.saturating_sub(out.len());
             if remaining > 0 {
@@ -389,6 +413,7 @@ impl EndlessEngine {
                         count: Some(remaining),
                         include_discovery: Some(settings.include_discovery),
                     },
+                    self.active_locale(),
                 )
                 .await?;
                 out.extend(resp.tracks);
@@ -416,7 +441,11 @@ impl EndlessEngine {
 
         if let Some(first) = artist_seeds.first() {
             seen_ids.insert(first.id.clone());
-            out.push(local_track_to_endless(first, "Artist radio", 1.0));
+            out.push(local_track_to_endless(
+                first,
+                t.endless_reason_artist_radio(),
+                1.0,
+            ));
         }
 
         let remaining = effective_limit.saturating_sub(out.len());
@@ -432,6 +461,7 @@ impl EndlessEngine {
                     count: Some(remaining),
                     include_discovery: Some(settings.include_discovery),
                 },
+                self.active_locale(),
             )
             .await?;
             for track in resp.tracks {
@@ -449,7 +479,11 @@ impl EndlessEngine {
                     break;
                 }
                 if seen_ids.insert(extra.id.clone()) {
-                    out.push(local_track_to_endless(extra, "Artist radio", 0.9));
+                    out.push(local_track_to_endless(
+                        extra,
+                        t.endless_reason_artist_radio(),
+                        0.9,
+                    ));
                 }
             }
         }
@@ -571,13 +605,14 @@ pub async fn endless_next_local(
     let excluded = AudioStorage::default()
         .offline_exclusions(pool, offline_only)
         .await?;
-    endless_next_filtered(pool, excluded.as_deref(), req).await
+    endless_next_filtered(pool, excluded.as_deref(), req, Locale::En).await
 }
 
 async fn endless_next_filtered(
     pool: &SqlitePool,
     offline_exclusions: Option<&str>,
     req: EndlessRequest,
+    locale: Locale,
 ) -> CoreResult<EndlessResponse> {
     let seed = {
         let bytes = uuid::Uuid::new_v4().as_u128();
@@ -588,15 +623,28 @@ async fn endless_next_filtered(
             mixed
         }
     };
-    endless_next_local_with_seed(pool, offline_exclusions, req, seed).await
+    endless_next_local_with_seed_and_locale(pool, offline_exclusions, req, seed, locale).await
 }
 
+#[cfg(test)]
 async fn endless_next_local_with_seed(
     pool: &SqlitePool,
     offline_exclusions: Option<&str>,
     req: EndlessRequest,
     rng_seed: u64,
 ) -> CoreResult<EndlessResponse> {
+    endless_next_local_with_seed_and_locale(pool, offline_exclusions, req, rng_seed, Locale::En)
+        .await
+}
+
+async fn endless_next_local_with_seed_and_locale(
+    pool: &SqlitePool,
+    offline_exclusions: Option<&str>,
+    req: EndlessRequest,
+    rng_seed: u64,
+    locale: Locale,
+) -> CoreResult<EndlessResponse> {
+    let t = Translator(locale);
     let feel = req.feel.unwrap_or(EndlessFeel::Balanced);
     let requested_count = req.count.unwrap_or(DEFAULT_BATCH_SIZE as usize);
     if requested_count == 0 {
@@ -833,6 +881,7 @@ async fn endless_next_local_with_seed(
             genre_score,
             era_score,
             &track,
+            t,
         );
 
         scored.push(ScoredCandidate {
@@ -1079,25 +1128,26 @@ fn pick_reason_label(
     genre_score: f32,
     era_score: f32,
     track: &LocalTrack,
+    t: Translator,
 ) -> &'static str {
     if used_sonic && raw_sonic >= 0.72 {
-        "Sonic match"
+        t.endless_reason_sonic_match()
     } else if used_sonic && raw_sonic >= 0.35 {
-        "Similar vibe"
+        t.endless_reason_similar_vibe()
     } else if flow_score >= 0.78 {
-        "Smooth tempo flow"
+        t.endless_reason_smooth_tempo()
     } else if genre_score >= 0.65 {
-        "Same genre"
+        t.endless_reason_same_genre()
     } else if track.starred || track.user_rating >= 4 {
-        "From your favorites"
+        t.endless_reason_from_favorites()
     } else if era_score >= 0.70 {
-        "Same era"
+        t.endless_reason_same_era()
     } else if used_sonic && raw_sonic > 0.0 {
-        "Similar vibe"
+        t.endless_reason_similar_vibe()
     } else if genre_score > 0.0 {
-        "Same genre"
+        t.endless_reason_same_genre()
     } else {
-        "Similar vibe"
+        t.endless_reason_similar_vibe()
     }
 }
 
@@ -1619,13 +1669,13 @@ fn local_track_to_endless(track: &LocalTrack, reason_label: &str, score: f32) ->
     }
 }
 
-fn seed_radio_track_to_endless(track: SeedRadioTrack) -> EndlessTrack {
+fn seed_radio_track_to_endless(track: SeedRadioTrack, t: Translator) -> EndlessTrack {
     let reason_label = track
         .reason_label
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Similar vibe")
+        .unwrap_or_else(|| t.endless_reason_similar_vibe())
         .to_string();
 
     EndlessTrack {
@@ -2538,5 +2588,66 @@ mod tests {
         assert_eq!(reread_offline, updated);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_endless_and_radio_localize_reason_labels_for_all_locales() {
+        let pool = setup_pool().await;
+        let mut seed = make_track("seed", "Aerodynamic", "Daft Punk", "Discovery", Some("Electronic"), Some(2001));
+        seed.user_rating = 5;
+        let cand_genre = make_track("cand-genre", "Genesis", "Justice", "Cross", Some("Electronic"), Some(2007));
+        let mut cand_fav = make_track("cand-fav", "La Femme d'Argent", "Air", "Moon Safari", Some("Ambient"), Some(1998));
+        cand_fav.starred = true;
+        cand_fav.user_rating = 5;
+        for track in [&seed, &cand_genre, &cand_fav] {
+            db::upsert_track(&pool, track, false).await.unwrap();
+        }
+
+        for locale in [Locale::Fr, Locale::De, Locale::Es, Locale::Ru] {
+            let t = Translator(locale);
+            let locale_state = Arc::new(LocaleState::new(Some(locale.bcp47().into()), locale));
+            let engine = EndlessEngine::new(
+                pool.clone(),
+                Client::new(),
+                None,
+                Arc::new(RwLock::new(None)),
+            )
+            .with_locale_state(locale_state);
+
+            // Offline endless_next returns localized reason_label matching Translator(locale)
+            let resp = engine
+                .endless_next(
+                    EndlessRequest {
+                        recent_played_ids: vec!["seed".into()],
+                        count: Some(2),
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.tracks.len(), 2);
+            let by_id: HashMap<&str, &str> = resp
+                .tracks
+                .iter()
+                .map(|tr| (tr.song_id.as_str(), tr.reason_label.as_str()))
+                .collect();
+            assert_eq!(by_id.get("cand-genre"), Some(&t.endless_reason_same_genre()));
+            assert_eq!(by_id.get("cand-fav"), Some(&t.endless_reason_from_favorites()));
+
+            // Offline start_radio (seed track) uses localized Radio seed label
+            let radio_seed = engine
+                .start_radio(Some("seed".into()), None, 3, false)
+                .await
+                .unwrap();
+            assert_eq!(radio_seed[0].reason_label, t.endless_reason_radio_seed());
+
+            // Offline start_radio (artist) uses localized Artist radio label
+            let artist_radio = engine
+                .start_radio(None, Some("Daft Punk".into()), 3, false)
+                .await
+                .unwrap();
+            assert_eq!(artist_radio[0].reason_label, t.endless_reason_artist_radio());
+        }
     }
 }

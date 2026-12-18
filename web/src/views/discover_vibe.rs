@@ -6,10 +6,15 @@ use shared::recommendation::{
     ContextualMixDefinition, ContextualMixTrack, SetMixEnabledRequest, UpsertContextualMixRequest,
 };
 use shared::vibe::{SaveVibeMixRequest, VibeFilter, VibePreviewRequest, VibePreviewResponse};
+use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    friendly_error, use_player, CoverArtMode, LivingMixesStudio, PlayAMoodPanel, PlayerTrack,
-    YourSoundPortraitPanel,
+    friendly_error, use_player, CoverArtMode, LivingMixesStudio, Locale, PlayAMoodPanel,
+    PlayerTrack, Translator, YourSoundPortraitPanel,
 };
+
+fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
+    Translator(locale.map(|s| *s.peek()).unwrap_or(Locale::En))
+}
 
 use crate::auth::use_auth;
 use crate::web_player::use_studio;
@@ -17,6 +22,7 @@ use crate::Route;
 
 #[component]
 pub(super) fn WebPlayAMoodView() -> Element {
+    let locale = use_locale_signal();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -105,11 +111,12 @@ pub(super) fn WebPlayAMoodView() -> Element {
             return;
         }
         if player.offline_only() {
-            studio.show_toast("Disable Offline Only mode to play a mood mix.");
+            studio.show_toast(peek_translator(locale).discover_offline_mood_toast());
             return;
         }
         playing_now.set(true);
         spawn(async move {
+            let t = peek_translator(locale);
             let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
             let req = VibePreviewRequest {
                 filter: active_filter,
@@ -124,20 +131,20 @@ pub(super) fn WebPlayAMoodView() -> Element {
                         .map(|t| studio.track_from_contextual(t))
                         .collect();
                     if tracks.is_empty() {
-                        studio.show_toast("No matching songs found for this mood.");
+                        studio.show_toast(t.discover_no_mood_matches_toast());
                     } else {
                         let count = tracks.len();
                         let label = if resp.generated_title.trim().is_empty() {
-                            "Mood Mix".to_string()
+                            t.discover_mood_mix_fallback().to_string()
                         } else {
                             resp.generated_title
                         };
                         player.play_queue(tracks, 0);
-                        studio.show_toast(format!("Playing {label} ({count} songs)"));
+                        studio.show_toast(t.discover_playing_mood_toast(count as u64, &label));
                     }
                 }
                 Err(e) => {
-                    studio.show_toast(format!("Could not start mix: {}", friendly_error(&e)));
+                    studio.show_toast(t.discover_start_mix_failed(friendly_error(&e)));
                 }
             }
             playing_now.set(false);
@@ -166,7 +173,9 @@ pub(super) fn WebPlayAMoodView() -> Element {
                     studio.trigger_contextual_mixes_refresh();
                     let next_tick = save_success_tick.peek().wrapping_add(1);
                     save_success_tick.set(next_tick);
-                    studio.show_toast(format!("Saved Living Mix \"{name}\""));
+                    studio.show_toast(
+                        peek_translator(locale).discover_saved_living_mix_toast(&name),
+                    );
                 }
                 Err(e) => {
                     save_error.set(Some(friendly_error(&e)));
@@ -206,6 +215,7 @@ pub(super) fn WebPlayAMoodView() -> Element {
 
 #[component]
 pub(super) fn WebLivingMixesView() -> Element {
+    let locale = use_locale_signal();
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -258,10 +268,11 @@ pub(super) fn WebLivingMixesView() -> Element {
                         }
                     }
                     studio.trigger_contextual_mixes_refresh();
+                    let t = peek_translator(locale);
                     studio.show_toast(if enabled {
-                        "Living Mix enabled"
+                        t.discover_living_mix_enabled_toast()
                     } else {
-                        "Living Mix muted"
+                        t.discover_living_mix_muted_toast()
                     });
                 }
                 Err(e) => {
@@ -289,7 +300,9 @@ pub(super) fn WebLivingMixesView() -> Element {
                     mutation_success_tick.set(next_ok);
                     refresh_tick += 1;
                     studio.trigger_contextual_mixes_refresh();
-                    studio.show_toast(format!("Saved Living Mix \"{name}\""));
+                    studio.show_toast(
+                        peek_translator(locale).discover_saved_living_mix_toast(&name),
+                    );
                 }
                 Err(e) => {
                     mutation_error.set(Some(friendly_error(&e)));
@@ -315,7 +328,7 @@ pub(super) fn WebLivingMixesView() -> Element {
                     mutation_success_tick.set(next_ok);
                     refresh_tick += 1;
                     studio.trigger_contextual_mixes_refresh();
-                    studio.show_toast("Living Mix removed");
+                    studio.show_toast(peek_translator(locale).discover_living_mix_removed_toast());
                 }
                 Err(e) => {
                     mutation_error.set(Some(friendly_error(&e)));

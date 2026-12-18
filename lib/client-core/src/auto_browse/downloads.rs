@@ -1,21 +1,24 @@
 use super::*;
 use crate::audio_storage::Availability;
 
-pub(super) fn download_subtitle(total: i64, saved: i64, offline: bool) -> String {
+pub(super) fn download_subtitle(
+    t: soulbeet_i18n::Translator,
+    total: i64,
+    saved: i64,
+    offline: bool,
+) -> String {
+    let saved_u64 = saved.max(0) as u64;
+    let total_u64 = total.max(0) as u64;
     if offline {
-        return format!("{saved} downloaded");
+        return t.auto_browse_downloaded_count(saved_u64);
     }
     if saved > 0 && saved < total {
-        return format!("{saved} of {total} downloaded");
+        return t.auto_browse_downloaded_of_total(saved_u64, total_u64);
     }
     if saved > 0 {
-        return format!("{saved} downloaded");
+        return t.auto_browse_downloaded_count(saved_u64);
     }
-    if total == 1 {
-        "1 track".to_string()
-    } else {
-        format!("{total} tracks")
-    }
+    t.player_track_count(total_u64)
 }
 
 impl AutoBrowseEngine {

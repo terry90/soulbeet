@@ -19,6 +19,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Share
@@ -81,6 +85,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,9 +94,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
@@ -101,6 +109,8 @@ import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.localizedDescription
+import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.ENDLESS_FEEL_TIGHT
@@ -116,12 +126,13 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onToggleOled: (Boolean) -> Unit,
+    onSelectLocale: (String?) -> Unit = {},
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
     onSelectReplayGainMode: (String) -> Unit,
@@ -240,7 +251,7 @@ fun SettingsSheet(
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-            Text(text = "Studio Settings", style = type.titleLg, color = colors.textPrimary)
+            Text(text = stringResource(R.string.android_settings_title), style = type.titleLg, color = colors.textPrimary)
 
             // 1. Server & Account Info
             Surface(
@@ -255,7 +266,7 @@ fun SettingsSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = state.config.username.ifBlank { "Connected Account" },
+                        text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
                         style = type.body,
                         color = colors.textPrimary,
                     )
@@ -281,7 +292,7 @@ fun SettingsSheet(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Change Password",
+                                text = stringResource(R.string.android_settings_change_password),
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                             )
@@ -305,9 +316,9 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.Nightlight, contentDescription = null, tint = colors.accentText)
                     Column {
-                        Text("True-Black OLED Mode", style = type.body, color = colors.textPrimary)
+                        Text(stringResource(R.string.android_settings_oled_title), style = type.body, color = colors.textPrimary)
                         Text(
-                            "Pure #000000 canvas for AMOLED displays",
+                            stringResource(R.string.android_settings_oled_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -327,6 +338,56 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.borderSubtle)
 
+            // 2a. Language
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val selectedLocale = state.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
+                val autoLabel = stringResource(R.string.settings_language_auto)
+                val languageOptions = listOf(
+                    null to autoLabel,
+                    "en" to "English",
+                    "fr" to "Français",
+                    "de" to "Deutsch",
+                    "es" to "Español",
+                    "ru" to "Русский",
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Language, contentDescription = null, tint = colors.accentText)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_language_label),
+                            style = type.body,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_language_description),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    languageOptions.forEach { (tag, label) ->
+                        SegmentedOptionChip(
+                            label = label,
+                            selected = selectedLocale == tag,
+                            onClick = { onSelectLocale(tag) },
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.widthIn(min = 72.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
             // 3. Audio Quality Profile
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val activeQualityKey = state.config.qualityProfileKey
@@ -335,9 +396,9 @@ fun SettingsSheet(
                 val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
                 val isOpus = activeQualityKey == OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
                 val networkStatusLabel = if (state.playback.isUnmeteredNetwork) {
-                    "Wi-Fi (Lossless active)"
+                    stringResource(R.string.android_settings_wifi_lossless)
                 } else {
-                    "Cellular (Opus 160 active)"
+                    stringResource(R.string.android_settings_cellular_opus)
                 }
 
                 Row(
@@ -346,41 +407,22 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = colors.leafText)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Streaming & Cache Quality", style = type.body, color = colors.textPrimary)
+                        Text(stringResource(R.string.android_settings_quality_title), style = type.body, color = colors.textPrimary)
                         Text(
                             text = when {
-                                isAutoQuality -> "Auto: Lossless on Wi-Fi, Opus 160 on cellular · $networkStatusLabel"
-                                isFlac -> "Always stream and cache Lossless FLAC"
-                                else -> "Always stream and cache Opus 160 kbps"
+                                isAutoQuality -> stringResource(R.string.android_settings_quality_auto_sub, networkStatusLabel)
+                                isFlac -> stringResource(R.string.android_settings_quality_flac_sub)
+                                else -> stringResource(R.string.android_settings_quality_opus_sub)
                             },
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SegmentedOptionChip(
-                        label = "Auto",
-                        selected = isAutoQuality,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = "Opus 160",
-                        selected = isOpus,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = "Lossless",
-                        selected = isFlac,
-                        onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SettingsStreamingQualityChips(
+                    activeQualityKey = activeQualityKey,
+                    onSelectQualityProfile = onSelectQualityProfile,
+                )
             }
 
             HorizontalDivider(color = colors.borderSubtle)
@@ -391,11 +433,11 @@ fun SettingsSheet(
                 val preampDb = ReplayGainCalculator.sanitizePreampDb(state.config.replayGainPreampDb)
                 val isRgOff = activeRgMode == ReplayGainMode.OFF
                 val formattedPreamp = if (abs(preampDb) < 0.05f) {
-                    "+0.0 dB"
+                    String.format(Locale.getDefault(), "+%.1f dB", 0.0f)
                 } else if (preampDb > 0f) {
-                    String.format(Locale.US, "+%.1f dB", preampDb)
+                    String.format(Locale.getDefault(), "+%.1f dB", preampDb)
                 } else {
-                    String.format(Locale.US, "%.1f dB", preampDb)
+                    String.format(Locale.getDefault(), "%.1f dB", preampDb)
                 }
 
                 Row(
@@ -404,24 +446,26 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.Tune, contentDescription = null, tint = colors.leafText)
                     Column {
-                        Text("Volume Normalization (ReplayGain)", style = type.body, color = colors.textPrimary)
+                        Text(stringResource(R.string.android_settings_replaygain_title), style = type.body, color = colors.textPrimary)
                         Text(
-                            text = activeRgMode.description,
+                            text = activeRgMode.localizedDescription(),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ReplayGainMode.entries.forEach { modeOption ->
                         SegmentedOptionChip(
-                            label = modeOption.label,
+                            label = modeOption.localizedLabel(),
                             selected = activeRgMode == modeOption,
                             onClick = { onSelectReplayGainMode(modeOption.storageKey) },
-                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.widthIn(min = 72.dp),
                         )
                     }
                 }
@@ -432,7 +476,7 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Preamp Gain",
+                            text = stringResource(R.string.android_settings_preamp_gain),
                             style = type.bodySm,
                             color = if (isRgOff) colors.textMuted else colors.textPrimary,
                         )
@@ -450,7 +494,7 @@ fun SettingsSheet(
                                     onClick = { onChangeReplayGainPreampDb(0.0f) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 ) {
-                                    Text("Reset", style = type.bodySm, color = colors.leafText)
+                                    Text(stringResource(R.string.android_common_reset), style = type.bodySm, color = colors.leafText)
                                 }
                             }
                         }
@@ -509,9 +553,9 @@ fun SettingsSheet(
                     ) {
                         Icon(Icons.Filled.AllInclusive, contentDescription = null, tint = colors.leafText)
                         Column {
-                            Text("Endless Playback", style = type.body, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_settings_endless_title), style = type.body, color = colors.textPrimary)
                             Text(
-                                "Automatically queue similar tracks before playback ends",
+                                stringResource(R.string.android_settings_endless_sub),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -532,33 +576,14 @@ fun SettingsSheet(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Default Feel",
+                        text = stringResource(R.string.android_settings_endless_feel),
                         style = type.bodySm,
                         color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SegmentedOptionChip(
-                            label = "Tight",
-                            selected = endlessFeel == ENDLESS_FEEL_TIGHT,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SegmentedOptionChip(
-                            label = "Balanced",
-                            selected = endlessFeel == ENDLESS_FEEL_BALANCED,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SegmentedOptionChip(
-                            label = "Adventurous",
-                            selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
-                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    SettingsEndlessFeelChips(
+                        endlessFeel = endlessFeel,
+                        onSelectEndlessFeel = onSelectEndlessFeel,
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -568,12 +593,12 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Batch Size",
+                            text = stringResource(R.string.android_settings_endless_batch),
                             style = type.bodySm,
                             color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
                         )
                         Text(
-                            text = "$endlessBatchSize tracks",
+                            text = pluralStringResource(R.plurals.android_plural_tracks, endlessBatchSize, endlessBatchSize),
                             style = type.monoSm,
                             color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
                         )
@@ -604,12 +629,16 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Refill Threshold",
+                            text = stringResource(R.string.android_settings_endless_threshold),
                             style = type.bodySm,
                             color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
                         )
                         Text(
-                            text = "$endlessTriggerRemaining remaining",
+                            text = pluralStringResource(
+                                R.plurals.android_plural_remaining,
+                                endlessTriggerRemaining,
+                                endlessTriggerRemaining,
+                            ),
                             style = type.monoSm,
                             color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
                         )
@@ -643,12 +672,12 @@ fun SettingsSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Include Staged Discovery Tracks",
+                            text = stringResource(R.string.android_settings_endless_include_disc),
                             style = type.bodySm,
                             color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
                         )
                         Text(
-                            text = "Allow unreviewed Discovery tracks in Endless queues",
+                            text = stringResource(R.string.android_settings_endless_include_disc_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
@@ -691,12 +720,18 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.Storage, contentDescription = null, tint = colors.leafText)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Offline Cache", style = type.body, color = colors.textPrimary)
+                        Text(stringResource(R.string.android_settings_offline_cache), style = type.body, color = colors.textPrimary)
+                        val cachedCountInt = cachedCount.toInt()
                         Text(
                             text = if (cacheStats == null) {
-                                "Loading cache usage..."
+                                stringResource(R.string.android_settings_loading_cache)
                             } else {
-                                "${FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes)} · $cachedCount tracks (${FormattingUtils.formatBytes(unpinnedBytes)} unpinned)"
+                                stringResource(
+                                    R.string.android_settings_cache_summary,
+                                    FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes),
+                                    pluralStringResource(R.plurals.android_plural_tracks, cachedCountInt, cachedCountInt),
+                                    FormattingUtils.formatBytes(unpinnedBytes),
+                                )
                             },
                             style = type.monoSm,
                             color = if (cacheStats == null) colors.textMuted else colors.textSecondary,
@@ -714,13 +749,14 @@ fun SettingsSheet(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     quotaOptions.forEach { (bytes, label) ->
                         SegmentedOptionChip(
                             label = label,
                             selected = effectiveMaxBytes == bytes,
                             onClick = { onSelectCacheQuota(bytes) },
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -739,39 +775,39 @@ fun SettingsSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "Auto-Download for Offline Listening",
+                            text = stringResource(R.string.android_settings_auto_download),
                             style = type.bodySm,
                             color = colors.textSecondary,
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
                         AutoPinToggleRow(
-                            title = "Drive Mix",
-                            subtitle = "Keep your daily driving mix ready offline",
+                            title = stringResource(R.string.android_settings_autopin_drive),
+                            subtitle = stringResource(R.string.android_settings_autopin_drive_sub),
                             checked = state.config.autoPinDriveMix,
                             onCheckedChange = onToggleAutoPinDriveMix,
                         )
                         AutoPinToggleRow(
-                            title = "Starred Tracks",
-                            subtitle = "Always cache songs you star",
+                            title = stringResource(R.string.android_settings_autopin_starred),
+                            subtitle = stringResource(R.string.android_settings_autopin_starred_sub),
                             checked = state.config.autoPinStarred,
                             onCheckedChange = onToggleAutoPinStarred,
                         )
                         AutoPinToggleRow(
-                            title = "Weekly Radar",
-                            subtitle = "Cache your weekly discovery picks",
+                            title = stringResource(R.string.android_settings_autopin_radar),
+                            subtitle = stringResource(R.string.android_settings_autopin_radar_sub),
                             checked = state.config.autoPinWeeklyRadar,
                             onCheckedChange = onToggleAutoPinWeeklyRadar,
                         )
                         AutoPinToggleRow(
-                            title = "Seasonal Mixes",
-                            subtitle = "Cache active seasonal collections",
+                            title = stringResource(R.string.android_settings_autopin_seasonal),
+                            subtitle = stringResource(R.string.android_settings_autopin_seasonal_sub),
                             checked = state.config.autoPinActiveSeasonal,
                             onCheckedChange = onToggleAutoPinActiveSeasonal,
                         )
                         HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
                         AutoPinToggleRow(
-                            title = "Wi-Fi Only Auto-Downloads",
-                            subtitle = "Pause automatic offline downloads on cellular",
+                            title = stringResource(R.string.android_settings_autopin_wifi),
+                            subtitle = stringResource(R.string.android_settings_autopin_wifi_sub),
                             checked = state.config.wifiOnlyAutoCache,
                             onCheckedChange = onToggleWifiOnlyAutoCache,
                         )
@@ -787,7 +823,7 @@ fun SettingsSheet(
                         .heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = "Clear Unpinned Cache",
+                        text = stringResource(R.string.android_settings_clear_unpinned),
                         style = type.bodySm,
                         color = colors.textPrimary,
                     )
@@ -804,31 +840,18 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
                     Column {
-                        Text("Android Auto controls", style = type.body, color = colors.textPrimary)
+                        Text(stringResource(R.string.android_settings_auto_controls), style = type.body, color = colors.textPrimary)
                         Text(
-                            "Choose the button next to Star for songs in your library.",
+                            stringResource(R.string.android_settings_auto_controls_sub),
                             style = type.bodySm,
                             color = colors.textSecondary,
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SegmentedOptionChip(
-                        label = "1★ & Skip",
-                        selected = state.config.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP,
-                        onClick = { onSelectAutoSecondaryAction(LibrarySecondaryAction.DISLIKE_SKIP) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentedOptionChip(
-                        label = "Track Radio",
-                        selected = state.config.librarySecondaryAction == LibrarySecondaryAction.START_RADIO,
-                        onClick = { onSelectAutoSecondaryAction(LibrarySecondaryAction.START_RADIO) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SettingsAutoSecondaryActionChips(
+                    selectedAction = state.config.librarySecondaryAction,
+                    onSelectAction = onSelectAutoSecondaryAction,
+                )
             }
 
             HorizontalDivider(color = colors.borderSubtle)
@@ -855,13 +878,13 @@ fun SettingsSheet(
                     ) {
                         Icon(Icons.Filled.Share, contentDescription = null, tint = colors.leafText)
                         Column {
-                            Text("Accept Incoming Shares", style = type.body, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_settings_accept_shares), style = type.body, color = colors.textPrimary)
                             Text(
                                 text = when {
-                                    state.config.offlineOnly -> "Connect online to manage sharing settings"
+                                    state.config.offlineOnly -> stringResource(R.string.android_settings_accept_shares_offline)
                                     showAcceptSharesError -> acceptSharesError
-                                    showAcceptSharesSpinner && state.acceptShares == null -> "Loading preference..."
-                                    else -> "Allow other household users to share tracks into your library"
+                                    showAcceptSharesSpinner && state.acceptShares == null -> stringResource(R.string.android_settings_loading_pref)
+                                    else -> stringResource(R.string.android_settings_accept_shares_sub)
                                 },
                                 style = type.bodySm,
                                 color = if (showAcceptSharesError) colors.crimsonText else colors.textSecondary,
@@ -889,7 +912,7 @@ fun SettingsSheet(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Retry",
+                                text = stringResource(R.string.android_common_retry),
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                             )
@@ -901,7 +924,7 @@ fun SettingsSheet(
                             border = BorderStroke(1.dp, colors.borderSubtle),
                         ) {
                             Text(
-                                text = "OFFLINE",
+                                text = stringResource(R.string.android_common_offline_upper),
                                 style = type.monoXs,
                                 color = colors.textMuted,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -945,9 +968,9 @@ fun SettingsSheet(
                             tint = colors.leafText,
                         )
                         Column {
-                            Text("Share Notifications", style = type.body, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_settings_share_notifs), style = type.body, color = colors.textPrimary)
                             Text(
-                                text = "Show alerts when household members share music with you",
+                                text = stringResource(R.string.android_settings_share_notifs_sub),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -996,9 +1019,9 @@ fun SettingsSheet(
                         ) {
                             Text(
                                 text = if (canRequestNotificationRuntimePermission) {
-                                    "Allow notifications in Android so you can receive alerts when someone shares music with you."
+                                    stringResource(R.string.android_settings_notif_perm_ask)
                                 } else {
-                                    "Android notifications are blocked for Soulbeet. Open Android settings to receive alerts when someone shares music with you."
+                                    stringResource(R.string.android_settings_notif_perm_blocked)
                                 },
                                 style = type.bodySm,
                                 color = colors.gold,
@@ -1014,9 +1037,9 @@ fun SettingsSheet(
                             ) {
                                 Text(
                                     text = if (canRequestNotificationRuntimePermission) {
-                                        "Allow Notifications"
+                                        stringResource(R.string.android_settings_allow_notifs)
                                     } else {
-                                        "Open Android Settings"
+                                        stringResource(R.string.android_settings_open_android_settings)
                                     },
                                     style = type.bodySm,
                                     color = colors.gold,
@@ -1077,12 +1100,12 @@ fun SettingsSheet(
                             )
                             Column {
                                 Text(
-                                    text = "Notification Sound & Style",
+                                    text = stringResource(R.string.android_settings_notif_sound),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = "Customize sound, vibration, and alert style in Android settings",
+                                    text = stringResource(R.string.android_settings_notif_sound_sub),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -1090,7 +1113,7 @@ fun SettingsSheet(
                         }
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Open notification sound and style settings",
+                            contentDescription = stringResource(R.string.android_settings_notif_sound_cd),
                             tint = colors.textMuted,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1125,12 +1148,12 @@ fun SettingsSheet(
                             )
                             Column {
                                 Text(
-                                    text = "Shared Music History",
+                                    text = stringResource(R.string.android_settings_share_history),
                                     style = type.body,
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    text = "View sent and received tracks across your household",
+                                    text = stringResource(R.string.android_settings_share_history_sub),
                                     style = type.bodySm,
                                     color = colors.textSecondary,
                                 )
@@ -1138,7 +1161,7 @@ fun SettingsSheet(
                         }
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Open share history",
+                            contentDescription = stringResource(R.string.android_settings_share_history_cd),
                             tint = colors.textMuted,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1166,10 +1189,10 @@ fun SettingsSheet(
                     ) {
                         Icon(Icons.Filled.CloudSync, contentDescription = null, tint = colors.leafText)
                         Column {
-                            Text("Library Sync & Offline Changes", style = type.body, color = colors.textPrimary)
+                            Text(stringResource(R.string.android_settings_sync_title), style = type.body, color = colors.textPrimary)
                             if (outbox == null) {
                                 Text(
-                                    text = "Loading sync status...",
+                                    text = stringResource(R.string.android_settings_loading_sync),
                                     style = type.monoSm,
                                     color = colors.textMuted,
                                 )
@@ -1177,7 +1200,11 @@ fun SettingsSheet(
                                 val pending = outbox.pendingCount
                                 val dead = outbox.deadLetterCount
                                 Text(
-                                    text = "$pending pending · $dead failed",
+                                    text = stringResource(
+                                        R.string.android_settings_outbox_summary,
+                                        pending.toString(),
+                                        dead.toString(),
+                                    ),
                                     style = type.monoSm,
                                     color = if (dead > 0uL) colors.crimsonText else colors.textSecondary,
                                 )
@@ -1195,7 +1222,11 @@ fun SettingsSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = if (state.isSyncing) "Syncing…" else "Sync Now",
+                                text = if (state.isSyncing) {
+                                    stringResource(R.string.android_common_syncing)
+                                } else {
+                                    stringResource(R.string.android_settings_sync_now)
+                                },
                                 style = type.bodySm,
                                 color = colors.leafText,
                                 maxLines = 1,
@@ -1212,7 +1243,7 @@ fun SettingsSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Sync Changes",
+                                text = stringResource(R.string.android_settings_sync_changes),
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -1232,7 +1263,10 @@ fun SettingsSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Retry Failed (${outbox.deadLetterCount})",
+                                text = stringResource(
+                                    R.string.android_settings_retry_failed,
+                                    outbox.deadLetterCount.toInt(),
+                                ),
                                 style = type.bodySm,
                                 color = colors.crimsonText,
                             )
@@ -1257,7 +1291,7 @@ fun SettingsSheet(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Disconnect Server", style = type.body, color = colors.crimsonText)
+                Text(stringResource(R.string.android_settings_disconnect_server), style = type.body, color = colors.crimsonText)
             }
             }
 
@@ -1277,14 +1311,14 @@ fun SettingsSheet(
             textContentColor = colors.textSecondary,
             title = {
                 Text(
-                    text = "Disconnect from server?",
+                    text = stringResource(R.string.android_settings_disconnect_q),
                     style = type.titleMd,
                     color = colors.textPrimary,
                 )
             },
             text = {
                 Text(
-                    text = "Disconnect and clear your sign-in details and private downloads? Music in shared folders will stay on this device.",
+                    text = stringResource(R.string.android_settings_disconnect_body),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1301,12 +1335,12 @@ fun SettingsSheet(
                         contentColor = colors.textPrimary,
                     ),
                 ) {
-                    Text("Disconnect", style = type.bodySm)
+                    Text(stringResource(R.string.android_settings_disconnect_btn), style = type.bodySm)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDisconnectConfirm = false }) {
-                    Text("Cancel", style = type.bodySm, color = colors.textSecondary)
+                    Text(stringResource(R.string.android_common_cancel), style = type.bodySm, color = colors.textSecondary)
                 }
             },
         )
@@ -1346,9 +1380,10 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                 tint = if (unavailable) colors.crimsonText else colors.leafText,
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text("Download location", style = type.body, color = colors.textPrimary)
+                Text(stringResource(R.string.android_settings_download_location), style = type.body, color = colors.textPrimary)
                 Text(
-                    text = tree?.let { DeviceAudioStorage.folderName(it) } ?: "Only in Soulbeet",
+                    text = tree?.let { DeviceAudioStorage.folderName(it) }
+                        ?: stringResource(R.string.android_settings_only_in_soulbeet),
                     style = type.bodySm,
                     color = when {
                         tree == null -> colors.textSecondary
@@ -1360,9 +1395,9 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
         }
         Text(
             text = when {
-                tree == null -> "Choose a shared folder to play new downloads in other apps and keep them if you uninstall Soulbeet."
-                !available -> "Soulbeet can’t save music here. Choose the folder again to restore access or pick a new one."
-                else -> "New downloads are available to other apps and stay if you uninstall Soulbeet. Cleanup can still remove unpinned songs."
+                tree == null -> stringResource(R.string.android_settings_folder_hint_private)
+                !available -> stringResource(R.string.android_settings_folder_hint_lost)
+                else -> stringResource(R.string.android_settings_folder_hint_shared)
             },
             style = type.bodySm,
             color = if (unavailable) colors.crimsonText else colors.textSecondary,
@@ -1386,7 +1421,11 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
                 Text(
-                    text = if (tree == null || !available) "Choose folder" else "Change folder",
+                    text = if (tree == null || !available) {
+                        stringResource(R.string.android_settings_choose_folder)
+                    } else {
+                        stringResource(R.string.android_settings_change_folder)
+                    },
                     style = type.bodySm,
                     color = colors.leafText,
                     textAlign = TextAlign.Center,
@@ -1401,7 +1440,7 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = "Use private storage",
+                        text = stringResource(R.string.android_settings_use_private_storage),
                         style = type.bodySm,
                         color = colors.textPrimary,
                         textAlign = TextAlign.Center,
@@ -1423,6 +1462,7 @@ private fun ChangePasswordDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val context = LocalContext.current
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -1437,9 +1477,9 @@ private fun ChangePasswordDialog(
     val displayedError = validationError ?: serverError
     val submit = {
         when {
-            currentPassword.isEmpty() -> validationError = "Enter your current password."
-            newPassword.isEmpty() -> validationError = "Enter a new password."
-            newPassword != confirmPassword -> validationError = "New passwords do not match."
+            currentPassword.isEmpty() -> validationError = context.getString(R.string.android_settings_pw_enter_current)
+            newPassword.isEmpty() -> validationError = context.getString(R.string.android_settings_pw_enter_new)
+            newPassword != confirmPassword -> validationError = context.getString(R.string.android_settings_pw_mismatch)
             else -> {
                 validationError = null
                 onSubmit(currentPassword, newPassword)
@@ -1453,12 +1493,12 @@ private fun ChangePasswordDialog(
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,
         title = {
-            Text(text = "Change Password", style = type.titleMd, color = colors.textPrimary)
+            Text(text = stringResource(R.string.android_settings_change_password), style = type.titleMd, color = colors.textPrimary)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Update your Soulbeet account password. Other signed-in sessions will be signed out.",
+                    text = stringResource(R.string.android_settings_pw_desc),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1468,7 +1508,7 @@ private fun ChangePasswordDialog(
                         currentPassword = it
                         validationError = null
                     },
-                    label = { Text("Current password", style = type.bodySm) },
+                    label = { Text(stringResource(R.string.android_settings_pw_current), style = type.bodySm) },
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
@@ -1482,7 +1522,11 @@ private fun ChangePasswordDialog(
                         IconButton(onClick = { showPasswords = !showPasswords }) {
                             Icon(
                                 imageVector = if (showPasswords) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (showPasswords) "Hide passwords" else "Show passwords",
+                                contentDescription = if (showPasswords) {
+                                    stringResource(R.string.android_settings_pw_hide_cd)
+                                } else {
+                                    stringResource(R.string.android_settings_pw_show_cd)
+                                },
                                 tint = colors.textMuted,
                             )
                         }
@@ -1499,7 +1543,7 @@ private fun ChangePasswordDialog(
                         newPassword = it
                         validationError = null
                     },
-                    label = { Text("New password", style = type.bodySm) },
+                    label = { Text(stringResource(R.string.android_settings_pw_new), style = type.bodySm) },
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
@@ -1521,7 +1565,7 @@ private fun ChangePasswordDialog(
                         confirmPassword = it
                         validationError = null
                     },
-                    label = { Text("Confirm new password", style = type.bodySm) },
+                    label = { Text(stringResource(R.string.android_settings_pw_confirm), style = type.bodySm) },
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
@@ -1567,12 +1611,12 @@ private fun ChangePasswordDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("Update Password", style = type.bodySm)
+                Text(stringResource(R.string.android_settings_pw_update), style = type.bodySm)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !inFlight) {
-                Text("Cancel", style = type.bodySm, color = colors.textSecondary)
+                Text(stringResource(R.string.android_common_cancel), style = type.bodySm, color = colors.textSecondary)
             }
         },
     )
@@ -1624,12 +1668,117 @@ private fun AutoPinToggleRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SegmentedOptionChip(
+internal fun SettingsStreamingQualityChips(
+    activeQualityKey: String,
+    onSelectQualityProfile: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
+    val isOpus = activeQualityKey == OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
+    val isAutoQuality = !isFlac && !isOpus
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_auto),
+            selected = isAutoQuality,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_AUTO) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_opus),
+            selected = isOpus,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_quality_lossless),
+            selected = isFlac,
+            onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsEndlessFeelChips(
+    endlessFeel: String,
+    onSelectEndlessFeel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_tight),
+            selected = endlessFeel == ENDLESS_FEEL_TIGHT,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_balanced),
+            selected = endlessFeel == ENDLESS_FEEL_BALANCED,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_endless_feel_adventurous),
+            selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
+            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsAutoSecondaryActionChips(
+    selectedAction: LibrarySecondaryAction,
+    onSelectAction: (LibrarySecondaryAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_auto_one_star),
+            selected = selectedAction == LibrarySecondaryAction.DISLIKE_SKIP,
+            onClick = { onSelectAction(LibrarySecondaryAction.DISLIKE_SKIP) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        SegmentedOptionChip(
+            label = stringResource(R.string.android_settings_auto_track_radio),
+            selected = selectedAction == LibrarySecondaryAction.START_RADIO,
+            onClick = { onSelectAction(LibrarySecondaryAction.START_RADIO) },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+    }
+}
+
+@Composable
+internal fun SegmentedOptionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 8.dp,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1643,7 +1792,10 @@ private fun SegmentedOptionChip(
         ),
         modifier = modifier.heightIn(min = 48.dp),
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp),
+        ) {
             Text(
                 text = label,
                 style = type.bodySm,

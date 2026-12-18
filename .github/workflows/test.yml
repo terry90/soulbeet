@@ -69,6 +69,14 @@ jobs:
       - name: Test client-core
         run: cargo test -p client-core --locked
 
+      # Validate localization catalogs, plural rules, and formatting helpers.
+      - name: Test soulbeet-i18n
+        run: cargo test -p soulbeet-i18n --locked
+
+      # Verify Android localization XMLs match locales/.
+      - name: Verify Android localization XMLs
+        run: cargo run -p i18n-sync --locked -- --check
+
       # Ensure the browser WASM frontend compiles cleanly without server features.
       - name: Check web WASM target
         run: cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked
@@ -255,6 +263,17 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/libs.versions.toml
+
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
 
       - name: Configure Android SDK (API 36)
         run: |
