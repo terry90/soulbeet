@@ -65,20 +65,76 @@ fn is_mode_disabled_for_external(in_place: Option<bool>, mode: LibraryImportMode
     matches!(in_place, Some(false)) && mode != LibraryImportMode::TagAndOrganize
 }
 
+fn normalize_initial_source_path(path: Option<&str>) -> Option<String> {
+    path.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn default_personal_mode(
+    initial_mode: Option<LibraryImportMode>,
+    prefer_organize_default: bool,
+) -> LibraryImportMode {
+    initial_mode.unwrap_or(if prefer_organize_default {
+        LibraryImportMode::TagAndOrganize
+    } else {
+        LibraryImportMode::TagInPlace
+    })
+}
+
 fn is_mode_recommended(
     in_place: Option<bool>,
     mode: LibraryImportMode,
     total_units: u64,
     enrich_total_units: u64,
+    prefer_organize_default: bool,
 ) -> bool {
     match in_place {
         Some(true) if total_units == 0 && enrich_total_units > 0 => {
             mode == LibraryImportMode::EnrichInPlace
         }
+        Some(true) if prefer_organize_default => mode == LibraryImportMode::TagAndOrganize,
         Some(true) => mode == LibraryImportMode::TagInPlace,
         Some(false) => mode == LibraryImportMode::TagAndOrganize,
         None => false,
     }
+}
+
+fn ordered_import_modes(
+    in_place: Option<bool>,
+    total_units: u64,
+    enrich_total_units: u64,
+    prefer_organize_default: bool,
+) -> [LibraryImportMode; 4] {
+    let is_enrich_only = total_units == 0 && enrich_total_units > 0;
+    if prefer_organize_default && in_place == Some(true) && !is_enrich_only {
+        [
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportMode::TagInPlace,
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportMode::RegisterAsIs,
+        ]
+    } else {
+        [
+            LibraryImportMode::TagInPlace,
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportMode::RegisterAsIs,
+        ]
+    }
+}
+
+fn should_show_organize_warning(
+    mode: LibraryImportMode,
+    is_selected: bool,
+    in_place: Option<bool>,
+    prefer_organize_default: bool,
+    preview: Option<&LibraryScanPreview>,
+) -> bool {
+    mode == LibraryImportMode::TagAndOrganize
+        && is_selected
+        && in_place == Some(true)
+        && (!prefer_organize_default || preview.is_none_or(|p| p.already_indexed_files > 0))
 }
 
 /// Modal dialog for scanning unimported files in the user's library (or an external
@@ -87,6 +143,8 @@ fn is_mode_recommended(
 pub fn LibraryImportModal(
     mut open: Signal<bool>,
     #[props(default)] initial_mode: Option<LibraryImportMode>,
+    #[props(default)] initial_source_path: Option<String>,
+    #[props(default)] prefer_organize_default: bool,
     #[props(default)] on_started: Option<EventHandler<LibraryImportBatch>>,
 ) -> Element {
     let auth = use_auth();
@@ -100,13 +158,21 @@ pub fn LibraryImportModal(
     let mut error = use_signal(|| None::<String>);
     let mut started_batch = use_signal(|| None::<LibraryImportBatch>);
 
-    let mut use_custom_source = use_signal(|| false);
-    let mut custom_source_path = use_signal(String::new);
+    let initial_trimmed_source = normalize_initial_source_path(initial_source_path.as_deref());
+    let mut use_custom_source = use_signal(|| initial_trimmed_source.is_some());
+    let mut custom_source_path =
+        use_signal(|| initial_trimmed_source.clone().unwrap_or_default());
     let mut scanned_source = use_signal(|| None::<String>);
     let mut latest_initial_mode = use_signal(|| initial_mode);
+    let mut latest_prefer_organize = use_signal(|| prefer_organize_default);
     let mut user_picked_mode = use_signal(|| false);
-    let mut selected_mode =
-        use_signal(|| initial_mode.unwrap_or(LibraryImportMode::TagInPlace));
+    let mut selected_mode = use_signal(|| {
+        if initial_trimmed_source.is_some() {
+            LibraryImportMode::TagAndOrganize
+        } else {
+            default_personal_mode(initial_mode, prefer_organize_default)
+        }
+    });
     let mut show_sample = use_signal(|| false);
 
     let run_scan = use_callback(move |source_path: Option<String>| {
@@ -144,33 +210,52 @@ pub fn LibraryImportModal(
         });
     });
 
-    use_effect(use_reactive(&initial_mode, move |init_mode| {
-        latest_initial_mode.set(init_mode);
-        let is_open = open();
-        let was_open = *prev_open.peek();
-        if is_open == was_open {
-            return;
-        }
-        prev_open.set(is_open);
+    use_effect(use_reactive(
+        &(initial_mode, initial_source_path, prefer_organize_default),
+        move |(init_mode, init_source_path, prefer_organize)| {
+            latest_initial_mode.set(init_mode);
+            latest_prefer_organize.set(prefer_organize);
+            let is_open = open();
+            let was_open = *prev_open.peek();
+            if is_open == was_open {
+                return;
+            }
+            prev_open.set(is_open);
 
-        if is_open {
-            use_custom_source.set(false);
-            custom_source_path.set(String::new());
-            scanned_source.set(None);
-            user_picked_mode.set(false);
-            selected_mode.set(init_mode.unwrap_or(LibraryImportMode::TagInPlace));
-            show_sample.set(false);
-            error.set(None);
-            started_batch.set(None);
-            starting.set(false);
-            preview.set(None);
-            run_scan.call(None);
-        } else {
-            let next_id = scan_req_id.peek().wrapping_add(1);
-            scan_req_id.set(next_id);
-            scanning.set(false);
-        }
-    }));
+            if is_open {
+                let trimmed_source = normalize_initial_source_path(init_source_path.as_deref());
+                scanned_source.set(None);
+                user_picked_mode.set(false);
+                show_sample.set(false);
+                error.set(None);
+                started_batch.set(None);
+                starting.set(false);
+                preview.set(None);
+                if let Some(path) = trimmed_source {
+                    use_custom_source.set(true);
+                    custom_source_path.set(path.clone());
+                    selected_mode.set(LibraryImportMode::TagAndOrganize);
+                    run_scan.call(Some(path));
+                } else {
+                    use_custom_source.set(false);
+                    custom_source_path.set(String::new());
+                    selected_mode.set(default_personal_mode(init_mode, prefer_organize));
+                    run_scan.call(None);
+                }
+            } else {
+                let next_id = scan_req_id.peek().wrapping_add(1);
+                scan_req_id.set(next_id);
+                scanning.set(false);
+                preview.set(None);
+                scanned_source.set(None);
+                started_batch.set(None);
+                error.set(None);
+                show_sample.set(false);
+                use_custom_source.set(false);
+                custom_source_path.set(String::new());
+            }
+        },
+    ));
 
     if !open() {
         return rsx! {};
@@ -309,28 +394,34 @@ pub fn LibraryImportModal(
         }
     };
 
-    let mode_options: [(LibraryImportMode, &str, &str); 4] = [
-        (
-            LibraryImportMode::TagInPlace,
+    let mode_options: [(LibraryImportMode, &str, &str); 4] = ordered_import_modes(
+        in_place,
+        total_units,
+        enrich_total_units,
+        prefer_organize_default,
+    )
+    .map(|mode| match mode {
+        LibraryImportMode::TagInPlace => (
+            mode,
             t.settings_import_mode_tag_in_place_title(),
             t.settings_import_mode_tag_in_place_desc(),
         ),
-        (
-            LibraryImportMode::EnrichInPlace,
+        LibraryImportMode::EnrichInPlace => (
+            mode,
             t.settings_import_mode_enrich_title(),
             t.settings_import_mode_enrich_desc(),
         ),
-        (
-            LibraryImportMode::TagAndOrganize,
+        LibraryImportMode::TagAndOrganize => (
+            mode,
             t.settings_import_mode_organize_title(),
             t.settings_import_mode_organize_desc(),
         ),
-        (
-            LibraryImportMode::RegisterAsIs,
+        LibraryImportMode::RegisterAsIs => (
+            mode,
             t.settings_import_mode_register_title(),
             t.settings_import_mode_register_desc(),
         ),
-    ];
+    });
 
     rsx! {
         Modal {
@@ -553,11 +644,10 @@ pub fn LibraryImportModal(
                                 if !next {
                                     custom_source_path.set(String::new());
                                     user_picked_mode.set(false);
-                                    selected_mode.set(
-                                        latest_initial_mode
-                                            .peek()
-                                            .unwrap_or(LibraryImportMode::TagInPlace),
-                                    );
+                                    selected_mode.set(default_personal_mode(
+                                        *latest_initial_mode.peek(),
+                                        *latest_prefer_organize.peek(),
+                                    ));
                                     run_scan.call(None);
                                 }
                             },
@@ -642,6 +732,7 @@ pub fn LibraryImportModal(
                                         mode,
                                         total_units,
                                         enrich_total_units,
+                                        prefer_organize_default,
                                     );
                                     let card_cls = if is_external_disabled {
                                         "bg-beet-surface-low border-beet-border-subtle opacity-55 cursor-not-allowed"
@@ -690,7 +781,13 @@ pub fn LibraryImportModal(
                                                         "{desc}"
                                                     }
 
-                                                    if mode == LibraryImportMode::TagAndOrganize && is_selected && in_place == Some(true) {
+                                                    if should_show_organize_warning(
+                                                        mode,
+                                                        is_selected,
+                                                        in_place,
+                                                        prefer_organize_default,
+                                                        current_preview.as_ref(),
+                                                    ) {
                                                         div { class: "mt-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 p-3 text-[12px] text-beet-gold flex items-start gap-2 leading-[1.4]",
                                                             IconInfo { size: 14, class: "mt-0.5 shrink-0".to_string() }
                                                             span {
@@ -769,75 +866,222 @@ mod tests {
 
     #[test]
     fn recommended_mode_matches_source_location() {
+        // Default Settings/Activity behavior (prefer_organize_default = false).
         assert!(is_mode_recommended(
             Some(true),
             LibraryImportMode::TagInPlace,
             3,
             10,
+            false,
         ));
         assert!(!is_mode_recommended(
             Some(true),
             LibraryImportMode::EnrichInPlace,
             3,
             10,
+            false,
         ));
         assert!(is_mode_recommended(
             Some(true),
             LibraryImportMode::EnrichInPlace,
             0,
             10,
+            false,
         ));
         assert!(!is_mode_recommended(
             Some(true),
             LibraryImportMode::TagInPlace,
             0,
             10,
+            false,
         ));
         assert!(!is_mode_recommended(
             Some(true),
             LibraryImportMode::TagAndOrganize,
             3,
             10,
+            false,
         ));
         assert!(!is_mode_recommended(
             Some(true),
             LibraryImportMode::RegisterAsIs,
             3,
             10,
+            false,
         ));
 
+        // Empty-library onboarding default (prefer_organize_default = true).
         assert!(is_mode_recommended(
-            Some(false),
+            Some(true),
             LibraryImportMode::TagAndOrganize,
             3,
-            0,
+            10,
+            true,
         ));
         assert!(!is_mode_recommended(
-            Some(false),
+            Some(true),
             LibraryImportMode::TagInPlace,
             3,
-            0,
+            10,
+            true,
         ));
-        assert!(!is_mode_recommended(
-            Some(false),
-            LibraryImportMode::RegisterAsIs,
-            3,
-            0,
-        ));
-        assert!(!is_mode_recommended(
-            Some(false),
+        // Enrich-only libraries still recommend EnrichInPlace even when prefer_organize_default is true.
+        assert!(is_mode_recommended(
+            Some(true),
             LibraryImportMode::EnrichInPlace,
-            3,
             0,
+            10,
+            true,
+        ));
+        assert!(!is_mode_recommended(
+            Some(true),
+            LibraryImportMode::TagAndOrganize,
+            0,
+            10,
+            true,
         ));
 
-        for mode in [
-            LibraryImportMode::TagAndOrganize,
-            LibraryImportMode::TagInPlace,
-            LibraryImportMode::RegisterAsIs,
-            LibraryImportMode::EnrichInPlace,
-        ] {
-            assert!(!is_mode_recommended(None, mode, 3, 10));
+        for prefer_organize in [false, true] {
+            assert!(is_mode_recommended(
+                Some(false),
+                LibraryImportMode::TagAndOrganize,
+                3,
+                0,
+                prefer_organize,
+            ));
+            assert!(!is_mode_recommended(
+                Some(false),
+                LibraryImportMode::TagInPlace,
+                3,
+                0,
+                prefer_organize,
+            ));
+            assert!(!is_mode_recommended(
+                Some(false),
+                LibraryImportMode::RegisterAsIs,
+                3,
+                0,
+                prefer_organize,
+            ));
+            assert!(!is_mode_recommended(
+                Some(false),
+                LibraryImportMode::EnrichInPlace,
+                3,
+                0,
+                prefer_organize,
+            ));
+
+            for mode in [
+                LibraryImportMode::TagAndOrganize,
+                LibraryImportMode::TagInPlace,
+                LibraryImportMode::RegisterAsIs,
+                LibraryImportMode::EnrichInPlace,
+            ] {
+                assert!(!is_mode_recommended(None, mode, 3, 10, prefer_organize));
+            }
         }
+    }
+
+    #[test]
+    fn ordered_modes_hoists_organize_only_for_preferred_in_place_non_enrich() {
+        let standard = [
+            LibraryImportMode::TagInPlace,
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportMode::RegisterAsIs,
+        ];
+        let organize_first = [
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportMode::TagInPlace,
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportMode::RegisterAsIs,
+        ];
+
+        assert_eq!(ordered_import_modes(Some(true), 3, 10, false), standard);
+        assert_eq!(ordered_import_modes(Some(true), 3, 10, true), organize_first);
+        assert_eq!(ordered_import_modes(Some(true), 0, 0, true), organize_first);
+        // Enrich-only keeps standard order.
+        assert_eq!(ordered_import_modes(Some(true), 0, 10, true), standard);
+        // External and unknown keep standard order.
+        assert_eq!(ordered_import_modes(Some(false), 3, 0, true), standard);
+        assert_eq!(ordered_import_modes(None, 0, 0, true), standard);
+    }
+
+    #[test]
+    fn initial_source_path_and_default_personal_mode_normalize_cleanly() {
+        assert_eq!(normalize_initial_source_path(None), None);
+        assert_eq!(normalize_initial_source_path(Some("")), None);
+        assert_eq!(normalize_initial_source_path(Some("   \t\n ")), None);
+        assert_eq!(
+            normalize_initial_source_path(Some("  /music/old-collection  ")),
+            Some("/music/old-collection".to_string())
+        );
+
+        assert_eq!(
+            default_personal_mode(None, false),
+            LibraryImportMode::TagInPlace
+        );
+        assert_eq!(
+            default_personal_mode(None, true),
+            LibraryImportMode::TagAndOrganize
+        );
+        assert_eq!(
+            default_personal_mode(Some(LibraryImportMode::EnrichInPlace), true),
+            LibraryImportMode::EnrichInPlace
+        );
+        assert_eq!(
+            default_personal_mode(Some(LibraryImportMode::RegisterAsIs), false),
+            LibraryImportMode::RegisterAsIs
+        );
+    }
+
+    #[test]
+    fn organize_warning_hides_for_empty_library_onboarding_with_zero_indexed_files() {
+        let make_preview = |already_indexed_files: u64| LibraryScanPreview {
+            source_path: "/music/user".into(),
+            target_path: "/music/user".into(),
+            in_place: true,
+            total_units: 2,
+            album_units: 2,
+            singleton_units: 0,
+            total_files: 12,
+            already_indexed_files,
+            enrich_total_units: 0,
+            enrich_album_units: 0,
+            enrich_singleton_units: 0,
+            enrich_total_files: 0,
+            sample_units: Vec::new(),
+        };
+        let empty_preview = make_preview(0);
+        let indexed_preview = make_preview(15);
+
+        assert!(!should_show_organize_warning(
+            LibraryImportMode::TagAndOrganize,
+            true,
+            Some(true),
+            true,
+            Some(&empty_preview),
+        ));
+        assert!(should_show_organize_warning(
+            LibraryImportMode::TagAndOrganize,
+            true,
+            Some(true),
+            true,
+            Some(&indexed_preview),
+        ));
+        assert!(should_show_organize_warning(
+            LibraryImportMode::TagAndOrganize,
+            true,
+            Some(true),
+            false,
+            Some(&empty_preview),
+        ));
+        assert!(!should_show_organize_warning(
+            LibraryImportMode::TagAndOrganize,
+            true,
+            Some(false),
+            false,
+            Some(&indexed_preview),
+        ));
     }
 }

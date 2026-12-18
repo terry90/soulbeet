@@ -504,6 +504,7 @@ fn StudioShellContent() -> Element {
                     },
                     playlists: sidebar_playlists,
                     playlists_loading: !(studio.browse_loaded)() || !(studio.mixes_loaded)(),
+                    navidrome_connected: studio.navidrome_info().is_some(),
                     on_select_playlist: move |pid: String| {
                         if let Some(slug) = pid.strip_prefix("mix:") {
                             nav.push(Route::MixDetailPage {

@@ -54,8 +54,32 @@ fn compute_preview_counts(
     }
 }
 
-fn can_close_modal(busy: bool) -> bool {
-    !busy
+fn can_close_modal(_previewing: bool, committing: bool) -> bool {
+    !committing
+}
+
+fn can_commit_preview(
+    library_checked: bool,
+    selected_count: usize,
+    playlist_name: &str,
+    has_folder: bool,
+    previewing: bool,
+    committing: bool,
+) -> bool {
+    library_checked
+        && selected_count > 0
+        && !playlist_name.trim().is_empty()
+        && has_folder
+        && !previewing
+        && !committing
+}
+
+fn normalize_initial_url(initial_url: Option<&str>) -> String {
+    initial_url.map(str::trim).unwrap_or("").to_string()
+}
+
+fn should_auto_preview(did_auto_preview: bool, initial_url: Option<&str>) -> bool {
+    !did_auto_preview && !normalize_initial_url(initial_url).is_empty()
 }
 
 fn format_duration(secs: u32) -> String {
@@ -69,6 +93,8 @@ pub struct PlaylistImportModalProps {
     pub on_imported: EventHandler<CommitPlaylistImportResponse>,
     #[props(default)]
     pub on_view_activity: Option<EventHandler>,
+    #[props(default)]
+    pub initial_url: Option<String>,
 }
 
 /// Two-step modal for importing a public playlist URL from Spotify, YouTube Music, Deezer, or
@@ -79,8 +105,11 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
     let t = use_i18n();
 
     let mut step = use_signal(|| ImportStep::UrlInput);
-    let mut url_input = use_signal(String::new);
-    let mut busy = use_signal(|| false);
+    let mut url_input = use_signal(|| normalize_initial_url(props.initial_url.as_deref()));
+    let mut did_auto_preview = use_signal(|| false);
+    let mut previewing = use_signal(|| false);
+    let mut committing = use_signal(|| false);
+    let mut preview_req_id = use_signal(|| 0u64);
     let mut error = use_signal(|| None::<String>);
 
     // Step 2 state
@@ -104,21 +133,30 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
     });
 
     let on_close = props.on_close;
-    let close_modal = move || {
-        if can_close_modal(*busy.peek()) {
+    let mut close_modal = move || {
+        if can_close_modal(*previewing.peek(), *committing.peek()) {
+            let next_req = preview_req_id.peek().wrapping_add(1);
+            preview_req_id.set(next_req);
+            previewing.set(false);
             on_close.call(());
         }
     };
 
     let run_preview = use_callback(move |()| {
-        let raw = url_input.read().trim().to_string();
-        if raw.is_empty() || *busy.read() {
+        let raw = url_input.peek().trim().to_string();
+        if raw.is_empty() || *previewing.peek() || *committing.peek() {
             return;
         }
-        busy.set(true);
+        let req_id = preview_req_id.peek().wrapping_add(1);
+        preview_req_id.set(req_id);
+        previewing.set(true);
         error.set(None);
         spawn(async move {
-            match auth.call(api::preview_playlist_import(raw)).await {
+            let res = auth.call(api::preview_playlist_import(raw)).await;
+            if *preview_req_id.peek() != req_id {
+                return;
+            }
+            match res {
                 Ok(preview) => {
                     playlist_name.set(preview.title.clone());
                     let all: HashSet<usize> = preview.tracks.iter().map(|t| t.index).collect();
@@ -129,32 +167,45 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                     error.set(Some(friendly_error(&e)));
                 }
             }
-            busy.set(false);
+            previewing.set(false);
         });
+    });
+
+    // Trigger initial preview once on mount when opened with a pre-filled URL; Back keeps did_auto_preview true.
+    let initial_url_for_effect = props.initial_url.clone();
+    use_effect(move || {
+        if should_auto_preview(*did_auto_preview.peek(), initial_url_for_effect.as_deref()) {
+            did_auto_preview.set(true);
+            run_preview.call(());
+        }
     });
 
     let on_imported = props.on_imported;
     let run_commit = use_callback(move |()| {
-        if *busy.read() {
+        if *committing.peek() || *previewing.peek() {
             return;
         }
-        let ImportStep::Preview(preview) = step.read().clone() else {
+        let ImportStep::Preview(preview) = step.peek().clone() else {
             return;
         };
-        let name = playlist_name.read().trim().to_string();
+        if !preview.library_checked {
+            error.set(Some(t.status_not_linked_hint().to_string()));
+            return;
+        }
+        let name = playlist_name.peek().trim().to_string();
         if name.is_empty() {
             error.set(Some(t.playlists_enter_name().to_string()));
             return;
         }
-        if user_folder.read().is_none() {
-            let msg = match folder_error.read().clone() {
+        if user_folder.peek().is_none() {
+            let msg = match folder_error.peek().clone() {
                 Some(err) => t.playlists_folder_load_err(&err),
                 None => t.playlists_folder_missing_import().to_string(),
             };
             error.set(Some(msg));
             return;
         }
-        let chosen_set = selected_indices.read().clone();
+        let chosen_set = selected_indices.peek().clone();
         let tracks: Vec<CommitPlaylistImportTrack> = preview
             .tracks
             .iter()
@@ -187,7 +238,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
             tracks,
         };
 
-        busy.set(true);
+        committing.set(true);
         error.set(None);
         spawn(async move {
             match auth.call(api::commit_playlist_import(req)).await {
@@ -199,7 +250,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                     error.set(Some(friendly_error(&e)));
                 }
             }
-            busy.set(false);
+            committing.set(false);
         });
     });
 
@@ -217,12 +268,12 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     let footer = match &current {
         ImportStep::UrlInput => {
-            let can_preview = !url_input.read().trim().is_empty() && !busy();
+            let can_preview = !url_input.read().trim().is_empty() && !previewing() && !committing();
             rsx! {
                 div { class: "flex items-center justify-end gap-2",
                     button {
                         r#type: "button",
-                        disabled: busy(),
+                        disabled: committing(),
                         class: "{secondary_btn_cls}",
                         onclick: move |_| close_modal(),
                         "{t.modal_cancel()}"
@@ -232,7 +283,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         disabled: !can_preview,
                         class: "{primary_btn_cls}",
                         onclick: move |_| run_preview.call(()),
-                        if busy() {
+                        if previewing() {
                             IconLoader { size: 14 }
                             span { "{t.playlists_checking_library()}" }
                         } else {
@@ -242,20 +293,27 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 }
             }
         }
-        ImportStep::Preview(_) => {
+        ImportStep::Preview(preview) => {
             let selected_count = selected_indices.read().len();
-            let can_import = selected_count > 0
-                && !playlist_name.read().trim().is_empty()
-                && user_folder.read().is_some()
-                && !busy();
+            let can_import = can_commit_preview(
+                preview.library_checked,
+                selected_count,
+                &playlist_name.read(),
+                user_folder.read().is_some(),
+                previewing(),
+                committing(),
+            );
             rsx! {
                 div { class: "flex items-center justify-between gap-2",
                     button {
                         r#type: "button",
-                        disabled: busy(),
+                        disabled: committing(),
                         class: "{secondary_btn_cls}",
                         onclick: move |_| {
-                            if can_close_modal(*busy.peek()) {
+                            if can_close_modal(*previewing.peek(), *committing.peek()) {
+                                let next_req = preview_req_id.peek().wrapping_add(1);
+                                preview_req_id.set(next_req);
+                                previewing.set(false);
                                 error.set(None);
                                 step.set(ImportStep::UrlInput);
                             }
@@ -267,7 +325,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         disabled: !can_import,
                         class: "{primary_btn_cls}",
                         onclick: move |_| run_commit.call(()),
-                        if busy() {
+                        if committing() {
                             IconLoader { size: 14 }
                             span { "{t.playlists_importing()}" }
                         } else {
@@ -439,6 +497,14 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                         "{t.playlists_folder_missing_banner()}"
                                     }
                                 }
+                                if !preview.library_checked {
+                                    div {
+                                        role: "alert",
+                                        class: "flex items-start gap-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-3 py-2 text-[12px] text-beet-gold",
+                                        IconInfo { size: 15, class: "shrink-0 mt-0.5".to_string() }
+                                        span { "{t.status_not_linked_hint()}" }
+                                    }
+                                }
 
                                 // Non-overlapping summary strip
                                 div { class: "space-y-2",
@@ -478,7 +544,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        disabled: busy() || total_tracks == 0,
+                                        disabled: committing() || total_tracks == 0,
                                         class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                         onclick: move |_| {
                                             if all_selected {
@@ -517,7 +583,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                                     class: "flex items-center gap-2.5 p-2.5 rounded-[8px] bg-beet-surface/70 hover:bg-beet-surface border border-beet-border-subtle/70 transition-colors cursor-pointer focus-within:ring-2 focus-within:ring-beet-leaf-solid",
                                                     input {
                                                         r#type: "checkbox",
-                                                        disabled: busy(),
+                                                        disabled: committing(),
                                                         class: "w-4 h-4 rounded accent-beet-leaf-solid shrink-0 cursor-pointer disabled:cursor-not-allowed",
                                                         checked,
                                                         onchange: move |_| {
@@ -668,7 +734,48 @@ mod tests {
 
     #[test]
     fn busy_guard_blocks_closing_until_idle() {
-        assert!(!can_close_modal(true));
-        assert!(can_close_modal(false));
+        assert!(can_close_modal(false, false));
+        // Closing during preview is allowed; stale preview responses are ignored via request ID.
+        assert!(can_close_modal(true, false));
+        // Closing during commit is blocked until the commit settles.
+        assert!(!can_close_modal(false, true));
+        assert!(!can_close_modal(true, true));
+    }
+
+    #[test]
+    fn commit_requires_navidrome_library_check() {
+        assert!(can_commit_preview(true, 3, "Mix", true, false, false));
+        assert!(!can_commit_preview(false, 3, "Mix", true, false, false));
+        assert!(!can_commit_preview(true, 0, "Mix", true, false, false));
+        assert!(!can_commit_preview(true, 3, "   ", true, false, false));
+        assert!(!can_commit_preview(true, 3, "Mix", false, false, false));
+        assert!(!can_commit_preview(true, 3, "Mix", true, true, false));
+        assert!(!can_commit_preview(true, 3, "Mix", true, false, true));
+    }
+
+    #[test]
+    fn initial_url_normalization_trims_and_defaults_empty() {
+        assert_eq!(normalize_initial_url(None), "");
+        assert_eq!(normalize_initial_url(Some("   ")), "");
+        assert_eq!(
+            normalize_initial_url(Some("  https://open.spotify.com/playlist/abc  ")),
+            "https://open.spotify.com/playlist/abc"
+        );
+    }
+
+    #[test]
+    fn auto_preview_gates_on_non_empty_url_and_runs_at_most_once() {
+        assert!(!should_auto_preview(false, None));
+        assert!(!should_auto_preview(false, Some("")));
+        assert!(!should_auto_preview(false, Some("   ")));
+        assert!(should_auto_preview(
+            false,
+            Some("  https://open.spotify.com/playlist/abc  ")
+        ));
+        // Once auto-preview has fired (e.g. after pressing Back), never re-trigger.
+        assert!(!should_auto_preview(
+            true,
+            Some("https://open.spotify.com/playlist/abc")
+        ));
     }
 }

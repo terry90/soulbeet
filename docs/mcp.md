@@ -181,6 +181,8 @@ Admins find **Remote access** in **Settings > System & Health**. It shows:
 
 Any client that supports remote MCP servers over streamable HTTP with OAuth adds `{address}/mcp`. It can register itself with dynamic client registration, or identify itself with a client ID metadata document (an https URL that serves the client's name and redirect URIs; Soulbeet fetches it, so it must be on a public address). Redirect URIs must be https, or http on a loopback address. Soulbeet shows the consent page described below, and you click **Allow**. The steps below are the worked example for claude.ai.
 
+> **Guided setup for empty libraries:** New users with an empty library also get a 3-step MCP walkthrough under **Ask an AI assistant** on the Home onboarding workbench. It shows your auto-derived `{address}/mcp` URL, client menu paths for Claude, ChatGPT, and Cursor, and an editable starter prompt studio with 4 vibe presets so you can build your first playlist right away. File deletion and re-tagging remain off until you turn them on in **Settings > Account & Apps > Connected Apps**.
+
 ### claude.ai and the phone app
 
 1. On claude.ai, open **Customize > Connectors**, then **Add > Add custom connector**.

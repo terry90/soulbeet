@@ -12,10 +12,11 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
-    CoverImage, IconChevronDown, IconChevronUp, IconListPlus, IconLoader, IconMoreHorizontal,
-    IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconTrash2, IconX,
-    LibraryCareStudio, MenuTriggerRef, PlayerTrack, PlaylistArtwork, PlaylistCategory,
-    PlaylistImportModal, SelectOption, StudioMenu, StudioSelect, TrackRow, TrackRowState,
+    CoverImage, IconChevronDown, IconChevronUp, IconFolderInput, IconListMusic, IconListPlus,
+    IconLoader, IconMoreHorizontal, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
+    IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTriggerRef,
+    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SelectOption, StudioMenu,
+    StudioSelect, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -23,6 +24,7 @@ use crate::navidrome_web::{
     fetch_album_list, fetch_album_tracks, fetch_artists, fetch_playlist_tracks, AlbumListSort,
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
+use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
 
@@ -256,6 +258,32 @@ fn empty_albums_message_localized(
     }
 }
 
+fn empty_playlists_message_localized(
+    t: Translator,
+    has_navidrome: bool,
+    offline_only: bool,
+) -> &'static str {
+    if offline_only {
+        t.library_offline_playlist_stream()
+    } else if has_navidrome {
+        t.library_empty_connected_playlists()
+    } else {
+        t.library_no_playlists_connect()
+    }
+}
+
+fn empty_artists_message_localized(
+    t: Translator,
+    has_navidrome: bool,
+    offline_only: bool,
+) -> &'static str {
+    if !has_navidrome && !offline_only {
+        t.library_connect_view_artists()
+    } else {
+        t.library_no_artists_found()
+    }
+}
+
 #[cfg(test)]
 fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumListSort) -> &'static str {
     empty_albums_message_localized(Translator::new(Locale::En), has_navidrome, offline_only, sort)
@@ -409,6 +437,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut albums_filter = use_signal(String::new);
     let mut artists_filter = use_signal(String::new);
     let mut import_modal_open = use_signal(|| false);
+    let mut library_import_modal_open = use_signal(|| false);
     let mut open_album_menu = use_signal(|| None::<String>);
     let mut album_menu_triggers =
         use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
@@ -1413,8 +1442,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
-                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                            "{t.library_no_playlists_connect()}"
+                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
+                                            p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
+                                                "{empty_playlists_message_localized(t, has_navidrome, offline_only)}"
+                                            }
+                                            if has_navidrome && !offline_only {
+                                                LibraryEmptyActions {
+                                                    on_import_playlist: move |_| import_modal_open.set(true),
+                                                    on_import_disk: move |_| library_import_modal_open.set(true),
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -1757,8 +1794,23 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                 }
                             } else if albums.is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "{empty_albums_message_localized(t, has_navidrome, offline_only, album_sort())}"
+                                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
+                                    p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
+                                        "{empty_albums_message_localized(t, has_navidrome, offline_only, album_sort())}"
+                                    }
+                                    if has_navidrome
+                                        && !offline_only
+                                        && alb_q_norm.is_empty()
+                                        && !matches!(
+                                            album_sort(),
+                                            AlbumListSort::Recent | AlbumListSort::Frequent
+                                        )
+                                    {
+                                        LibraryEmptyActions {
+                                            on_import_playlist: move |_| import_modal_open.set(true),
+                                            on_import_disk: move |_| library_import_modal_open.set(true),
+                                        }
+                                    }
                                 }
                             } else if filtered_albums.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
@@ -1960,8 +2012,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                 }
                             } else if artists.is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                    "{t.library_no_artists_found()}"
+                                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
+                                    p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
+                                        "{empty_artists_message_localized(t, has_navidrome, offline_only)}"
+                                    }
+                                    if has_navidrome && !offline_only && art_q_norm.is_empty() {
+                                        LibraryEmptyActions {
+                                            on_import_playlist: move |_| import_modal_open.set(true),
+                                            on_import_disk: move |_| library_import_modal_open.set(true),
+                                        }
+                                    }
                                 }
                             } else if filtered_artists.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
@@ -2225,8 +2285,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         }
                                     }
                                 } else if library_tracks.is_empty() {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
-                                        p { class: "text-[13px] text-beet-text-secondary",
+                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
+                                        p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
                                             "{empty_tracks_message_localized(t, has_navidrome, offline_only, &applied_q)}"
                                         }
                                         if is_filtered {
@@ -2241,6 +2301,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 },
                                                 IconX { size: 12 }
                                                 span { "{t.library_clear_filter()}" }
+                                            }
+                                        } else if has_navidrome && !offline_only {
+                                            LibraryEmptyActions {
+                                                on_import_playlist: move |_| import_modal_open.set(true),
+                                                on_import_disk: move |_| library_import_modal_open.set(true),
                                             }
                                         }
                                     }
@@ -2595,6 +2660,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 }
             }
 
+            LibraryImportModal {
+                open: library_import_modal_open,
+                prefer_organize_default: true,
+                on_started: move |_| {
+                    navigator.push(Route::ActivityPage {
+                        tab: Some("imports".to_string()),
+                    });
+                },
+            }
+
             if let Some((pl_id, pl_name)) = delete_playlist_target.read().clone() {
                 ConfirmModal {
                     message: t.library_confirm_delete_playlist(&pl_name),
@@ -2633,6 +2708,40 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         }
                     },
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn LibraryEmptyActions(
+    on_import_playlist: EventHandler<()>,
+    on_import_disk: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "flex flex-wrap items-center justify-center gap-2.5 pt-1 min-w-0",
+            Link {
+                to: Route::SearchPage {
+                    query: SearchRouteQuery::default(),
+                },
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
+                IconSearch { size: 14 }
+                span { "{t.library_empty_cta_search()}" }
+            }
+            button {
+                r#type: "button",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                onclick: move |_| on_import_playlist.call(()),
+                IconListMusic { size: 14 }
+                span { "{t.library_empty_cta_import_playlist()}" }
+            }
+            button {
+                r#type: "button",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                onclick: move |_| on_import_disk.call(()),
+                IconFolderInput { size: 14 }
+                span { "{t.library_empty_cta_import_disk()}" }
             }
         }
     }
@@ -3167,5 +3276,18 @@ mod tests {
         assert!(empty_tracks_message(false, false, "").contains("Connect Navidrome"));
         assert!(empty_tracks_message(true, false, "ambient").contains("ambient"));
         assert!(empty_tracks_message(true, false, "").contains("No tracks found"));
+    }
+
+    #[test]
+    fn empty_playlists_and_artists_messages_handle_connection_states() {
+        let t = Translator::new(Locale::En);
+        assert!(empty_playlists_message_localized(t, true, false).contains("No playlists yet"));
+        assert!(empty_playlists_message_localized(t, false, false).contains("Connect Navidrome"));
+        assert!(empty_playlists_message_localized(t, true, true).contains("Offline Only"));
+        assert!(empty_playlists_message_localized(t, false, true).contains("Offline Only"));
+
+        assert!(empty_artists_message_localized(t, false, false).contains("Connect Navidrome"));
+        assert!(empty_artists_message_localized(t, true, false).contains("No artists found"));
+        assert!(empty_artists_message_localized(t, true, true).contains("No artists found"));
     }
 }

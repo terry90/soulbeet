@@ -246,6 +246,7 @@ pub fn StudioSidebar(
     #[props(default)] on_open_seasonal: Option<EventHandler<String>>,
     #[props(default)] playlists: Vec<SidebarPlaylistItem>,
     #[props(default)] playlists_loading: bool,
+    #[props(default)] navidrome_connected: bool,
     #[props(default)] on_select_playlist: Option<EventHandler<String>>,
     #[props(default)] on_create_playlist: Option<EventHandler<()>>,
     #[props(default)] username: Option<String>,
@@ -585,7 +586,7 @@ pub fn StudioSidebar(
                                 }
                             }
                         }
-                        if user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
+                        if !navidrome_connected && user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
                             p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
                                 "{t.nav_connect_navidrome_playlists()}"
                             }
@@ -1132,6 +1133,26 @@ mod tests {
                         is_queued: false,
                         preparing_label: None,
                     }],
+                    on_logout: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("Connect Navidrome to browse playlists."), "{html}");
+        assert!(html.contains("No personal playlists yet."), "{html}");
+    }
+
+    #[test]
+    fn sidebar_connected_with_empty_library_shows_no_personal_playlists_not_connect_prompt() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioSidebar {
+                    active: StudioNavSection::Home,
+                    on_navigate: |_| {},
+                    offline_only: false,
+                    on_toggle_offline: |_| {},
+                    navidrome_connected: true,
                     on_logout: |_| {},
                 }
             }
