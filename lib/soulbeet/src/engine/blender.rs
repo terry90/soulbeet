@@ -72,22 +72,41 @@ pub fn blend(
         cross_source_matches
     );
 
-    let mut sorted: Vec<_> = merged.candidates.values().collect();
-    sorted.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let top_blended = sorted
-        .iter()
-        .take(5)
-        .map(|c| CandidateSnapshot::from_candidate(c))
-        .collect();
-
     let summary = BlendSummary {
         sources: source_count,
         total_after_blend: merged.len(),
         cross_source_matches,
-        top_blended,
+        top_blended: top_blended(&merged),
     };
 
     (merged, summary)
+}
+
+/// Rebuilds the post-blend summary counts and top list after post-blend filters
+/// (such as dropped-artist feedback) modify or remove candidates.
+pub(crate) fn refresh_summary(summary: &mut BlendSummary, blended: &CandidateSet) {
+    summary.total_after_blend = blended.len();
+    summary.cross_source_matches = blended
+        .candidates
+        .values()
+        .filter(|c| c.source == "blended")
+        .count();
+    summary.top_blended = top_blended(blended);
+}
+
+fn top_blended(blended: &CandidateSet) -> Vec<CandidateSnapshot> {
+    let mut sorted: Vec<_> = blended.candidates.values().collect();
+    sorted.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.artist.cmp(&b.artist))
+            .then_with(|| a.track.cmp(&b.track))
+    });
+    sorted
+        .iter()
+        .take(5)
+        .map(|c| CandidateSnapshot::from_candidate(c))
+        .collect()
 }
 
 #[cfg(test)]

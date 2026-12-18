@@ -240,14 +240,15 @@ pub async fn recommend(
     } else {
         None
     };
-    let (mut blended, blend_summary) = blender::blend(sets, config);
-    report.blend_summary = blend_summary;
+    let (mut blended, mut blend_summary) = blender::blend(sets, config);
     let (lowered, removed) = apply_artist_drops(&mut blended, &profile.known);
     if lowered + removed > 0 {
         info!(
             "Dropped-artist feedback: {lowered} candidates lowered, {removed} removed"
         );
+        blender::refresh_summary(&mut blend_summary, &blended);
     }
+    report.blend_summary = blend_summary;
 
     enrich(
         &mut blended,
@@ -875,5 +876,35 @@ mod tests {
         let (got, report) = recommend(&seeded(), &[catalog], &knowledge, &balanced(), 50).await;
         assert_eq!((got.len(), got[0].artist_listener_count), (1, None));
         assert_eq!(report.source_errors[0].source, "ListenBrainz Labs");
+    }
+
+    #[tokio::test]
+    async fn blend_summary_reflects_dropped_artist_penalties_and_removals() {
+        let mut build = seeded();
+        build.profile.known.add_artist_drops("Suppressed", 4);
+        build.profile.known.add_artist_drops("Lowered", 2);
+
+        let catalog = fixed(
+            "catalog",
+            "Similar artists",
+            0.4,
+            &[
+                ("Suppressed", "s1", 1.0),
+                ("Lowered", "l1", 0.9),
+                ("Fresh", "f1", 0.8),
+            ],
+        );
+        let (got, report) = recommend(&build, &[catalog], &FakeKnowledge::default(), &balanced(), 10).await;
+
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|c| c.artist != "Suppressed"));
+        assert_eq!(report.blend_summary.total_after_blend, 2);
+        let top_artists: Vec<&str> = report
+            .blend_summary
+            .top_blended
+            .iter()
+            .map(|c| c.artist.as_str())
+            .collect();
+        assert_eq!(top_artists, ["Fresh", "Lowered"]);
     }
 }

@@ -162,6 +162,9 @@ pub struct UserMusicProfile {
     /// follows a few of them each run, so the starting points change between runs
     /// instead of always being the same top artists.
     pub rotation_artists: Vec<ArtistRef>,
+    /// Per-run seed pinning rotation artist selection so all profiles in a run
+    /// follow the same rotation seeds and reuse cached neighbour lookups.
+    pub rotation_seed: u64,
     pub known: KnownMusic,
 }
 

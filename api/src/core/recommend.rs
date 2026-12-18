@@ -2277,4 +2277,184 @@ mod tests {
         let lb_titles: Vec<&str> = lb_listens.iter().map(|l| l.track.as_str()).collect();
         assert_eq!(lb_titles, ["Reclaimed Song", "Kept Again"]);
     }
+
+    #[tokio::test]
+    async fn generate_in_applies_artist_drop_penalties_suppression_and_keep_forgiveness() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+
+        let seed_mbid = "11111111-1111-4111-8111-111111111111";
+        let a_base = "22222222-2222-4222-8222-222222222201";
+        let a_twice = "22222222-2222-4222-8222-222222222202";
+        let a_thrice = "22222222-2222-4222-8222-222222222203";
+        let a_suppressed = "22222222-2222-4222-8222-222222222204";
+        let a_forgiven = "22222222-2222-4222-8222-222222222205";
+
+        let r_base = "33333333-3333-4333-8333-333333333301";
+        let r_twice = "33333333-3333-4333-8333-333333333302";
+        let r_thrice = "33333333-3333-4333-8333-333333333303";
+        let r_suppressed = "33333333-3333-4333-8333-333333333304";
+        let r_forgiven = "33333333-3333-4333-8333-333333333305";
+
+        // Seed history and rejection rows across both tables.
+        for (id, artist, track, outcome) in [
+            ("dh-t1", "Twice Dropped", "Drop 1", "rejected"),
+            ("dh-h1", "Thrice Dropped", "Drop 1", "removed"),
+            ("dh-h2", "Thrice Dropped", "Drop 2", "removed"),
+            ("dh-s1", "Suppressed Artist", "Drop 1", "rejected"),
+            ("dh-s2", "Suppressed Artist", "Drop 2", "rejected"),
+            ("dh-s3", "Suppressed Artist", "Drop 3", "removed"),
+            ("dh-f1", "Forgiven Artist", "Drop 1", "removed"),
+            ("dh-f2", "Forgiven Artist", "Drop 2", "removed"),
+            ("dh-f3", "Forgiven Artist", "Drop 3", "rejected"),
+            ("dh-f4", "Forgiven Artist", "Drop 4", "rejected"),
+            ("dh-fk", "Forgiven Artist", "Loved One", "promoted"),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome) \
+                 VALUES (?, 'alice', ?, ?, 'Balanced', ?)",
+            )
+            .bind(id)
+            .bind(artist)
+            .bind(track)
+            .bind(outcome)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        for (artist, track) in [
+            ("Twice Dropped", "Drop 2"),
+            ("Thrice Dropped", "Drop 3"),
+            ("Suppressed Artist", "Drop 4"),
+        ] {
+            DiscoveryRejectionRow::record_in(&db, "alice", artist, track, None, "dropped")
+                .await
+                .unwrap();
+        }
+
+        let navi = NavidromeStub::start();
+        let songs = serde_json::json!([
+            {
+                "id": "s-seed-1",
+                "path": "alice/Seed Band/Origin.flac",
+                "title": "Origin",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-11-10T10:00:00Z",
+                "artist": "Seed Band",
+                "album": "Origin",
+                "albumArtist": "Seed Band",
+                "mbzArtistId": seed_mbid,
+                "playCount": 15,
+                "playDate": "2026-11-18T10:00:00Z",
+                "rating": 5,
+                "starred": true
+            }
+        ]);
+        navi.answer("/api/song", &[&songs.to_string()]);
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/artist", &["[]"]);
+
+        let meta = NavidromeStub::start();
+        meta.answer_when(
+            "/similar-artists/json",
+            seed_mbid,
+            200,
+            &serde_json::json!([
+                {"artist_mbid": a_base, "name": "Baseline Artist", "score": 100},
+                {"artist_mbid": a_twice, "name": "Twice Dropped", "score": 100},
+                {"artist_mbid": a_thrice, "name": "Thrice Dropped", "score": 100},
+                {"artist_mbid": a_suppressed, "name": "Suppressed Artist", "score": 100},
+                {"artist_mbid": a_forgiven, "name": "Forgiven Artist", "score": 100}
+            ])
+            .to_string(),
+        );
+        meta.answer("/similar-artists/json", &["[]"]);
+        for (mbid, rec) in [
+            (a_base, r_base),
+            (a_twice, r_twice),
+            (a_thrice, r_thrice),
+            (a_suppressed, r_suppressed),
+            (a_forgiven, r_forgiven),
+        ] {
+            meta.answer(
+                &format!("/1/lb-radio/artist/{mbid}"),
+                &[&serde_json::json!({
+                    mbid: [{"recording_mbid": rec, "total_listen_count": 500}]
+                })
+                .to_string()],
+            );
+        }
+        meta.answer(
+            "/1/metadata/recording/",
+            &[&serde_json::json!({
+                r_base: {
+                    "artist": {"name": "Baseline Artist", "artists": [{"artist_mbid": a_base}]},
+                    "recording": {"name": "Fresh Base", "first_release_date": "2020-01-01"}
+                },
+                r_twice: {
+                    "artist": {"name": "Twice Dropped", "artists": [{"artist_mbid": a_twice}]},
+                    "recording": {"name": "Fresh Twice", "first_release_date": "2020-01-01"}
+                },
+                r_thrice: {
+                    "artist": {"name": "Thrice Dropped", "artists": [{"artist_mbid": a_thrice}]},
+                    "recording": {"name": "Fresh Thrice", "first_release_date": "2020-01-01"}
+                },
+                r_suppressed: {
+                    "artist": {"name": "Suppressed Artist", "artists": [{"artist_mbid": a_suppressed}]},
+                    "recording": {"name": "Fresh Suppressed", "first_release_date": "2020-01-01"}
+                },
+                r_forgiven: {
+                    "artist": {"name": "Forgiven Artist", "artists": [{"artist_mbid": a_forgiven}]},
+                    "recording": {"name": "Fresh Forgiven", "first_release_date": "2020-01-01"}
+                }
+            })
+            .to_string()],
+        );
+        meta.answer("/1/metadata/artist/", &["[]"]);
+        meta.answer("/1/popularity/artist", &["[]"]);
+        meta.answer("/1/stats/sitewide/artists", &[r#"{"payload":{"artists":[]}}"#]);
+
+        let mut services = services_at(&db, &meta.url);
+        services.hosts.labs = meta.url.clone();
+
+        let count = generate_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services,
+            &UserId::new("alice"),
+            &[DiscoveryProfile::Balanced],
+        )
+        .await
+        .unwrap();
+        assert_eq!(count, 4);
+
+        let stored = DiscoveryCandidateRow::get_unused_in(&db, "alice", "Balanced", 10)
+            .await
+            .unwrap();
+        let score_of = |artist: &str| stored.iter().find(|c| c.artist == artist).map(|c| c.score);
+
+        assert_eq!(score_of("Suppressed Artist"), None);
+        let base_score = score_of("Baseline Artist").unwrap();
+        let forgiven_score = score_of("Forgiven Artist").unwrap();
+        let twice_score = score_of("Twice Dropped").unwrap();
+        let thrice_score = score_of("Thrice Dropped").unwrap();
+
+        assert!((forgiven_score - base_score).abs() < 1e-6);
+        assert!((twice_score / base_score - 0.5).abs() < 1e-6);
+        assert!((thrice_score / base_score - 0.25).abs() < 1e-6);
+
+        let reports = EngineReportRow::latest_per_profile_in(&db, "alice")
+            .await
+            .unwrap();
+        let report: EngineReport = serde_json::from_str(&reports[0].report_json).unwrap();
+        assert_eq!(report.blend_summary.total_after_blend, 4);
+        assert!(report
+            .blend_summary
+            .top_blended
+            .iter()
+            .all(|c| c.artist != "Suppressed Artist"));
+    }
 }

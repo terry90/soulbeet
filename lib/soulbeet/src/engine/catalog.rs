@@ -213,9 +213,14 @@ impl Run<'_> {
         let Some(mbid) = &artist.mbid else { return };
         match self.knowledge.artist_top_tracks(mbid, TOP_TRACK_POOL).await {
             Ok(tracks) => {
+                let mut seen_tracks = HashSet::new();
                 let fresh = tracks
                     .into_iter()
-                    .filter(|t| self.config.allows_track(t) && !self.known.knows_track(t))
+                    .filter(|t| {
+                        self.config.allows_track(t)
+                            && !self.known.knows_track(t)
+                            && seen_tracks.insert(CandidateSet::key(&t.artist.name, &t.title))
+                    })
                     .take(TRACKS_PER_ARTIST);
                 for track in fresh {
                     set.insert(track_candidate(track, score, signal, NAME));
@@ -231,28 +236,47 @@ impl Run<'_> {
 }
 
 /// The top artists, the first favourite artists, then a few rotation artists
-/// picked at random, once per MBID; an artist without one has no neighbours to
-/// ask for.
+/// selected deterministically from `profile.rotation_seed`, once per MBID; an
+/// artist without one has no neighbours to ask for.
 fn seeds(profile: &UserMusicProfile) -> Vec<ArtistRef> {
+    use rand::rngs::StdRng;
     use rand::seq::IndexedRandom;
-    let rotation: Vec<&ArtistRef> = profile
-        .rotation_artists
-        .choose_multiple(&mut rand::rng(), ROTATION_SEEDS)
-        .collect();
+    use rand::SeedableRng;
+
     let mut seen = HashSet::new();
-    profile
+    let mut selected: Vec<ArtistRef> = profile
         .seed_artists
         .iter()
         .map(|p| &p.artist)
         .chain(profile.favourite_artists.iter().take(FAVOURITE_SEEDS))
-        .chain(rotation)
         .filter(|a| {
             a.mbid
-                .as_ref()
-                .is_some_and(|m| seen.insert(m.to_lowercase()))
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.to_lowercase()))
         })
         .cloned()
-        .collect()
+        .collect();
+
+    // Filter out already-seen and duplicate rotation MBIDs before sampling so
+    // overlaps with base seeds or favourites cannot consume rotation slots.
+    let eligible_rotation: Vec<&ArtistRef> = profile
+        .rotation_artists
+        .iter()
+        .filter(|a| {
+            a.mbid
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty() && seen.insert(m.to_lowercase()))
+        })
+        .collect();
+
+    let mut rng = StdRng::seed_from_u64(profile.rotation_seed);
+    selected.extend(
+        eligible_rotation
+            .choose_multiple(&mut rng, ROTATION_SEEDS)
+            .copied()
+            .cloned(),
+    );
+    selected
 }
 
 fn same_mbid(a: &ArtistRef, b: &ArtistRef) -> bool {
@@ -518,22 +542,68 @@ mod tests {
         assert_eq!(titles, ["b4", "b5", "b6"]);
     }
 
+    #[tokio::test]
+    async fn duplicate_editions_in_top_tracks_do_not_consume_multiple_slots() {
+        let profile = seeded(&[("A", "a")]);
+        let k = FakeKnowledge {
+            neighbours: [("a", vec![neighbour("B", "b", 1.0)])].into(),
+            top_tracks: [(
+                "b",
+                vec![
+                    track("B", Some("b"), "Time", Some("r1")),
+                    track("B", Some("b"), "Time (2011 Remaster)", Some("r2")),
+                    track("B", Some("b"), "Money", Some("r3")),
+                    track("B", Some("b"), "Money (Deluxe Edition)", Some("r4")),
+                    track("B", Some("b"), "Echoes", Some("r5")),
+                    track("B", Some("b"), "Breathe", Some("r6")),
+                ],
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let out = run(k, &profile).await;
+        let titles: Vec<String> = found(&out).into_iter().map(|f| f.1).collect();
+        assert_eq!(titles, ["Echoes", "Money", "Time"]);
+    }
+
     #[test]
     fn seeds_add_a_few_rotation_artists_without_repeating_any() {
         let mut profile = seeded(&[("A", "a")]);
+        profile.favourite_artists = vec![artist("Fav1", Some("f1")), artist("Fav2", Some("f2"))];
         profile.rotation_artists = (0..10)
             .map(|i| artist(&format!("R{i}"), Some(&format!("r{i}"))))
-            .chain(std::iter::once(artist("A again", Some("A"))))
+            .chain([
+                artist("A again", Some("A")),
+                artist("Fav1 overlap", Some("F1")),
+                artist("Dup R0", Some("R0")),
+                artist("No MBID", None),
+            ])
             .collect();
-        for _ in 0..20 {
+        let base = 1 + profile.favourite_artists.len();
+
+        let mut distinct_sets = HashSet::new();
+        for seed in 0..20u64 {
+            profile.rotation_seed = seed;
             let got = seeds(&profile);
+            let again = seeds(&profile);
+            assert_eq!(got, again, "selection must be deterministic for a fixed seed");
             assert_eq!(got[0].name, "A");
-            assert!(got.len() <= 1 + ROTATION_SEEDS);
-            assert!(got.len() >= ROTATION_SEEDS);
-            let mut mbids: Vec<_> = got.iter().filter_map(|a| a.mbid.clone()).collect();
+            assert_eq!(got[1].name, "Fav1");
+            assert_eq!(got[2].name, "Fav2");
+            assert_eq!(got.len(), base + ROTATION_SEEDS);
+            let mut mbids: Vec<_> = got
+                .iter()
+                .filter_map(|a| a.mbid.as_ref().map(|m| m.to_lowercase()))
+                .collect();
+            let chosen: Vec<_> = mbids.iter().skip(base).cloned().collect();
+            distinct_sets.insert(chosen);
             mbids.sort();
-            mbids.dedup_by(|x, y| x.eq_ignore_ascii_case(y));
+            mbids.dedup();
             assert_eq!(mbids.len(), got.len());
         }
+        assert!(
+            distinct_sets.len() > 1,
+            "different rotation seeds should vary the chosen rotation artists"
+        );
     }
 }

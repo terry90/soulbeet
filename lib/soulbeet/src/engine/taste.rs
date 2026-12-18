@@ -86,6 +86,7 @@ pub async fn build_profile(
         build.sources.push(history.name().to_string());
     }
     build.profile.known = known;
+    build.profile.rotation_seed = rand::random();
     build
 }
 
@@ -179,6 +180,7 @@ async fn profile_of(
         seed_artists: top.into_iter().take(SEED_ARTISTS).collect(),
         favourite_artists,
         rotation_artists,
+        rotation_seed: 0,
         known,
     })
 }
@@ -895,5 +897,71 @@ mod tests {
         assert_eq!(b.profile.genre_distribution.len(), 2);
         assert_eq!(b.profile.genre_distribution[0].name, "ambient");
         assert_eq!(b.profile.tag_comfort_zone, vec!["ambient"]);
+    }
+
+    #[tokio::test]
+    async fn rotation_artists_slice_ranks_11_to_50_and_require_mbids() {
+        let top_artists: Vec<PlayedArtist> = (0..60)
+            .map(|i| {
+                // Omit MBID for even-indexed rotation artists to verify MBID-only filtering.
+                let mbid = if i < SEED_ARTISTS || i % 2 == 1 {
+                    Some(format!("mbid-{i}"))
+                } else {
+                    None
+                };
+                played(&format!("Artist {i}"), mbid.as_deref(), 1000 - i as u64)
+            })
+            .collect();
+        let history = FakeHistory {
+            name: "Navidrome",
+            top_artists,
+            ..Default::default()
+        };
+        let b = build_profile(
+            &[Arc::new(history) as Arc<dyn ListeningHistory>],
+            &FakeKnowledge::default(),
+        )
+        .await;
+
+        assert_eq!(b.profile.seed_artists.len(), SEED_ARTISTS);
+        let expected: Vec<ArtistRef> = (SEED_ARTISTS..RESOLVED_TOP_ARTISTS)
+            .filter(|i| i % 2 == 1)
+            .map(|i| artist(&format!("Artist {i}"), Some(&format!("mbid-{i}"))))
+            .collect();
+        assert_eq!(b.profile.rotation_artists, expected);
+    }
+
+    #[test]
+    fn merge_interleaves_and_deduplicates_rotation_artists_up_to_cap() {
+        let mut base = UserMusicProfile {
+            rotation_artists: (0..ROTATION_ARTISTS)
+                .map(|i| artist(&format!("LB {i}"), Some(&format!("lb-{i}"))))
+                .collect(),
+            ..Default::default()
+        };
+        let other = UserMusicProfile {
+            rotation_artists: vec![
+                artist("lb 0", Some("lb-0")),
+                artist("Duplicate MBID", Some("LB-1")),
+                artist("ND 0", Some("nd-0")),
+                artist("ND 1", Some("nd-1")),
+            ],
+            ..Default::default()
+        };
+
+        merge(&mut base, other);
+
+        assert_eq!(base.rotation_artists.len(), ROTATION_ARTISTS);
+        let first_six: Vec<&str> = base
+            .rotation_artists
+            .iter()
+            .take(6)
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(first_six, ["LB 0", "LB 1", "LB 2", "ND 0", "LB 3", "ND 1"]);
+        assert!(!base
+            .rotation_artists
+            .iter()
+            .any(|a| a.name == "Duplicate MBID"));
     }
 }
