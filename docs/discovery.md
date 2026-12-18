@@ -77,6 +77,7 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 
 - Discovery creates a `Discovery/` directory inside your personal library folder, with subdirectories per profile (for example `Discovery/Balanced/`, `Discovery/Adventurous/`).
 - Tracks are downloaded, imported via beets into the profile subdirectory, and tagged.
+- Each run starts from your top artists and favourites, plus a few artists you play a little less. Which of those it picks changes every ISO week, so the starting points rotate, while the runs and previews of one week start from the same artists and reuse their cached lookups.
 - A smart playlist is created in Navidrome (via the native API) for each profile. It holds the songs of your own `Discovery/<profile>/` folder only, by its path in Navidrome's library, so users who share one library each get their own tracks. To know that path Soulbeet needs the library's root: it learns it from an import, from one of your discovery tracks once Navidrome lists it, or from `NAVIDROME_MUSIC_PATH`. Until then no playlist is made. The playlist auto-updates as Navidrome scans new files. Later runs update that same playlist in place so players keep its ID; a new one is made only when Navidrome no longer has it.
 
 ### Seasonal Packs
@@ -92,6 +93,7 @@ Pending discovery tracks can be triaged directly inside the Web Studio Player, D
 
 - **Keep (Promote):** Moves the staged track out of `Discovery/` into your permanent library folder via beets.
 - **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again.
+- **Repeated drops of one artist:** A single drop says nothing about the artist, but more do. With two dropped tracks the artist's recommendations score half as much, with three a quarter, and from four on the artist is no longer recommended. Only drops from the last 180 days in the rolling profiles count; drops in Seasonal Packs do not. Keeping any track by the artist clears it.
 
 ### On-Keep archival FLAC upgrade
 
