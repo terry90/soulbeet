@@ -2075,7 +2075,7 @@ fn LocalAlbumCard(
 
     rsx! {
         article {
-            class: "group relative min-w-0 rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 transition-colors",
+            class: "group relative isolate min-w-0 rounded-[10px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 text-left space-y-2 transition-colors",
             div { class: "relative aspect-square w-full rounded-[6px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
                 RemoteCoverImage {
                     url: art,
@@ -2087,7 +2087,7 @@ fn LocalAlbumCard(
                     title: play_aria.clone(),
                     aria_label: play_aria,
                     // z-10 lifts the play action above the title button's card-wide ::after hit layer.
-                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shadow-lg cursor-pointer hover:brightness-105",
+                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf transition-opacity shadow-lg cursor-pointer hover:brightness-105",
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
                         on_play.call(());
@@ -2493,10 +2493,15 @@ mod tests {
 
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("<article"), "{html}");
+        assert!(html.contains("isolate"), "{html}");
         assert!(!html.contains("<span"), "unexpected span in card: {html}");
         assert!(html.contains("aria-label=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("title=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("focus-visible:opacity-100"), "{html}");
+        assert!(
+            html.contains("focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf"),
+            "{html}"
+        );
         assert!(html.contains("after:absolute after:inset-0"), "{html}");
         assert!(html.contains("z-10"), "{html}");
         assert!(html.contains("/cover-art/cov-42"), "{html}");
