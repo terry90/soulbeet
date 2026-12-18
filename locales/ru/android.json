@@ -129,7 +129,7 @@
   "android_queue_clear": "Очистить очередь",
   "android_queue_empty": "Очередь пуста",
   "android_connect_title": "Устройства Connect",
-  "android_connect_use_local": "На этом устройстве",
+  "android_connect_use_local": "Локально",
   "android_connect_play_phone": "Слушать на телефоне",
   "android_common_play": "Слушать",
   "android_common_play_all": "Слушать все",

@@ -115,7 +115,7 @@
     <string name="android_connect_status_disconnected">ОТКЛЮЧЕНО</string>
     <string name="android_connect_this_device">(Это устройство)</string>
     <string name="android_connect_title">Устройства Connect</string>
-    <string name="android_connect_use_local">На этом устройстве</string>
+    <string name="android_connect_use_local">Локально</string>
     <string name="android_curation_drop">Убрать</string>
     <string name="android_curation_keep">Оставить</string>
     <string name="android_discover_active_now_upper">АКТИВНО СЕЙЧАС</string>
