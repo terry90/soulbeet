@@ -1,5 +1,7 @@
 # Soulbeet
 
+**Owning your music shouldn't feel like 2004.**
+
 [![Docker Pulls](https://img.shields.io/docker/pulls/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet)
 [![Docker Image Size](https://img.shields.io/docker/image-size/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
 [![Docker Image Version](https://img.shields.io/docker/v/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
@@ -9,16 +11,6 @@
 [![GitHub Repo stars](https://img.shields.io/github/stars/terry90/soulbeet)](https://github.com/terry90/soulbeet)
 
 Soulbeet is a self-hosted music player, downloader, library organizer, and discovery studio powered by Navidrome and beets. Search for any track or album, acquire missing music in one tap across multiple sources, and listen on the web, desktop, Android, Android Auto, or through your AI assistant via MCP.
-
-> [!IMPORTANT]
-> **Help needed: Google Play closed testing for the Android app**
->
-> Before Google approves Soulbeet for public Play Store production, a few volunteers are needed to join the closed test track.
->
-> 1. Send your Google Play Store email address to `contact [at] insynia [dot] com` so I can add you to the closed testers list.
-> 2. Once I confirm you have been added, open the [Google Play testing opt-in link](https://play.google.com/apps/testing/soulbeet.insynia.fr) to join the program and install the app.
->
-> Thank you for helping bring Soulbeet to Google Play!
 
 <p align="center">
   <img src="screenshots/home.png" alt="Soulbeet Studio Home" width="100%" />
