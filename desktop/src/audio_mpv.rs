@@ -101,6 +101,21 @@ pub struct AudioTelemetry {
 }
 
 impl AudioTelemetry {
+    /// Returns true when the active decoder codec is lossless.
+    pub fn is_lossless(&self) -> bool {
+        let Some(raw_codec) = self.codec_name.as_deref().map(str::trim) else {
+            return false;
+        };
+        if raw_codec.is_empty() {
+            return false;
+        }
+        let lower = raw_codec.to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "flac" | "alac" | "wav" | "wavpack" | "ape" | "tta" | "dsd_lsbf" | "dsd_msbf"
+        ) || lower.starts_with("pcm")
+    }
+
     /// Formats a crisp Commit Mono badge for the player bar and Track Inspector:
     /// - Lossless codecs (`flac`, `alac`, `wav`, `pcm_*`, `wavpack`, `ape`): e.g. `FLAC · 24/96`, `FLAC · 16/44.1`
     /// - Lossy codecs (`opus`, `mp3`, `aac`, `vorbis`): e.g. `OPUS 160`, `MP3 320`
@@ -112,12 +127,7 @@ impl AudioTelemetry {
         let lower = raw_codec.to_ascii_lowercase();
         let display_codec = normalize_codec_label(&lower);
 
-        let is_lossless = matches!(
-            lower.as_str(),
-            "flac" | "alac" | "wav" | "wavpack" | "ape" | "tta" | "dsd_lsbf" | "dsd_msbf"
-        ) || lower.starts_with("pcm");
-
-        if is_lossless {
+        if self.is_lossless() {
             let bit_depth = self
                 .sample_format
                 .as_deref()
@@ -933,28 +943,28 @@ fn handle_mpv_event(
                 }
             }
             (PROP_AUDIO_CODEC, PropertyData::Str(codec)) => {
-                if !codec.trim().is_empty() {
+                if !codec.trim().is_empty() && st.telemetry.codec_name.as_deref() != Some(codec) {
                     st.telemetry.codec_name = Some(codec.to_string());
                     let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
                 }
             }
             (PROP_SAMPLE_RATE, PropertyData::Int64(rate)) => {
                 if let Ok(hz) = u32::try_from(rate) {
-                    if hz > 0 {
+                    if hz > 0 && st.telemetry.sample_rate_hz != Some(hz) {
                         st.telemetry.sample_rate_hz = Some(hz);
                         let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
                     }
                 }
             }
             (PROP_SAMPLE_FMT, PropertyData::Str(fmt)) => {
-                if !fmt.trim().is_empty() {
+                if !fmt.trim().is_empty() && st.telemetry.sample_format.as_deref() != Some(fmt) {
                     st.telemetry.sample_format = Some(fmt.to_string());
                     let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
                 }
             }
             (PROP_BITRATE, PropertyData::Int64(bps)) => {
                 if let Ok(b) = u64::try_from(bps) {
-                    if b > 0 {
+                    if b > 0 && st.telemetry.bitrate_bps != Some(b) {
                         st.telemetry.bitrate_bps = Some(b);
                         let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
                     }

@@ -18,15 +18,13 @@ pub fn HomeView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
-    // The player state changes on every playback tick; the memo wakes loaders only on a mode change.
-    let offline_memo = use_memo(move || player.offline_only());
 
     // All reactive reads happen INSIDE `use_resource` so Dioxus tracks `core`,
     // `library_revision`, and `offline_only` automatically!
     let snapshot = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
-        let offline = offline_memo();
+        let offline = player.offline_only();
         async move {
             match core {
                 Some(c) => load_home_snapshot(&c, offline).await,

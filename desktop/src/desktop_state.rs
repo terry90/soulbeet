@@ -1126,6 +1126,76 @@ fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Opti
     }
 }
 
+fn lossy_badge_has_bitrate(badge: &str, expected_codec: &str) -> bool {
+    let mut parts = badge.split_whitespace();
+    let Some(codec) = parts.next() else {
+        return false;
+    };
+    if !codec.eq_ignore_ascii_case(expected_codec) {
+        return false;
+    }
+    matches!(
+        parts.next(),
+        Some(tok) if !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit())
+    ) && parts.next().is_none()
+}
+
+/// Returns the replacement `codec_badge` when live mpv telemetry carries a meaningful change.
+/// Keeps lossless badges stable once bit depth/sample rate are set, and keeps lossy VBR badges
+/// from churning on instantaneous bitrate ticks when the same codec already displays a bitrate.
+fn resolve_telemetry_codec_badge(
+    existing: Option<&str>,
+    telemetry: &AudioTelemetry,
+) -> Option<String> {
+    let candidate = telemetry.format_codec_badge()?;
+    if existing == Some(candidate.as_str()) {
+        return None;
+    }
+    if !telemetry.is_lossless() {
+        let candidate_codec = candidate.split_whitespace().next().unwrap_or("");
+        if let Some(cur) = existing {
+            if lossy_badge_has_bitrate(cur, candidate_codec) {
+                return None;
+            }
+        }
+    }
+    Some(candidate)
+}
+
+fn apply_telemetry_codec_badge(
+    player_state: &mut Signal<PlayerState>,
+    telemetry: &AudioTelemetry,
+) -> bool {
+    let next_badge = {
+        let st = player_state.peek();
+        let Some(cur) = st.current_track.as_ref() else {
+            return false;
+        };
+        resolve_telemetry_codec_badge(cur.codec_badge.as_deref(), telemetry)
+    };
+    let Some(badge) = next_badge else {
+        return false;
+    };
+    let mut w = player_state.write();
+    if let Some(ref mut cur) = w.current_track {
+        cur.codec_badge = Some(badge);
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_mpv_status_update(
+    player_state: &mut Signal<PlayerState>,
+    mapped: &PlaybackStatus,
+) -> bool {
+    if player_state.peek().status == *mapped {
+        return false;
+    }
+    player_state.write().status = mapped.clone();
+    true
+}
+
 fn extract_reason_label(reason_json: Option<&str>) -> Option<String> {
     let raw = reason_json?.trim();
     if raw.is_empty() {
@@ -3917,6 +3987,7 @@ impl DesktopStudio {
         player.set_progress(pos, dur);
 
         let next_state = player.state_signal().peek().clone();
+        player.sync_offline_only(next_state.offline_only);
         let next_track = next_state.current_track.clone();
         let next_track_id = next_track.as_ref().map(|t| t.id.clone());
         let mut publish_connect_now = true;
@@ -4602,7 +4673,11 @@ impl DesktopStudio {
         self.publish_connect_snapshot(player);
     }
 
-    pub fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
+    pub fn apply_offline_only(&mut self, enabled: bool, mut player: PlayerContext) {
+        if player.state_signal().peek().offline_only != enabled {
+            player.state_signal().write().offline_only = enabled;
+        }
+        player.sync_offline_only(enabled);
         self.config.write().offline_only = enabled;
         let _ = self.config.peek().save_to_disk();
         let core_opt = self.core.peek().clone();
@@ -9588,6 +9663,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let position_secs = use_signal(|| 0.0f64);
     let duration_secs = use_signal(|| 0.0f64);
+    let offline_only = use_signal(move || initial_offline);
 
     let config = use_signal(move || initial_config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
@@ -9852,12 +9928,19 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             player_state,
             position_secs,
             duration_secs,
+            offline_only,
             Callback::new(move |_| {}),
         );
         st.handle_player_command(player, cmd);
     });
 
-    let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, on_command);
+    let player_ctx = PlayerContext::new(
+        player_state,
+        position_secs,
+        duration_secs,
+        offline_only,
+        on_command,
+    );
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.
@@ -9957,23 +10040,26 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         st.push_mini_snapshot(p_ctx);
                     }
                     MpvEvent::Telemetry(t) => {
-                        let badge = t.format_codec_badge();
-                        st.telemetry.set(Some(t));
-                        if let Some(b) = badge {
-                            if in_remote_mode {
+                        if st.telemetry.peek().as_ref() != Some(&t) {
+                            st.telemetry.set(Some(t.clone()));
+                        }
+                        if in_remote_mode {
+                            let next_badge = st
+                                .saved_local_player
+                                .peek()
+                                .as_ref()
+                                .and_then(|saved| saved.state.current_track.as_ref())
+                                .and_then(|cur| {
+                                    resolve_telemetry_codec_badge(cur.codec_badge.as_deref(), &t)
+                                });
+                            if let Some(b) = next_badge {
                                 if let Some(ref mut saved) = *st.saved_local_player.write() {
                                     if let Some(ref mut cur) = saved.state.current_track {
                                         cur.codec_badge = Some(b);
                                     }
                                 }
-                            } else {
-                                let mut w = player_state.write();
-                                if let Some(ref mut cur) = w.current_track {
-                                    cur.codec_badge = Some(b);
-                                }
                             }
-                        }
-                        if !in_remote_mode {
+                        } else if apply_telemetry_codec_badge(&mut player_state, &t) {
                             st.push_mini_snapshot(p_ctx);
                         }
                     }
@@ -9986,8 +10072,15 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             MpvPlaybackState::Paused => PlaybackStatus::Paused,
                         };
                         if in_remote_mode {
-                            if let Some(ref mut saved) = *st.saved_local_player.write() {
-                                saved.state.status = mapped.clone();
+                            let status_differs = st
+                                .saved_local_player
+                                .peek()
+                                .as_ref()
+                                .is_some_and(|saved| saved.state.status != mapped);
+                            if status_differs {
+                                if let Some(ref mut saved) = *st.saved_local_player.write() {
+                                    saved.state.status = mapped.clone();
+                                }
                             }
                             let _ = st
                                 .scrobbler
@@ -10001,7 +10094,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         let dur = *duration_secs.peek();
                         let just_paused = mapped == PlaybackStatus::Paused
                             && player_state.peek().status.is_playing();
-                        player_state.write().status = mapped.clone();
+                        let status_changed = apply_mpv_status_update(&mut player_state, &mapped);
                         if just_paused {
                             st.checkpoint_session(p_ctx, false);
                         }
@@ -10012,15 +10105,19 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             .lock()
                             .ok()
                             .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur));
-                        if let Ok(mut mc) = st.media_controls.peek().lock() {
-                            mc.update_playback(&mapped, pos);
-                        }
-                        st.push_mini_snapshot(p_ctx);
-                        if matches!(
-                            mapped,
-                            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Idle
-                        ) {
-                            st.publish_connect_snapshot(p_ctx);
+                        if status_changed {
+                            if let Ok(mut mc) = st.media_controls.peek().lock() {
+                                mc.update_playback(&mapped, pos);
+                            }
+                            st.push_mini_snapshot(p_ctx);
+                            if matches!(
+                                mapped,
+                                PlaybackStatus::Playing
+                                    | PlaybackStatus::Paused
+                                    | PlaybackStatus::Idle
+                            ) {
+                                st.publish_connect_snapshot(p_ctx);
+                            }
                         }
                     }
                     MpvEvent::TrackEnded { gapless_advanced } => {
@@ -10037,9 +10134,11 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         if in_remote_mode {
                             continue;
                         }
-                        player_state.write().status = PlaybackStatus::Error(msg);
-                        st.push_mini_snapshot(p_ctx);
-                        st.publish_connect_snapshot(p_ctx);
+                        let err_status = PlaybackStatus::Error(msg);
+                        if apply_mpv_status_update(&mut player_state, &err_status) {
+                            st.push_mini_snapshot(p_ctx);
+                            st.publish_connect_snapshot(p_ctx);
+                        }
                     }
                 }
             }
@@ -10212,6 +10311,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             state: player_state,
             position_secs,
             duration_secs,
+            offline_only,
             on_command,
             {children}
         }
@@ -11639,6 +11739,7 @@ mod tests {
                 Signal::new(state),
                 Signal::new(179.0),
                 Signal::new(180.0),
+                Signal::new(false),
                 Callback::new(|_| ()),
             );
             if let Some(track) = DesktopStudio::advance_gapless_track(player) {
@@ -11966,6 +12067,7 @@ mod tests {
                 Signal::new(state),
                 Signal::new(24.0),
                 Signal::new(180.0),
+                Signal::new(false),
                 Callback::new(|_| ()),
             );
 
@@ -12007,5 +12109,163 @@ mod tests {
         );
         // Mid-load seek or restart back to 0.0 clears a stale non-zero restore position.
         assert_eq!(resolve_mpv_start_position(Some(42.0), 5, 6, 0.0), None);
+    }
+
+    #[test]
+    fn telemetry_codec_badge_and_status_guards_skip_noop_player_state_writes() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[component]
+        fn StateObserver(state: Signal<PlayerState>, renders: Rc<Cell<usize>>) -> Element {
+            let _ = state.read().status;
+            renders.set(renders.get() + 1);
+            rsx! {}
+        }
+
+        let renders = Rc::new(Cell::new(0usize));
+        let mut dom = VirtualDom::new(|| {
+            let state = use_context::<Signal<PlayerState>>();
+            let renders = use_context::<Rc<Cell<usize>>>();
+            rsx! {
+                StateObserver { state, renders }
+            }
+        });
+        let mut player_state = dom.in_scope(ScopeId::ROOT, || {
+            let mut st = PlayerState::default();
+            let mut track = song("flac-1");
+            track.codec_badge = Some("FLAC".to_string());
+            st.current_track = Some(track);
+            st.status = PlaybackStatus::Playing;
+            Signal::new(st)
+        });
+        dom.provide_root_context(player_state);
+        dom.provide_root_context(renders.clone());
+        dom.rebuild_in_place();
+        assert_eq!(renders.get(), 1);
+
+        // First lossless telemetry upgrades "FLAC" -> "FLAC · 24/96" (1 write).
+        let flac_tel_1 = AudioTelemetry {
+            codec_name: Some("flac".into()),
+            sample_rate_hz: Some(96_000),
+            sample_format: Some("s32p".into()),
+            bitrate_bps: Some(2_840_000),
+            replaygain_mode: ReplayGainMode::Track,
+            is_local_cache: true,
+        };
+        let changed =
+            dom.in_scope(ScopeId::ROOT, || apply_telemetry_codec_badge(&mut player_state, &flac_tel_1));
+        assert!(changed);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 2);
+        assert_eq!(
+            dom.in_scope(ScopeId::ROOT, || {
+                player_state
+                    .peek()
+                    .current_track
+                    .as_ref()
+                    .and_then(|t| t.codec_badge.clone())
+            })
+            .as_deref(),
+            Some("FLAC · 24/96")
+        );
+
+        // Subsequent lossless telemetry ticks with fluctuating bitrate produce the same badge -> 0 writes.
+        for bps in [2_910_000u64, 2_760_000, 3_010_000] {
+            let mut tick = flac_tel_1.clone();
+            tick.bitrate_bps = Some(bps);
+            let tick_changed = dom.in_scope(ScopeId::ROOT, || {
+                apply_telemetry_codec_badge(&mut player_state, &tick)
+            });
+            assert!(!tick_changed);
+        }
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 2);
+
+        // Lossy VBR track with nominal metadata badge stays stable across instantaneous bitrate ticks.
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut track = song("opus-1");
+            track.codec_badge = Some("OPUS 160".to_string());
+            player_state.write().current_track = Some(track);
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 3);
+
+        for bps in [148_000u64, 173_000, 152_000] {
+            let vbr_tick = AudioTelemetry {
+                codec_name: Some("opus".into()),
+                sample_rate_hz: Some(48_000),
+                sample_format: Some("floatp".into()),
+                bitrate_bps: Some(bps),
+                replaygain_mode: ReplayGainMode::Track,
+                is_local_cache: false,
+            };
+            let vbr_changed = dom.in_scope(ScopeId::ROOT, || {
+                apply_telemetry_codec_badge(&mut player_state, &vbr_tick)
+            });
+            assert!(!vbr_changed);
+        }
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 3);
+        assert_eq!(
+            dom.in_scope(ScopeId::ROOT, || {
+                player_state
+                    .peek()
+                    .current_track
+                    .as_ref()
+                    .and_then(|t| t.codec_badge.clone())
+            })
+            .as_deref(),
+            Some("OPUS 160")
+        );
+
+        // Live server transcoding (FLAC metadata -> OPUS stream) updates once, then stays stable.
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut track = song("transcoded-1");
+            track.codec_badge = Some("FLAC".to_string());
+            player_state.write().current_track = Some(track);
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 4);
+
+        let opus_128 = AudioTelemetry {
+            codec_name: Some("opus".into()),
+            sample_rate_hz: Some(48_000),
+            sample_format: Some("floatp".into()),
+            bitrate_bps: Some(128_000),
+            replaygain_mode: ReplayGainMode::Track,
+            is_local_cache: false,
+        };
+        assert!(dom.in_scope(ScopeId::ROOT, || {
+            apply_telemetry_codec_badge(&mut player_state, &opus_128)
+        }));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 5);
+        let mut opus_145 = opus_128;
+        opus_145.bitrate_bps = Some(145_000);
+        assert!(!dom.in_scope(ScopeId::ROOT, || {
+            apply_telemetry_codec_badge(&mut player_state, &opus_145)
+        }));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 5);
+
+        // Status guard skips identical PlaybackStatus updates and writes only on transitions.
+        assert!(!dom.in_scope(ScopeId::ROOT, || {
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Playing)
+        }));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 5);
+
+        assert!(dom.in_scope(ScopeId::ROOT, || {
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+        }));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 6);
+
+        assert!(!dom.in_scope(ScopeId::ROOT, || {
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+        }));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 6);
     }
 }

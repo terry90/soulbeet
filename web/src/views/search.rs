@@ -941,16 +941,15 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
 
     // Bootstrap can complete after the router has already applied a deep link.
-    // Keep library work separate from catalog requests. The memo also isolates
-    // playback ticks, and use_resource drops the old debounce or fetch on change.
+    // Keep library work separate from catalog requests; use_resource drops the
+    // old debounce or fetch on change.
     let mut local_delay_ms = use_signal(|| 0u32);
-    let offline = use_memo(move || player.offline_only());
     let library_lookup = use_memo(move || {
         LibraryLookup::current(
             &search.read(),
             has_searched(),
             direct_mode(),
-            offline(),
+            player.offline_only(),
             studio.navidrome_info(),
         )
     });

@@ -2363,8 +2363,11 @@ mod tests {
                 });
                 let pos = use_signal(|| 64.0f64);
                 let dur = use_signal(|| 210.0f64);
+                let offline = use_signal(|| false);
                 let dispatcher = Callback::new(|_| {});
-                use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+                use_context_provider(|| {
+                    crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
+                });
 
                 rsx! {
                     StudioPlayerBar {
@@ -2453,8 +2456,11 @@ mod tests {
                 let state = use_signal(crate::PlayerState::default);
                 let pos = use_signal(|| 0.0f64);
                 let dur = use_signal(|| 0.0f64);
+                let offline = use_signal(|| false);
                 let dispatcher = Callback::new(|_| {});
-                use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+                use_context_provider(|| {
+                    crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
+                });
 
                 rsx! {
                     StudioPlayerBar {
@@ -2522,8 +2528,11 @@ mod tests {
                     });
                     let pos = use_signal(|| 30.0f64);
                     let dur = use_signal(|| 180.0f64);
+                    let offline = use_signal(|| false);
                     let dispatcher = Callback::new(|_| {});
-                    use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
+                    });
 
                     let devices = vec![
                         ConnectDevice {
@@ -2689,8 +2698,11 @@ mod tests {
                     });
                     let pos = use_signal(|| 30.0f64);
                     let dur = use_signal(|| 180.0f64);
+                    let offline = use_signal(|| false);
                     let dispatcher = Callback::new(|_| {});
-                    use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
+                    });
 
                     rsx! {
                         LocaleProvider {

@@ -70,6 +70,7 @@ struct PlaybackSignals {
     pub player_state: Signal<PlayerState>,
     pub position_secs: Signal<f64>,
     pub duration_secs: Signal<f64>,
+    pub offline_only: Signal<bool>,
     pub seek_revision: Signal<u64>,
     pub resume_on_endless_append: Signal<Option<u64>>,
     pub endless_in_flight: Signal<bool>,
@@ -128,6 +129,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     });
     let position_secs = use_signal(|| init_taken.as_ref().map(|b| b.1).unwrap_or(0.0));
     let duration_secs = use_signal(|| init_taken.as_ref().map(|b| b.2).unwrap_or(0.0));
+    let offline_only = use_signal(|| player_state.peek().offline_only);
     #[cfg(feature = "web")]
     let initial_pending_restore = init_taken.and_then(|b| b.3);
 
@@ -372,6 +374,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         player_state,
         position_secs,
         duration_secs,
+        offline_only,
         seek_revision,
         resume_on_endless_append,
         endless_in_flight,
@@ -428,7 +431,13 @@ pub fn WebStudioProvider(children: Element) -> Element {
         *dispatcher_slot.borrow_mut() = Some(dispatcher);
     });
 
-    let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, dispatcher);
+    let player_ctx = PlayerContext::new(
+        player_state,
+        position_secs,
+        duration_secs,
+        offline_only,
+        dispatcher,
+    );
 
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);
 
@@ -833,6 +842,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             state: player_state,
             position_secs,
             duration_secs,
+            offline_only,
             on_command: dispatcher,
             {children}
         }
