@@ -15,9 +15,9 @@ use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, ConfirmModal, CoverImage,
     IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconDownload, IconListPlus,
-    IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShare2, IconShuffle,
-    IconSlidersHorizontal, IconTrash2, IconX, Modal, PlayerTrack, PlaylistArtwork,
-    PlaylistCategory, SelectOption, ShareModalTarget, StudioSelect, TrackRow, TrackRowState,
+    IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconSlidersHorizontal, IconTrash2,
+    IconX, Modal, PlayerTrack, PlaylistArtwork, PlaylistCategory, SelectOption, StudioSelect,
+    TrackRow, TrackRowState,
 };
 
 fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
@@ -37,11 +37,11 @@ fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
 }
 
 use crate::desktop_state::{
-    desktop_cover_art_url, load_album_detail, load_all_matching_library_tracks, load_artist_detail,
+    desktop_cover_art_url, load_all_matching_library_tracks, load_artist_detail,
     load_library_albums, load_library_artists, load_library_tracks_page,
     load_library_tracks_window, load_tracks_for_playlist, use_desktop_studio, DesktopPlaylist,
 };
-use crate::local_album::{play_local_album, LocalAlbumCard};
+use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 
 const TRACKS_PAGE_SIZE: u32 = 100;
 const TRACKS_PLAY_ALL_CAP: usize = 5000;
@@ -295,18 +295,6 @@ pub fn LibraryView() -> Element {
             match (core, pid) {
                 (Some(c), Some(id)) => load_tracks_for_playlist(&c, &id).await,
                 _ => Vec::new(),
-            }
-        }
-    });
-
-    let album_detail_res = use_resource(move || {
-        let core = studio.core.read().clone();
-        let aid = studio.selected_album_id.read().clone();
-        let _rev = (studio.library_revision)();
-        async move {
-            match (core, aid) {
-                (Some(c), Some(id)) => load_album_detail(&c, &id).await,
-                _ => None,
             }
         }
     });
@@ -1135,239 +1123,20 @@ pub fn LibraryView() -> Element {
                     }
                 }
                 LibraryTab::Albums => rsx! {
-                    if selected_album.is_some() {
-                        {
-                            let detail = album_detail_res.read().clone().flatten();
-                            if let Some((album, is_pinned, album_tracks)) = detail {
-                                let art = desktop_cover_art_url(album.cover_art_id.as_deref());
-                                let aid_pin = album.id.clone();
-                                let aname_pin = album.name.clone();
-                                let aid_share = album.id.clone();
-                                let aname_share = album.name.clone();
-                                let aartist_share = album.artist_name.clone();
-                                let owned_track_count =
-                                    album_tracks.iter().filter(|t| !t.is_discovery).count();
-                                let has_owned_tracks = owned_track_count > 0;
-                                let share_disabled =
-                                    !has_owned_tracks || offline_only || !has_server;
-                                let aname_play = album.name.clone();
-                                let aname_shuffle = album.name.clone();
-                                let play_tracks = album_tracks.clone();
-                                let shuffle_tracks = album_tracks.clone();
-                                let total_secs: u32 = album_tracks
-                                    .iter()
-                                    .filter_map(|t| t.duration_secs)
-                                    .sum();
-                                let year_label = album.year.filter(|y| *y > 0).map(|y| y.to_string());
-                                let artist_id_opt = album
-                                    .artist_id
-                                    .clone()
-                                    .filter(|s| !s.trim().is_empty());
-
-                                rsx! {
-                                    div { class: "space-y-5",
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
-                                            onclick: move |_| studio.selected_album_id.set(None),
-                                            IconChevronLeft { size: 14 }
-                                            span { "{t.library_desktop_back_albums()}" }
-                                        }
-
-                                        // Album Header Card
-                                        div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 flex flex-col sm:flex-row items-start sm:items-center gap-5",
-                                            div { class: "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                                                CoverImage {
-                                                    src: art,
-                                                    alt: album.name.clone(),
-                                                    kind: ArtFallbackKind::Album,
-                                                    icon_size: 36,
-                                                }
-                                            }
-                                            div { class: "flex-1 min-w-0 space-y-2.5",
-                                                div { class: "space-y-1",
-                                                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                        "{t.library_album_upper()}"
-                                                    }
-                                                    h3 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight truncate",
-                                                        "{album.name}"
-                                                    }
-                                                    div { class: "flex items-center gap-2 flex-wrap text-[13px] text-beet-text-secondary",
-                                                        if let Some(arid) = artist_id_opt {
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "font-medium text-beet-text-primary hover:text-beet-leaf-text hover:underline cursor-pointer",
-                                                                onclick: move |_| studio.open_artist_detail(arid.clone()),
-                                                                "{album.artist_name}"
-                                                            }
-                                                        } else {
-                                                            span { class: "font-medium text-beet-text-primary", "{album.artist_name}" }
-                                                        }
-                                                        if let Some(yr) = year_label {
-                                                            span { "· {yr}" }
-                                                        }
-                                                        span { "· {t.player_track_count(album_tracks.len() as u64)}" }
-                                                        if total_secs > 0 {
-                                                            span { "· {format_duration(total_secs)}" }
-                                                        }
-                                                    }
-                                                }
-
-                                                div { class: "flex flex-wrap items-center gap-2",
-                                                    button {
-                                                        r#type: "button",
-                                                        disabled: album_tracks.is_empty(),
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                                                        onclick: move |_| studio.play_collection(player, play_tracks.clone(), 0, &aname_play),
-                                                        IconPlay { size: 13, filled: true }
-                                                        span { "{t.library_play_album()}" }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        disabled: album_tracks.is_empty(),
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
-                                                        onclick: move |_| studio.shuffle_collection(player, shuffle_tracks.clone(), &aname_shuffle),
-                                                        IconShuffle { size: 13 }
-                                                        span { "{t.player_shuffle()}" }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: if is_pinned {
-                                                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[12px] font-semibold cursor-pointer"
-                                                        } else {
-                                                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer"
-                                                        },
-                                                        onclick: move |_| {
-                                                            if is_pinned {
-                                                                studio.unpin_target_offline(PinTarget::Album(aid_pin.clone()), aname_pin.clone());
-                                                            } else {
-                                                                studio.pin_target_offline(PinTarget::Album(aid_pin.clone()), aname_pin.clone());
-                                                            }
-                                                        },
-                                                        if is_pinned {
-                                                            IconCloudCheck { size: 13 }
-                                                            span { "{t.library_desktop_pinned_offline()}" }
-                                                        } else {
-                                                            IconDownload { size: 13 }
-                                                            span { "{t.library_desktop_pin_offline()}" }
-                                                        }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        disabled: share_disabled,
-                                                        title: if !has_server {
-                                                            t.library_desktop_connect_share_alb()
-                                                        } else if offline_only {
-                                                            t.library_desktop_offline_share_alb()
-                                                        } else if !has_owned_tracks {
-                                                            t.library_desktop_keep_before_share()
-                                                        } else {
-                                                            t.library_desktop_share_alb_tip()
-                                                        },
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
-                                                        onclick: move |_| {
-                                                            studio.open_share_modal(ShareModalTarget::Album {
-                                                                album_id: aid_share.clone(),
-                                                                title: aname_share.clone(),
-                                                                artist: aartist_share.clone(),
-                                                                track_count: owned_track_count,
-                                                            });
-                                                        },
-                                                        IconShare2 { size: 13 }
-                                                        span { "{t.share_title_album()}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Album Tracklist
-                                        if album_tracks.is_empty() {
-                                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
-                                                "{t.library_desktop_no_alb_tracks()}"
-                                            }
-                                        } else {
-                                            div { class: "space-y-1", role: "list",
-                                                for (idx, track) in album_tracks.iter().enumerate() {
-                                                    {
-                                                        let queue = album_tracks.clone();
-                                                        let t_star = track.clone();
-                                                        let t_rate = track.clone();
-                                                        let t_keep = track.clone();
-                                                        let t_drop = track.clone();
-                                                        let t_share = track.clone();
-                                                        let t_inspect = track.clone();
-                                                        let t_pl = track.clone();
-                                                        let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                                        let row_state = if offline_only && !track.is_offline_cached {
-                                                            TrackRowState::OfflineUnavailable
-                                                        } else if track.is_discovery {
-                                                            TrackRowState::PendingDiscovery {
-                                                                days_remaining: track.days_remaining,
-                                                                reason_label: track.reason_label.clone(),
-                                                                rating: track.rating,
-                                                            }
-                                                        } else {
-                                                            TrackRowState::Owned {
-                                                                is_offline_cached: track.is_offline_cached,
-                                                                starred: track.starred,
-                                                                rating: track.rating,
-                                                            }
-                                                        };
-                                                        rsx! {
-                                                            div {
-                                                                key: "albt-{idx}-{track.id}",
-                                                                class: "flex items-center gap-1",
-                                                                div { class: "flex-1 min-w-0",
-                                                                    TrackRow {
-                                                                        title: track.title.clone(),
-                                                                        artist: track.artist.clone(),
-                                                                        album: track.album.clone(),
-                                                                        cover_art_url: track.cover_art_url.clone(),
-                                                                        duration_secs: track.duration_secs,
-                                                                        codec_badge: track.codec_badge.clone(),
-                                                                        track_number: Some((idx + 1) as u32),
-                                                                        is_playing: row_playing,
-                                                                        state: row_state,
-                                                                        on_play: move |_| player.play_queue(queue.clone(), idx),
-                                                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                                        on_share: move |_| studio.open_share_track(&t_share),
-                                                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                                                    }
-                                                                }
-                                                                button {
-                                                                    r#type: "button",
-                                                                    title: t.track_row_add_to_playlist(),
-                                                                    aria_label: t.library_desktop_add_track_pl_aria(&track.title),
-                                                                    class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                                                    onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                                                    IconListPlus { size: 14 }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                rsx! {
-                                    div { class: "space-y-4",
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer",
-                                            onclick: move |_| studio.selected_album_id.set(None),
-                                            IconChevronLeft { size: 14 }
-                                            span { "{t.library_desktop_back_albums()}" }
-                                        }
-                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
-                                            "{t.library_desktop_alb_not_found()}"
-                                        }
-                                    }
-                                }
+                    if let Some(album_id) = selected_album.clone() {
+                        div { class: "space-y-5",
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
+                                onclick: move |_| studio.selected_album_id.set(None),
+                                IconChevronLeft { size: 14 }
+                                span { "{t.library_desktop_back_albums()}" }
+                            }
+                            LocalAlbumDetail {
+                                album_id,
+                                on_open_artist: move |(artist_id, _): (String, String)| {
+                                    studio.open_artist_detail(artist_id);
+                                },
                             }
                         }
                     } else {

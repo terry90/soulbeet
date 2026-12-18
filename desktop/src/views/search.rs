@@ -26,7 +26,7 @@ use crate::desktop_state::{
     local_track_to_player_track, remote_album_download_key, remote_track_acquire_key,
     use_desktop_studio, RemoteAlbumDownloadState,
 };
-use crate::local_album::{play_local_album, LocalAlbumCard};
+use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchFilter {
@@ -56,6 +56,10 @@ enum CatalogDetailView {
         tracks: Vec<PlayerTrack>,
         error: Option<String>,
     },
+    LocalAlbum {
+        album_id: String,
+        album_name: String,
+    },
     Album {
         album_id: String,
         title_hint: String,
@@ -82,6 +86,13 @@ impl CatalogDetailView {
                     t.library_sort_artist().to_string()
                 } else {
                     artist_name.clone()
+                }
+            }
+            Self::LocalAlbum { album_name, .. } => {
+                if album_name.trim().is_empty() {
+                    t.library_sort_album().to_string()
+                } else {
+                    album_name.clone()
                 }
             }
             Self::Album {
@@ -172,9 +183,12 @@ pub fn SearchView() -> Element {
 
         let trimmed = raw_q.trim().to_string();
         if is_offline {
-            detail_stack
-                .write()
-                .retain(|v| matches!(v, CatalogDetailView::LocalArtist { .. }));
+            detail_stack.write().retain(|v| {
+                matches!(
+                    v,
+                    CatalogDetailView::LocalArtist { .. } | CatalogDetailView::LocalAlbum { .. }
+                )
+            });
         }
         if is_offline || trimmed.is_empty() {
             remote_loading.set(false);
@@ -298,6 +312,15 @@ pub fn SearchView() -> Element {
 
             spawn_local_artist_fetch(core, artist_id, artist_name, gen_arc, req_gen, detail_stack);
         };
+
+    // Helper closure to open Local Album Detail View (works offline and online)
+    let open_local_album = move |album_id: String, album_name: String| {
+        let mut detail_stack = detail_stack;
+        detail_stack.write().push(CatalogDetailView::LocalAlbum {
+            album_id,
+            album_name,
+        });
+    };
 
     // Helper closure to open Remote Album Detail View (pushes onto breadcrumb stack)
     let open_remote_album = move |album_id: String, title_hint: String, artist_hint: String| {
@@ -517,7 +540,42 @@ pub fn SearchView() -> Element {
                                 on_explore_catalog: move |_| {
                                     open_remote_artist(String::new(), Some(explore_name.clone()), false);
                                 },
+                                on_open_album: move |album: LocalAlbum| {
+                                    open_local_album(album.id, album.name);
+                                },
                             }
+                        }
+                    }
+                }
+                CatalogDetailView::LocalAlbum { album_id, .. } => {
+                    let prev_label = if stack_snapshot.len() > 1 {
+                        Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
+                    } else {
+                        None
+                    };
+                    let crumbs: Vec<String> = stack_snapshot
+                        .iter()
+                        .map(|v| v.breadcrumb_label(t))
+                        .collect();
+                    rsx! {
+                        DetailNavHeader {
+                            prev_label: prev_label,
+                            breadcrumbs: crumbs,
+                            on_back_one: move |_| {
+                                detail_gen.peek().fetch_add(1, Ordering::SeqCst);
+                                detail_stack.write().pop();
+                            },
+                            on_back_to_search: move |_| {
+                                detail_gen.peek().fetch_add(1, Ordering::SeqCst);
+                                detail_stack.write().clear();
+                            },
+                        }
+
+                        LocalAlbumDetail {
+                            album_id: album_id,
+                            on_open_artist: move |(artist_id, artist_name): (String, String)| {
+                                open_local_artist(artist_id, artist_name, None);
+                            },
                         }
                     }
                 }
@@ -972,13 +1030,14 @@ pub fn SearchView() -> Element {
                                                     for album in local_albums.iter() {
                                                         {
                                                             let aid_open = album.id.clone();
+                                                            let aname_open = album.name.clone();
                                                             let aid_play = album.id.clone();
                                                             let aname_play = album.name.clone();
                                                             rsx! {
                                                                 LocalAlbumCard {
                                                                     key: "sa-{album.id}",
                                                                     album: album.clone(),
-                                                                    on_open: move |_| studio.open_album_detail(aid_open.clone()),
+                                                                    on_open: move |_| open_local_album(aid_open.clone(), aname_open.clone()),
                                                                     on_play: move |_| {
                                                                         play_local_album(
                                                                             studio,
@@ -1455,6 +1514,7 @@ fn LocalArtistDetailPanel(
     current_id: Option<String>,
     is_playing: bool,
     on_explore_catalog: EventHandler<()>,
+    on_open_album: EventHandler<LocalAlbum>,
 ) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
@@ -1520,14 +1580,14 @@ fn LocalArtistDetailPanel(
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
                         for album in albums.iter() {
                             {
-                                let aid_open = album.id.clone();
+                                let album_open = album.clone();
                                 let aid_play = album.id.clone();
                                 let aname_play = album.name.clone();
                                 rsx! {
                                     LocalAlbumCard {
                                         key: "la-alb-{album.id}",
                                         album: album.clone(),
-                                        on_open: move |_| studio.open_album_detail(aid_open.clone()),
+                                        on_open: move |_| on_open_album.call(album_open.clone()),
                                         on_play: move |_| {
                                             play_local_album(
                                                 studio,
