@@ -325,10 +325,20 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
 // Playback & Cache DTOs
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHttpHeader {
     pub name: String,
     pub value: String,
+}
+
+// The value carries the Soulbeet session, so Debug shows only the name.
+impl std::fmt::Debug for FfiHttpHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiHttpHeader")
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
