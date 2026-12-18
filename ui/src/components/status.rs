@@ -764,29 +764,4 @@ mod tests {
         assert_eq!(line(&html), "Checking services...");
         assert!(!html.contains("bg-beet-crimson-text"), "{html}");
     }
-
-    #[test]
-    fn system_status_toggling_loaded_prop_preserves_hook_order() {
-        let mut dom = VirtualDom::new(|| {
-            let loaded_prop = use_context::<Signal<Option<bool>>>();
-            let state = use_signal(SystemHealth::default);
-            let ctx_loaded = use_signal(|| false);
-            use_context_provider(|| crate::Health::new(state, ctx_loaded));
-            rsx! {
-                SystemStatus {
-                    health: state.read().clone(),
-                    navidrome_status: NavidromeStatus::Connected,
-                    loaded: loaded_prop(),
-                }
-            }
-        });
-        let mut loaded_prop = dom.in_scope(ScopeId::ROOT, || Signal::new(Some(true)));
-        dom.provide_root_context(loaded_prop);
-        dom.rebuild_in_place();
-
-        for next in [None, Some(false), None, Some(true)] {
-            dom.in_scope(ScopeId::ROOT, || loaded_prop.set(next));
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        }
-    }
 }

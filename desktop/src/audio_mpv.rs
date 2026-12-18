@@ -1122,6 +1122,68 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_property_repeats_emit_no_telemetry_event() {
+        fn feed(
+            mpv: &Mpv,
+            st: &mut WorkerTrackState,
+            tx: &mpsc::UnboundedSender<MpvEvent>,
+            reply_userdata: u64,
+            change: PropertyData<'_>,
+        ) {
+            handle_mpv_event(
+                mpv,
+                Event::PropertyChange {
+                    name: "telemetry",
+                    change,
+                    reply_userdata,
+                },
+                st,
+                tx,
+            );
+        }
+
+        fn feed_all(
+            mpv: &Mpv,
+            st: &mut WorkerTrackState,
+            tx: &mpsc::UnboundedSender<MpvEvent>,
+            bitrate_bps: i64,
+        ) {
+            feed(mpv, st, tx, PROP_AUDIO_CODEC, PropertyData::Str("opus"));
+            feed(mpv, st, tx, PROP_SAMPLE_RATE, PropertyData::Int64(48_000));
+            feed(mpv, st, tx, PROP_SAMPLE_FMT, PropertyData::Str("floatp"));
+            feed(mpv, st, tx, PROP_BITRATE, PropertyData::Int64(bitrate_bps));
+        }
+
+        fn drain(rx: &mut mpsc::UnboundedReceiver<MpvEvent>) -> Vec<MpvEvent> {
+            std::iter::from_fn(|| rx.try_recv().ok()).collect()
+        }
+
+        let mpv = init_mpv_handle(&MpvInitOptions {
+            audio_output: Some("null".to_string()),
+            replaygain: ReplayGainMode::Track,
+            initial_volume: 1.0,
+        })
+        .expect("init headless mpv");
+        let mut st = WorkerTrackState::new(ReplayGainMode::Track);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+
+        feed_all(&mpv, &mut st, &event_tx, 160_000);
+        assert_eq!(drain(&mut event_rx).len(), 4);
+
+        // Identical codec, sample rate, format and bitrate values are no-ops.
+        feed_all(&mpv, &mut st, &event_tx, 160_000);
+        assert!(drain(&mut event_rx).is_empty());
+
+        // Only the property that changed emits, carrying the updated snapshot.
+        feed_all(&mpv, &mut st, &event_tx, 148_000);
+        assert_eq!(st.telemetry.bitrate_bps, Some(148_000));
+        assert_eq!(
+            drain(&mut event_rx),
+            vec![MpvEvent::Telemetry(st.telemetry.clone())]
+        );
+    }
+
+    #[test]
     fn sanitizes_http_headers_preserving_commas_and_stripping_crlf() {
         let formatted = sanitize_http_headers(&[
             ("Authorization".into(), "Bearer tok\r\nEvil: 1".into()),
