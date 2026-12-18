@@ -1125,12 +1125,24 @@ fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Opti
     }
 }
 
-fn lossy_badge_has_bitrate(badge: &str, expected_codec: &str) -> bool {
+/// Whether a badge codec token (a file suffix from `format_local_codec_badge` or an mpv decoder
+/// label) names the codec mpv decodes. Suffixes name the container: `M4A` holds AAC, `OGG` holds
+/// Vorbis (mpv label `OGG`) or Opus.
+fn badge_codec_matches_decoder(token: &str, decoder_label: &str) -> bool {
+    let token = token.to_ascii_uppercase();
+    match token.as_str() {
+        "M4A" | "M4B" | "MP4" => decoder_label == "AAC",
+        "OGG" | "OGA" => matches!(decoder_label, "OGG" | "OPUS"),
+        _ => token == decoder_label,
+    }
+}
+
+fn lossy_badge_has_bitrate(badge: &str, decoder_label: &str) -> bool {
     let mut parts = badge.split_whitespace();
     let Some(codec) = parts.next() else {
         return false;
     };
-    if !codec.eq_ignore_ascii_case(expected_codec) {
+    if !badge_codec_matches_decoder(codec, decoder_label) {
         return false;
     }
     matches!(
@@ -1140,8 +1152,8 @@ fn lossy_badge_has_bitrate(badge: &str, expected_codec: &str) -> bool {
 }
 
 /// Returns the replacement `codec_badge` when live mpv telemetry carries a meaningful change.
-/// Keeps lossless badges stable once bit depth/sample rate are set, and keeps lossy VBR badges
-/// from churning on instantaneous bitrate ticks when the same codec already displays a bitrate.
+/// Keeps lossless badges stable once bit depth/sample rate are set, and pins a lossy badge that
+/// already shows a bitrate for the decoded codec so VBR ticks do not churn it.
 fn resolve_telemetry_codec_badge(
     existing: Option<&str>,
     telemetry: &AudioTelemetry,
@@ -12234,6 +12246,65 @@ mod tests {
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);
+
+        fn lossy_tick(codec: &str, bps: u64) -> AudioTelemetry {
+            AudioTelemetry {
+                codec_name: Some(codec.into()),
+                sample_rate_hz: Some(44_100),
+                sample_format: Some("floatp".into()),
+                bitrate_bps: Some(bps),
+                replaygain_mode: ReplayGainMode::Track,
+                is_local_cache: true,
+            }
+        }
+
+        // Suffix badges name the container: "M4A 256" keeps its nominal bitrate while mpv decodes AAC.
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut track = song("m4a-1");
+            track.codec_badge = Some("M4A 256".to_string());
+            player_state.write().current_track = Some(track);
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 7);
+        for bps in [251_000u64, 262_000, 244_000] {
+            let tick = lossy_tick("aac", bps);
+            assert!(!dom.in_scope(ScopeId::ROOT, || {
+                apply_telemetry_codec_badge(&mut player_state, &tick)
+            }));
+        }
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert_eq!(renders.get(), 7);
+        assert_eq!(
+            dom.in_scope(ScopeId::ROOT, || {
+                player_state
+                    .peek()
+                    .current_track
+                    .as_ref()
+                    .and_then(|t| t.codec_badge.clone())
+            })
+            .as_deref(),
+            Some("M4A 256")
+        );
+
+        // OGG holds Opus or Vorbis, so both decoder labels keep the nominal badge.
+        assert_eq!(
+            resolve_telemetry_codec_badge(Some("OGG 160"), &lossy_tick("opus", 148_000)),
+            None
+        );
+        assert_eq!(
+            resolve_telemetry_codec_badge(Some("OGG 160"), &lossy_tick("vorbis", 171_000)),
+            None
+        );
+
+        // A different decoded codec (server transcoding) still lets live telemetry update the badge.
+        assert_eq!(
+            resolve_telemetry_codec_badge(Some("M4A 256"), &lossy_tick("opus", 128_000)).as_deref(),
+            Some("OPUS 128")
+        );
+        assert_eq!(
+            resolve_telemetry_codec_badge(Some("MP3 320"), &lossy_tick("aac", 192_000)).as_deref(),
+            Some("AAC 192")
+        );
     }
 
     #[tokio::test]
