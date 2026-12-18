@@ -8976,7 +8976,7 @@ async fn hydrate_connect_tracks(
     let mut remote_by_id: HashMap<String, PlayerTrack> = HashMap::new();
     if !remote_missing_ids.is_empty() && !core.is_offline_only() {
         if let Some(creds) = resolve_navidrome_credentials_for_hydration(studio, core).await {
-            let http = studio.http_client.peek().clone();
+            let http = core.http_client();
             let cfg_snap = studio.config.peek().clone();
             let soulbeet_auth = Arc::new(tokio::sync::RwLock::new(cfg_snap.soulbeet_auth()));
             let subsonic = client_core::subsonic::SubsonicClient::new(http, creds)

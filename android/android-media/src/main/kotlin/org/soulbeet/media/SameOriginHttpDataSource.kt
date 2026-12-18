@@ -69,7 +69,7 @@ internal class SameOriginHttpDataSource(
             ?: throw HttpDataSource.HttpDataSourceException(
                 "Invalid stream URL: ${dataSpec.uri}",
                 dataSpec,
-                PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN,
             )
 
@@ -188,7 +188,7 @@ internal class SameOriginHttpDataSource(
                     )
                 if (!isSameOrigin(initialUrl, resolved)) {
                     throw HttpDataSource.HttpDataSourceException(
-                        "Blocked cross-origin redirect from ${initialUrl.host} to ${resolved.host}",
+                        "Blocked cross-origin redirect from ${originLabel(initialUrl)} to ${originLabel(resolved)}",
                         dataSpec,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
@@ -203,18 +203,24 @@ internal class SameOriginHttpDataSource(
 
     private fun buildRequest(url: HttpUrl, dataSpec: DataSpec): Request {
         val builder = Request.Builder().url(url)
-        val mergedHeaders = LinkedHashMap<String, String>()
-        mergedHeaders.putAll(defaultRequestProperties.snapshot)
-        mergedHeaders.putAll(requestProperties.snapshot)
-        mergedHeaders.putAll(dataSpec.httpRequestHeaders)
-        for ((name, value) in mergedHeaders) {
+        var hasUserAgent = false
+        for ((name, value) in defaultRequestProperties.snapshot) {
+            if (name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+            builder.header(name, value)
+        }
+        for ((name, value) in requestProperties.snapshot) {
+            if (name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+            builder.header(name, value)
+        }
+        for ((name, value) in dataSpec.httpRequestHeaders) {
+            if (name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
             builder.header(name, value)
         }
         val rangeHeader = HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
         if (rangeHeader != null) {
             builder.header("Range", rangeHeader)
         }
-        if (userAgent.isNotEmpty() && !mergedHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+        if (userAgent.isNotEmpty() && !hasUserAgent) {
             builder.header("User-Agent", userAgent)
         }
         if (!dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)) {
@@ -339,5 +345,10 @@ internal class SameOriginHttpDataSource(
             origin.scheme == target.scheme &&
                 origin.host == target.host &&
                 origin.port == target.port
+
+        internal fun originLabel(url: HttpUrl): String {
+            val host = if (':' in url.host) "[${url.host}]" else url.host
+            return "${url.scheme}://$host:${url.port}"
+        }
     }
 }

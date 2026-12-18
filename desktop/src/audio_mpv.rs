@@ -609,6 +609,13 @@ fn apply_headers(mpv: &Mpv, headers: &[String]) {
     }
 }
 
+fn clear_active_headers(mpv: &Mpv, st: &mut WorkerTrackState) {
+    if !st.current_headers.is_empty() {
+        apply_headers(mpv, &[]);
+        st.current_headers.clear();
+    }
+}
+
 fn run_mpv_worker(
     options: MpvInitOptions,
     mut cmd_rx: mpsc::Receiver<MpvCommand>,
@@ -709,6 +716,7 @@ fn handle_command(
                 st.has_active_track = false;
                 st.pending_replace_loads = st.pending_replace_loads.saturating_sub(1);
                 st.pending_start_seek_secs = None;
+                clear_active_headers(mpv, st);
                 let _ = event_tx.send(MpvEvent::Error(format!("failed to load audio: {err:?}")));
             }
             st.emit_state_if_changed(event_tx);
@@ -723,7 +731,10 @@ fn handle_command(
             // Preserve active stream headers for mid-track Range seeks and avoid leaking active
             // auth headers onto a next HTTP stream that expects different headers.
             if source.is_local() {
-                // Local files ignore http-header-fields; defer clearing until gapless advance.
+                if st.current_is_local {
+                    // Drop any headers staged for an earlier StreamUrl prefetch.
+                    clear_active_headers(mpv, st);
+                }
             } else if st.current_is_local {
                 if st.current_headers != next_headers {
                     apply_headers(mpv, &next_headers);
@@ -741,6 +752,9 @@ fn handle_command(
                 st.prefetched_next = false;
                 st.prefetched_is_local = false;
                 st.prefetched_headers = None;
+                if st.current_is_local {
+                    clear_active_headers(mpv, st);
+                }
             } else {
                 st.prefetched_next = true;
                 st.prefetched_is_local = source.is_local();
@@ -752,9 +766,8 @@ fn handle_command(
             st.prefetched_next = false;
             st.prefetched_is_local = false;
             st.prefetched_headers = None;
-            if st.current_is_local && !st.current_headers.is_empty() {
-                apply_headers(mpv, &[]);
-                st.current_headers.clear();
+            if st.current_is_local {
+                clear_active_headers(mpv, st);
             }
         }
         MpvCommand::Play => {
@@ -907,6 +920,10 @@ fn handle_mpv_event(
                 if !(st.prefetched_next && playlist_count > 1) {
                     st.loading = false;
                     st.has_active_track = false;
+                    st.prefetched_next = false;
+                    st.prefetched_is_local = false;
+                    st.prefetched_headers = None;
+                    clear_active_headers(mpv, st);
                     st.emit_state_if_changed(event_tx);
                     let _ = event_tx.send(MpvEvent::TrackEnded {
                         gapless_advanced: false,
@@ -915,6 +932,10 @@ fn handle_mpv_event(
             } else if reason == mpv_end_file_reason::Error {
                 st.loading = false;
                 st.has_active_track = false;
+                st.prefetched_next = false;
+                st.prefetched_is_local = false;
+                st.prefetched_headers = None;
+                clear_active_headers(mpv, st);
                 st.emit_state_if_changed(event_tx);
                 let _ = event_tx.send(MpvEvent::Error(
                     "Playback failed while decoding or streaming audio".to_string(),
@@ -1450,6 +1471,133 @@ mod tests {
         // 5. Stop clears lingering auth headers.
         handle_command(&mpv, MpvCommand::Stop, &mut st, &event_tx);
         assert_eq!(headers_prop(&mpv), "");
+
+        // 6. LocalFile -> PrefetchNext(StreamUrl auth) -> PrefetchNext(LocalFile)
+        //    clears staged stream headers immediately.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav1.display().to_string(),
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track2".into(),
+                    headers: vec![("authorization".into(), "Bearer jwt-staged".into())],
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert_eq!(headers_prop(&mpv), "authorization: Bearer jwt-staged");
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::LocalFile {
+                    path: wav2.display().to_string(),
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(st.prefetched_next);
+        assert!(st.prefetched_is_local);
+        assert_eq!(headers_prop(&mpv), "");
+        assert!(st.current_headers.is_empty());
+
+        // 7. Failing PrefetchNext(StreamUrl auth) while current_is_local reverts staged headers.
+        handle_command(
+            &mpv,
+            MpvCommand::PrefetchNext {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/bad\0uri".into(),
+                    headers: vec![("authorization".into(), "Bearer jwt-failed-prefetch".into())],
+                },
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(!st.prefetched_next);
+        assert_eq!(headers_prop(&mpv), "");
+        assert!(st.current_headers.is_empty());
+
+        // 8. LoadTrack error when loadfile fails clears applied auth headers.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/bad\0load".into(),
+                    headers: vec![("cookie".into(), "auth_token=failed-load".into())],
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert!(!st.has_active_track);
+        assert_eq!(headers_prop(&mpv), "");
+        assert!(st.current_headers.is_empty());
+
+        // 9. Idle EndFile(Eof) with no prefetched next clears lingering auth headers.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track-eof".into(),
+                    headers: vec![("cookie".into(), "auth_token=eof-tok".into())],
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert_eq!(headers_prop(&mpv), "cookie: auth_token=eof-tok");
+        st.pending_replace_loads = 0;
+        handle_mpv_event(
+            &mpv,
+            Event::EndFile(mpv_end_file_reason::Eof),
+            &mut st,
+            &event_tx,
+        );
+        assert!(!st.has_active_track);
+        assert_eq!(headers_prop(&mpv), "");
+        assert!(st.current_headers.is_empty());
+
+        // 10. EndFile(Error) clears lingering auth headers.
+        handle_command(
+            &mpv,
+            MpvCommand::LoadTrack {
+                source: MpvPlaybackSource::StreamUrl {
+                    url: "http://127.0.0.1:9/track-err".into(),
+                    headers: vec![("authorization".into(), "Bearer err-tok".into())],
+                },
+                start_paused: true,
+                start_position_secs: None,
+            },
+            &mut st,
+            &event_tx,
+        );
+        assert_eq!(headers_prop(&mpv), "authorization: Bearer err-tok");
+        st.pending_replace_loads = 0;
+        handle_mpv_event(
+            &mpv,
+            Event::EndFile(mpv_end_file_reason::Error),
+            &mut st,
+            &event_tx,
+        );
+        assert!(!st.has_active_track);
+        assert_eq!(headers_prop(&mpv), "");
+        assert!(st.current_headers.is_empty());
     }
 
     #[tokio::test]

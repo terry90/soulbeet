@@ -41,9 +41,11 @@ class OfflineTrackUnavailableException(
  * its background loader thread:
  * - [FfiPlaybackSource.LocalFile] reads private files via [FileDataSource] and documents in
  *   the listener's chosen folder via [ContentDataSource].
- * - [FfiPlaybackSource.StreamUrl] streams via [DefaultHttpDataSource], injecting every custom HTTP
- *   header returned in [FfiPlaybackSource.StreamUrl.headers] and disabling cross-protocol redirects
- *   so Subsonic query credentials and auth headers are never leaked across HTTPS -> HTTP redirects.
+ * - [FfiPlaybackSource.StreamUrl] without custom headers streams via [DefaultHttpDataSource] with
+ *   cross-protocol redirects disabled; streams carrying custom auth headers in
+ *   [FfiPlaybackSource.StreamUrl.headers] stream via [SameOriginHttpDataSource], which injects
+ *   those headers and blocks all cross-origin redirects (scheme, host, or port changes) so session
+ *   credentials can never leak to another origin.
  * - Resolved sources are pinned per track on `dataSpec.position == 0` so mid-track HTTP Range seeks
  *   always hit the same byte-stream layout even if quality settings change or offline caching
  *   completes mid-playback.

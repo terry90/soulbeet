@@ -1567,7 +1567,7 @@ class SoulbeetApiClient(
             if (
                 resolvedNaviUrl.isNotBlank() &&
                 naviUser.isNotBlank() &&
-                (naviToken.isNotBlank() || normalizedServerBase.isNotBlank())
+                (naviToken.isNotBlank() || isSoulbeetProxyUrl(resolvedNaviUrl, normalizedServerBase))
             ) {
                 FfiNavidromeCredentials(
                     baseUrl = resolvedNaviUrl,

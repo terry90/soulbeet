@@ -353,11 +353,21 @@ fn is_http_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && url.origin().is_tuple()
 }
 
-/// True when both URLs use `http`/`https`, share the same origin (scheme, lowercased host, and
-/// effective port), and `target` points to `<soulbeet_base_path>/api/navidrome-proxy` (exact or
-/// followed by `/`). Prevents leaking Soulbeet session headers to co-hosted subpath services.
+fn has_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+const MAX_HTTP_REDIRECTS: usize = 10;
+
+/// True when both URLs use `http`/`https`, contain no userinfo, share the same origin (scheme,
+/// lowercased host, and effective port), and `target` points to
+/// `<soulbeet_base_path>/api/navidrome-proxy` (exact or followed by `/`). Prevents leaking
+/// Soulbeet session headers to co-hosted subpath services.
 pub fn is_soulbeet_proxy_url(target: &Url, soulbeet_base: &Url) -> bool {
     if !is_http_url(target) || !is_http_url(soulbeet_base) {
+        return false;
+    }
+    if has_userinfo(target) || has_userinfo(soulbeet_base) {
         return false;
     }
     if target.origin() != soulbeet_base.origin() {
@@ -374,6 +384,68 @@ pub fn is_soulbeet_proxy_url(target: &Url, soulbeet_base: &Url) -> bool {
         || target_path
             .strip_prefix(&expected_prefix)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Returns true when following a redirect from `initial` to `next` is permitted:
+/// - Both URLs must be `http`/`https`, `next` must not contain userinfo, and both must share the
+///   exact same origin (scheme, canonical host, and effective port), blocking scheme downgrades
+///   (e.g. `https://host:8443` -> `http://host:8443`) and cross-origin leaks.
+/// - When `soulbeet_base` is set and `initial` targeted `<soulbeet_base_path>/api/navidrome-proxy`,
+///   `next` must remain under `<soulbeet_base_path>/api/navidrome-proxy`.
+pub fn is_safe_redirect(initial: &Url, next: &Url, soulbeet_base: Option<&Url>) -> bool {
+    if !is_http_url(initial) || !is_http_url(next) {
+        return false;
+    }
+    if has_userinfo(next) {
+        return false;
+    }
+    if initial.origin() != next.origin() {
+        return false;
+    }
+    if let Some(base) = soulbeet_base {
+        if is_soulbeet_proxy_url(initial, base) && !is_soulbeet_proxy_url(next, base) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Builds a `reqwest` redirect policy enforcing [`is_safe_redirect`] with a bounded hop count.
+pub fn hardened_redirect_policy(soulbeet_base: Option<Url>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_HTTP_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let Some(initial) = attempt.previous().first() else {
+            return attempt.error("missing initial request URL for redirect");
+        };
+        let msg = if is_safe_redirect(initial, attempt.url(), soulbeet_base.as_ref()) {
+            None
+        } else {
+            Some(format!(
+                "blocked unsafe redirect from {} to {}",
+                initial.origin().ascii_serialization(),
+                attempt.url().origin().ascii_serialization(),
+            ))
+        };
+        if let Some(err) = msg {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    })
+}
+
+/// Builds a `reqwest::Client` with standard client-core timeouts and [`hardened_redirect_policy`].
+pub fn build_http_client(soulbeet_base_url: Option<&str>) -> CoreResult<Client> {
+    let parsed_base = soulbeet_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| Url::parse(s).ok());
+    Ok(Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .redirect(hardened_redirect_policy(parsed_base))
+        .build()?)
 }
 
 /// Returns true if an HTTP 200 media response `Content-Type` indicates a Subsonic JSON/XML/text
@@ -928,6 +1000,233 @@ mod tests {
             "ws://example.com/api/navidrome-proxy/rest/getArtists",
             "ws://example.com"
         ));
+
+        // URLs containing userinfo are rejected on both target and base
+        assert!(!check(
+            "https://user@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://user:pass@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://:pass@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://example.com/api/navidrome-proxy/rest/getArtists",
+            "https://user:pass@example.com"
+        ));
+    }
+
+    #[test]
+    fn safe_redirect_blocks_scheme_downgrade_origin_change_userinfo_and_proxy_escape() {
+        let base = Url::parse("https://apps.example.com:8443/soulbeet").unwrap();
+        let initial =
+            Url::parse("https://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+
+        // Same-origin redirect staying inside the proxy subpath is allowed.
+        let allowed = Url::parse(
+            "https://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream-final",
+        )
+        .unwrap();
+        assert!(is_safe_redirect(&initial, &allowed, Some(&base)));
+
+        // Scheme downgrade on same host:port is blocked.
+        let downgrade =
+            Url::parse("http://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &downgrade, Some(&base)));
+
+        // Cross-origin host or port change is blocked.
+        let other_host =
+            Url::parse("https://evil.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &other_host, Some(&base)));
+        let other_port =
+            Url::parse("https://apps.example.com:9443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &other_port, Some(&base)));
+
+        // Same-origin redirect leaving <soulbeet_base_path>/api/navidrome-proxy is blocked.
+        let escape_subpath =
+            Url::parse("https://apps.example.com:8443/navidrome/rest/stream").unwrap();
+        assert!(!is_safe_redirect(&initial, &escape_subpath, Some(&base)));
+        let escape_sibling =
+            Url::parse("https://apps.example.com:8443/soulbeet/api/other").unwrap();
+        assert!(!is_safe_redirect(&initial, &escape_sibling, Some(&base)));
+
+        // Redirect target with embedded userinfo is blocked.
+        let with_userinfo = Url::parse(
+            "https://user:pass@apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream",
+        )
+        .unwrap();
+        assert!(!is_safe_redirect(&initial, &with_userinfo, Some(&base)));
+    }
+
+    #[tokio::test]
+    async fn hardened_http_client_blocks_unsafe_proxy_redirects_and_allows_in_proxy_redirects() {
+        use axum::response::Redirect;
+
+        let leaked_subpath: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let leaked_foreign: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let allowed_in_proxy: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+
+        let foreign_seen = leaked_foreign.clone();
+        let foreign_app = Router::new().route(
+            "/api/navidrome-proxy/rest/getArtists",
+            get(move |headers: HeaderMap| {
+                let seen = foreign_seen.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    let cookie = headers
+                        .get("cookie")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    seen.lock().await.push((auth, cookie));
+                    Json(json!({ "subsonic-response": { "status": "ok", "artists": { "index": [] } } }))
+                }
+            }),
+        );
+        let foreign_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let foreign_addr = foreign_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(foreign_listener, foreign_app).await;
+        });
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let origin_base = format!("http://{origin_addr}");
+        let foreign_target = format!("http://{foreign_addr}/api/navidrome-proxy/rest/getArtists");
+        let scheme_change_target =
+            format!("https://{origin_addr}/api/navidrome-proxy/rest/getArtists");
+
+        let sub_seen = leaked_subpath.clone();
+        let ok_seen = allowed_in_proxy.clone();
+        let origin_app = Router::new()
+            .route(
+                "/api/navidrome-proxy/rest/getArtists",
+                get(|| async { Redirect::temporary("/api/navidrome-proxy/rest/getArtistsFinal") }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/getArtistsFinal",
+                get(move |headers: HeaderMap| {
+                    let seen = ok_seen.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let cookie = headers
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        seen.lock().await.push((auth, cookie));
+                        Json(json!({
+                            "subsonic-response": {
+                                "status": "ok",
+                                "artists": { "index": [] }
+                            }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-subpath",
+                get(|| async { Redirect::temporary("/other-service/steal") }),
+            )
+            .route(
+                "/other-service/steal",
+                get(move |headers: HeaderMap| {
+                    let seen = sub_seen.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let cookie = headers
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        seen.lock().await.push((auth, cookie));
+                        "leaked"
+                    }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-foreign",
+                get(move || {
+                    let target = foreign_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-scheme",
+                get(move || {
+                    let target = scheme_change_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(origin_listener, origin_app).await;
+        });
+
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
+            "secret-cookie".into(),
+        ))));
+        let http = build_http_client(Some(&origin_base)).unwrap();
+        let client = SubsonicClient::new(http, creds(&origin_base, "", ""))
+            .with_session_auth(auth, Some(&origin_base));
+
+        // 1. Same-origin redirect staying inside /api/navidrome-proxy succeeds with session header.
+        client.get_artists().await.unwrap();
+        assert_eq!(
+            *allowed_in_proxy.lock().await,
+            vec![(None, Some("auth_token=secret-cookie".into()))]
+        );
+
+        // 2. Same-origin redirect leaving /api/navidrome-proxy is blocked before requesting target.
+        let subpath_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-subpath"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(subpath_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {subpath_err:?}"
+        );
+        assert!(leaked_subpath.lock().await.is_empty());
+
+        // 3. Cross-origin redirect (different port) is blocked before contacting foreign server.
+        let foreign_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-foreign"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(foreign_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {foreign_err:?}"
+        );
+        assert!(leaked_foreign.lock().await.is_empty());
+
+        // 4. Scheme-changing redirect on same host:port is blocked before connecting.
+        let scheme_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-scheme"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(scheme_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {scheme_err:?}"
+        );
     }
 
     #[tokio::test]

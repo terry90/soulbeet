@@ -5156,6 +5156,95 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
 }
 
 #[tokio::test]
+async fn soulbeet_core_blocks_unsafe_redirects_on_authenticated_proxy_subsonic_calls() {
+    use axum::http::HeaderMap;
+    use axum::response::Redirect;
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    let leaked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let leaked_subpath = leaked.clone();
+    let leaked_foreign = leaked.clone();
+
+    let foreign_app = Router::new().route(
+        "/steal",
+        get(move |headers: HeaderMap| {
+            let leaked = leaked_foreign.clone();
+            async move {
+                leaked.lock().await.push(format!("foreign:{headers:?}"));
+                "leaked"
+            }
+        }),
+    );
+    let foreign_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let foreign_addr = foreign_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(foreign_listener, foreign_app).await;
+    });
+    let foreign_url = format!("http://{foreign_addr}/steal");
+
+    let origin_app = Router::new()
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getSong",
+            get(|| async { Redirect::temporary("/navidrome/steal") }),
+        )
+        .route(
+            "/soulbeet/api/navidrome-proxy/rest/getCoverArt",
+            get(move || {
+                let target = foreign_url.clone();
+                async move { Redirect::temporary(&target) }
+            }),
+        )
+        .route(
+            "/navidrome/steal",
+            get(move |headers: HeaderMap| {
+                let leaked = leaked_subpath.clone();
+                async move {
+                    leaked.lock().await.push(format!("subpath:{headers:?}"));
+                    "leaked"
+                }
+            }),
+        );
+    let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(origin_listener, origin_app).await;
+    });
+
+    let server_base = format!("http://{origin_addr}/soulbeet");
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(server_base.clone()), 10_000_000);
+    cfg.soulbeet_auth = Some(SoulbeetAuth::Bearer("secret-core-jwt".into()));
+    cfg.navidrome = Some(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: String::new(),
+        subsonic_token: String::new(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    });
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    // Redirect leaving /soulbeet/api/navidrome-proxy -> /navidrome/steal is blocked.
+    assert!(core.sync_song_by_id("song-1").await.is_err());
+
+    // Cross-origin redirect to foreign host:port on cover art fetch is blocked.
+    assert!(core
+        .cache()
+        .get_or_fetch_cover_art("al-1", Some(128), false)
+        .await
+        .is_err());
+
+    assert!(
+        leaked.lock().await.is_empty(),
+        "unsafe redirects must never reach target endpoints: {:?}",
+        *leaked.lock().await
+    );
+}
+
+#[tokio::test]
 async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_synthetic_mixes() {
     let dir = TempDir::new().unwrap();
     let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))

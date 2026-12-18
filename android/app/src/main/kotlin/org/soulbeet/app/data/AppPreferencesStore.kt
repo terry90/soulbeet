@@ -151,14 +151,23 @@ class AppPreferencesStore internal constructor(
 
     val configFlow: Flow<PersistedAppConfig> = dataStore.data.map { prefs ->
         val serverUrl = prefs[KEY_SERVER_URL].orEmpty()
+        val authKind = when (prefs[KEY_AUTH_KIND]) {
+            "bearer" -> StoredAuthKind.BEARER
+            "cookie" -> StoredAuthKind.COOKIE
+            else -> StoredAuthKind.NONE
+        }
+        val authToken = decryptSecret(prefs[KEY_AUTH_TOKEN].orEmpty())
         val naviUrl = prefs[KEY_NAVI_URL].orEmpty()
         val naviUser = prefs[KEY_NAVI_USER].orEmpty()
         val naviSalt = decryptSecret(prefs[KEY_NAVI_SALT].orEmpty())
         val naviToken = decryptSecret(prefs[KEY_NAVI_TOKEN].orEmpty())
+        val allowSessionProxyAuth = authKind != StoredAuthKind.NONE &&
+            authToken.isNotBlank() &&
+            isSoulbeetProxyUrl(naviUrl, serverUrl)
         val naviCreds = if (
             naviUrl.isNotBlank() &&
             naviUser.isNotBlank() &&
-            (naviToken.isNotBlank() || serverUrl.isNotBlank())
+            (naviToken.isNotBlank() || allowSessionProxyAuth)
         ) {
             FfiNavidromeCredentials(
                 baseUrl = naviUrl,
@@ -171,13 +180,6 @@ class AppPreferencesStore internal constructor(
         } else {
             null
         }
-
-        val authKind = when (prefs[KEY_AUTH_KIND]) {
-            "bearer" -> StoredAuthKind.BEARER
-            "cookie" -> StoredAuthKind.COOKIE
-            else -> StoredAuthKind.NONE
-        }
-        val authToken = decryptSecret(prefs[KEY_AUTH_TOKEN].orEmpty())
         val secondaryAction = when (prefs[KEY_AUTO_SECONDARY_ACTION]) {
             LibrarySecondaryAction.DISLIKE_SKIP.name -> LibrarySecondaryAction.DISLIKE_SKIP
             else -> LibrarySecondaryAction.START_RADIO

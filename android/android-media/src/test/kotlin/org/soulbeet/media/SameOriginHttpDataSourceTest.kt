@@ -2,6 +2,7 @@ package org.soulbeet.media
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
@@ -164,6 +165,8 @@ class SameOriginHttpDataSourceTest {
                 }
                 assertNotNull(err.message)
                 assertTrue(err.message!!.contains("cross-origin", ignoreCase = true))
+                assertTrue(err.message!!.contains("http://127.0.0.1:${originServer.port}"))
+                assertTrue(err.message!!.contains("http://127.0.0.1:${foreignServer.port}"))
                 assertEquals(1, originServer.requests.size)
                 assertEquals(
                     "Foreign server must never receive a redirected request or auth headers",
@@ -246,5 +249,49 @@ class SameOriginHttpDataSourceTest {
                 "http://example.com:8081/a".toHttpUrl(),
             ),
         )
+    }
+
+    @Test
+    fun mixedCaseHeadersFollowDefaultThenRequestThenDataSpecPrecedence() {
+        TinyHttpServer { _ ->
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray()
+        }.use { server ->
+            val factory = SameOriginHttpDataSource.Factory(userAgent = "FallbackAgent/1.0")
+            factory.setDefaultRequestProperties(
+                mutableMapOf(
+                    "Cookie" to "from-default",
+                    "Authorization" to "Bearer from-default",
+                    "user-agent" to "CustomDefault/1.0",
+                ),
+            )
+            val ds = factory.createDataSource()
+            ds.setRequestProperty("cookie", "from-request-properties")
+            ds.setRequestProperty("authorization", "Bearer from-request-properties")
+            try {
+                val spec = DataSpec.Builder()
+                    .setUri(Uri.parse("http://127.0.0.1:${server.port}/api/navidrome-proxy/rest/stream"))
+                    .setHttpRequestHeaders(mapOf("Cookie" to "from-dataspec"))
+                    .build()
+                ds.open(spec)
+            } finally {
+                ds.close()
+            }
+
+            assertEquals(1, server.requests.size)
+            val headers = server.requests[0].headers
+            assertEquals("from-dataspec", headers["cookie"])
+            assertEquals("Bearer from-request-properties", headers["authorization"])
+            assertEquals("CustomDefault/1.0", headers["user-agent"])
+        }
+    }
+
+    @Test
+    fun invalidStreamUrlDoesNotReportInvalidHttpContentType() {
+        val ds = SameOriginHttpDataSource.Factory().createDataSource()
+        val err = assertThrows(HttpDataSource.HttpDataSourceException::class.java) {
+            ds.open(DataSpec(Uri.parse("ftp://example.com/audio.flac")))
+        }
+        // Media3 maps (ERROR_CODE_IO_UNSPECIFIED, TYPE_OPEN) to ERROR_CODE_IO_NETWORK_CONNECTION_FAILED.
+        assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, err.reason)
     }
 }
