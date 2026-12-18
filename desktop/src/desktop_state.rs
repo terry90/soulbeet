@@ -8979,8 +8979,12 @@ async fn hydrate_connect_tracks(
             let http = core.http_client();
             let cfg_snap = studio.config.peek().clone();
             let soulbeet_auth = Arc::new(tokio::sync::RwLock::new(cfg_snap.soulbeet_auth()));
-            let subsonic = client_core::subsonic::SubsonicClient::new(http, creds)
-                .with_session_auth(soulbeet_auth, cfg_snap.soulbeet_base_url.as_deref());
+            let subsonic = client_core::subsonic::SubsonicClient::with_session_auth(
+                http,
+                creds,
+                soulbeet_auth,
+                cfg_snap.soulbeet_base_url.as_deref(),
+            );
             const MAX_REMOTE_HYDRATE_CONCURRENCY: usize = 6;
             const REMOTE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -12055,8 +12059,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let sso_client = client_core::subsonic::SubsonicClient::new(http.clone(), sso_creds)
-            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        let sso_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http.clone(),
+            sso_creds,
+            auth.clone(),
+            Some(&soulbeet_base),
+        );
         let track = fetch_remote_subsonic_song(&sso_client, "song-42")
             .await
             .expect("hydrated track for SSO user");
@@ -12073,8 +12081,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let tok_client = client_core::subsonic::SubsonicClient::new(http.clone(), tok_creds)
-            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        let tok_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http.clone(),
+            tok_creds,
+            auth.clone(),
+            Some(&soulbeet_base),
+        );
         assert!(fetch_remote_subsonic_song(&tok_client, "song-42").await.is_some());
 
         // 3. Co-hosted non-proxy subpath (/navidrome) -> sends NO Soulbeet session
@@ -12086,8 +12098,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let cohosted_client = client_core::subsonic::SubsonicClient::new(http, cohosted_creds)
-            .with_session_auth(auth, Some(&soulbeet_base));
+        let cohosted_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http,
+            cohosted_creds,
+            auth,
+            Some(&soulbeet_base),
+        );
         assert!(fetch_remote_subsonic_song(&cohosted_client, "song-42").await.is_some());
 
         assert_eq!(

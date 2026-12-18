@@ -304,13 +304,6 @@ impl CacheManager {
         self
     }
 
-    fn subsonic_client(&self, creds: NavidromeCredentials) -> SubsonicClient {
-        SubsonicClient::new(self.http.clone(), creds).with_session_auth(
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        )
-    }
-
     /// Resolves pre-migration dynamic pins (`is_manual = -1`) once on startup using the
     /// client platform and active cache policy. Desktop has no auto-cache rules, so every
     /// pre-existing pin stays manual (`1`). On Android/AndroidAuto, each dynamic target is
@@ -445,7 +438,12 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = self.subsonic_client(creds);
+        let subsonic = SubsonicClient::with_session_auth(
+            self.http.clone(),
+            creds,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        );
         let url = subsonic.stream_url(track_id, profile)?;
         let headers = match url::Url::parse(&url) {
             Ok(parsed) => subsonic
@@ -698,7 +696,12 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = self.subsonic_client(creds);
+        let subsonic = SubsonicClient::with_session_auth(
+            self.http.clone(),
+            creds,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        );
         let url = subsonic.download_url(track_id, profile)?;
         let source = AudioSource::load(&self.pool, track_id).await?;
         // A folder change applies to the next transfer. Never move an existing
@@ -1611,7 +1614,12 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = self.subsonic_client(creds);
+        let subsonic = SubsonicClient::with_session_auth(
+            self.http.clone(),
+            creds,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        );
         let url = subsonic.cover_art_url(cover_art_id, size)?;
         let (bytes, content_type) = match subsonic.fetch_bytes(&url).await {
             Ok(res) => res,

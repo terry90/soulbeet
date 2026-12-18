@@ -68,13 +68,6 @@ impl MutationOutbox {
         self
     }
 
-    fn subsonic_client(&self, creds: NavidromeCredentials) -> SubsonicClient {
-        SubsonicClient::new(self.http.clone(), creds).with_session_auth(
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        )
-    }
-
     /// Atomically enqueues a mutation and applies its optimistic local state change in one SQLite transaction.
     pub async fn enqueue(&self, mutation: OutboxMutation) -> CoreResult<i64> {
         self.enqueue_with_key(mutation, Uuid::new_v4().to_string())
@@ -625,7 +618,12 @@ impl MutationOutbox {
                         err: CoreError::NotConfigured("navidrome credentials"),
                         retry_after_secs: None,
                     })?;
-                let subsonic = self.subsonic_client(creds);
+                let subsonic = SubsonicClient::with_session_auth(
+                    self.http.clone(),
+                    creds,
+                    self.soulbeet_auth.clone(),
+                    self.soulbeet_base_url.as_deref(),
+                );
                 subsonic
                     .scrobble(song_id, *submission, Some(played_at_unix.saturating_mul(1000)))
                     .await
@@ -677,10 +675,15 @@ impl MutationOutbox {
                             err: CoreError::NotConfigured("navidrome credentials"),
                             retry_after_secs: None,
                         })?;
-                    self.subsonic_client(creds)
-                        .star(song_id, *starred)
-                        .await
-                        .map_err(classify_subsonic_error)
+                    SubsonicClient::with_session_auth(
+                        self.http.clone(),
+                        creds,
+                        self.soulbeet_auth.clone(),
+                        self.soulbeet_base_url.as_deref(),
+                    )
+                    .star(song_id, *starred)
+                    .await
+                    .map_err(classify_subsonic_error)
                 }
             }
             OutboxMutation::Rate {
@@ -711,10 +714,15 @@ impl MutationOutbox {
                             err: CoreError::NotConfigured("navidrome credentials"),
                             retry_after_secs: None,
                         })?;
-                    self.subsonic_client(creds)
-                        .set_rating(song_id, *rating)
-                        .await
-                        .map_err(classify_subsonic_error)
+                    SubsonicClient::with_session_auth(
+                        self.http.clone(),
+                        creds,
+                        self.soulbeet_auth.clone(),
+                        self.soulbeet_base_url.as_deref(),
+                    )
+                    .set_rating(song_id, *rating)
+                    .await
+                    .map_err(classify_subsonic_error)
                 }
             }
             OutboxMutation::Drop {
