@@ -420,7 +420,7 @@ pub fn LyricsPanel(
                 }
             }
 
-            div { class: "space-y-1.5 pb-12 pr-[4%] overflow-x-hidden",
+            div { class: "space-y-1.5 pt-1 pb-12 pr-[4%] motion-reduce:pr-0 overflow-x-clip",
                 for (idx, line) in lines.iter().enumerate() {
                     {
                         let is_active = active_idx == Some(idx);
@@ -447,7 +447,7 @@ pub fn LyricsPanel(
                                     key: "{idx}-{start_ms}",
                                     id: "beet-lyric-line-{idx}",
                                     r#type: "button",
-                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
+                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 pr-2 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
 
                                     onclick: move |_| player.seek(seek_secs),
                                     "{display_text}"
@@ -699,7 +699,11 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
-        assert!(html.contains("overflow-x-hidden"), "{html}");
+        assert!(html.contains("overflow-x-clip"), "{html}");
+        assert!(!html.contains("overflow-x-hidden"), "{html}");
+        assert!(html.contains("pt-1"), "{html}");
+        assert!(html.contains("motion-reduce:pr-0"), "{html}");
+        assert!(html.contains("pr-2"), "{html}");
         assert!(html.contains("motion-reduce:transition-none"), "{html}");
         assert!(html.contains("motion-reduce:scale-100"), "{html}");
         assert!(html.contains("scale-[1.04]"), "{html}");
