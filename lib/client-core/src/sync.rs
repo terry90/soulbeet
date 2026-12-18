@@ -181,6 +181,13 @@ impl SyncEngine {
         self
     }
 
+    fn subsonic_client(&self, creds: NavidromeCredentials) -> SubsonicClient {
+        SubsonicClient::new(self.http.clone(), creds).with_session_auth(
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        )
+    }
+
     /// Best-effort push of a locale preference (`None` -> `"auto"`) to `POST /api/settings`.
     /// Clears `CURSOR_UI_LOCALE_DIRTY` only if the server accepts the update AND no newer local
     /// preference change occurred concurrently (`pref_generation() == expected_gen`).
@@ -425,7 +432,7 @@ impl SyncEngine {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+        let subsonic = self.subsonic_client(creds);
 
         let song = match subsonic.get_song(song_id).await {
             Ok(song) => song,
@@ -533,7 +540,7 @@ impl SyncEngine {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+        let subsonic = self.subsonic_client(creds);
 
         let now = now_unix();
         let last_full = get_cursor(&self.pool, CURSOR_LAST_FULL_SYNC).await?;

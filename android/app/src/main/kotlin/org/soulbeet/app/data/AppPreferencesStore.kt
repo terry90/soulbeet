@@ -131,7 +131,12 @@ data class PersistedAppConfig(
  * coordinates, True-Black OLED mode, global Offline Only mode, Android Auto secondary button,
  * audio quality profile, and recent searches.
  */
-class AppPreferencesStore(private val context: Context) {
+class AppPreferencesStore internal constructor(
+    private val context: Context,
+    private val encryptSecret: (String) -> String,
+    private val decryptSecret: (String) -> String,
+) {
+    constructor(context: Context) : this(context, SecretCipher::encrypt, SecretCipher::decrypt)
 
     private val dataStore: DataStore<Preferences> get() = context.soulbeetDataStore
 
@@ -145,11 +150,25 @@ class AppPreferencesStore(private val context: Context) {
     }
 
     val configFlow: Flow<PersistedAppConfig> = dataStore.data.map { prefs ->
+        val serverUrl = prefs[KEY_SERVER_URL].orEmpty()
+        val authKind = when (prefs[KEY_AUTH_KIND]) {
+            "bearer" -> StoredAuthKind.BEARER
+            "cookie" -> StoredAuthKind.COOKIE
+            else -> StoredAuthKind.NONE
+        }
+        val authToken = decryptSecret(prefs[KEY_AUTH_TOKEN].orEmpty())
         val naviUrl = prefs[KEY_NAVI_URL].orEmpty()
         val naviUser = prefs[KEY_NAVI_USER].orEmpty()
-        val naviSalt = SecretCipher.decrypt(prefs[KEY_NAVI_SALT].orEmpty())
-        val naviToken = SecretCipher.decrypt(prefs[KEY_NAVI_TOKEN].orEmpty())
-        val naviCreds = if (naviUrl.isNotBlank() && naviUser.isNotBlank() && naviToken.isNotBlank()) {
+        val naviSalt = decryptSecret(prefs[KEY_NAVI_SALT].orEmpty())
+        val naviToken = decryptSecret(prefs[KEY_NAVI_TOKEN].orEmpty())
+        val allowSessionProxyAuth = authKind != StoredAuthKind.NONE &&
+            authToken.isNotBlank() &&
+            isSoulbeetProxyUrl(naviUrl, serverUrl)
+        val naviCreds = if (
+            naviUrl.isNotBlank() &&
+            naviUser.isNotBlank() &&
+            (naviToken.isNotBlank() || allowSessionProxyAuth)
+        ) {
             FfiNavidromeCredentials(
                 baseUrl = naviUrl,
                 username = naviUser,
@@ -161,13 +180,6 @@ class AppPreferencesStore(private val context: Context) {
         } else {
             null
         }
-
-        val authKind = when (prefs[KEY_AUTH_KIND]) {
-            "bearer" -> StoredAuthKind.BEARER
-            "cookie" -> StoredAuthKind.COOKIE
-            else -> StoredAuthKind.NONE
-        }
-        val authToken = SecretCipher.decrypt(prefs[KEY_AUTH_TOKEN].orEmpty())
         val secondaryAction = when (prefs[KEY_AUTO_SECONDARY_ACTION]) {
             LibrarySecondaryAction.DISLIKE_SKIP.name -> LibrarySecondaryAction.DISLIKE_SKIP
             else -> LibrarySecondaryAction.START_RADIO
@@ -180,7 +192,7 @@ class AppPreferencesStore(private val context: Context) {
         }
 
         PersistedAppConfig(
-            serverUrl = prefs[KEY_SERVER_URL].orEmpty(),
+            serverUrl = serverUrl,
             authKind = authKind,
             authToken = authToken,
             username = prefs[KEY_USERNAME].orEmpty(),
@@ -249,7 +261,7 @@ class AppPreferencesStore(private val context: Context) {
                 StoredAuthKind.COOKIE -> "cookie"
                 StoredAuthKind.NONE -> "none"
             }
-            prefs[KEY_AUTH_TOKEN] = SecretCipher.encrypt(authToken.trim())
+            prefs[KEY_AUTH_TOKEN] = encryptSecret(authToken.trim())
             prefs[KEY_USERNAME] = username.trim()
             if (role.isNotBlank()) {
                 prefs[KEY_USER_ROLE] = role.trim().lowercase(java.util.Locale.ROOT)
@@ -263,8 +275,8 @@ class AppPreferencesStore(private val context: Context) {
             if (navidrome != null) {
                 prefs[KEY_NAVI_URL] = navidrome.baseUrl
                 prefs[KEY_NAVI_USER] = navidrome.username
-                prefs[KEY_NAVI_SALT] = SecretCipher.encrypt(navidrome.subsonicSalt)
-                prefs[KEY_NAVI_TOKEN] = SecretCipher.encrypt(navidrome.subsonicToken)
+                prefs[KEY_NAVI_SALT] = encryptSecret(navidrome.subsonicSalt)
+                prefs[KEY_NAVI_TOKEN] = encryptSecret(navidrome.subsonicToken)
                 prefs[KEY_NAVI_API_VERSION] = navidrome.apiVersion
                 prefs[KEY_NAVI_CLIENT_NAME] = navidrome.clientName
             }
@@ -275,8 +287,8 @@ class AppPreferencesStore(private val context: Context) {
         dataStore.edit { prefs ->
             prefs[KEY_NAVI_URL] = navidrome.baseUrl
             prefs[KEY_NAVI_USER] = navidrome.username
-            prefs[KEY_NAVI_SALT] = SecretCipher.encrypt(navidrome.subsonicSalt)
-            prefs[KEY_NAVI_TOKEN] = SecretCipher.encrypt(navidrome.subsonicToken)
+            prefs[KEY_NAVI_SALT] = encryptSecret(navidrome.subsonicSalt)
+            prefs[KEY_NAVI_TOKEN] = encryptSecret(navidrome.subsonicToken)
             prefs[KEY_NAVI_API_VERSION] = navidrome.apiVersion
             prefs[KEY_NAVI_CLIENT_NAME] = navidrome.clientName
         }

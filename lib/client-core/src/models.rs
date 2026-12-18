@@ -347,6 +347,9 @@ pub enum PlaybackSource {
         url: String,
         format: String,
         bit_rate: Option<u32>,
+        /// HTTP headers (name, value) the player must send with the stream request.
+        #[serde(default)]
+        headers: Vec<(String, String)>,
     },
 }
 

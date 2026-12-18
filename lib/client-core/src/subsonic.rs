@@ -1,25 +1,99 @@
-use reqwest::Client;
+use std::sync::Arc;
+
+use reqwest::{Client, IntoUrl, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use tokio::sync::RwLock;
 use url::Url;
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{AudioQualityProfile, NavidromeCredentials};
+use crate::models::{AudioQualityProfile, NavidromeCredentials, SoulbeetAuth};
 
 /// Pure OpenSubsonic HTTP client for Navidrome sync, streaming URLs, cover art, and curation.
 #[derive(Debug, Clone)]
 pub struct SubsonicClient {
     http: Client,
     creds: NavidromeCredentials,
+    session_auth: Option<Arc<RwLock<Option<SoulbeetAuth>>>>,
+    soulbeet_base_url: Option<Url>,
 }
 
 impl SubsonicClient {
     pub fn new(http: Client, creds: NavidromeCredentials) -> Self {
-        Self { http, creds }
+        Self {
+            http,
+            creds,
+            session_auth: None,
+            soulbeet_base_url: None,
+        }
+    }
+
+    /// Lets requests use the Soulbeet session when the Subsonic token is empty.
+    ///
+    /// Single sign-on users have no Navidrome password, so the bootstrap gives them an empty
+    /// token and salt. The Soulbeet Navidrome proxy then authenticates them by their Soulbeet
+    /// session. The session is attached only when the Navidrome base URL uses HTTP(S), has the
+    /// same origin as the Soulbeet server, and lives under `<soulbeet_base_path>/api/navidrome-proxy`.
+    pub fn with_session_auth(
+        mut self,
+        auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+        soulbeet_base_url: Option<&str>,
+    ) -> Self {
+        if let (Ok(creds_url), Some(Ok(base_url))) = (
+            Url::parse(self.creds.base_url.trim()),
+            soulbeet_base_url.map(|o| Url::parse(o.trim())),
+        ) {
+            if is_soulbeet_proxy_url(&creds_url, &base_url) {
+                self.session_auth = Some(auth);
+                self.soulbeet_base_url = Some(base_url);
+            }
+        }
+        self
     }
 
     pub fn credentials(&self) -> &NavidromeCredentials {
         &self.creds
+    }
+
+    fn has_subsonic_token(&self) -> bool {
+        !self.creds.subsonic_token.trim().is_empty() && !self.creds.subsonic_salt.trim().is_empty()
+    }
+
+    /// Returns the Soulbeet session header (name, value) for a specific target URL.
+    /// Returns `None` when a Subsonic token authenticates the request or when `target` is not
+    /// under `<soulbeet_base_path>/api/navidrome-proxy` on the Soulbeet HTTP(S) origin.
+    pub async fn session_header_for_url(&self, target: &Url) -> Option<(&'static str, String)> {
+        if self.has_subsonic_token() {
+            return None;
+        }
+        let soulbeet_base = self.soulbeet_base_url.as_ref()?;
+        if !is_soulbeet_proxy_url(target, soulbeet_base) {
+            return None;
+        }
+        let auth = self.session_auth.as_ref()?;
+        let guard = auth.read().await;
+        guard.as_ref().map(SoulbeetAuth::header_name_and_value)
+    }
+
+    /// Returns the Soulbeet session header (name, value) to send with requests to the URLs this
+    /// client builds. Returns `None` when the Subsonic token authenticates the request.
+    pub async fn session_header(&self) -> Option<(&'static str, String)> {
+        if self.has_subsonic_token() {
+            return None;
+        }
+        let creds_url = Url::parse(self.creds.base_url.trim()).ok()?;
+        self.session_header_for_url(&creds_url).await
+    }
+
+    /// Starts a GET request and adds the Soulbeet session header only when the target URL itself
+    /// targets `<soulbeet_base_path>/api/navidrome-proxy` and no Subsonic token is present.
+    pub(crate) async fn authorized_get(&self, url: impl IntoUrl) -> CoreResult<RequestBuilder> {
+        let parsed = url.into_url()?;
+        let req = self.http.get(parsed.clone());
+        Ok(match self.session_header_for_url(&parsed).await {
+            Some((name, value)) => req.header(name, value),
+            None => req,
+        })
     }
 
     fn endpoint_url(&self, endpoint: &str, extra: &[(&str, String)]) -> CoreResult<Url> {
@@ -96,7 +170,7 @@ impl SubsonicClient {
         extra: &[(&str, String)],
     ) -> CoreResult<T> {
         let url = self.endpoint_url(endpoint, extra)?;
-        let resp = self.http.get(url).send().await?;
+        let resp = self.authorized_get(url).await?.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -256,7 +330,7 @@ impl SubsonicClient {
     }
 
     pub async fn fetch_bytes(&self, url: &str) -> CoreResult<(Vec<u8>, Option<String>)> {
-        let resp = self.http.get(url).send().await?;
+        let resp = self.authorized_get(url).await?.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -273,6 +347,105 @@ impl SubsonicClient {
         let bytes = resp.bytes().await?.to_vec();
         Ok((bytes, content_type))
     }
+}
+
+fn is_http_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.origin().is_tuple()
+}
+
+fn has_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+const MAX_HTTP_REDIRECTS: usize = 10;
+
+/// True when both URLs use `http`/`https`, contain no userinfo, share the same origin (scheme,
+/// lowercased host, and effective port), and `target` points to
+/// `<soulbeet_base_path>/api/navidrome-proxy` (exact or followed by `/`). Prevents leaking
+/// Soulbeet session headers to co-hosted subpath services.
+pub fn is_soulbeet_proxy_url(target: &Url, soulbeet_base: &Url) -> bool {
+    if !is_http_url(target) || !is_http_url(soulbeet_base) {
+        return false;
+    }
+    if has_userinfo(target) || has_userinfo(soulbeet_base) {
+        return false;
+    }
+    if target.origin() != soulbeet_base.origin() {
+        return false;
+    }
+    let base_path = soulbeet_base.path().trim_end_matches('/');
+    let expected_prefix = format!("{base_path}/api/navidrome-proxy");
+    let target_path = target.path();
+    let lower_path = target_path.to_ascii_lowercase();
+    if lower_path.contains("%2e") || lower_path.contains("%2f") || lower_path.contains("%5c") {
+        return false;
+    }
+    target_path == expected_prefix
+        || target_path
+            .strip_prefix(&expected_prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Returns true when following a redirect from `initial` to `next` is permitted:
+/// - Both URLs must be `http`/`https`, `next` must not contain userinfo, and both must share the
+///   exact same origin (scheme, canonical host, and effective port), blocking scheme downgrades
+///   (e.g. `https://host:8443` -> `http://host:8443`) and cross-origin leaks.
+/// - When `soulbeet_base` is set and `initial` targeted `<soulbeet_base_path>/api/navidrome-proxy`,
+///   `next` must remain under `<soulbeet_base_path>/api/navidrome-proxy`.
+pub fn is_safe_redirect(initial: &Url, next: &Url, soulbeet_base: Option<&Url>) -> bool {
+    if !is_http_url(initial) || !is_http_url(next) {
+        return false;
+    }
+    if has_userinfo(next) {
+        return false;
+    }
+    if initial.origin() != next.origin() {
+        return false;
+    }
+    if let Some(base) = soulbeet_base {
+        if is_soulbeet_proxy_url(initial, base) && !is_soulbeet_proxy_url(next, base) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Builds a `reqwest` redirect policy enforcing [`is_safe_redirect`] with a bounded hop count.
+pub fn hardened_redirect_policy(soulbeet_base: Option<Url>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_HTTP_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let Some(initial) = attempt.previous().first() else {
+            return attempt.error("missing initial request URL for redirect");
+        };
+        let msg = if is_safe_redirect(initial, attempt.url(), soulbeet_base.as_ref()) {
+            None
+        } else {
+            Some(format!(
+                "blocked unsafe redirect from {} to {}",
+                initial.origin().ascii_serialization(),
+                attempt.url().origin().ascii_serialization(),
+            ))
+        };
+        if let Some(err) = msg {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    })
+}
+
+/// Builds a `reqwest::Client` with standard client-core timeouts and [`hardened_redirect_policy`].
+pub fn build_http_client(soulbeet_base_url: Option<&str>) -> CoreResult<Client> {
+    let parsed_base = soulbeet_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| Url::parse(s).ok());
+    Ok(Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .redirect(hardened_redirect_policy(parsed_base))
+        .build()?)
 }
 
 /// Returns true if an HTTP 200 media response `Content-Type` indicates a Subsonic JSON/XML/text
@@ -642,4 +815,524 @@ struct Search3Payload {
 struct SearchResult3Container {
     #[serde(default)]
     song: Vec<SubsonicSong>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    type SeenHeaders = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+
+    /// Starts a Subsonic stub that records the `authorization` and `cookie` headers of each request.
+    async fn spawn_stub() -> (String, SeenHeaders) {
+        let seen: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let record = |seen: SeenHeaders| {
+            move |headers: HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    let value = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string)
+                    };
+                    seen.lock()
+                        .await
+                        .push((value("authorization"), value("cookie")));
+                }
+            }
+        };
+        let artists = record(seen.clone());
+        let cover = record(seen.clone());
+        let scrobble = record(seen.clone());
+        let other_subpath = record(seen.clone());
+        let app = Router::new()
+            .route(
+                "/api/navidrome-proxy/rest/getArtists",
+                get(move |headers: HeaderMap| async move {
+                    artists(headers).await;
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/getCoverArt",
+                get(move |headers: HeaderMap| async move {
+                    cover(headers).await;
+                    ([("content-type", "image/png")], vec![1u8, 2, 3])
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/scrobble",
+                get(move |headers: HeaderMap| async move {
+                    scrobble(headers).await;
+                    Json(json!({
+                        "subsonic-response": { "status": "ok" }
+                    }))
+                }),
+            )
+            .route(
+                "/navidrome/rest/getCoverArt",
+                get(move |headers: HeaderMap| async move {
+                    other_subpath(headers).await;
+                    ([("content-type", "image/png")], vec![9u8, 8, 7])
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    fn creds(server: &str, salt: &str, token: &str) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: format!("{server}/api/navidrome-proxy"),
+            username: "alice".into(),
+            subsonic_salt: salt.into(),
+            subsonic_token: token.into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        }
+    }
+
+    #[test]
+    fn proxy_url_validation_enforces_scheme_origin_and_subpath() {
+        let check = |target: &str, base: &str| {
+            let t = Url::parse(target).unwrap();
+            let b = Url::parse(base).unwrap();
+            is_soulbeet_proxy_url(&t, &b)
+        };
+
+        // Allowed root and subpath proxy URLs
+        assert!(check(
+            "https://music.example.com/api/navidrome-proxy",
+            "https://music.example.com"
+        ));
+        assert!(check(
+            "https://music.example.com/api/navidrome-proxy/rest/getArtists",
+            "https://music.example.com/"
+        ));
+        assert!(check(
+            "https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1",
+            "https://apps.example.com/soulbeet"
+        ));
+        assert!(check(
+            "https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1",
+            "https://apps.example.com/soulbeet/"
+        ));
+
+        // Default ports, case-folding, and IPv6 canonicalization
+        assert!(check(
+            "http://example.com/api/navidrome-proxy/rest/getArtists",
+            "http://example.com:80"
+        ));
+        assert!(check(
+            "https://example.com:443/soulbeet/api/navidrome-proxy/rest/stream",
+            "HTTPS://EXAMPLE.COM/soulbeet"
+        ));
+        assert!(check(
+            "https://[0:0:0:0:0:0:0:1]/soulbeet/api/navidrome-proxy/rest/stream",
+            "https://[::1]:443/soulbeet"
+        ));
+        assert!(check(
+            "http://[::1]:3000/api/navidrome-proxy/rest/getArtists",
+            "http://[::1]:3000"
+        ));
+
+        // Co-hosted different subpaths, prefix collisions, and path traversals are rejected
+        assert!(!check(
+            "https://apps.example.com/navidrome/rest/getArtists",
+            "https://apps.example.com/soulbeet"
+        ));
+        assert!(!check(
+            "https://apps.example.com/api/navidrome-proxy/rest/getArtists",
+            "https://apps.example.com/soulbeet"
+        ));
+        assert!(!check(
+            "https://apps.example.com/soulbeet/api/navidrome-proxy-evil/rest/getArtists",
+            "https://apps.example.com/soulbeet"
+        ));
+        assert!(!check(
+            "https://apps.example.com/soulbeet/api/navidrome-proxy/../navidrome/rest/getArtists",
+            "https://apps.example.com/soulbeet"
+        ));
+        assert!(!check(
+            "https://apps.example.com/soulbeet/api/navidrome-proxy/%2e%2e/navidrome",
+            "https://apps.example.com/soulbeet"
+        ));
+
+        // Different port, host, or scheme are rejected
+        assert!(!check(
+            "http://example.com:8080/api/navidrome-proxy/rest/getArtists",
+            "http://example.com:80"
+        ));
+        assert!(!check(
+            "http://example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://other.example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+
+        // Non-HTTP schemes are rejected even when paths match
+        assert!(!check(
+            "file:///tmp/soulbeet/api/navidrome-proxy/rest/getArtists",
+            "file:///tmp/soulbeet"
+        ));
+        assert!(!check(
+            "ftp://example.com/api/navidrome-proxy/rest/getArtists",
+            "ftp://example.com"
+        ));
+        assert!(!check(
+            "ws://example.com/api/navidrome-proxy/rest/getArtists",
+            "ws://example.com"
+        ));
+
+        // URLs containing userinfo are rejected on both target and base
+        assert!(!check(
+            "https://user@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://user:pass@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://:pass@example.com/api/navidrome-proxy/rest/getArtists",
+            "https://example.com"
+        ));
+        assert!(!check(
+            "https://example.com/api/navidrome-proxy/rest/getArtists",
+            "https://user:pass@example.com"
+        ));
+    }
+
+    #[test]
+    fn safe_redirect_blocks_scheme_downgrade_origin_change_userinfo_and_proxy_escape() {
+        let base = Url::parse("https://apps.example.com:8443/soulbeet").unwrap();
+        let initial =
+            Url::parse("https://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+
+        // Same-origin redirect staying inside the proxy subpath is allowed.
+        let allowed = Url::parse(
+            "https://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream-final",
+        )
+        .unwrap();
+        assert!(is_safe_redirect(&initial, &allowed, Some(&base)));
+
+        // Scheme downgrade on same host:port is blocked.
+        let downgrade =
+            Url::parse("http://apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &downgrade, Some(&base)));
+
+        // Cross-origin host or port change is blocked.
+        let other_host =
+            Url::parse("https://evil.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &other_host, Some(&base)));
+        let other_port =
+            Url::parse("https://apps.example.com:9443/soulbeet/api/navidrome-proxy/rest/stream")
+                .unwrap();
+        assert!(!is_safe_redirect(&initial, &other_port, Some(&base)));
+
+        // Same-origin redirect leaving <soulbeet_base_path>/api/navidrome-proxy is blocked.
+        let escape_subpath =
+            Url::parse("https://apps.example.com:8443/navidrome/rest/stream").unwrap();
+        assert!(!is_safe_redirect(&initial, &escape_subpath, Some(&base)));
+        let escape_sibling =
+            Url::parse("https://apps.example.com:8443/soulbeet/api/other").unwrap();
+        assert!(!is_safe_redirect(&initial, &escape_sibling, Some(&base)));
+
+        // Redirect target with embedded userinfo is blocked.
+        let with_userinfo = Url::parse(
+            "https://user:pass@apps.example.com:8443/soulbeet/api/navidrome-proxy/rest/stream",
+        )
+        .unwrap();
+        assert!(!is_safe_redirect(&initial, &with_userinfo, Some(&base)));
+    }
+
+    #[tokio::test]
+    async fn hardened_http_client_blocks_unsafe_proxy_redirects_and_allows_in_proxy_redirects() {
+        use axum::response::Redirect;
+
+        let leaked_subpath: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let leaked_foreign: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let allowed_in_proxy: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+
+        let foreign_seen = leaked_foreign.clone();
+        let foreign_app = Router::new().route(
+            "/api/navidrome-proxy/rest/getArtists",
+            get(move |headers: HeaderMap| {
+                let seen = foreign_seen.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    let cookie = headers
+                        .get("cookie")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    seen.lock().await.push((auth, cookie));
+                    Json(json!({ "subsonic-response": { "status": "ok", "artists": { "index": [] } } }))
+                }
+            }),
+        );
+        let foreign_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let foreign_addr = foreign_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(foreign_listener, foreign_app).await;
+        });
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let origin_base = format!("http://{origin_addr}");
+        let foreign_target = format!("http://{foreign_addr}/api/navidrome-proxy/rest/getArtists");
+        let scheme_change_target =
+            format!("https://{origin_addr}/api/navidrome-proxy/rest/getArtists");
+
+        let sub_seen = leaked_subpath.clone();
+        let ok_seen = allowed_in_proxy.clone();
+        let origin_app = Router::new()
+            .route(
+                "/api/navidrome-proxy/rest/getArtists",
+                get(|| async { Redirect::temporary("/api/navidrome-proxy/rest/getArtistsFinal") }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/getArtistsFinal",
+                get(move |headers: HeaderMap| {
+                    let seen = ok_seen.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let cookie = headers
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        seen.lock().await.push((auth, cookie));
+                        Json(json!({
+                            "subsonic-response": {
+                                "status": "ok",
+                                "artists": { "index": [] }
+                            }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-subpath",
+                get(|| async { Redirect::temporary("/other-service/steal") }),
+            )
+            .route(
+                "/other-service/steal",
+                get(move |headers: HeaderMap| {
+                    let seen = sub_seen.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let cookie = headers
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        seen.lock().await.push((auth, cookie));
+                        "leaked"
+                    }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-foreign",
+                get(move || {
+                    let target = foreign_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/redirect-scheme",
+                get(move || {
+                    let target = scheme_change_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(origin_listener, origin_app).await;
+        });
+
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
+            "secret-cookie".into(),
+        ))));
+        let http = build_http_client(Some(&origin_base)).unwrap();
+        let client = SubsonicClient::new(http, creds(&origin_base, "", ""))
+            .with_session_auth(auth, Some(&origin_base));
+
+        // 1. Same-origin redirect staying inside /api/navidrome-proxy succeeds with session header.
+        client.get_artists().await.unwrap();
+        assert_eq!(
+            *allowed_in_proxy.lock().await,
+            vec![(None, Some("auth_token=secret-cookie".into()))]
+        );
+
+        // 2. Same-origin redirect leaving /api/navidrome-proxy is blocked before requesting target.
+        let subpath_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-subpath"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(subpath_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {subpath_err:?}"
+        );
+        assert!(leaked_subpath.lock().await.is_empty());
+
+        // 3. Cross-origin redirect (different port) is blocked before contacting foreign server.
+        let foreign_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-foreign"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(foreign_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {foreign_err:?}"
+        );
+        assert!(leaked_foreign.lock().await.is_empty());
+
+        // 4. Scheme-changing redirect on same host:port is blocked before connecting.
+        let scheme_err = client
+            .fetch_bytes(&format!(
+                "{origin_base}/api/navidrome-proxy/rest/redirect-scheme"
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(scheme_err, CoreError::Http(_)),
+            "expected blocked redirect error, got {scheme_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_subsonic_token_sends_the_soulbeet_session() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+        let client = SubsonicClient::new(Client::new(), creds(&server, "", ""))
+            .with_session_auth(auth.clone(), Some(&server));
+
+        client.get_artists().await.unwrap();
+        let url = client.cover_art_url("al-1", Some(64)).unwrap();
+        let (bytes, _) = client.fetch_bytes(&url).await.unwrap();
+        assert_eq!(bytes, vec![1, 2, 3]);
+        client.scrobble("song-1", true, Some(1_700_000_000_000)).await.unwrap();
+
+        // A renewed session is read at request time.
+        *auth.write().await = Some(SoulbeetAuth::SessionCookie("cookie-2".into()));
+        client.get_artists().await.unwrap();
+
+        assert_eq!(
+            *seen.lock().await,
+            vec![
+                (Some("Bearer jwt-1".into()), None),
+                (Some("Bearer jwt-1".into()), None),
+                (Some("Bearer jwt-1".into()), None),
+                (None, Some("auth_token=cookie-2".into())),
+            ]
+        );
+        assert_eq!(
+            client.session_header().await,
+            Some(("cookie", "auth_token=cookie-2".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn whitespace_only_subsonic_token_or_salt_uses_soulbeet_session() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie("tok".into()))));
+
+        let whitespace_both = SubsonicClient::new(Client::new(), creds(&server, "  ", "\t"))
+            .with_session_auth(auth.clone(), Some(&server));
+        whitespace_both.get_artists().await.unwrap();
+
+        let missing_salt = SubsonicClient::new(Client::new(), creds(&server, " ", "token"))
+            .with_session_auth(auth, Some(&server));
+        missing_salt.get_artists().await.unwrap();
+
+        assert_eq!(
+            *seen.lock().await,
+            vec![
+                (None, Some("auth_token=tok".into())),
+                (None, Some("auth_token=tok".into())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn subsonic_token_sends_no_soulbeet_session() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+        let client = SubsonicClient::new(Client::new(), creds(&server, "salt", "token"))
+            .with_session_auth(auth, Some(&server));
+
+        client.get_artists().await.unwrap();
+        let url = client.cover_art_url("al-1", None).unwrap();
+        client.fetch_bytes(&url).await.unwrap();
+
+        assert_eq!(*seen.lock().await, vec![(None, None), (None, None)]);
+        assert_eq!(client.session_header().await, None);
+    }
+
+    #[tokio::test]
+    async fn soulbeet_session_never_goes_to_another_origin_or_non_proxy_subpath() {
+        let (server, seen) = spawn_stub().await;
+        let (other_server, other_seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+
+        // Different origin for Navidrome base URL
+        let cross_origin_client = SubsonicClient::new(Client::new(), creds(&server, "", ""))
+            .with_session_auth(auth.clone(), Some("https://soulbeet.example.com"));
+        cross_origin_client.get_artists().await.unwrap();
+        assert_eq!(cross_origin_client.session_header().await, None);
+
+        // Co-hosted different subpath (/navidrome vs /soulbeet)
+        let mut cohosted_creds = creds(&server, "", "");
+        cohosted_creds.base_url = format!("{server}/navidrome");
+        let cohosted_client = SubsonicClient::new(Client::new(), cohosted_creds)
+            .with_session_auth(auth.clone(), Some(&format!("{server}/soulbeet")));
+        assert_eq!(cohosted_client.session_header().await, None);
+
+        // Valid proxy client calling fetch_bytes on an arbitrary URL (other origin or non-proxy path)
+        let proxy_client = SubsonicClient::new(Client::new(), creds(&server, "", ""))
+            .with_session_auth(auth, Some(&server));
+        let (bytes_subpath, _) = proxy_client
+            .fetch_bytes(&format!("{server}/navidrome/rest/getCoverArt"))
+            .await
+            .unwrap();
+        assert_eq!(bytes_subpath, vec![9, 8, 7]);
+
+        let (bytes_other, _) = proxy_client
+            .fetch_bytes(&format!("{other_server}/api/navidrome-proxy/rest/getCoverArt"))
+            .await
+            .unwrap();
+        assert_eq!(bytes_other, vec![1, 2, 3]);
+
+        assert_eq!(*seen.lock().await, vec![(None, None), (None, None)]);
+        assert_eq!(*other_seen.lock().await, vec![(None, None)]);
+    }
 }

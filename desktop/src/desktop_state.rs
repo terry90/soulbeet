@@ -19,7 +19,6 @@ use client_core::models::{
     PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
-use client_core::subsonic::SubsonicSong;
 use client_core::{
     EndlessSettings, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
     ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
@@ -8778,43 +8777,10 @@ async fn resolve_navidrome_credentials_for_hydration(
 }
 
 async fn fetch_remote_subsonic_song(
-    http: &reqwest::Client,
-    creds: &NavidromeCredentials,
+    subsonic: &client_core::subsonic::SubsonicClient,
     song_id: &str,
 ) -> Option<PlayerTrack> {
-    let mut url =
-        url::Url::parse(&format!("{}/rest/getSong", creds.normalized_base_url())).ok()?;
-    url.query_pairs_mut()
-        .append_pair("id", song_id)
-        .append_pair("u", &creds.username)
-        .append_pair("t", &creds.subsonic_token)
-        .append_pair("s", &creds.subsonic_salt)
-        .append_pair("v", &creds.api_version)
-        .append_pair("c", &creds.client_name)
-        .append_pair("f", "json");
-
-    let resp = http.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    #[derive(Deserialize)]
-    struct GetSongEnvelope {
-        #[serde(rename = "subsonic-response")]
-        subsonic_response: GetSongInner,
-    }
-    #[derive(Deserialize)]
-    struct GetSongInner {
-        status: String,
-        #[serde(default)]
-        song: Option<SubsonicSong>,
-    }
-
-    let env: GetSongEnvelope = resp.json().await.ok()?;
-    if env.subsonic_response.status != "ok" {
-        return None;
-    }
-    let song = env.subsonic_response.song?;
+    let song = subsonic.get_song(song_id).await.ok()?;
     let cover_id = song
         .cover_art
         .as_deref()
@@ -9010,7 +8976,11 @@ async fn hydrate_connect_tracks(
     let mut remote_by_id: HashMap<String, PlayerTrack> = HashMap::new();
     if !remote_missing_ids.is_empty() && !core.is_offline_only() {
         if let Some(creds) = resolve_navidrome_credentials_for_hydration(studio, core).await {
-            let http = studio.http_client.peek().clone();
+            let http = core.http_client();
+            let cfg_snap = studio.config.peek().clone();
+            let soulbeet_auth = Arc::new(tokio::sync::RwLock::new(cfg_snap.soulbeet_auth()));
+            let subsonic = client_core::subsonic::SubsonicClient::new(http, creds)
+                .with_session_auth(soulbeet_auth, cfg_snap.soulbeet_base_url.as_deref());
             const MAX_REMOTE_HYDRATE_CONCURRENCY: usize = 6;
             const REMOTE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -9022,12 +8992,11 @@ async fn hydrate_connect_tracks(
                 let Some(sid) = pending.next() else {
                     break;
                 };
-                let http_c = http.clone();
-                let creds_c = creds.clone();
+                let subsonic_c = subsonic.clone();
                 join_set.spawn(async move {
                     let fetched = tokio::time::timeout(
                         REMOTE_HYDRATE_TIMEOUT,
-                        fetch_remote_subsonic_song(&http_c, &creds_c, &sid),
+                        fetch_remote_subsonic_song(&subsonic_c, &sid),
                     )
                     .await
                     .ok()
@@ -9050,12 +9019,11 @@ async fn hydrate_connect_tracks(
                     remote_by_id.insert(sid, track);
                 }
                 if let Some(sid) = pending.next() {
-                    let http_c = http.clone();
-                    let creds_c = creds.clone();
+                    let subsonic_c = subsonic.clone();
                     join_set.spawn(async move {
                         let fetched = tokio::time::timeout(
                             REMOTE_HYDRATE_TIMEOUT,
-                            fetch_remote_subsonic_song(&http_c, &creds_c, &sid),
+                            fetch_remote_subsonic_song(&subsonic_c, &sid),
                         )
                         .await
                         .ok()
@@ -9560,10 +9528,9 @@ fn apply_connect_command(
 fn playback_source_to_mpv(source: PlaybackSource) -> MpvPlaybackSource {
     match source {
         PlaybackSource::LocalFile { path, .. } => MpvPlaybackSource::LocalFile { path },
-        PlaybackSource::RemoteStream { url, .. } => MpvPlaybackSource::StreamUrl {
-            url,
-            headers: Vec::new(),
-        },
+        PlaybackSource::RemoteStream { url, headers, .. } => {
+            MpvPlaybackSource::StreamUrl { url, headers }
+        }
     }
 }
 
@@ -12007,5 +11974,137 @@ mod tests {
         );
         // Mid-load seek or restart back to 0.0 clears a stale non-zero restore position.
         assert_eq!(resolve_mpv_start_position(Some(42.0), 5, 6, 0.0), None);
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_subsonic_song_uses_session_auth_only_for_empty_token_proxy_urls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        type SeenSongReqs =
+            Arc<tokio::sync::Mutex<Vec<(String, Option<String>, Option<String>)>>>;
+        let seen: SeenSongReqs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_seen = seen.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let srv_seen = srv_seen.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let mut lines = raw.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let path_and_query = req_line.split_whitespace().nth(1).unwrap_or("");
+                    let path = path_and_query.split('?').next().unwrap_or("").to_string();
+                    let mut auth_hdr = None;
+                    let mut cookie_hdr = None;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("authorization") {
+                                auth_hdr = Some(v.trim().to_string());
+                            } else if k.eq_ignore_ascii_case("cookie") {
+                                cookie_hdr = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+                    srv_seen
+                        .lock()
+                        .await
+                        .push((path.clone(), auth_hdr.clone(), cookie_hdr.clone()));
+
+                    // Proxy path requires Soulbeet session when t= is empty.
+                    if path == "/soulbeet/api/navidrome-proxy/rest/getSong"
+                        && path_and_query.contains("t=&")
+                        && cookie_hdr.as_deref() != Some("auth_token=sso-sess")
+                    {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+
+                    let body = r#"{"subsonic-response":{"status":"ok","song":{"id":"song-42","title":"Hydrated SSO","artist":"Alice","album":"Vault","duration":185,"suffix":"flac","bitRate":900,"coverArt":"cov-42","userRating":4}}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let http = reqwest::Client::new();
+        let soulbeet_base = format!("http://{addr}/soulbeet");
+        let auth = Arc::new(tokio::sync::RwLock::new(Some(SoulbeetAuth::SessionCookie(
+            "sso-sess".into(),
+        ))));
+
+        // 1. Empty token + proxy URL -> attaches Soulbeet session and hydrates track
+        let sso_creds = NavidromeCredentials {
+            base_url: format!("{soulbeet_base}/api/navidrome-proxy"),
+            username: "alice".into(),
+            subsonic_salt: String::new(),
+            subsonic_token: String::new(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        let sso_client = client_core::subsonic::SubsonicClient::new(http.clone(), sso_creds)
+            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        let track = fetch_remote_subsonic_song(&sso_client, "song-42")
+            .await
+            .expect("hydrated track for SSO user");
+        assert_eq!(track.id, "song-42");
+        assert_eq!(track.title, "Hydrated SSO");
+        assert_eq!(track.rating, 4);
+
+        // 2. Non-empty token -> sends NO Soulbeet session
+        let tok_creds = NavidromeCredentials {
+            base_url: format!("{soulbeet_base}/api/navidrome-proxy"),
+            username: "alice".into(),
+            subsonic_salt: "s1".into(),
+            subsonic_token: "t1".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        let tok_client = client_core::subsonic::SubsonicClient::new(http.clone(), tok_creds)
+            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        assert!(fetch_remote_subsonic_song(&tok_client, "song-42").await.is_some());
+
+        // 3. Co-hosted non-proxy subpath (/navidrome) -> sends NO Soulbeet session
+        let cohosted_creds = NavidromeCredentials {
+            base_url: format!("http://{addr}/navidrome"),
+            username: "alice".into(),
+            subsonic_salt: String::new(),
+            subsonic_token: String::new(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        let cohosted_client = client_core::subsonic::SubsonicClient::new(http, cohosted_creds)
+            .with_session_auth(auth, Some(&soulbeet_base));
+        assert!(fetch_remote_subsonic_song(&cohosted_client, "song-42").await.is_some());
+
+        assert_eq!(
+            *seen.lock().await,
+            vec![
+                (
+                    "/soulbeet/api/navidrome-proxy/rest/getSong".to_string(),
+                    None,
+                    Some("auth_token=sso-sess".to_string()),
+                ),
+                (
+                    "/soulbeet/api/navidrome-proxy/rest/getSong".to_string(),
+                    None,
+                    None,
+                ),
+                ("/navidrome/rest/getSong".to_string(), None, None),
+            ]
+        );
     }
 }
