@@ -211,6 +211,7 @@ async fn init_download_backend(id: &str) -> Result<Arc<dyn DownloadBackend>, Bac
             let client = SoulseekClientBuilder::from_settings(url, api_key)
                 .and_then(|builder| {
                     builder
+                        .search_inactivity_secs(crate::config::CONFIG.slskd_search_inactivity_secs())
                         .download_config(DownloadConfig {
                             batch_size: 3,
                             batch_delay_ms: 3000,

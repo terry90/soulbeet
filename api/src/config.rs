@@ -17,6 +17,42 @@ use soulbeet::ImportMode;
 #[cfg(feature = "server")]
 pub const DEFAULT_REGISTRATION_RATE_LIMIT: usize = 10;
 
+/// Reads `SLSKD_SEARCH_INACTIVITY_SECS`. Unset or empty uses
+/// `soulbeet::slskd::DEFAULT_SEARCH_INACTIVITY_SECS` (15 s). Values outside `5..=45`
+/// warn and clamp to the bounds; non-integer values warn and fall back to the default.
+#[cfg(feature = "server")]
+pub(crate) fn parse_slskd_search_inactivity_secs(value: Option<&str>) -> u32 {
+    use soulbeet::slskd::{
+        DEFAULT_SEARCH_INACTIVITY_SECS, MAX_SEARCH_INACTIVITY_SECS, MIN_SEARCH_INACTIVITY_SECS,
+    };
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return DEFAULT_SEARCH_INACTIVITY_SECS;
+    };
+    let range = MIN_SEARCH_INACTIVITY_SECS..=MAX_SEARCH_INACTIVITY_SECS;
+    match raw.parse::<u32>() {
+        Ok(secs) if range.contains(&secs) => secs,
+        Ok(secs) => {
+            let clamped = secs.clamp(MIN_SEARCH_INACTIVITY_SECS, MAX_SEARCH_INACTIVITY_SECS);
+            tracing::warn!(
+                "SLSKD_SEARCH_INACTIVITY_SECS value '{raw}' is outside {MIN_SEARCH_INACTIVITY_SECS} to {MAX_SEARCH_INACTIVITY_SECS}, using {clamped}"
+            );
+            clamped
+        }
+        Err(err) if matches!(err.kind(), std::num::IntErrorKind::PosOverflow) => {
+            tracing::warn!(
+                "SLSKD_SEARCH_INACTIVITY_SECS value '{raw}' is outside {MIN_SEARCH_INACTIVITY_SECS} to {MAX_SEARCH_INACTIVITY_SECS}, using {MAX_SEARCH_INACTIVITY_SECS}"
+            );
+            MAX_SEARCH_INACTIVITY_SECS
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Invalid SLSKD_SEARCH_INACTIVITY_SECS value '{raw}' (expected whole seconds, {MIN_SEARCH_INACTIVITY_SECS} to {MAX_SEARCH_INACTIVITY_SECS}), using default: {DEFAULT_SEARCH_INACTIVITY_SECS}"
+            );
+            DEFAULT_SEARCH_INACTIVITY_SECS
+        }
+    }
+}
+
 /// Reads `REGISTRATION_RATE_LIMIT`. Unset uses `DEFAULT_REGISTRATION_RATE_LIMIT`;
 /// zero or non-numeric values warn and fall back to the default so rate limiting
 /// cannot be silently disabled.
@@ -574,6 +610,9 @@ pub struct AppConfig {
     registration: RegistrationMode,
     /// Maximum `/api/auth/register` attempts per 5-minute window (`REGISTRATION_RATE_LIMIT`)
     registration_rate_limit: usize,
+    /// Seconds slskd waits after the last peer response before ending a search
+    /// (`SLSKD_SEARCH_INACTIVITY_SECS`, clamped to `5..=45`, default `15`)
+    slskd_search_inactivity_secs: u32,
     /// Why `MCP` switches MCP access off; None when it is on
     mcp_off: Option<String>,
     /// Startup permission for audio matching. An admin can pause it separately.
@@ -697,6 +736,9 @@ impl AppConfig {
             registration,
             registration_rate_limit: parse_registration_rate_limit(
                 std::env::var("REGISTRATION_RATE_LIMIT").ok().as_deref(),
+            ),
+            slskd_search_inactivity_secs: parse_slskd_search_inactivity_secs(
+                std::env::var("SLSKD_SEARCH_INACTIVITY_SECS").ok().as_deref(),
             ),
             mcp_off: parse_mcp_switch(
                 std::env::var("MCP")
@@ -832,6 +874,11 @@ impl AppConfig {
     /// Maximum `/api/auth/register` attempts allowed per 5-minute window.
     pub fn registration_rate_limit(&self) -> usize {
         self.registration_rate_limit
+    }
+
+    /// Seconds slskd waits after the last peer response before ending a search (`5..=45`).
+    pub fn slskd_search_inactivity_secs(&self) -> u32 {
+        self.slskd_search_inactivity_secs
     }
 
     /// Why `MCP` switches MCP access off; None when it is on.
@@ -1495,5 +1542,35 @@ mod proxy_auth_config_tests {
             parse_beets_config_overlay(Some(OsStr::new(" /config/override.yaml "))),
             Some(PathBuf::from("/config/override.yaml"))
         );
+    }
+
+    #[test]
+    fn slskd_search_inactivity_defaults_validates_and_clamps() {
+        use super::parse_slskd_search_inactivity_secs;
+
+        // Unset or blank -> default 15s.
+        assert_eq!(parse_slskd_search_inactivity_secs(None), 15);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("")), 15);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("  ")), 15);
+
+        // Whole seconds within 5..=45.
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("5")), 5);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("30")), 30);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some(" 45 ")), 45);
+
+        // Out-of-range values clamp to 5..=45 (including u32 overflow).
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("0")), 5);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("1")), 5);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("46")), 45);
+        assert_eq!(parse_slskd_search_inactivity_secs(Some("3600")), 45);
+        assert_eq!(
+            parse_slskd_search_inactivity_secs(Some("99999999999999999999")),
+            45
+        );
+
+        // Non-whole-second values fall back to default 15s.
+        for bad in ["fifteen", "15s", "15.5", "-10", "15000ms"] {
+            assert_eq!(parse_slskd_search_inactivity_secs(Some(bad)), 15, "{bad}");
+        }
     }
 }
