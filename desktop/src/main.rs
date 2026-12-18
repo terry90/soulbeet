@@ -9,6 +9,8 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+#[cfg(target_os = "macos")]
+mod macos_menu_bar;
 mod media_controls;
 mod mini_player;
 mod vibe_api;
@@ -47,8 +49,9 @@ fn main() {
         .unwrap_or_else(|_| EnvFilter::new("desktop=info,client_core=info,warn"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
-    let cfg = Config::new()
-        .with_menu(None)
+    #[allow(unused_mut)]
+    let mut cfg = Config::new()
+        .with_menu(app_menu())
         .with_window(
             WindowBuilder::new()
                 .with_title("Soulbeet")
@@ -57,8 +60,55 @@ fn main() {
                 .with_decorations(false),
         )
         .with_background_color((15, 5, 24, 255));
+    // A left click on the menu bar status item opens its menu; it must not also raise the
+    // window ("Show Soulbeet" in that menu does that).
+    #[cfg(target_os = "macos")]
+    {
+        cfg = cfg.with_tray_icon_show_window_on_click(false);
+    }
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
+}
+
+/// macOS routes Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z through the app's Edit menu, so without
+/// one the webview gets no copy or paste. Linux and Windows keep no menu bar.
+#[cfg(target_os = "macos")]
+fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
+    use dioxus_desktop::muda::{Menu, PredefinedMenuItem, Submenu};
+
+    let app = Submenu::with_items(
+        "Soulbeet",
+        true,
+        &[
+            &macos_menu_bar::mini_player_menu_item(),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(None),
+        ],
+    )
+    .ok()?;
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ],
+    )
+    .ok()?;
+    Menu::with_items(&[&app, &edit]).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_menu() -> Option<dioxus_desktop::muda::Menu> {
+    None
 }
 
 #[component]
@@ -125,6 +175,10 @@ fn DesktopShell() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
+    // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
+    // render: the cfg is compile time, so the hook order never changes.
+    #[cfg(target_os = "macos")]
+    macos_menu_bar::use_macos_menu_bar(studio, player);
     let cfg = studio.config.read().clone();
 
     let active_section = (studio.active_section)();

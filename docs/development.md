@@ -92,6 +92,14 @@ Build a self-contained single-file Linux Flatpak bundle (includes WebKitGTK 4.1 
 ./desktop/packaging/build-linux-flatpak.sh
 ```
 
+On macOS, install libmpv with Homebrew and point the linker at it, then build `Soulbeet.app` (the beet app icon, an ad-hoc signature, and a menu bar status item). The app links Homebrew's `libmpv`, so it runs on Macs that have `brew install mpv`; it is not notarized, so the first launch needs right-click > Open:
+
+```bash
+brew install mpv
+LIBRARY_PATH=/opt/homebrew/lib cargo build -p desktop --release --locked
+./desktop/packaging/macos/build-app-bundle.sh   # writes dist/Soulbeet.app
+```
+
 ## Android and Android Auto (`android/`)
 
 Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 36).
