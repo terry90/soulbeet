@@ -2071,3 +2071,91 @@ fn transfer_slots_observe_local_tracks_promote_to_manual_reordering() {
         .expect("promoted slot must still translate");
     assert!(matches!(translated, PlayerCommand::SelectQueueIndex(1)));
 }
+
+#[test]
+fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
+    use dioxus::prelude::*;
+    use futures::FutureExt;
+    use std::{cell::Cell, rc::Rc};
+    use ui::{use_offline_only_memo, use_player, PlayerCommand, PlayerProvider};
+
+    #[derive(Clone)]
+    struct Probe {
+        renders: Rc<Cell<usize>>,
+        offline: Rc<Cell<bool>>,
+    }
+
+    #[component]
+    fn OfflineReader() -> Element {
+        let probe = use_context::<Probe>();
+        probe.offline.set(use_player().offline_only());
+        probe.renders.set(probe.renders.get() + 1);
+        rsx! {}
+    }
+
+    fn flush(dom: &mut VirtualDom) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            if dom.wait_for_work().now_or_never().is_none() {
+                break;
+            }
+        }
+    }
+
+    let probe = Probe {
+        renders: Rc::new(Cell::new(0)),
+        offline: Rc::new(Cell::new(false)),
+    };
+    // Same wiring as WebStudioProvider: one memo over the player state feeds PlayerProvider.
+    let mut dom = VirtualDom::new(|| {
+        let player_state = use_context::<Signal<PlayerState>>();
+        let position_secs = use_signal(|| 0.0f64);
+        let duration_secs = use_signal(|| 0.0f64);
+        let offline_only = use_offline_only_memo(player_state);
+        rsx! {
+            PlayerProvider {
+                state: player_state,
+                position_secs,
+                duration_secs,
+                offline_only,
+                on_command: move |_: PlayerCommand| {},
+                OfflineReader {}
+            }
+        }
+    });
+    let mut player_state = dom.in_scope(ScopeId::ROOT, || Signal::new(PlayerState::default()));
+    dom.provide_root_context(player_state);
+    dom.provide_root_context(probe.clone());
+    dom.rebuild_in_place();
+    flush(&mut dom);
+    assert_eq!((probe.renders.get(), probe.offline.get()), (1, false));
+
+    // Playback writes leave offline_only() readers idle.
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut w = player_state.write();
+        w.status = PlaybackStatus::Playing;
+        w.current_track = Some(PlayerTrack {
+            id: "t1".into(),
+            ..Default::default()
+        });
+        w.volume = 0.4;
+    });
+    flush(&mut dom);
+    assert_eq!((probe.renders.get(), probe.offline.get()), (1, false));
+
+    // Connect remote dispatch writes the flag directly.
+    dom.in_scope(ScopeId::ROOT, || player_state.write().offline_only = true);
+    flush(&mut dom);
+    assert_eq!((probe.renders.get(), probe.offline.get()), (2, true));
+
+    // Local dispatch goes through apply_local_command.
+    dom.in_scope(ScopeId::ROOT, || {
+        player_state.write().apply_local_command(
+            &PlayerCommand::SetOfflineOnly(false),
+            &mut 0.0,
+            &mut 0.0,
+        );
+    });
+    flush(&mut dom);
+    assert_eq!((probe.renders.get(), probe.offline.get()), (3, false));
+}

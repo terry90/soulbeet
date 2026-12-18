@@ -31,8 +31,8 @@ use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
 use ui::PlaybackStatus;
 use ui::{
-    AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerCommand,
-    PlayerContext, PlayerProvider, PlayerState, PlayerTrack, ShareModalTarget,
+    use_offline_only_memo, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
+    PlayerCommand, PlayerContext, PlayerProvider, PlayerState, PlayerTrack, ShareModalTarget,
 };
 
 use crate::auth::use_auth;
@@ -70,7 +70,6 @@ struct PlaybackSignals {
     pub player_state: Signal<PlayerState>,
     pub position_secs: Signal<f64>,
     pub duration_secs: Signal<f64>,
-    pub offline_only: Signal<bool>,
     pub seek_revision: Signal<u64>,
     pub resume_on_endless_append: Signal<Option<u64>>,
     pub endless_in_flight: Signal<bool>,
@@ -129,7 +128,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     });
     let position_secs = use_signal(|| init_taken.as_ref().map(|b| b.1).unwrap_or(0.0));
     let duration_secs = use_signal(|| init_taken.as_ref().map(|b| b.2).unwrap_or(0.0));
-    let offline_only = use_signal(|| player_state.peek().offline_only);
+    let offline_only = use_offline_only_memo(player_state);
     #[cfg(feature = "web")]
     let initial_pending_restore = init_taken.and_then(|b| b.3);
 
@@ -374,7 +373,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         player_state,
         position_secs,
         duration_secs,
-        offline_only,
         seek_revision,
         resume_on_endless_append,
         endless_in_flight,

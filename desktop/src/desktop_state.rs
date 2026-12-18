@@ -3998,7 +3998,6 @@ impl DesktopStudio {
         player.set_progress(pos, dur);
 
         let next_state = player.state_signal().peek().clone();
-        player.sync_offline_only(next_state.offline_only);
         let next_track = next_state.current_track.clone();
         let next_track_id = next_track.as_ref().map(|t| t.id.clone());
         let mut publish_connect_now = true;
@@ -4684,11 +4683,7 @@ impl DesktopStudio {
         self.publish_connect_snapshot(player);
     }
 
-    pub fn apply_offline_only(&mut self, enabled: bool, mut player: PlayerContext) {
-        if player.state_signal().peek().offline_only != enabled {
-            player.state_signal().write().offline_only = enabled;
-        }
-        player.sync_offline_only(enabled);
+    pub fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
         self.config.write().offline_only = enabled;
         let _ = self.config.peek().save_to_disk();
         let core_opt = self.core.peek().clone();
@@ -9642,7 +9637,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let position_secs = use_signal(|| 0.0f64);
     let duration_secs = use_signal(|| 0.0f64);
-    let offline_only = use_signal(move || initial_offline);
+    let offline_only = ui::use_offline_only_memo(player_state);
 
     let config = use_signal(move || initial_config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
@@ -11718,7 +11713,7 @@ mod tests {
                 Signal::new(state),
                 Signal::new(179.0),
                 Signal::new(180.0),
-                Signal::new(false),
+                Memo::new(|| false),
                 Callback::new(|_| ()),
             );
             if let Some(track) = DesktopStudio::advance_gapless_track(player) {
@@ -12046,7 +12041,7 @@ mod tests {
                 Signal::new(state),
                 Signal::new(24.0),
                 Signal::new(180.0),
-                Signal::new(false),
+                Memo::new(|| false),
                 Callback::new(|_| ()),
             );
 

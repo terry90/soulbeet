@@ -1006,7 +1006,6 @@ pub(super) fn dispatch_remote_player_command(
     let mut player_state = playback.player_state;
     let mut position_secs = playback.position_secs;
     let duration_secs = playback.duration_secs;
-    let mut offline_only = playback.offline_only;
     #[cfg_attr(not(feature = "web"), allow(unused_variables))]
     let controlled_device_id = connect.controlled_device_id;
     let remote_queue_window_offset = connect.remote_queue_window_offset;
@@ -1402,9 +1401,6 @@ pub(super) fn dispatch_remote_player_command(
         PlayerCommand::SetOfflineOnly(enabled) => {
             if player_state.peek().offline_only != enabled {
                 player_state.write().offline_only = enabled;
-            }
-            if *offline_only.peek() != enabled {
-                offline_only.set(enabled);
             }
         }
         PlayerCommand::SetReplayGainMode(mode) => {

@@ -1055,7 +1055,6 @@ pub(super) fn dispatch_local_player_command(
     let mut player_state = playback.player_state;
     let mut position_secs = playback.position_secs;
     let mut duration_secs = playback.duration_secs;
-    let mut offline_only = playback.offline_only;
     let mut seek_revision = playback.seek_revision;
     let mut resume_on_endless_append = playback.resume_on_endless_append;
     let mut endless_cooldown = playback.endless_cooldown;
@@ -1119,10 +1118,6 @@ pub(super) fn dispatch_local_player_command(
     player_state
         .write()
         .apply_local_command(&cmd, &mut pos, &mut dur);
-    let next_offline = player_state.peek().offline_only;
-    if *offline_only.peek() != next_offline {
-        offline_only.set(next_offline);
-    }
 
     // EOF safety net: if a track ended naturally or the user skipped Next at the tail of the
     // queue while Endless is on and Repeat is off, arm a one-shot auto-advance so the
