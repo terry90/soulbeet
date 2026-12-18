@@ -237,17 +237,11 @@ fn scroll_lyric_line_script(idx: usize) -> String {
     format!(
         "const el = document.getElementById('beet-lyric-line-{idx}');\n\
          if (el) {{\n\
-           const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;\n\
+           const reduce = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);\n\
            el.scrollIntoView({{ block: 'center', behavior: reduce ? 'auto' : 'smooth' }});\n\
          }}"
     )
 }
-
-/// Eased transition shared by every synced line; `transform-origin` keeps the active
-/// line's growth anchored to its left edge so it never slides sideways.
-const LYRIC_LINE_TRANSITION: &str = "transform-origin: left center; \
-    transition: color 280ms ease-out, background-color 280ms ease-out, \
-    border-color 280ms ease-out, opacity 280ms ease-out, transform 280ms ease-out;";
 
 /// Interactive karaoke / plain lyrics drawer panel.
 /// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render
@@ -276,11 +270,37 @@ pub fn LyricsPanel(
     });
 
     // Auto-scroll active synced line into view inside an effect so render stays side-effect free
-    // and respects `prefers-reduced-motion: reduce`.
+    // and respects `prefers-reduced-motion: reduce`. Tracking track ID and normalized lines resets
+    // `last_scrolled_idx` on track switches even when the initial active line index matches.
+    let current_track_id = use_memo(move || {
+        player
+            .state_signal()
+            .read()
+            .current_track
+            .as_ref()
+            .map(|t| t.id.clone())
+    });
     let mut last_scrolled_idx = use_signal(|| None::<usize>);
+    let mut last_scroll_context =
+        use_signal(|| (None::<String>, Vec::<NormalizedLyricLine>::new()));
     use_effect(move || {
+        let track_id = current_track_id();
+        let norm = normalized.read();
+        let (is_synced, lines) = &*norm;
         let current = active_idx_memo();
-        if current == *last_scrolled_idx.peek() {
+
+        let context_changed = {
+            let prev = last_scroll_context.peek();
+            prev.0 != track_id || prev.1 != *lines
+        };
+        if context_changed {
+            last_scroll_context.set((track_id, lines.clone()));
+            last_scrolled_idx.set(None);
+        }
+        let is_synced = *is_synced;
+        drop(norm);
+
+        if !is_synced || current == *last_scrolled_idx.peek() {
             return;
         }
         last_scrolled_idx.set(current);
@@ -400,7 +420,7 @@ pub fn LyricsPanel(
                 }
             }
 
-            div { class: "space-y-1.5 pb-12",
+            div { class: "space-y-1.5 pb-12 pr-[4%] overflow-x-hidden",
                 for (idx, line) in lines.iter().enumerate() {
                     {
                         let is_active = active_idx == Some(idx);
@@ -412,29 +432,22 @@ pub fn LyricsPanel(
                         };
                         if let Some(start_ms) = line.start_ms {
                             let seek_secs = (start_ms as f64) / 1000.0;
-                            // Every line keeps the same size, weight and padding: the old
-                            // 14px→16px bold swap re-wrapped text and shoved the list on each
-                            // change. The active line grows with a transform instead, which
-                            // animates without moving its neighbours.
+                            // Every line keeps the same size, weight and padding so active changes
+                            // never re-wrap text; `pr-[4%]` leaves room for `scale-[1.04]` from
+                            // `origin-left` without clipping or horizontal scrollbars.
                             let line_class = if is_active {
-                                "text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
+                                "scale-[1.04] motion-reduce:scale-100 text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
                             } else if is_past {
-                                "text-beet-text-tertiary hover:text-beet-text-secondary border-transparent opacity-60"
+                                "scale-100 text-beet-text-tertiary hover:text-beet-text-secondary border-transparent opacity-60"
                             } else {
-                                "text-beet-text-secondary hover:text-beet-text-primary border-transparent"
-                            };
-                            let line_style = if is_active {
-                                LYRIC_LINE_TRANSITION.to_string() + " transform: scale(1.04);"
-                            } else {
-                                LYRIC_LINE_TRANSITION.to_string() + " transform: scale(1);"
+                                "scale-100 text-beet-text-secondary hover:text-beet-text-primary border-transparent"
                             };
                             rsx! {
                                 button {
                                     key: "{idx}-{start_ms}",
                                     id: "beet-lyric-line-{idx}",
                                     r#type: "button",
-                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 py-1.5 cursor-pointer {line_class}",
-                                    style: "{line_style}",
+                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
 
                                     onclick: move |_| player.seek(seek_secs),
                                     "{display_text}"
@@ -593,11 +606,108 @@ mod tests {
                 start_ms: Some(5_000),
                 text: "Line 1".into(),
             },
+            NormalizedLyricLine {
+                start_ms: Some(10_000),
+                text: "Line 2".into(),
+            },
         ];
-        let at = |pos: i64| find_active_lyric_line(&lines, pos + LYRIC_LEAD_MS);
+        let at = |pos: i64| find_active_lyric_line(&lines, pos.saturating_add(LYRIC_LEAD_MS));
+
+        // At 0ms, a line starting after LYRIC_LEAD_MS is not yet active.
+        assert_eq!(at(0), None);
+        assert_eq!(at(1_000 - LYRIC_LEAD_MS - 1), None);
+        assert_eq!(at(1_000 - LYRIC_LEAD_MS), Some(0));
+
+        // Exact boundary for later lines.
         assert_eq!(at(5_000 - LYRIC_LEAD_MS - 1), Some(0));
         assert_eq!(at(5_000 - LYRIC_LEAD_MS), Some(1));
-        assert!(scroll_lyric_line_script(3).contains("beet-lyric-line-3"));
+
+        // Seeking forward and backward updates the active line accurately.
+        assert_eq!(at(10_000), Some(2));
+        assert_eq!(at(2_000), Some(0));
+        assert_eq!(at(0), None);
+
+        // A line starting at 0ms or within LYRIC_LEAD_MS is active immediately at 0ms.
+        let immediate = vec![NormalizedLyricLine {
+            start_ms: Some(0),
+            text: "Intro".into(),
+        }];
+        assert_eq!(
+            find_active_lyric_line(&immediate, 0i64.saturating_add(LYRIC_LEAD_MS)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn scroll_script_guards_match_media_and_respects_reduced_motion() {
+        let script = scroll_lyric_line_script(3);
+        assert!(script.contains("beet-lyric-line-3"), "{script}");
+        assert!(
+            script.contains("window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches"),
+            "{script}"
+        );
+        assert!(
+            script.contains("behavior: reduce ? 'auto' : 'smooth'"),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn synced_lyrics_render_motion_reduce_classes_and_overflow_guard_without_inline_styles() {
+        use crate::{PlayerCommand, PlayerProvider, PlayerState};
+
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(PlayerState::default);
+            // Position 4.8s + 250ms lead = 5050ms -> Line 1 active, Line 0 past, Line 2 upcoming.
+            let pos = use_signal(|| 4.8f64);
+            let dur = use_signal(|| 30.0f64);
+            let lyrics = vec![TrackLyrics {
+                display_artist: Some("Artist".into()),
+                display_title: Some("Song".into()),
+                lang: "en".into(),
+                synced: true,
+                offset_ms: None,
+                lines: vec![
+                    TrackLyricLine {
+                        start_ms: Some(1_000),
+                        text: "Past line".into(),
+                    },
+                    TrackLyricLine {
+                        start_ms: Some(5_000),
+                        text: "Active line".into(),
+                    },
+                    TrackLyricLine {
+                        start_ms: Some(10_000),
+                        text: "Upcoming line".into(),
+                    },
+                ],
+            }];
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    LyricsPanel {
+                        lyrics,
+                        has_track: true,
+                        fetched: true,
+                    }
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(html.contains("overflow-x-hidden"), "{html}");
+        assert!(html.contains("motion-reduce:transition-none"), "{html}");
+        assert!(html.contains("motion-reduce:scale-100"), "{html}");
+        assert!(html.contains("scale-[1.04]"), "{html}");
+        assert!(html.contains("scale-100"), "{html}");
+        assert!(html.contains("origin-left"), "{html}");
+        assert!(html.contains("duration-[280ms]"), "{html}");
+        assert!(!html.contains("transform:"), "{html}");
+        assert!(!html.contains("transition:"), "{html}");
     }
 
     #[test]

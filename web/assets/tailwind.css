@@ -1471,6 +1471,9 @@
   .grow {
     flex-grow: 1;
   }
+  .origin-left {
+    transform-origin: 0;
+  }
   .-translate-x-1\/2 {
     --tw-translate-x: calc(calc(1 / 2 * 100%) * -1);
     translate: var(--tw-translate-x) var(--tw-translate-y);
@@ -1514,6 +1517,9 @@
     --tw-scale-y: 100%;
     --tw-scale-z: 100%;
     scale: var(--tw-scale-x) var(--tw-scale-y);
+  }
+  .scale-\[1\.04\] {
+    scale: 1.04;
   }
   .-rotate-90 {
     rotate: calc(90deg * -1);
@@ -1828,6 +1834,9 @@
   }
   .overflow-x-auto {
     overflow-x: auto;
+  }
+  .overflow-x-hidden {
+    overflow-x: hidden;
   }
   .overflow-y-auto {
     overflow-y: auto;
@@ -2855,6 +2864,9 @@
   .pr-12 {
     padding-right: calc(var(--spacing) * 12);
   }
+  .pr-\[4\%\] {
+    padding-right: 4%;
+  }
   .pr-\[6px\] {
     padding-right: 6px;
   }
@@ -3673,6 +3685,10 @@
     --tw-duration: 300ms;
     transition-duration: 300ms;
   }
+  .duration-\[280ms\] {
+    --tw-duration: 280ms;
+    transition-duration: 280ms;
+  }
   .ease-in-out {
     --tw-ease: var(--ease-in-out);
     transition-timing-function: var(--ease-in-out);
@@ -4452,8 +4468,17 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .motion-reduce\:scale-100 {
+      --tw-scale-x: 100%;
+      --tw-scale-y: 100%;
+      --tw-scale-z: 100%;
+      scale: var(--tw-scale-x) var(--tw-scale-y);
+    }
     .motion-reduce\:animate-none {
       animation: none;
+    }
+    .motion-reduce\:transition-none {
+      transition-property: none;
     }
   }
   @media (width < 399px) {
