@@ -2,8 +2,8 @@
 //!
 //! Combines `dioxus-desktop`, in-process `client-core` (local SQLite mirror + FTS5 + offline
 //! LRU cache + mutation outbox + Connect WS), native `libmpv` (gapless + ReplayGain + live
-//! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaRemote / Windows SMTC), and the
-//! floating `360×110px` always-on-top Mini-Player window.
+//! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaPlayer Now Playing / Windows SMTC),
+//! and the floating `360×110px` always-on-top Mini-Player window.
 
 mod assets;
 mod audio_mpv;
@@ -50,8 +50,7 @@ fn main() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
     // The macOS app menu is installed by `macos_menu_bar::use_macos_app_menu`.
-    #[allow(unused_mut)]
-    let mut cfg = Config::new()
+    let cfg = Config::new()
         .with_menu(None)
         .with_window(
             WindowBuilder::new()
@@ -64,9 +63,7 @@ fn main() {
     // A left click on the menu bar status item opens its menu; it must not also raise the
     // window ("Show Soulbeet" in that menu does that).
     #[cfg(target_os = "macos")]
-    {
-        cfg = cfg.with_tray_icon_show_window_on_click(false);
-    }
+    let cfg = cfg.with_tray_icon_show_window_on_click(false);
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
 }
