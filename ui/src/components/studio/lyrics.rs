@@ -222,31 +222,32 @@ pub fn find_active_lyric_line(lines: &[NormalizedLyricLine], position_ms: i64) -
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn scroll_lyric_line_into_view(idx: usize) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Some(el) = window
-        .document()
-        .and_then(|d| d.get_element_by_id(&format!("beet-lyric-line-{idx}")))
-    else {
-        return;
-    };
-    let prefers_reduced = window
-        .match_media("(prefers-reduced-motion: reduce)")
-        .ok()
-        .flatten()
-        .is_some_and(|mql| mql.matches());
-    let opts = web_sys::ScrollIntoViewOptions::new();
-    opts.set_behavior(if prefers_reduced {
-        web_sys::ScrollBehavior::Auto
-    } else {
-        web_sys::ScrollBehavior::Smooth
-    });
-    opts.set_block(web_sys::ScrollLogicalPosition::Center);
-    el.scroll_into_view_with_scroll_into_view_options(&opts);
+/// How far ahead of the reported playback position a line lights up.
+///
+/// The position reaches the UI in ~120 ms ticks and then needs a render, so an exact
+/// comparison highlights every line noticeably after the singer starts it. Leading by a
+/// quarter second lands the highlight on the vocal onset and leaves a moment to read.
+pub const LYRIC_LEAD_MS: i64 = 250;
+
+/// Script that centers the active lyric line in its scroll container.
+///
+/// Runs through `document::eval` so it works in the desktop webview as well as on the web
+/// (the previous `web_sys` path was wasm-only, so the desktop drawer never followed along).
+fn scroll_lyric_line_script(idx: usize) -> String {
+    format!(
+        "const el = document.getElementById('beet-lyric-line-{idx}');\n\
+         if (el) {{\n\
+           const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;\n\
+           el.scrollIntoView({{ block: 'center', behavior: reduce ? 'auto' : 'smooth' }});\n\
+         }}"
+    )
 }
+
+/// Eased transition shared by every synced line; `transform-origin` keeps the active
+/// line's growth anchored to its left edge so it never slides sideways.
+const LYRIC_LINE_TRANSITION: &str = "transform-origin: left center; \
+    transition: color 280ms ease-out, background-color 280ms ease-out, \
+    border-color 280ms ease-out, opacity 280ms ease-out, transform 280ms ease-out;";
 
 /// Interactive karaoke / plain lyrics drawer panel.
 /// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render
@@ -268,7 +269,7 @@ pub fn LyricsPanel(
         let (is_synced, lines) = normalized.read().clone();
         if is_synced && !lines.is_empty() {
             let pos_ms = (*player.position_signal().read() * 1000.0).round() as i64;
-            find_active_lyric_line(&lines, pos_ms)
+            find_active_lyric_line(&lines, pos_ms.saturating_add(LYRIC_LEAD_MS))
         } else {
             None
         }
@@ -283,9 +284,8 @@ pub fn LyricsPanel(
             return;
         }
         last_scrolled_idx.set(current);
-        #[cfg(target_arch = "wasm32")]
         if let Some(idx) = current {
-            scroll_lyric_line_into_view(idx);
+            document::eval(&scroll_lyric_line_script(idx));
         }
     });
 
@@ -412,19 +412,30 @@ pub fn LyricsPanel(
                         };
                         if let Some(start_ms) = line.start_ms {
                             let seek_secs = (start_ms as f64) / 1000.0;
+                            // Every line keeps the same size, weight and padding: the old
+                            // 14px→16px bold swap re-wrapped text and shoved the list on each
+                            // change. The active line grows with a transform instead, which
+                            // animates without moving its neighbours.
                             let line_class = if is_active {
-                                "text-beet-leaf-text font-semibold text-[16px] bg-beet-leaf-surface/70 border-l-2 border-beet-leaf-solid pl-3 py-2"
+                                "text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
                             } else if is_past {
-                                "text-beet-text-tertiary hover:text-beet-text-secondary text-[14px] border-l-2 border-transparent pl-3 py-1.5"
+                                "text-beet-text-tertiary hover:text-beet-text-secondary border-transparent opacity-60"
                             } else {
-                                "text-beet-text-secondary hover:text-beet-text-primary text-[14px] border-l-2 border-transparent pl-3 py-1.5"
+                                "text-beet-text-secondary hover:text-beet-text-primary border-transparent"
+                            };
+                            let line_style = if is_active {
+                                LYRIC_LINE_TRANSITION.to_string() + " transform: scale(1.04);"
+                            } else {
+                                LYRIC_LINE_TRANSITION.to_string() + " transform: scale(1);"
                             };
                             rsx! {
                                 button {
                                     key: "{idx}-{start_ms}",
                                     id: "beet-lyric-line-{idx}",
                                     r#type: "button",
-                                    class: "w-full text-left rounded-[6px] leading-[1.45] transition-colors duration-150 cursor-pointer {line_class}",
+                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 py-1.5 cursor-pointer {line_class}",
+                                    style: "{line_style}",
+
                                     onclick: move |_| player.seek(seek_secs),
                                     "{display_text}"
                                 }
@@ -569,6 +580,24 @@ mod tests {
         assert_eq!(find_active_lyric_line(&lines, 12_499), Some(1));
         assert_eq!(find_active_lyric_line(&lines, 12_500), Some(2));
         assert_eq!(find_active_lyric_line(&lines, 99_000), Some(2));
+    }
+
+    #[test]
+    fn lead_lights_line_slightly_before_its_timestamp() {
+        let lines = vec![
+            NormalizedLyricLine {
+                start_ms: Some(1_000),
+                text: "Line 0".into(),
+            },
+            NormalizedLyricLine {
+                start_ms: Some(5_000),
+                text: "Line 1".into(),
+            },
+        ];
+        let at = |pos: i64| find_active_lyric_line(&lines, pos + LYRIC_LEAD_MS);
+        assert_eq!(at(5_000 - LYRIC_LEAD_MS - 1), Some(0));
+        assert_eq!(at(5_000 - LYRIC_LEAD_MS), Some(1));
+        assert!(scroll_lyric_line_script(3).contains("beet-lyric-line-3"));
     }
 
     #[test]
