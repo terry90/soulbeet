@@ -561,6 +561,7 @@ pub fn SearchView() -> Element {
                         DetailNavHeader {
                             prev_label: prev_label,
                             breadcrumbs: crumbs,
+                            focus_back: true,
                             on_back_one: move |_| {
                                 detail_gen.peek().fetch_add(1, Ordering::SeqCst);
                                 detail_stack.write().pop();
@@ -1454,14 +1455,29 @@ fn DetailNavHeader(
     breadcrumbs: Vec<String>,
     on_back_one: EventHandler<()>,
     on_back_to_search: EventHandler<()>,
+    #[props(default)] focus_back: bool,
 ) -> Element {
     let t = use_i18n();
+    // Effects run after the new level is in the DOM, so the Back button exists to take focus.
+    use_effect(move || {
+        if focus_back {
+            document::eval(
+                r#"
+                const backEl = document.querySelector('button[data-search-back="true"]');
+                if (backEl && typeof backEl.focus === "function") {
+                    backEl.focus();
+                }
+                "#,
+            );
+        }
+    });
     rsx! {
         div { class: "flex flex-wrap items-center justify-between gap-3",
             div { class: "flex flex-wrap items-center gap-2",
                 if let Some(prev) = prev_label {
                     button {
                         r#type: "button",
+                        "data-search-back": "true",
                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-semibold cursor-pointer transition-colors",
                         onclick: move |_| on_back_one.call(()),
                         IconChevronLeft { size: 14 }
@@ -1476,6 +1492,7 @@ fn DetailNavHeader(
                 } else {
                     button {
                         r#type: "button",
+                        "data-search-back": "true",
                         class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-semibold cursor-pointer transition-colors",
                         onclick: move |_| on_back_to_search.call(()),
                         IconChevronLeft { size: 14 }
