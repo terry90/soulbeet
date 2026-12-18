@@ -709,7 +709,7 @@
     <string name="android_settings_auto_controls">Кнопки Android Auto</string>
     <string name="android_settings_auto_controls_sub">Выберите кнопку рядом с «В избранное» для треков медиатеки.</string>
     <string name="android_settings_auto_download">Автозагрузка для офлайна</string>
-    <string name="android_settings_auto_one_star">1★ и пропустить</string>
+    <string name="android_settings_auto_one_star">1★ и дальше</string>
     <string name="android_settings_auto_track_radio">Радио по треку</string>
     <string name="android_settings_autopin_drive">Микс в дорогу</string>
     <string name="android_settings_autopin_drive_sub">Держать дорожный микс готовым офлайн</string>
