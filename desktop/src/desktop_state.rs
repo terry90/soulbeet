@@ -1125,9 +1125,8 @@ fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Opti
     }
 }
 
-/// Whether a badge codec token (a file suffix from `format_local_codec_badge` or an mpv decoder
-/// label) names the codec mpv decodes. Suffixes name the container: `M4A` holds AAC, `OGG` holds
-/// Vorbis (mpv label `OGG`) or Opus.
+/// Whether a badge codec token (a file suffix or an mpv decoder label) names the decoded codec.
+/// Suffixes name the container: `M4A` holds AAC, `OGG` holds Vorbis (mpv label `OGG`) or Opus.
 fn badge_codec_matches_decoder(token: &str, decoder_label: &str) -> bool {
     let token = token.to_ascii_uppercase();
     match token.as_str() {
