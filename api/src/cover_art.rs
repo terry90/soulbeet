@@ -235,7 +235,11 @@ async fn proxy_cover_art_with(
     let mut resp = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            tracing::warn!("Cover art upstream fetch failed for {valid_id}: {err}");
+            // The request URL carries the Subsonic token and salt.
+            tracing::warn!(
+                "Cover art upstream fetch failed for {valid_id}: {}",
+                err.without_url()
+            );
             return bad_gateway_no_store();
         }
     };
@@ -986,6 +990,37 @@ mod tests {
             }),
             Some(last.is_multiple_of(2))
         );
+    }
+
+    #[tokio::test]
+    async fn failed_upstream_fetch_logs_no_subsonic_credentials() {
+        let log = crate::test_log::LogCapture::start();
+        // Nothing listens on port 1, so the request fails before any answer.
+        let navidrome = soulbeet::NavidromeClientBuilder::new()
+            .base_url("http://127.0.0.1:1")
+            .username("alice")
+            .password("secret")
+            .build()
+            .unwrap();
+
+        let resp =
+            proxy_cover_art_with(&COVER_ART_CLIENT, &navidrome, "al-1", None, &HeaderMap::new())
+                .await;
+
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let lines = log.lines().join("\n");
+        assert!(lines.contains("Cover art upstream fetch failed for al-1"), "{lines}");
+        for leak in [
+            "u=alice",
+            "&t=",
+            "?t=",
+            "&s=",
+            "?s=",
+            "secret",
+            "getCoverArt?",
+        ] {
+            assert!(!lines.contains(leak), "{leak} in {lines}");
+        }
     }
 
     #[tokio::test]
