@@ -1838,9 +1838,6 @@
   .overflow-x-clip {
     overflow-x: clip;
   }
-  .overflow-x-hidden {
-    overflow-x: hidden;
-  }
   .overflow-y-auto {
     overflow-y: auto;
   }
@@ -4480,8 +4477,8 @@
     .motion-reduce\:animate-none {
       animation: none;
     }
-    .motion-reduce\:pr-0 {
-      padding-right: 0px;
+    .motion-reduce\:pr-1 {
+      padding-right: var(--spacing);
     }
     .motion-reduce\:transition-none {
       transition-property: none;

@@ -1,10 +1,11 @@
 //! Synced karaoke lyrics parsing, active-line binary lookup, and reactive [`LyricsPanel`].
 
+use dioxus::core::Task;
 use dioxus::prelude::*;
 use shared::client::TrackLyrics;
 use soulbeet_i18n::use_i18n;
 
-use crate::{use_player, IconLoader, IconMic2, IconRefreshCw};
+use crate::{sleep_ms, use_player, IconLoader, IconMic2, IconRefreshCw};
 
 /// Normalized lyric line ready for synced or plain display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,12 +223,38 @@ pub fn find_active_lyric_line(lines: &[NormalizedLyricLine], position_ms: i64) -
     }
 }
 
-/// How far ahead of the reported playback position a line lights up.
-///
-/// The position reaches the UI in ~120 ms ticks and then needs a render, so an exact
-/// comparison highlights every line noticeably after the singer starts it. Leading by a
-/// quarter second lands the highlight on the vocal onset and leaves a moment to read.
-pub const LYRIC_LEAD_MS: i64 = 250;
+/// Animation-only lead: a line lights up this early so its transition lands on the vocal.
+pub const LYRIC_LEAD_MS: i64 = 140;
+
+/// A position tick this far or less before the line a timer just lit keeps that line lit:
+/// ticks arrive with uneven delay, and stepping back to the previous line would flicker.
+const LYRIC_TICK_SLACK_MS: i64 = 250;
+
+/// The synced line to light at playback `position_ms` and, when a later timed line exists,
+/// that line with the playback milliseconds until it lights up. `shown` is the line lit now;
+/// a line a timer lit just before the position caught up stays lit (`LYRIC_TICK_SLACK_MS`).
+fn lyric_schedule(
+    lines: &[NormalizedLyricLine],
+    position_ms: i64,
+    shown: Option<usize>,
+) -> (Option<usize>, Option<(usize, i64)>) {
+    let lit_ms = position_ms.saturating_add(LYRIC_LEAD_MS);
+    let held = shown.and_then(|idx| {
+        let start = lines.get(idx)?.start_ms?;
+        (start > lit_ms && start - lit_ms <= LYRIC_TICK_SLACK_MS).then_some((idx, start))
+    });
+    let (active, from_ms) = match held {
+        Some((idx, start)) => (Some(idx), start),
+        None => (find_active_lyric_line(lines, lit_ms), lit_ms),
+    };
+    // Timed lines are sorted with untimed ones last, so this is the first line after `from_ms`.
+    let after = lines.partition_point(|l| l.start_ms.is_some_and(|ts| ts <= from_ms));
+    let next = lines
+        .get(after)
+        .and_then(|l| l.start_ms)
+        .and_then(|start| find_active_lyric_line(lines, start).map(|idx| (idx, start - lit_ms)));
+    (active, next)
+}
 
 /// Script that centers the active lyric line in its scroll container.
 ///
@@ -259,19 +286,6 @@ pub fn LyricsPanel(
     let player = use_player();
     // Memoized so 4-10Hz `position_signal()` ticks never re-parse or re-sort lyrics.
     let normalized = use_memo(move || normalize_track_lyrics(&lyrics.read()));
-    let active_idx_memo = use_memo(move || {
-        let (is_synced, lines) = normalized.read().clone();
-        if is_synced && !lines.is_empty() {
-            let pos_ms = (*player.position_signal().read() * 1000.0).round() as i64;
-            find_active_lyric_line(&lines, pos_ms.saturating_add(LYRIC_LEAD_MS))
-        } else {
-            None
-        }
-    });
-
-    // Auto-scroll active synced line into view inside an effect so render stays side-effect free
-    // and respects `prefers-reduced-motion: reduce`. Tracking track ID and normalized lines resets
-    // `last_scrolled_idx` on track switches even when the initial active line index matches.
     let current_track_id = use_memo(move || {
         player
             .state_signal()
@@ -280,6 +294,60 @@ pub fn LyricsPanel(
             .as_ref()
             .map(|t| t.id.clone())
     });
+    let is_playing = use_memo(move || player.state_signal().read().status.is_playing());
+
+    // Lit from the position at mount, so the first render (and SSR) shows the right line.
+    let mut active_idx = use_signal(move || {
+        let pos_ms = (*player.position_signal().peek() * 1000.0).round() as i64;
+        let norm = normalized.peek();
+        let (is_synced, lines) = &*norm;
+        if *is_synced {
+            lyric_schedule(lines, pos_ms, None).0
+        } else {
+            None
+        }
+    });
+    let mut line_timer = use_signal(|| None::<Task>);
+    let mut clock_track = use_signal(|| None::<String>);
+    // Every position tick, play/pause, seek or track change re-anchors the active line and,
+    // while playing, arms a one-shot timer for the next line, so lines change on time between
+    // ticks. The player exposes no playback rate, so playback time is waited as wall time.
+    use_effect(move || {
+        let track_id = current_track_id();
+        let playing = is_playing();
+        let pos_ms = (*player.position_signal().read() * 1000.0).round() as i64;
+        let norm = normalized.read();
+        let (is_synced, lines) = &*norm;
+
+        if let Some(task) = line_timer.take() {
+            task.cancel();
+        }
+        let same_track = *clock_track.peek() == track_id;
+        if !same_track {
+            clock_track.set(track_id);
+        }
+        let shown = if same_track { *active_idx.peek() } else { None };
+        let (now, next) = if *is_synced {
+            lyric_schedule(lines, pos_ms, shown)
+        } else {
+            (None, None)
+        };
+        drop(norm);
+
+        if *active_idx.peek() != now {
+            active_idx.set(now);
+        }
+        if let Some((idx, wait_ms)) = next.filter(|_| playing) {
+            line_timer.set(Some(spawn(async move {
+                sleep_ms(u32::try_from(wait_ms).unwrap_or(u32::MAX)).await;
+                active_idx.set(Some(idx));
+            })));
+        }
+    });
+
+    // Auto-scroll active synced line into view inside an effect so render stays side-effect free
+    // and respects `prefers-reduced-motion: reduce`. Tracking track ID and normalized lines resets
+    // `last_scrolled_idx` on track switches even when the initial active line index matches.
     let mut last_scrolled_idx = use_signal(|| None::<usize>);
     let mut last_scroll_context =
         use_signal(|| (None::<String>, Vec::<NormalizedLyricLine>::new()));
@@ -287,7 +355,7 @@ pub fn LyricsPanel(
         let track_id = current_track_id();
         let norm = normalized.read();
         let (is_synced, lines) = &*norm;
-        let current = active_idx_memo();
+        let current = active_idx();
 
         let context_changed = {
             let prev = last_scroll_context.peek();
@@ -310,7 +378,7 @@ pub fn LyricsPanel(
     });
 
     let (is_synced, lines) = normalized.read().clone();
-    let active_idx = active_idx_memo();
+    let active_idx = active_idx();
 
     if !has_track {
         return rsx! {
@@ -420,7 +488,8 @@ pub fn LyricsPanel(
                 }
             }
 
-            div { class: "space-y-1.5 pt-1 pb-12 pr-[4%] motion-reduce:pr-0 overflow-x-clip",
+            // `pt-1` and `pl-1` keep the 4px focus ring of a line inside the clipped box.
+            div { class: "space-y-1.5 pt-1 pb-12 pl-1 pr-[4%] motion-reduce:pr-1 overflow-x-clip",
                 for (idx, line) in lines.iter().enumerate() {
                     {
                         let is_active = active_idx == Some(idx);
@@ -438,7 +507,7 @@ pub fn LyricsPanel(
                             let line_class = if is_active {
                                 "scale-[1.04] motion-reduce:scale-100 text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
                             } else if is_past {
-                                "scale-100 text-beet-text-tertiary hover:text-beet-text-secondary border-transparent opacity-60"
+                                "scale-100 text-beet-text-tertiary hover:text-beet-text-secondary border-transparent"
                             } else {
                                 "scale-100 text-beet-text-secondary hover:text-beet-text-primary border-transparent"
                             };
@@ -639,6 +708,49 @@ mod tests {
     }
 
     #[test]
+    fn schedule_lights_lines_lead_early_and_holds_a_line_a_timer_lit() {
+        let line = |start_ms: Option<i64>| NormalizedLyricLine {
+            start_ms,
+            text: "Line".into(),
+        };
+        // Two lines share 5s (the last one of a timestamp is the one lit); the untimed sorts last.
+        let lines = vec![
+            line(Some(1_000)),
+            line(Some(5_000)),
+            line(Some(5_000)),
+            line(Some(10_000)),
+            line(None),
+        ];
+
+        assert_eq!(
+            lyric_schedule(&lines, 0, None),
+            (None, Some((0, 1_000 - LYRIC_LEAD_MS)))
+        );
+        assert_eq!(
+            lyric_schedule(&lines, 2_000, None),
+            (Some(0), Some((2, 5_000 - LYRIC_LEAD_MS - 2_000)))
+        );
+        assert_eq!(
+            lyric_schedule(&lines, 5_000 - LYRIC_LEAD_MS, None),
+            (Some(2), Some((3, 5_000)))
+        );
+        assert_eq!(lyric_schedule(&lines, 12_000, None), (Some(3), None));
+
+        // A tick slightly behind the line a timer lit keeps it and schedules the one after.
+        let behind = 5_000 - LYRIC_LEAD_MS - 60;
+        assert_eq!(
+            lyric_schedule(&lines, behind, Some(2)),
+            (Some(2), Some((3, 10_000 - LYRIC_LEAD_MS - behind)))
+        );
+        // A seek back further than the slack lights the earlier line again.
+        assert_eq!(
+            lyric_schedule(&lines, 3_000, Some(2)),
+            (Some(0), Some((2, 5_000 - LYRIC_LEAD_MS - 3_000)))
+        );
+        assert_eq!(lyric_schedule(&[], 3_000, None), (None, None));
+    }
+
+    #[test]
     fn scroll_script_guards_match_media_and_respects_reduced_motion() {
         let script = scroll_lyric_line_script(3);
         assert!(script.contains("beet-lyric-line-3"), "{script}");
@@ -658,8 +770,8 @@ mod tests {
 
         let mut dom = VirtualDom::new(|| {
             let state = use_signal(PlayerState::default);
-            // Position 4.8s + 250ms lead = 5050ms -> Line 1 active, Line 0 past, Line 2 upcoming.
-            let pos = use_signal(|| 4.8f64);
+            // Position 4.9s + 140ms lead = 5040ms -> Line 1 active, Line 0 past, Line 2 upcoming.
+            let pos = use_signal(|| 4.9f64);
             let dur = use_signal(|| 30.0f64);
             let lyrics = vec![TrackLyrics {
                 display_artist: Some("Artist".into()),
@@ -699,15 +811,17 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
+        // Joined so Tailwind never sees the class and emits a rule nothing uses.
+        let overflow_hidden = ["overflow-x", "hidden"].join("-");
         assert!(html.contains("overflow-x-clip"), "{html}");
-        assert!(!html.contains("overflow-x-hidden"), "{html}");
+        assert!(!html.contains(&overflow_hidden), "{html}");
         assert!(html.contains("pt-1"), "{html}");
-        assert!(html.contains("motion-reduce:pr-0"), "{html}");
+        assert!(html.contains("pl-1"), "{html}");
+        assert!(html.contains("motion-reduce:pr-1"), "{html}");
         assert!(html.contains("pr-2"), "{html}");
         assert!(html.contains("motion-reduce:transition-none"), "{html}");
         assert!(html.contains("motion-reduce:scale-100"), "{html}");
         assert!(html.contains("scale-[1.04]"), "{html}");
-        assert!(html.contains("scale-100"), "{html}");
         assert!(html.contains("origin-left"), "{html}");
         assert!(html.contains("duration-[280ms]"), "{html}");
         assert!(!html.contains("transform:"), "{html}");
