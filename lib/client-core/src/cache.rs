@@ -19,7 +19,7 @@ use crate::db::now_unix;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     AudioQualityProfile, CachePolicy, CacheStats, DevicePlatform, NavidromeCredentials,
-    OfflineTrackEntry, PinRecord, PinTarget, PlaybackSource,
+    OfflineTrackEntry, PinRecord, PinTarget, PlaybackSource, SoulbeetAuth,
 };
 use crate::subsonic::{
     is_subsonic_error_content_type, parse_subsonic_error_bytes, SubsonicClient,
@@ -259,6 +259,8 @@ pub struct CacheManager {
     cover_art_dir: PathBuf,
     policy: Arc<RwLock<CachePolicy>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
+    soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+    soulbeet_base_url: Option<String>,
     cache_lock: Arc<TokioMutex<()>>,
     active_parts: Arc<StdMutex<HashSet<PathBuf>>>,
     verified_cover_art_paths: Arc<StdMutex<HashSet<String>>>,
@@ -282,11 +284,31 @@ impl CacheManager {
             cover_art_dir,
             policy: Arc::new(RwLock::new(policy)),
             navidrome,
+            soulbeet_auth: Arc::new(RwLock::new(None)),
+            soulbeet_base_url: None,
             cache_lock: Arc::new(TokioMutex::new(())),
             active_parts: Arc::new(StdMutex::new(HashSet::new())),
             verified_cover_art_paths: Arc::new(StdMutex::new(HashSet::new())),
             cover_art_in_flight: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Shares the Soulbeet session so Subsonic requests work for users with no Subsonic token.
+    pub fn with_soulbeet_session(
+        mut self,
+        soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+        soulbeet_base_url: Option<String>,
+    ) -> Self {
+        self.soulbeet_auth = soulbeet_auth;
+        self.soulbeet_base_url = crate::normalize_base_url(soulbeet_base_url);
+        self
+    }
+
+    fn subsonic_client(&self, creds: NavidromeCredentials) -> SubsonicClient {
+        SubsonicClient::new(self.http.clone(), creds).with_session_auth(
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        )
     }
 
     /// Resolves pre-migration dynamic pins (`is_manual = -1`) once on startup using the
@@ -423,8 +445,13 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+        let subsonic = self.subsonic_client(creds);
         let url = subsonic.stream_url(track_id, profile)?;
+        let headers = subsonic
+            .session_header()
+            .await
+            .map(|(name, value)| vec![(name.to_string(), value)])
+            .unwrap_or_default();
         let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
             .await?
             .media_info(profile, None, &[]);
@@ -432,6 +459,7 @@ impl CacheManager {
             url,
             format,
             bit_rate,
+            headers,
         })
     }
 
@@ -667,14 +695,14 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+        let subsonic = self.subsonic_client(creds);
         let url = subsonic.download_url(track_id, profile)?;
         let source = AudioSource::load(&self.pool, track_id).await?;
         // A folder change applies to the next transfer. Never move an existing
         // download just because the user chose another destination.
         let destination = self.audio_storage.destination().await?;
 
-        let resp = self.http.get(&url).send().await?;
+        let resp = subsonic.authorized_get(&url).await.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -1580,7 +1608,7 @@ impl CacheManager {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::new(self.http.clone(), creds);
+        let subsonic = self.subsonic_client(creds);
         let url = subsonic.cover_art_url(cover_art_id, size)?;
         let (bytes, content_type) = match subsonic.fetch_bytes(&url).await {
             Ok(res) => res,

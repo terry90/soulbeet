@@ -9560,10 +9560,9 @@ fn apply_connect_command(
 fn playback_source_to_mpv(source: PlaybackSource) -> MpvPlaybackSource {
     match source {
         PlaybackSource::LocalFile { path, .. } => MpvPlaybackSource::LocalFile { path },
-        PlaybackSource::RemoteStream { url, .. } => MpvPlaybackSource::StreamUrl {
-            url,
-            headers: Vec::new(),
-        },
+        PlaybackSource::RemoteStream { url, headers, .. } => {
+            MpvPlaybackSource::StreamUrl { url, headers }
+        }
     }
 }
 

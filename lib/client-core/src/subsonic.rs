@@ -1,25 +1,70 @@
-use reqwest::Client;
+use std::sync::Arc;
+
+use reqwest::{Client, IntoUrl, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use tokio::sync::RwLock;
 use url::Url;
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{AudioQualityProfile, NavidromeCredentials};
+use crate::models::{AudioQualityProfile, NavidromeCredentials, SoulbeetAuth};
 
 /// Pure OpenSubsonic HTTP client for Navidrome sync, streaming URLs, cover art, and curation.
 #[derive(Debug, Clone)]
 pub struct SubsonicClient {
     http: Client,
     creds: NavidromeCredentials,
+    session_auth: Option<Arc<RwLock<Option<SoulbeetAuth>>>>,
 }
 
 impl SubsonicClient {
     pub fn new(http: Client, creds: NavidromeCredentials) -> Self {
-        Self { http, creds }
+        Self {
+            http,
+            creds,
+            session_auth: None,
+        }
+    }
+
+    /// Lets requests use the Soulbeet session when the Subsonic token is empty.
+    ///
+    /// Single sign-on users have no Navidrome password, so the bootstrap gives them an empty
+    /// token and salt. The Soulbeet Navidrome proxy then authenticates them by their Soulbeet
+    /// session. The session is attached only when the Navidrome base URL has the same origin
+    /// as the Soulbeet server, so it never goes to a different host.
+    pub fn with_session_auth(
+        mut self,
+        auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+        soulbeet_base_url: Option<&str>,
+    ) -> Self {
+        if same_origin(&self.creds.base_url, soulbeet_base_url) {
+            self.session_auth = Some(auth);
+        }
+        self
     }
 
     pub fn credentials(&self) -> &NavidromeCredentials {
         &self.creds
+    }
+
+    /// Returns the Soulbeet session header (name, value) to send with requests to the URLs this
+    /// client builds. Returns `None` when the Subsonic token authenticates the request.
+    pub async fn session_header(&self) -> Option<(&'static str, String)> {
+        if !self.creds.subsonic_token.is_empty() && !self.creds.subsonic_salt.is_empty() {
+            return None;
+        }
+        let auth = self.session_auth.as_ref()?;
+        let guard = auth.read().await;
+        guard.as_ref().map(SoulbeetAuth::header_name_and_value)
+    }
+
+    /// Starts a GET request and adds the Soulbeet session header when it is necessary.
+    pub(crate) async fn authorized_get(&self, url: impl IntoUrl) -> RequestBuilder {
+        let req = self.http.get(url);
+        match self.session_header().await {
+            Some((name, value)) => req.header(name, value),
+            None => req,
+        }
     }
 
     fn endpoint_url(&self, endpoint: &str, extra: &[(&str, String)]) -> CoreResult<Url> {
@@ -96,7 +141,7 @@ impl SubsonicClient {
         extra: &[(&str, String)],
     ) -> CoreResult<T> {
         let url = self.endpoint_url(endpoint, extra)?;
-        let resp = self.http.get(url).send().await?;
+        let resp = self.authorized_get(url).await.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -256,7 +301,7 @@ impl SubsonicClient {
     }
 
     pub async fn fetch_bytes(&self, url: &str) -> CoreResult<(Vec<u8>, Option<String>)> {
-        let resp = self.http.get(url).send().await?;
+        let resp = self.authorized_get(url).await.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -273,6 +318,14 @@ impl SubsonicClient {
         let bytes = resp.bytes().await?.to_vec();
         Ok((bytes, content_type))
     }
+}
+
+/// True when both URLs parse and have the same scheme, host and port.
+fn same_origin(url: &str, other: Option<&str>) -> bool {
+    let (Ok(a), Some(Ok(b))) = (Url::parse(url.trim()), other.map(|o| Url::parse(o.trim()))) else {
+        return false;
+    };
+    a.origin().is_tuple() && a.origin() == b.origin()
 }
 
 /// Returns true if an HTTP 200 media response `Content-Type` indicates a Subsonic JSON/XML/text
@@ -642,4 +695,135 @@ struct Search3Payload {
 struct SearchResult3Container {
     #[serde(default)]
     song: Vec<SubsonicSong>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    type SeenHeaders = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+
+    /// Starts a Subsonic stub that records the `authorization` and `cookie` headers of each request.
+    async fn spawn_stub() -> (String, SeenHeaders) {
+        let seen: SeenHeaders = Arc::new(Mutex::new(Vec::new()));
+        let record = |seen: SeenHeaders| {
+            move |headers: HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    let value = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string)
+                    };
+                    seen.lock()
+                        .await
+                        .push((value("authorization"), value("cookie")));
+                }
+            }
+        };
+        let artists = record(seen.clone());
+        let cover = record(seen.clone());
+        let app = Router::new()
+            .route(
+                "/api/navidrome-proxy/rest/getArtists",
+                get(move |headers: HeaderMap| async move {
+                    artists(headers).await;
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "artists": { "index": [] }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/navidrome-proxy/rest/getCoverArt",
+                get(move |headers: HeaderMap| async move {
+                    cover(headers).await;
+                    ([("content-type", "image/png")], vec![1u8, 2, 3])
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    fn creds(server: &str, salt: &str, token: &str) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: format!("{server}/api/navidrome-proxy"),
+            username: "alice".into(),
+            subsonic_salt: salt.into(),
+            subsonic_token: token.into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_subsonic_token_sends_the_soulbeet_session() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+        let client = SubsonicClient::new(Client::new(), creds(&server, "", ""))
+            .with_session_auth(auth.clone(), Some(&server));
+
+        client.get_artists().await.unwrap();
+        let url = client.cover_art_url("al-1", Some(64)).unwrap();
+        let (bytes, _) = client.fetch_bytes(&url).await.unwrap();
+        assert_eq!(bytes, vec![1, 2, 3]);
+
+        // A renewed session is read at request time.
+        *auth.write().await = Some(SoulbeetAuth::SessionCookie("cookie-2".into()));
+        client.get_artists().await.unwrap();
+
+        assert_eq!(
+            *seen.lock().await,
+            vec![
+                (Some("Bearer jwt-1".into()), None),
+                (Some("Bearer jwt-1".into()), None),
+                (None, Some("auth_token=cookie-2".into())),
+            ]
+        );
+        assert_eq!(
+            client.session_header().await,
+            Some(("cookie", "auth_token=cookie-2".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn subsonic_token_sends_no_soulbeet_session() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+        let client = SubsonicClient::new(Client::new(), creds(&server, "salt", "token"))
+            .with_session_auth(auth, Some(&server));
+
+        client.get_artists().await.unwrap();
+        let url = client.cover_art_url("al-1", None).unwrap();
+        client.fetch_bytes(&url).await.unwrap();
+
+        assert_eq!(*seen.lock().await, vec![(None, None), (None, None)]);
+        assert_eq!(client.session_header().await, None);
+    }
+
+    #[tokio::test]
+    async fn soulbeet_session_never_goes_to_another_origin() {
+        let (server, seen) = spawn_stub().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
+        let client = SubsonicClient::new(Client::new(), creds(&server, "", ""))
+            .with_session_auth(auth, Some("https://soulbeet.example.com"));
+
+        client.get_artists().await.unwrap();
+
+        assert_eq!(*seen.lock().await, vec![(None, None)]);
+        assert_eq!(client.session_header().await, None);
+    }
 }

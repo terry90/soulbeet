@@ -362,11 +362,15 @@ impl From<PlaybackSource> for FfiPlaybackSource {
                 url,
                 format,
                 bit_rate,
+                headers,
             } => Self::StreamUrl {
                 url,
                 format,
                 bit_rate,
-                headers: Vec::new(),
+                headers: headers
+                    .into_iter()
+                    .map(|(name, value)| FfiHttpHeader { name, value })
+                    .collect(),
             },
         }
     }

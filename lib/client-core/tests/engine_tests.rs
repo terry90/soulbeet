@@ -1695,7 +1695,12 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
             url,
             format,
             bit_rate,
+            headers,
         } => {
+            assert!(
+                headers.is_empty(),
+                "a Subsonic token needs no session header"
+            );
             assert!(url.contains("format=opus"));
             assert!(url.contains("maxBitRate=160"));
             assert_eq!(format, "opus");
@@ -4636,6 +4641,40 @@ async fn bootstrap_and_core_resolve_relative_navidrome_proxy_base_url() {
             assert!(
                 url.starts_with("https://example.com/soulbeet/api/navidrome-proxy/rest/stream?"),
                 "unexpected subpath stream url: {url}"
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn stream_without_subsonic_token_carries_the_soulbeet_session() {
+    // Single sign-on users have no Navidrome password: the bootstrap gives an empty token.
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, None, 10_000_000);
+    cfg.soulbeet_base_url = Some("https://example.com/soulbeet".into());
+    cfg.navidrome = Some(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: String::new(),
+        subsonic_token: String::new(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    });
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+    let source = core
+        .resolve_playback_source("song-7", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap();
+    match source {
+        PlaybackSource::RemoteStream { url, headers, .. } => {
+            assert!(
+                url.starts_with("https://example.com/soulbeet/api/navidrome-proxy/rest/stream?"),
+                "unexpected stream url: {url}"
+            );
+            assert_eq!(
+                headers,
+                vec![("cookie".to_string(), "auth_token=test-token".to_string())]
             );
         }
         other => panic!("expected RemoteStream, got {other:?}"),

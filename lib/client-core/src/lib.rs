@@ -112,7 +112,8 @@ impl SoulbeetCore {
             config.cover_art_dir.clone(),
             config.cache_policy.clone(),
             navidrome.clone(),
-        );
+        )
+        .with_soulbeet_session(soulbeet_auth.clone(), config.soulbeet_base_url.clone());
         cache.reconcile_legacy_pin_origins(config.platform).await?;
         cache.sweep_orphaned_parts().await;
         let sync = SyncEngine::new(
