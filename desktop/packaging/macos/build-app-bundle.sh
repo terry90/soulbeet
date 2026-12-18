@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds Soulbeet.app from a release build of the desktop crate.
-# Usage: desktop/packaging/macos/build-app-bundle.sh [OUTPUT_DIR]   (default: dist)
 # Needs: macOS (sips, iconutil, codesign), python3, and release desktop binary already built.
+#
+# Environment variables:
+#   OUTPUT_PATH   Destination .app path (default: <target>/Soulbeet.app)
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -10,9 +12,15 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-OUT="${1:-$ROOT/dist}"
-APP="$OUT/Soulbeet.app"
-BIN="${CARGO_TARGET_DIR:-$ROOT/target}/release/desktop"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+APP="${OUTPUT_PATH:-$TARGET_DIR/Soulbeet.app}"
+BIN="$TARGET_DIR/release/desktop"
+
+# The bundle path is deleted and rebuilt below, so never accept a plain directory.
+if [[ "$APP" != *.app ]]; then
+  echo "Error: OUTPUT_PATH must end in .app (got $APP)" >&2
+  exit 1
+fi
 
 if [[ ! -x "$BIN" ]]; then
   echo "Error: release desktop binary not found at $BIN" >&2
@@ -69,10 +77,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Soulbeet connects to your personal music server on your local network to play and sync your library.</string>
-  <key>NSAppTransportSecurity</key>
-  <dict>
-    <key>NSAllowsLocalNetworking</key><true/>
-  </dict>
 </dict>
 </plist>
 PLIST

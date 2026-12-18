@@ -97,7 +97,7 @@ On macOS, install libmpv with Homebrew and point the linker at it, then build `S
 ```bash
 brew install mpv
 MACOSX_DEPLOYMENT_TARGET=12.0 LIBRARY_PATH="$(brew --prefix)/lib" cargo build -p desktop --release --locked
-./desktop/packaging/macos/build-app-bundle.sh   # writes dist/Soulbeet.app
+./desktop/packaging/macos/build-app-bundle.sh   # writes target/Soulbeet.app, or set OUTPUT_PATH
 ```
 
 ## Android and Android Auto (`android/`)
