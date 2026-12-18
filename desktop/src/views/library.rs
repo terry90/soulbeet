@@ -39,9 +39,9 @@ fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
 use crate::desktop_state::{
     desktop_cover_art_url, load_album_detail, load_all_matching_library_tracks, load_artist_detail,
     load_library_albums, load_library_artists, load_library_tracks_page,
-    load_library_tracks_window, load_tracks_for_album, load_tracks_for_playlist,
-    use_desktop_studio, DesktopPlaylist,
+    load_library_tracks_window, load_tracks_for_playlist, use_desktop_studio, DesktopPlaylist,
 };
+use crate::local_album::{play_local_album, LocalAlbumCard};
 
 const TRACKS_PAGE_SIZE: u32 = 100;
 const TRACKS_PLAY_ALL_CAP: usize = 5000;
@@ -1383,43 +1383,20 @@ pub fn LibraryView() -> Element {
                                             let aname = album.name.clone();
                                             let aname_play = album.name.clone();
                                             let pinned = *is_pinned;
-                                            let art = desktop_cover_art_url(album.cover_art_id.as_deref());
                                             rsx! {
-                                                div {
+                                                LocalAlbumCard {
                                                     key: "la-{album.id}",
-                                                    class: "group rounded-[12px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 flex flex-col gap-2 cursor-pointer transition-colors",
-                                                    onclick: move |_| studio.selected_album_id.set(Some(aid_open.clone())),
-                                                    div { class: "relative aspect-square w-full rounded-[8px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
-                                                        CoverImage {
-                                                            src: art,
-                                                            alt: album.name.clone(),
-                                                            kind: ArtFallbackKind::Album,
-                                                            icon_size: 26,
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            title: t.player_play_track_aria(&album.name),
-                                                            aria_label: t.player_play_track_aria(&album.name),
-                                                            class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shadow-lg cursor-pointer hover:brightness-105",
-                                                            onclick: move |evt| {
-                                                                evt.stop_propagation();
-                                                                let id = aid_play.clone();
-                                                                let label = aname_play.clone();
-                                                                if let Some(core) = studio.core.peek().clone() {
-                                                                    spawn(async move {
-                                                                        let tracks = load_tracks_for_album(&core, &id).await;
-                                                                        studio.play_collection(player, tracks, 0, &label);
-                                                                    });
-                                                                }
-                                                            },
-                                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                                        }
-                                                    }
-                                                    div { class: "flex items-start justify-between gap-1",
-                                                        div { class: "min-w-0",
-                                                            p { class: "text-[13px] font-semibold text-beet-text-primary truncate", "{album.name}" }
-                                                            p { class: "text-[12px] text-beet-text-secondary truncate", "{album.artist_name}" }
-                                                        }
+                                                    album: album.clone(),
+                                                    on_open: move |_| studio.selected_album_id.set(Some(aid_open.clone())),
+                                                    on_play: move |_| {
+                                                        play_local_album(
+                                                            studio,
+                                                            player,
+                                                            aid_play.clone(),
+                                                            aname_play.clone(),
+                                                        );
+                                                    },
+                                                    action: Some(rsx! {
                                                         button {
                                                             r#type: "button",
                                                             title: if pinned { t.library_desktop_unpin_album() } else { t.library_desktop_pin_album() },
@@ -1442,7 +1419,7 @@ pub fn LibraryView() -> Element {
                                                                 IconDownload { size: 13 }
                                                             }
                                                         }
-                                                    }
+                                                    }),
                                                 }
                                             }
                                         }
@@ -1526,43 +1503,19 @@ pub fn LibraryView() -> Element {
                                                             let aid_open = album.id.clone();
                                                             let aid_play = album.id.clone();
                                                             let aname_play = album.name.clone();
-                                                            let alb_art = desktop_cover_art_url(album.cover_art_id.as_deref());
-                                                            let yr = album.year.filter(|y| *y > 0);
                                                             rsx! {
-                                                                div {
+                                                                LocalAlbumCard {
                                                                     key: "art-alb-{album.id}",
-                                                                    class: "group rounded-[12px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default p-2.5 flex flex-col gap-2 cursor-pointer transition-colors",
-                                                                    onclick: move |_| studio.open_album_detail(aid_open.clone()),
-                                                                    div { class: "relative aspect-square w-full rounded-[8px] overflow-hidden bg-beet-surface-high flex items-center justify-center",
-                                                                        CoverImage {
-                                                                            src: alb_art,
-                                                                            alt: album.name.clone(),
-                                                                            kind: ArtFallbackKind::Album,
-                                                                            icon_size: 24,
-                                                                        }
-                                                                        button {
-                                                                            r#type: "button",
-                                                                            title: t.player_play_track_aria(&album.name),
-                                                                            aria_label: t.player_play_track_aria(&album.name),
-                                                                            class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shadow-lg cursor-pointer hover:brightness-105",
-                                                                            onclick: move |evt| {
-                                                                                evt.stop_propagation();
-                                                                                let id = aid_play.clone();
-                                                                                let label = aname_play.clone();
-                                                                                if let Some(core) = studio.core.peek().clone() {
-                                                                                    spawn(async move {
-                                                                                        let tracks = load_tracks_for_album(&core, &id).await;
-                                                                                        studio.play_collection(player, tracks, 0, &label);
-                                                                                    });
-                                                                                }
-                                                                            },
-                                                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                                                        }
-                                                                    }
-                                                                    p { class: "text-[13px] font-semibold text-beet-text-primary truncate", "{album.name}" }
-                                                                    if let Some(y) = yr {
-                                                                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary", "{y}" }
-                                                                    }
+                                                                    album: album.clone(),
+                                                                    on_open: move |_| studio.open_album_detail(aid_open.clone()),
+                                                                    on_play: move |_| {
+                                                                        play_local_album(
+                                                                            studio,
+                                                                            player,
+                                                                            aid_play.clone(),
+                                                                            aname_play.clone(),
+                                                                        );
+                                                                    },
                                                                 }
                                                             }
                                                         }

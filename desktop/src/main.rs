@@ -9,6 +9,7 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+mod local_album;
 mod media_controls;
 mod mini_player;
 mod vibe_api;

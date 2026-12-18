@@ -3889,10 +3889,6 @@
     content: var(--tw-content);
     inset: 0px;
   }
-  .after\:rounded-\[10px\]::after {
-    content: var(--tw-content);
-    border-radius: 10px;
-  }
   .after\:rounded-\[12px\]::after {
     content: var(--tw-content);
     border-radius: 12px;
