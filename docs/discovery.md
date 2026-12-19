@@ -21,6 +21,8 @@ Discovery starts from the songs you played, starred, or rated 4 or 5 stars in Na
 
 Across Web, Desktop, and Android, Discover is organized into four modes: **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**.
 
+Mixes, radio and Endless share a copy of each listener's Navidrome library on the server. After 30 seconds, the next request starts a background update. At 45 seconds, requests wait for new results before using the song list. This keeps changes made directly in Navidrome, including library access and ratings, from going unnoticed during a long listening session.
+
 ### Play a Mood
 
 **Play a Mood** lets you shape an instant listening session from your own library without waiting on a download or manually building a playlist:

@@ -3870,6 +3870,22 @@ pub(crate) async fn list_active_contextual_mixes_in(
     .await
 }
 
+// Clients prune missing mixes and their pins on success. A linked library that failed
+// to load must never look like an empty one.
+async fn linked_mix_catalog(
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+) -> Result<Option<Arc<UserCatalog>>, Failure> {
+    match navidrome.navidrome_of(&ctx.id()).await {
+        Ok(navi) => fetch_user_catalog_cached(&ctx.user_id, &navi)
+            .await
+            .map(Some)
+            .map_err(|e| navidrome_failure(Stage::Playlist, &e)),
+        Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => Ok(None),
+        Err(e) => Err(e.failure(Stage::Playlist, e.to_string())),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     db: &SqlitePool,
@@ -3933,31 +3949,8 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     let needs_reconcile = pending.iter().any(needs_song_id_reconciliation);
     let sonic_ready = crate::core::sonic::SONIC.has_embeddings();
 
-    // Fetch Navidrome library ONCE for the whole listing call, whenever active contextual mixes
-    // (Moment or Seasonal owned matching), daily taste mixes, or pending `song_id` reconciliation
-    // need it.
-    let catalog: Option<Arc<UserCatalog>> =
-        if has_active_contextual || needs_reconcile || sonic_ready {
-        match navidrome.navidrome_of(&ctx.id()).await {
-            Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
-                Ok(catalog) => Some(catalog),
-                Err(e) => {
-                    warn!(
-                        "Could not fetch Navidrome songs while listing contextual mixes for user {}: {}",
-                        ctx.user_id, e
-                    );
-                    None
-                }
-            },
-            Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => None,
-            Err(e) => {
-                warn!(
-                    "Could not resolve Navidrome client while listing contextual mixes for user {}: {}",
-                    ctx.user_id, e
-                );
-                None
-            }
-        }
+    let catalog = if has_active_contextual || needs_reconcile || sonic_ready {
+        linked_mix_catalog(navidrome, ctx).await?
     } else {
         None
     };
@@ -4905,23 +4898,8 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
                 let has_rolling = pending.iter().any(|t| {
                     t.profile.eq_ignore_ascii_case(profile.name()) && t.pack_slug.is_none()
                 });
-                let catalog: Option<Arc<UserCatalog>> = if needs_reconcile || has_rolling {
-                    match navidrome.navidrome_of(&ctx.id()).await {
-                        Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
-                            Ok(catalog) => Some(catalog),
-                            Err(e) => {
-                                warn!(
-                                    "Could not fetch Navidrome songs for rolling mix '{}' (user {}): {}",
-                                    canonical, ctx.user_id, e
-                                );
-                                None
-                            }
-                        },
-                        Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => {
-                            None
-                        }
-                        Err(e) => return Err(e.failure(Stage::Playlist, e.to_string())),
-                    }
+                let catalog = if needs_reconcile || has_rolling {
+                    linked_mix_catalog(navidrome, ctx).await?
                 } else {
                     None
                 };
@@ -5021,19 +4999,11 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         || !pending.is_empty()
     {
         if let Some(ref navi) = navi_opt {
-            match fetch_user_catalog_cached(&ctx.user_id, navi).await {
-                Ok(catalog) => Some(catalog),
-                Err(e) if owned_target > 0 => {
-                    return Err(navidrome_failure(Stage::Playlist, &e));
-                }
-                Err(e) => {
-                    warn!(
-                        "Could not fetch Navidrome songs for mix '{}' (user {}): {}",
-                        def.slug, ctx.user_id, e
-                    );
-                    None
-                }
-            }
+            Some(
+                fetch_user_catalog_cached(&ctx.user_id, navi)
+                    .await
+                    .map_err(|e| navidrome_failure(Stage::Playlist, &e))?,
+            )
         } else {
             None
         }
@@ -7576,6 +7546,57 @@ mod tests {
             saved.selection_rules.as_ref().and_then(|r| r.year_range),
             Some((1970, 1979))
         );
+    }
+
+    #[tokio::test]
+    async fn mix_sync_rejects_an_incomplete_listing_but_supports_unlinked_users() {
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("mix-catalog-failure");
+        let folder = folder_of(&db, &ctx.user_id).await;
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt', 'song', 'Track', 'Artist', 'LP', 'Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending')",
+        )
+        .bind(folder)
+        .execute(&db)
+        .await
+        .unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 6, 15, 14, 0, 0).unwrap();
+        let stub = NavidromeStub::start();
+        stub.answer_with_status("/api/song", &[(503, "busy")]);
+        let linked = StubNavidrome(stub.client());
+        let failed = list_active_contextual_mixes_in(
+            &db, &linked, None, &ctx, now, None, None, None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.code, FailureCode::NavidromeUnreachable);
+        assert_eq!(failed.retry, RetryAdvice::SameSourceLater);
+
+        for slug in ["winter_holiday", "balanced"] {
+            let detail = resolve_contextual_mix_playlist_in(
+                &db, &linked, None, &ctx, slug, false, now,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(detail.code, FailureCode::NavidromeUnreachable);
+        }
+
+        let lookup_failed = crate::test_navidrome::NavidromeFor(Err(|| {
+            NavidromeLookupError::Database("busy".into())
+        }));
+        let failed = list_active_contextual_mixes_in(
+            &db, &lookup_failed, None, &ctx, now, None, None, None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.code, FailureCode::SettingsUnreadable);
+        let unlinked = list_active_contextual_mixes_in(
+            &db, &NoNavidrome, None, &ctx, now, None, None, None,
+        )
+        .await
+        .unwrap();
+        assert!(unlinked.iter().any(|mix| mix.slug == "drive"));
     }
 
     #[tokio::test]
