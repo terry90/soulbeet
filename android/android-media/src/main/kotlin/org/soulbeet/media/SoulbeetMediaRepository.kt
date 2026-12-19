@@ -124,6 +124,8 @@ class SoulbeetMediaRepository {
 
     private val _streamBaseOffsetMs = MutableStateFlow(0L)
     val streamBaseOffsetMs: StateFlow<Long> = _streamBaseOffsetMs.asStateFlow()
+    // After an idle seek to zero Media3 keeps the old segment length until it prepares again.
+    @Volatile internal var awaitingFullStream = false
     @Volatile var sequentialTrackId: String? = null
         internal set
 
@@ -142,7 +144,7 @@ class SoulbeetMediaRepository {
     fun effectiveDurationMs(playerDurationMs: Long?): Long {
         val known = playbackState.value.durationMs
         val offset = streamBaseOffsetMs.value
-        if (offset > 0L && known > 0L) return known
+        if ((offset > 0L || awaitingFullStream) && known > 0L) return known
         val measured = playerDurationMs?.takeIf { it > 0L } ?: return known
         return offset + measured
     }
@@ -375,6 +377,7 @@ class SoulbeetMediaRepository {
      */
     fun clearActiveTrack() {
         sequentialTrackId = null
+        awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.update { prev ->
             prev.copy(
@@ -408,6 +411,7 @@ class SoulbeetMediaRepository {
 
     fun reset() {
         sequentialTrackId = null
+        awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()

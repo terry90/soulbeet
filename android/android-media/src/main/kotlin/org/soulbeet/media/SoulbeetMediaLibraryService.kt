@@ -2393,7 +2393,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     ?.takeIf { dataSourceFactory?.isSequential(it) == true }
             }
             // Process the final window after any track transition or newer seek in this event batch.
-            if (restoredStreamPositionMs != null && events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+            if (restoredStreamPositionMs != null && currentPlayer.playbackState != Player.STATE_IDLE &&
+                events.contains(Player.EVENT_TIMELINE_CHANGED)
+            ) {
                 val timeline = currentPlayer.currentTimeline
                 val index = currentPlayer.currentMediaItemIndex
                 if (index in 0 until timeline.windowCount) {
@@ -2426,7 +2428,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 restoredStreamPositionMs = newPosition.positionMs.takeIf {
                     player?.playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset && it >= 1_000L
-                }
+                }?.plus(streamBaseOffsetMs)
             }
             if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
                 oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
@@ -2640,6 +2642,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val currentPlayer = player ?: return
+            if (playbackState == Player.STATE_READY) repository.awaitingFullStream = false
             if (playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset) {
                 if (!stageIdleStreamPosition(currentPlayer, effectivePositionMs(currentPlayer))) {
                     clearStreamBaseOffset()
@@ -2964,8 +2967,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private fun setStreamBaseOffset(offsetMs: Long) {
+    private fun setStreamBaseOffset(offsetMs: Long, sameTrack: Boolean = true) {
         val clamped = offsetMs.coerceAtLeast(0L)
+        repository.awaitingFullStream = sameTrack && clamped == 0L &&
+            (streamBaseOffsetMs > 0L || repository.awaitingFullStream)
         streamBaseOffsetMs = clamped
         repository.setStreamBaseOffsetMs(clamped)
     }
@@ -2976,18 +2981,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         } else {
             dataSourceFactory?.clearAllTimeOffsetOverrides()
         }
-        setStreamBaseOffset(0L)
+        setStreamBaseOffset(0L, sameTrack = trackId != null)
     }
+
+    private fun clampStreamPositionMs(targetMs: Long, durationMs: Long): Long =
+        if (durationMs > 1_000L) targetMs.coerceIn(0L, durationMs - 1_000L) else targetMs.coerceAtLeast(0L)
 
     // Stop and fatal errors release the period but keep its relative playhead. Stage the
     // absolute time for the next prepare without starting playback or losing a later seek.
     private fun stageIdleStreamPosition(active: ExoPlayer, targetMs: Long): Boolean {
-        if (streamBaseOffsetMs <= 0L || isReloadingForTimeOffset) return false
+        if (isReloadingForTimeOffset || (streamBaseOffsetMs == 0L && !repository.awaitingFullStream)) return false
         val trackId = active.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) } ?: return false
         val factory = dataSourceFactory ?: return false
-        val position = targetMs.coerceAtLeast(0L)
+        val position = clampStreamPositionMs(targetMs, repository.effectiveDurationMs(active.duration))
         val relativeMs = position - streamBaseOffsetMs
         if (relativeMs >= 0L && factory.reopenBufferedStream(trackId, streamBaseOffsetMs, allowPartial = true)) {
+            restoredStreamPositionMs = position.takeIf { relativeMs >= 1_000L }
             if (relativeMs != active.currentPosition) active.seekTo(active.currentMediaItemIndex, relativeMs)
             return true
         }
@@ -3064,11 +3073,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val durMs = currentItem.mediaMetadata.durationMs
             ?.takeIf { it > 0L }
             ?: repository.effectiveDurationMs(currentPlayer.duration)
-        val clampedMs = if (durMs > 1_000L) {
-            rawTargetMs.coerceIn(0L, durMs - 1_000L)
-        } else {
-            rawTargetMs.coerceAtLeast(0L)
-        }
+        val clampedMs = clampStreamPositionMs(rawTargetMs, durMs)
         val relativeMs = clampedMs - streamBaseOffsetMs
         if (relativeMs >= 0L && currentPlayer.isCurrentMediaItemSeekable &&
             currentPlayer.playbackState == Player.STATE_READY &&

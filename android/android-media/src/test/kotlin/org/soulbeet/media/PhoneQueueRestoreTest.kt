@@ -310,6 +310,11 @@ class PhoneQueueRestoreTest {
             service.seekStreamAt(player, 136_000L, "a")
             player.stop()
             val repository = SoulbeetMediaRepository.shared
+            player.seekTo(200_000L)
+            assertEquals(199_000L, repository.playbackState.value.positionMs)
+            player.seekTo(0L)
+            assertEquals(0L, repository.playbackState.value.positionMs)
+            assertEquals(200_000L, repository.effectiveDurationMs(64_000L))
             player.seekTo(86_000L)
             assertEquals(86_000L, repository.playbackState.value.positionMs)
             player.seekTo(player.currentMediaItemIndex, 21_500L)
@@ -318,9 +323,31 @@ class PhoneQueueRestoreTest {
             player.prepare()
             assertEquals(21_500L, repository.playbackState.value.positionMs)
             player.stop()
+            player.seekTo(0L)
             player.seekTo(1, 0L)
+            assertEquals(64_000L, repository.effectiveDurationMs(64_000L))
             assertEquals(0L, repository.streamBaseOffsetMs.value)
             assertEquals(0L, repository.playbackState.value.positionMs)
+        }
+    }
+
+    @Test
+    fun idleSeekIntoRetainedOffsetKeepsAbsoluteTargetForAnUnseekableRetry() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            service.seekStreamAt(player, 136_000L, "a")
+            player.stop()
+            // A retained response gets the seek relative to the beginning of that response.
+            val media3 = (player as ForwardingPlayer).wrappedPlayer
+            media3.seekTo(media3.currentMediaItemIndex, 7_000L)
+            val window = Timeline.Window().apply { isPlaceholder = false }
+            assertEquals(143_000L, SoulbeetMediaRepository.shared.playbackState.value.positionMs)
+            assertEquals(143_000L, service.takeStreamResumePosition(window, streaming = true))
+            media3.seekTo(media3.currentMediaItemIndex, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
         }
     }
 }

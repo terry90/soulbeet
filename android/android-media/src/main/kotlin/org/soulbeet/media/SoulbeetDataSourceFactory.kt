@@ -45,7 +45,12 @@ internal class PinnedSource(resolved: FfiPlaybackSource) {
 }
 
 // A slow loader can finish after a later seek has already started a new period.
-internal class PlaybackPeriod(val trackId: String, val generation: Long, val offsetSecs: Int) {
+internal class PlaybackPeriod(
+    val trackId: String,
+    val generation: Long,
+    val offsetSecs: Int,
+    @Volatile var profile: FfiAudioQualityProfile? = null,
+) {
     @Volatile var pin: PinnedSource? = null
     var sequential = false
     var furthestPositionMs = 0L
@@ -169,7 +174,7 @@ class SoulbeetDataSourceFactory(
         val source = pin.source as? FfiPlaybackSource.StreamUrl ?: return false
         val buffer = buffers.get(BufferKey(source.url, pin.requiresSession)) ?: return false
         if (buffer.size <= 0L || (!allowPartial && !buffer.hasCompleteStream())) return false
-        pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, period.offsetSecs).also { it.pin = pin }
+        pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, period.offsetSecs, period.profile).also { it.pin = pin }
         return true
     }
 
@@ -193,11 +198,12 @@ class SoulbeetDataSourceFactory(
     @Synchronized
     fun setTimeOffsetOverride(trackId: String, offsetSecs: Int) {
         if (trackId.isBlank()) return
-        periods.remove(trackId)
-        if (offsetSecs > 0) {
-            pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, offsetSecs)
-        } else {
-            pendingPeriods.remove(trackId)
+        val active = periods.remove(trackId)
+        val pending = pendingPeriods.remove(trackId)
+        // Auto can switch to raw on Wi-Fi. Navidrome only honors timeOffset on a transcode.
+        val profile = pending?.profile ?: active?.profile
+        if (offsetSecs > 0 || profile != null) {
+            pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, offsetSecs.coerceAtLeast(0), profile)
         }
     }
 
@@ -410,7 +416,8 @@ internal class SoulbeetDataSource(
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
-                        core.resolvePlaybackSourceWithOffline(trackId, qualityProfileProvider(), offlineOnly)
+                        val profile = period.profile ?: qualityProfileProvider().also { period.profile = it }
+                        core.resolvePlaybackSourceWithOffline(trackId, profile, offlineOnly)
                     }
                 }
             } catch (e: InterruptedException) {

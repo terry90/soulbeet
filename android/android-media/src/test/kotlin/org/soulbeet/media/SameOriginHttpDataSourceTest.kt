@@ -25,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPlaybackSource
 import java.io.BufferedReader
@@ -564,6 +565,48 @@ class SameOriginHttpDataSourceTest {
             }
             factory.setTimeOffsetOverride("song-1", 136)
             assertFalse(factory.isSequential("song-1"))
+        }
+    }
+
+    @Test
+    fun offsetRequestsKeepTranscodeQualityAcrossNetworkChangesUntilNextPlayback() {
+        chunkedServer().use { server ->
+            var quality: FfiAudioQualityProfile = FfiAudioQualityProfile.CellularOpus160
+            var token = "first"
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { id, profile ->
+                    val format = if (profile == FfiAudioQualityProfile.LosslessFlac) "raw" else "opus"
+                    val url = "http://127.0.0.1:${server.port}/api/navidrome-proxy/rest/stream?id=$id&format=$format"
+                    FfiPlaybackSource.StreamUrl(url, format, null, listOf(FfiHttpHeader("authorization", token)))
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core }, { quality })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            fun readPrefix() {
+                val period = factory.createDataSource()
+                try {
+                    assertEquals(C.LENGTH_UNSET.toLong(), period.open(spec))
+                    assertArrayEquals("ab".toByteArray(), DataSourceUtil.readExactly(period, 2))
+                } finally {
+                    period.close()
+                }
+            }
+
+            readPrefix()
+            quality = FfiAudioQualityProfile.LosslessFlac
+            token = "renewed"
+            factory.setTimeOffsetOverride("song-1", 136)
+            readPrefix()
+            factory.setTimeOffsetOverride("song-1", 0)
+            factory.setTimeOffsetOverride("song-1", 143)
+            readPrefix()
+            readPrefix()
+
+            assertEquals(
+                listOf("opus", "opus&timeOffset=136", "opus&timeOffset=143", "raw"),
+                server.requests.map { it.path.substringAfter("format=") },
+            )
+            assertEquals(listOf("first", "renewed", "renewed", "renewed"), server.requests.map { it.headers["authorization"] })
         }
     }
 
