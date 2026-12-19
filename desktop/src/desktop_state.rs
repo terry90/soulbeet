@@ -2885,6 +2885,12 @@ fn truncate_error_text(text: &str, max_chars: usize) -> String {
     format!("{}...", prefix.trim_end())
 }
 
+/// A mix that is still being prepared has no local playlist yet: only that one goes to
+/// Discover. A synced mix keeps the same `mix:<slug>` id and opens like a playlist.
+fn mix_opens_in_discover(playlist_id: &str, is_local_playlist: bool) -> bool {
+    playlist_id.starts_with("mix:") && !is_local_playlist
+}
+
 /// Parses a Soulbeet server error body (Dioxus `ErrorPayload` JSON or raw text) and flags
 /// `already_running` so callers can attach cleanly to an in-flight discovery run.
 fn parse_server_error_message(body: &str, status: u16) -> (String, bool) {
@@ -3021,7 +3027,12 @@ impl DesktopStudio {
     }
 
     pub fn open_playlist_detail(&mut self, playlist_id: String) {
-        if playlist_id.starts_with("mix:") {
+        let is_local = self
+            .playlists
+            .peek()
+            .iter()
+            .any(|p| p.playlist.id == playlist_id);
+        if mix_opens_in_discover(&playlist_id, is_local) {
             self.selected_playlist_id.set(None);
             self.selected_album_id.set(None);
             self.selected_artist_id.set(None);
@@ -11646,6 +11657,14 @@ mod tests {
             format_core_share_error(&CoreError::InvalidInput("Select a recipient".into())),
             "Select a recipient"
         );
+    }
+
+    #[test]
+    fn only_a_mix_without_a_local_playlist_opens_in_discover() {
+        assert!(mix_opens_in_discover("mix:rainy_day", false));
+        assert!(!mix_opens_in_discover("mix:rainy_day", true));
+        assert!(!mix_opens_in_discover("pl-1", false));
+        assert!(!mix_opens_in_discover("pl-1", true));
     }
 
     #[test]
