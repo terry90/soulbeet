@@ -5544,6 +5544,9 @@
     .\[\@media\(hover\:none\)\]\:h-9 {
       height: calc(var(--spacing) * 9);
     }
+    .\[\@media\(hover\:none\)\]\:h-11 {
+      height: calc(var(--spacing) * 11);
+    }
     .\[\@media\(hover\:none\)\]\:min-h-\[34px\] {
       min-height: 34px;
     }
@@ -5552,6 +5555,9 @@
     }
     .\[\@media\(hover\:none\)\]\:w-9 {
       width: calc(var(--spacing) * 9);
+    }
+    .\[\@media\(hover\:none\)\]\:w-11 {
+      width: calc(var(--spacing) * 11);
     }
     .\[\@media\(hover\:none\)\]\:min-w-\[34px\] {
       min-width: 34px;

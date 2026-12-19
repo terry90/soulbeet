@@ -1463,6 +1463,8 @@ dependencies = [
  "client-core",
  "dioxus",
  "dioxus-desktop",
+ "dioxus-html",
+ "dioxus-ssr",
  "directories",
  "libc",
  "libmpv2",
