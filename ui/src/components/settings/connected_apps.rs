@@ -10,6 +10,7 @@ use super::panel::{
 use super::toggle::Toggle;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
+use crate::components::mcp_access::{copy_text_to_clipboard, load_access, Access};
 use crate::{friendly_error, use_i18n, ConfirmModal};
 
 /// The page's origin, `https://music.example.com`. Empty until the first
@@ -32,7 +33,12 @@ pub(super) fn use_browser_origin() -> Signal<String> {
 pub fn ConnectedAppsPanel() -> Element {
     let auth = use_auth();
     let t = use_i18n();
-    let origin = use_browser_origin();
+    let mut access = use_resource(load_access);
+    let status = access.read().clone();
+    let endpoint = match &status {
+        Some(Access::Ready(url) | Access::Local(url)) => Some(url.clone()),
+        _ => None,
+    };
     let mut apps = use_resource(move || async move { auth.call(get_connected_apps()).await });
     let mut error = use_signal(String::new);
     // The app whose switch is being saved, from the click until the list is read again: its box
@@ -73,6 +79,21 @@ pub fn ConnectedAppsPanel() -> Element {
             }),
             Messages { error: error() }
             SettingList {
+                match &status {
+                    None => rsx! { SettingRow { Loading {} } },
+                    Some(Access::Ready(_)) => rsx! {},
+                    Some(local @ Access::Local(_)) => rsx! {
+                        SettingRow { "{local.notice(t)}" }
+                    },
+                    Some(problem) => rsx! {
+                        SettingRow { stack: true,
+                            LoadError {
+                                message: problem.notice(t).to_owned(),
+                                on_retry: move |_| access.restart(),
+                            }
+                        }
+                    },
+                }
                 match &*apps.read() {
                     None => rsx! { SettingRow { Loading {} } },
                     Some(Err(e)) => rsx! {
@@ -83,7 +104,7 @@ pub fn ConnectedAppsPanel() -> Element {
                     Some(Ok(list)) => rsx! {
                         AppList {
                             apps: list.clone(),
-                            origin: origin(),
+                            endpoint: endpoint.clone(),
                             is_admin: auth.is_admin(),
                             saving: saving(),
                             on_allow_delete: move |(grant_id, allowed): (String, bool)| {
@@ -130,12 +151,11 @@ fn enable_admin_message(app_host: &str) -> String {
     current_translator().settings_apps_enable_admin_confirm(app_host)
 }
 
-/// One row per app, or how to connect one. `origin` is the page's, empty
-/// until the browser has it. `saving` is the app whose switch is being saved.
+/// Keep grant controls available even when the OAuth endpoint is unavailable.
 #[component]
 fn AppList(
     apps: Vec<ConnectedApp>,
-    origin: String,
+    endpoint: Option<String>,
     is_admin: bool,
     saving: Option<String>,
     on_allow_delete: EventHandler<(String, bool)>,
@@ -147,11 +167,11 @@ fn AppList(
     let mut pending_enable = use_signal(|| None::<PendingApp>);
     let mut pending_enable_admin = use_signal(|| None::<PendingApp>);
     let mut copied = use_signal(|| false);
-    let mcp_url = format!("{origin}/mcp");
+    let mut copy_failed = use_signal(|| false);
 
     rsx! {
         // Remote MCP endpoint row
-        if !origin.is_empty() {
+        if let Some(mcp_url) = endpoint.as_ref() {
             SettingRow { stack: true,
                 div { class: "min-w-0 space-y-1",
                     p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_apps_mcp_endpoint_title()}" }
@@ -169,12 +189,12 @@ fn AppList(
                         onclick: {
                             let url_copy = mcp_url.clone();
                             move |_| {
-                                if let Ok(js_val) = serde_json::to_string(&url_copy) {
-                                    let _ = dioxus::document::eval(&format!(
-                                        "navigator.clipboard && navigator.clipboard.writeText({js_val})"
-                                    ));
-                                }
-                                copied.set(true);
+                                let url = url_copy.clone();
+                                spawn(async move {
+                                    let ok = copy_text_to_clipboard(&url).await;
+                                    copied.set(ok);
+                                    copy_failed.set(!ok);
+                                });
                             }
                         },
                         if copied() { "{t.settings_common_copied()}" } else { "{t.settings_common_copy()}" }
@@ -183,10 +203,15 @@ fn AppList(
             }
         }
 
+        if copy_failed() {
+            SettingRow { p { role: "alert", "{t.home_onboarding_mcp_copy_failed()}" } }
+        }
         if apps.is_empty() {
-            SettingRow {
-                p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
-                    "{t.settings_apps_empty(&mcp_url)}"
+            if let Some(mcp_url) = endpoint.as_deref() {
+                SettingRow {
+                    p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
+                        "{t.settings_apps_empty(mcp_url)}"
+                    }
                 }
             }
         } else {
@@ -334,27 +359,32 @@ fn AppList(
 mod tests {
     use super::*;
 
-    fn render(apps: Vec<ConnectedApp>, origin: &str) -> String {
-        render_with(apps, origin, false, None)
+    fn render(apps: Vec<ConnectedApp>, endpoint: &str) -> String {
+        render_with(apps, endpoint, false, None)
     }
 
     /// render, with the switch of grant `saving` being saved.
-    fn render_saving(apps: Vec<ConnectedApp>, origin: &str, saving: Option<&str>) -> String {
-        render_with(apps, origin, false, saving)
+    fn render_saving(apps: Vec<ConnectedApp>, endpoint: &str, saving: Option<&str>) -> String {
+        render_with(apps, endpoint, false, saving)
     }
 
     fn render_with(
         apps: Vec<ConnectedApp>,
-        origin: &str,
+        endpoint: &str,
         is_admin: bool,
         saving: Option<&str>,
     ) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |(apps, origin, is_admin, saving): (Vec<ConnectedApp>, String, bool, Option<String>)| {
+            |(apps, endpoint, is_admin, saving): (
+                Vec<ConnectedApp>,
+                String,
+                bool,
+                Option<String>,
+            )| {
                 rsx! {
                     AppList {
                         apps,
-                        origin,
+                        endpoint: (!endpoint.is_empty()).then_some(endpoint),
                         is_admin,
                         saving,
                         on_allow_delete: |_| {},
@@ -363,7 +393,12 @@ mod tests {
                     }
                 }
             },
-            (apps, origin.to_string(), is_admin, saving.map(str::to_string)),
+            (
+                apps,
+                endpoint.to_string(),
+                is_admin,
+                saving.map(str::to_string),
+            ),
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
@@ -406,7 +441,7 @@ mod tests {
         // 1_800_000_000 is 2027-01-15T08:00:00Z
         let html = render(
             vec![app(true, None, true, Some(1_800_000_000))],
-            "https://music.example.com",
+            "https://music.example.com/mcp",
         );
         // dioxus-ssr escapes text with askama_escape (dioxus-ssr 0.7.4 src/renderer.rs:197),
         // which writes a quote as &#34; (askama_escape 0.13.0 src/html.rs:64,113)
@@ -425,10 +460,10 @@ mod tests {
     #[test]
     fn the_switch_being_saved_takes_no_click() {
         let apps = || vec![app(true, None, false, None)];
-        let html = render_saving(apps(), "https://music.example.com", Some("g1"));
+        let html = render_saving(apps(), "https://music.example.com/mcp", Some("g1"));
         let switch_el = crate::opening_tag(&html, "role=\"switch\"");
         assert!(switch_el.contains("disabled=true"), "{switch_el}");
-        let html = render(apps(), "https://music.example.com");
+        let html = render(apps(), "https://music.example.com/mcp");
         let switch_el = crate::opening_tag(&html, "role=\"switch\"");
         assert!(!switch_el.contains("disabled=true"), "{switch_el}");
     }
@@ -437,7 +472,7 @@ mod tests {
     fn another_users_app_has_no_switch_for_the_admin() {
         let html = render(
             vec![app(false, Some("bob"), false, None)],
-            "https://music.example.com",
+            "https://music.example.com/mcp",
         );
         assert!(
             html.contains("(bob)") && html.contains("Never used") && html.contains("Disconnect")
@@ -446,8 +481,17 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_address_never_offers_a_relative_mcp_url() {
+        let html = render(vec![], "");
+        assert!(!html.contains("/mcp"));
+        assert!(!html.contains("Copy"));
+        let grants = render(vec![app(true, None, false, None)], "");
+        assert!(grants.contains("Disconnect"));
+    }
+
+    #[test]
     fn no_apps_says_how_to_connect_one() {
-        let html = render(vec![], "https://music.example.com");
+        let html = render(vec![], "https://music.example.com/mcp");
         assert!(html.contains(
             "No app is connected. Add https://music.example.com/mcp as a remote MCP server in your AI assistant to connect one."
         ));
@@ -457,13 +501,18 @@ mod tests {
     fn admin_sees_admin_library_access_toggle_on_own_apps_only() {
         let mut own = app(true, None, false, None);
         own.allow_admin = true;
-        let html_user = render_with(vec![own.clone()], "https://music.example.com", false, None);
+        let html_user = render_with(
+            vec![own.clone()],
+            "https://music.example.com/mcp",
+            false,
+            None,
+        );
         assert!(!html_user.contains("Admin library access (all users"));
-        let html_admin = render_with(vec![own], "https://music.example.com", true, None);
+        let html_admin = render_with(vec![own], "https://music.example.com/mcp", true, None);
         assert!(html_admin.contains("Admin library access (all users&#39; folders)"));
 
         let other = app(false, Some("bob"), false, None);
-        let html_other = render_with(vec![other], "https://music.example.com", true, None);
+        let html_other = render_with(vec![other], "https://music.example.com/mcp", true, None);
         assert!(!html_other.contains("Admin library access (all users"));
     }
 }

@@ -10,6 +10,7 @@ pub mod library_care;
 pub mod login;
 pub mod logo;
 pub mod lossy_chip;
+mod mcp_access;
 pub mod mix_sleeve_card;
 pub mod modal;
 pub mod multi_listener_guard_modal;

@@ -1,104 +1,15 @@
 use super::{copy_text_to_clipboard, McpClient, COPY_FEEDBACK_MS, SECONDARY_BTN_CLASS};
-use crate::{use_i18n, IconCheck, IconCopy, IconShieldAlert, Translator};
-use dioxus::fullstack::reqwest::Url;
+use crate::components::mcp_access::{load_access, Access};
+use crate::{use_i18n, IconCheck, IconCopy, IconShieldAlert};
 use dioxus::prelude::*;
-use std::net::IpAddr;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Access {
-    Ready(String),
-    Local(String),
-    Disabled,
-    Blocked,
-    Insecure,
-    Unavailable,
-}
 
 impl Access {
-    fn from_metadata(status: u16, body: &serde_json::Value) -> Self {
-        match (status, body["error"].as_str()) {
-            (404, Some("mcp_disabled")) => return Self::Disabled,
-            (503, Some("mcp_unavailable")) => return Self::Blocked,
-            (403, Some("https_required")) => return Self::Insecure,
-            (200, None) => {}
-            _ => return Self::Unavailable,
-        }
-        let Some(resource) = body["resource"].as_str() else {
-            return Self::Unavailable;
-        };
-        let Ok(url) = Url::parse(resource) else {
-            return Self::Unavailable;
-        };
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.path() != "/mcp"
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.as_str() != resource
-        {
-            return Self::Unavailable;
-        }
-        let Some(host) = url.host_str() else {
-            return Self::Unavailable;
-        };
-        let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
-        let loopback = host == "localhost" || ip.is_some_and(|addr| addr.is_loopback());
-        if url.scheme() != "https" && !(loopback && url.scheme() == "http") {
-            return Self::Insecure;
-        }
-        let local = match ip {
-            Some(IpAddr::V4(addr)) => addr.is_private() || addr.is_link_local(),
-            Some(IpAddr::V6(addr)) => addr.is_unique_local() || addr.is_unicast_link_local(),
-            None => !host.contains('.') || host.ends_with(".local") || host.ends_with(".home.arpa"),
-        };
-        if local || loopback {
-            Self::Local(resource.to_owned())
-        } else {
-            Self::Ready(resource.to_owned())
-        }
-    }
-
     fn endpoint(&self, client: McpClient) -> Option<&str> {
         match self {
             Self::Ready(url) => Some(url),
             Self::Local(url) if client == McpClient::Cursor => Some(url),
             _ => None,
         }
-    }
-
-    fn notice(&self, t: Translator) -> &'static str {
-        match self {
-            Self::Disabled => t.home_onboarding_mcp_off_warning(),
-            Self::Blocked => t.home_onboarding_mcp_security_warning(),
-            Self::Local(_) => t.home_onboarding_mcp_local_warning(),
-            Self::Insecure => t.home_onboarding_mcp_http_warning(),
-            Self::Unavailable | Self::Ready(_) => t.home_onboarding_mcp_unavailable(),
-        }
-    }
-}
-
-// OAuth can pin an address different from the one used to browse the library.
-async fn load_access() -> Access {
-    let request = document::eval(
-        r#"
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
-        try {
-            const response = await fetch("/.well-known/oauth-protected-resource/mcp", {
-                credentials: "omit", redirect: "error", mode: "same-origin",
-                cache: "no-store", signal: controller.signal,
-            });
-            return [response.status, await response.json()];
-        } catch {
-            return [0, null];
-        } finally {
-            clearTimeout(timer);
-        }
-        "#,
-    );
-    match request.join::<(u16, serde_json::Value)>().await {
-        Ok((status, body)) => Access::from_metadata(status, &body),
-        Err(_) => Access::Unavailable,
     }
 }
 

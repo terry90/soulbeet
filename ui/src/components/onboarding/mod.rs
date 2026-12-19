@@ -1,5 +1,6 @@
 //! Empty-library onboarding workbench, warming-up ribbon, and dismissed strip.
 
+use crate::components::mcp_access::copy_text_to_clipboard;
 use dioxus::prelude::*;
 use shared::library_import::LibraryImportMode;
 
@@ -259,63 +260,6 @@ pub fn step_disk_mode(
         (idx + ORDER.len() - 1) % ORDER.len()
     };
     ORDER[next_idx]
-}
-
-/// Copies text using the async Clipboard API on secure origins and a synchronous
-/// hidden-textarea `execCommand('copy')` fallback on plain `http://` LAN homelabs.
-async fn copy_text_to_clipboard(text: &str) -> bool {
-    let Ok(js_val) = serde_json::to_string(text) else {
-        return false;
-    };
-    let script = format!(
-        r#"
-        return (async () => {{
-            let ok = false;
-            try {{
-                const val = {js_val};
-                if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
-                    try {{
-                        await navigator.clipboard.writeText(val);
-                        ok = true;
-                    }} catch (_err) {{
-                        ok = false;
-                    }}
-                }}
-                if (!ok) {{
-                    const prev = document.activeElement;
-                    const ta = document.createElement("textarea");
-                    try {{
-                        ta.value = val;
-                        ta.setAttribute("readonly", "");
-                        ta.style.position = "fixed";
-                        ta.style.left = "-9999px";
-                        ta.style.top = "0";
-                        ta.style.opacity = "0";
-                        document.body.appendChild(ta);
-                        ta.focus();
-                        ta.select();
-                        ta.setSelectionRange(0, val.length);
-                        ok = !!document.execCommand("copy");
-                    }} catch (_err) {{
-                        ok = false;
-                    }} finally {{
-                        ta.remove();
-                        if (prev && typeof prev.focus === "function") {{
-                            prev.focus();
-                        }}
-                    }}
-                }}
-            }} catch (_err) {{
-                ok = false;
-            }}
-            return ok;
-        }})();
-        "#
-    );
-    dioxus::document::eval(&script)
-        .join::<bool>()
-        .await
-        .unwrap_or(false)
 }
 
 fn focus_element_by_id(id: &str) {

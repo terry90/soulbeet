@@ -445,6 +445,7 @@ test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Conn
 
   await panel.getByRole('button', { name: 'Connected Apps', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\?tab=account/);
+  await expect(page.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
 });
 
 test('unavailable and loopback addresses stay hidden from hosted assistants', async ({
