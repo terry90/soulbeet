@@ -80,7 +80,7 @@ internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): Lis
 
 internal fun useSideBySidePlayer(width: Dp, height: Dp, sideInset: Dp, verticalInsets: Dp): Boolean {
     if (width < 560.dp || height >= 480.dp || width < height * 1.25f) return false
-    // At 150% text the toolbar and stacked remote player need 271 dp before system bars.
+    // At 150% text the toolbar and stacked remote player use about 265 dp before system bars.
     // Keep room for a library row even when the cutout leaves less than 260 dp per half.
     return height - verticalInsets < 360.dp || width - sideInset * 2 >= 520.dp
 }

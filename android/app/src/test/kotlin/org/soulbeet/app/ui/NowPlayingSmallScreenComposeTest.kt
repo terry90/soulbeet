@@ -311,6 +311,50 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.runOnIdle { assertEquals(1, requests) }
     }
 
+    private fun checkRemotePlayer(case: String, playback: MediaPlaybackUiState, name: String = "Studio PC", scale: Float = 1f) {
+        val snapshot = buildPlaybackSnapshotFromState(
+            playback, 21_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
+        ).copy(coverArtId = "")
+        val device = FfiConnectDevice("desk", name, FfiDevicePlatform.DESKTOP, true, 100L, snapshot)
+        showPlayer(
+            scale,
+            playingState.copy(
+                connectState = FfiConnectState(true, listOf(device), "desk", mapOf("desk" to snapshot)),
+                controlledDeviceId = "desk",
+            ),
+        )
+        val description = if (playback.isPlaying) "Listening on $name" else "Controlling $name"
+        composeRule.onNodeWithContentDescription(description).assertIsDisplayed()
+        composeRule.onNodeWithText(name, ignoreCase = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Devices").assertIsDisplayed()
+        composeRule.onNodeWithText("Play here").assertIsDisplayed()
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), "remote-$case") }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun remotePlayerShowsTheDeviceAlongsidePlayHere() {
+        checkRemotePlayer("playing", playingState.playback.copy(isPlaying = true))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun pausedRemotePlayerKeepsTheDeviceVisible() {
+        checkRemotePlayer("paused", playingState.playback)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun idleRemotePlayerKeepsTheDeviceVisible() {
+        checkRemotePlayer("idle", MediaPlaybackUiState())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun longDeviceNameLeavesRoomForPlayHere() {
+        checkRemotePlayer("long-name", playingState.playback, "Recording studio in the upstairs bedroom", 1.5f)
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "w800dp-h260dp-xhdpi")
     fun remoteLandscapeKeepsSeekAndVolumeReachableWithTransportPinned() {
@@ -325,6 +369,7 @@ class NowPlayingSmallScreenComposeTest {
                 controlledDeviceId = "desk",
             ),
         )
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), "remote-landscape-device") }
         val sliders = composeRule.onAllNodes(
             SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
             useUnmergedTree = true,

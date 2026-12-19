@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -116,6 +115,7 @@ import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
@@ -133,7 +133,6 @@ import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
-import org.soulbeet.app.ui.screens.devicePlatformIcon
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
@@ -1467,72 +1466,21 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val compactDevice = maxWidth <= 300.dp
-        val showConnect = !state.config.offlineOnly && !compactDevice
+        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
         val compact = maxWidth < 240.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
             if (controlledDevice != null) {
-                val deviceLabel = if (pb.isPlaying) {
-                    stringResource(R.string.android_player_listening_on, controlledDevice.name)
-                } else {
-                    stringResource(R.string.android_player_controlling, controlledDevice.name)
-                }
-                Row(
+                PlaybackDeviceLabel(
+                    device = controlledDevice,
+                    playing = pb.isPlaying,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                        .background(colors.leafSurface)
+                        .clip(SoulbeetShapes.sm)
                         .clickable(role = Role.Button, onClick = onOpenConnect)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = devicePlatformIcon(controlledDevice.platform),
-                        contentDescription = null,
-                        tint = colors.leafText,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    if (pb.isPlaying) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.leafGlow),
-                        )
-                    }
-                    Box(Modifier.weight(1f).clearAndSetSemantics { contentDescription = deviceLabel }) {
-                        Text(
-                            text = if (compactDevice) controlledDevice.name else deviceLabel,
-                            style = type.monoXs,
-                            color = colors.leafText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val devices = stringResource(R.string.android_player_devices)
-                    if (compactDevice) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = devices,
-                            tint = colors.leafText,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else {
-                        Text(
-                            text = devices.uppercase(),
-                            style = type.monoXs,
-                            color = colors.leafText.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 104.dp),
-                        )
-                    }
-                }
-                HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
+                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
+                )
             }
 
             val expand = remember { MutableInteractionSource() }
@@ -1617,7 +1565,7 @@ internal fun MiniPlayer(
                             Text(
                                 text = pb.artist.ifBlank {
                                     if (controlledDevice != null) {
-                                        stringResource(R.string.android_app_tap_play_remote, controlledDevice.name)
+                                        stringResource(R.string.android_player_pick_track)
                                     } else {
                                         ""
                                     }

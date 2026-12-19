@@ -45,14 +45,11 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -64,7 +61,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -134,7 +130,9 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackSeekBar
+import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
@@ -146,14 +144,6 @@ import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.ENDLESS_FEEL_TIGHT
 import kotlin.math.roundToInt
-
-internal fun devicePlatformIcon(platform: FfiDevicePlatform): ImageVector =
-    when (platform) {
-        FfiDevicePlatform.DESKTOP -> Icons.Filled.Computer
-        FfiDevicePlatform.WEB -> Icons.Filled.Language
-        FfiDevicePlatform.ANDROID -> Icons.Filled.Smartphone
-        FfiDevicePlatform.ANDROID_AUTO -> Icons.Filled.DirectionsCar
-    }
 
 @Composable
 internal fun localizedDevicePlatformLabel(platform: FfiDevicePlatform): String =
@@ -474,10 +464,12 @@ fun NowPlayingSheet(
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
                             .clip(SoulbeetShapes.xs)
                             .clickable(enabled = pb.currentTrackId != null || isRemote, onClick = onClickPlayingFrom)
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
@@ -493,13 +485,15 @@ fun NowPlayingSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = (pb.sourceLabel ?: pb.album.ifBlank { stringResource(R.string.android_player_source_library) }).uppercase(),
-                            style = type.monoSm,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (!isRemote) {
+                            Text(
+                                text = (pb.sourceLabel ?: pb.album.ifBlank { stringResource(R.string.android_player_source_library) }).uppercase(),
+                                style = type.monoSm,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
                     if (!isRemote) {
@@ -566,51 +560,20 @@ fun NowPlayingSheet(
                 }
             }
 
-            val remoteBanner: @Composable () -> Unit = {
-                // Mint Remote Control Banner inside NowPlayingSheet
+            val remoteDeviceRow: @Composable () -> Unit = {
                 if (controlledDevice != null) {
                     Surface(
                         onClick = onOpenConnect,
-                        color = colors.leafSurface,
+                        color = Color.Transparent,
                         shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = devicePlatformIcon(controlledDevice.platform),
-                                contentDescription = null,
-                                tint = colors.leafText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            if (pb.isPlaying) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.leafGlow),
-                                )
-                            }
-                            Text(
-                                text = if (pb.isPlaying) {
-                                    stringResource(R.string.android_player_listening_on, controlledDevice.name)
-                                } else {
-                                    stringResource(R.string.android_player_controlling, controlledDevice.name)
-                                },
-                                style = type.monoSm,
-                                color = colors.leafText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            PlaybackDeviceLabel(controlledDevice, pb.isPlaying, Modifier.weight(1f))
                             Surface(
                                 onClick = onClaimActiveDevice,
                                 color = colors.leafSolid,
@@ -638,7 +601,7 @@ fun NowPlayingSheet(
                     .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
                 if (!landscape) header()
-                if (!scrollRemoteControls) remoteBanner()
+                if (!scrollRemoteControls) remoteDeviceRow()
 
                 // Keep explanations out of the small square cover and out of the scrolling
                 // content, so they stay readable even after scrolling to the audio badge.
@@ -1012,7 +975,7 @@ fun NowPlayingSheet(
                     )
                 }
                 val detailsSection: @Composable () -> Unit = {
-                    if (scrollRemoteControls) remoteBanner()
+                    if (scrollRemoteControls) remoteDeviceRow()
                     if (!artBesideTitle && !detailsUnderCover) trackInfo()
                     scrubberAndCuration()
                     if (scrollRemoteControls) volumeControls()
@@ -1105,7 +1068,8 @@ fun NowPlayingSheet(
                     }
                     val showQueueCount = !(!isRemote && state.isLoadingQueue && queueCount == 0)
                     NowPlayingUtilityStrip(
-                        deviceLabel = controlledDevice?.name,
+                        // Keep the name pinned only when the device row scrolls away.
+                        deviceLabel = if (scrollRemoteControls) controlledDevice?.name else null,
                         isRemote = isRemote,
                         isConnectConnected = state.connectState?.connected == true,
                         showLyricsPanel = state.showLyricsPanel,

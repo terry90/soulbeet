@@ -159,6 +159,17 @@ Change tracks twice and return twice, then restart the app. Check the queue, pla
 
 ### Checking the Android player layout
 
+On pull requests, the Android test job publishes an **android-player-states** artifact. Open the HTML file to compare the rendered controls, including other devices, playback states, long names, large text and touch feedback. Each image opens at full size. Add each new visual state to `MiniPlayerStatesTest` or `NowPlayingSmallScreenComposeTest` alongside the component change.
+
+To generate the gallery from the repository root with the Android bindings installed, use an empty output folder so old captures cannot enter a new comparison.
+
+```bash
+mkdir -p android/app/build
+export SOULBEET_SCREENSHOT_DIR="$(mktemp -d "$PWD/android/app/build/player-states.XXXXXXXX")"
+(cd android && ./gradlew :app:testDebugUnitTest --rerun --tests '*MiniPlayerStatesTest' --tests '*NowPlayingSmallScreenComposeTest')
+python3 scripts/android_ui_gallery.py "$SOULBEET_SCREENSHOT_DIR"
+```
+
 Run `./gradlew :app:testDebugUnitTest --tests '*NowPlayingSmallScreenComposeTest' --tests '*PlaybackSeekBarTest' --tests '*LocalizationOverflowComposeTest'` in `android/`. Set `SOULBEET_SCREENSHOT_DIR` to an absolute directory to save the full player test windows.
 
 Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. With three-button navigation on the side, tap the center of the gear and verify that Settings opens.
