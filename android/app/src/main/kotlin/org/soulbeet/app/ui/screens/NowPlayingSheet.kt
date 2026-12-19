@@ -259,6 +259,20 @@ private fun ArtworkOverDetailsLayout(
     }
 }
 
+@Composable
+internal fun PlayerSheetSystemBars() {
+    // The sheet has its own window. Its dark canvas needs light system icons
+    // even when Android is using a light theme.
+    val sheetView = LocalView.current
+    LaunchedEffect(sheetView) {
+        val window = (sheetView.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, sheetView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+    }
+}
+
 /**
  * Full-Screen Draggable Now Playing Sheet with thumb-zone ergonomics, adaptive radial artwork glow
  * (pure Compose `Brush.radialGradient`, zero heavy blur), swipe-to-skip artwork, tappable codec
@@ -378,16 +392,7 @@ fun NowPlayingSheet(
         scrimColor = colors.scrim,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        // The sheet has its own window. Its dark canvas needs light system icons
-        // even when Android is using a light theme.
-        val sheetView = LocalView.current
-        LaunchedEffect(sheetView) {
-            val window = (sheetView.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
-            WindowCompat.getInsetsController(window, sheetView).apply {
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
-            }
-        }
+        PlayerSheetSystemBars()
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -1703,10 +1708,12 @@ private fun UpNextQueueSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        PlayerSheetSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
@@ -2329,10 +2336,12 @@ fun ConnectDevicesSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        PlayerSheetSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
