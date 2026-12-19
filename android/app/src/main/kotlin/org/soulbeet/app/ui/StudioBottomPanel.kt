@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -68,8 +70,11 @@ import org.soulbeet.app.ui.components.tabIcon
 private val InactiveTab = Color(0xFFC5BDD7)
 private val SelectedIcon = Color(0xFF9FFBDD)
 
-internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): List<Color> =
-    listOf(tint.copy(alpha = 0.33f).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
+internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): List<Color> {
+    // Leave room for the swipe highlight over bright covers.
+    val strength = lerp(0.33f, 0.26f, (2f * tint.luminance() - 1f).coerceIn(0f, 1f))
+    return listOf(tint.copy(alpha = strength).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
+}
 
 @Composable
 internal fun StudioBottomPanel(
@@ -117,18 +122,19 @@ internal fun StudioBottomPanel(
         }
         val safe = WindowInsets.navigationBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         val content = Modifier.fillMaxWidth()
-        if (showPlayer && maxWidth >= 560.dp && maxHeight < 480.dp && maxWidth >= maxHeight * 1.25f) {
-            // Mirror a one-sided camera cutout so the two halves meet at the screen center.
-            val direction = LocalLayoutDirection.current
-            val insets = safe.asPaddingValues()
-            val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
+        // Mirror a one-sided camera cutout so the two halves meet at the screen center.
+        val direction = LocalLayoutDirection.current
+        val insets = safe.asPaddingValues()
+        val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
+        if (showPlayer && maxWidth - margin * 2 >= 560.dp && maxHeight < 480.dp && maxWidth >= maxHeight * 1.25f) {
             Row(
                 modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
-                    .padding(horizontal = margin, vertical = 3.dp)
+                    .padding(horizontal = margin)
                     .testTag("WidePlayerContent"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) { player { swatch = it } }
+                // The seek target already includes space below the rail.
+                Box(Modifier.weight(1f).padding(top = 6.dp)) { player { swatch = it } }
                 VerticalDivider(Modifier.height(52.dp).testTag("PlayerDivider"), color = colors.borderDefault)
                 SoulbeetBottomNavigationBar(selectedTab, onSelectTab, Modifier.weight(1f))
             }

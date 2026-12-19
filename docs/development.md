@@ -165,6 +165,8 @@ Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 59
 
 Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no song, only the tabs should remain.
 
+On the mini-player, hold a sideways swipe from the title across Play. The whole row should stay highlighted, even if you reverse direction. Return to the start and release. The song and queue should stay put. Repeat from Play and finish a left swipe to advance once. Check that dragging the seek bar never lights the song row. With a mouse, point at the cover, each button and the empty space between them. The empty space should stay clear. Repeat at 560 × 320 with three-button navigation and 150% text to check the space for the title.
+
 ## Refreshing the screenshots
 
 The pictures in [screenshots](../screenshots) (`home.png`, `onboarding.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
