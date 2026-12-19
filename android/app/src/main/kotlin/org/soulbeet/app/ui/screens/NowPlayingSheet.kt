@@ -2332,6 +2332,7 @@ fun ConnectDevicesSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surfaceHigh,
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,

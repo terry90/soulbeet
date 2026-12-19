@@ -35,6 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -283,6 +284,31 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.onNodeWithText("Try Again").performScrollTo().assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, lyricRequests) }
         assertTransportOnScreen("landscape-lyrics-retry")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w800dp-h320dp-xhdpi")
+    fun landscapeDevicePickerShowsReconnectWithoutDraggingTheSheet() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        var requests = 0
+        composeRule.setContent {
+            SoulbeetTheme {
+                ConnectDevicesSheet(
+                    state = playingState,
+                    onDismiss = {},
+                    onReconnect = { requests++ },
+                    onControlRemote = {},
+                    onUseLocal = {},
+                    onClaimActive = {},
+                    onTransferTo = {},
+                    onRenameDevice = {},
+                )
+            }
+        }
+        val reconnect = composeRule.onNodeWithText("Reconnect")
+        assertFullyVisible(reconnect)
+        reconnect.performClick()
+        composeRule.runOnIdle { assertEquals(1, requests) }
     }
 
     @Test
