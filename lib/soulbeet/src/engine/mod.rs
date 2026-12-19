@@ -18,12 +18,13 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+use crate::knowledge::normalize_mbid;
 use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
-    canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
-    EngineState, KnownMusic, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts,
-    SignalReport, SourceErrors, TrackRef, UserMusicProfile,
+    artist_drop_factor, canonical_album_name, fold_name, Candidate, CandidateSet,
+    CandidateSnapshot, EngineReport, EngineState, KnownMusic, PipelineReport, ProfileConfig,
+    ProfileSummary, RecordingFacts, SignalReport, SourceErrors, TrackRef, UserMusicProfile,
 };
 
 pub use taste::{build_profile, weekly_rotation_seed, ProfileBuild};
@@ -31,20 +32,9 @@ pub use taste::{build_profile, weekly_rotation_seed, ProfileBuild};
 /// Keeps one signal from crowding out the others in the blend.
 pub const MAX_CANDIDATES_PER_SIGNAL: usize = 500;
 /// 15 minutes: a generator still running then is given up on for this run.
-const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
+pub(crate) const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
 /// Facts are read for this many candidates per one wanted, the best scored first.
 const ENRICHED_PER_WANTED: usize = 3;
-/// The score multiplier for an artist the user dropped `drops` discovery tracks of,
-/// `None` when the artist is no longer recommended. One drop can be about the track;
-/// two or more are about the artist.
-fn artist_drop_factor(drops: u32) -> Option<f64> {
-    match drops {
-        0 | 1 => Some(1.0),
-        2 => Some(0.5),
-        3 => Some(0.25),
-        _ => None,
-    }
-}
 
 /// Lowers the candidates of artists the user keeps dropping and removes those of
 /// artists dropped four times or more. Returns (lowered, removed).
@@ -426,6 +416,7 @@ impl<'a> Resolver<'a> {
         name: &str,
         errors: &mut SourceErrors,
     ) {
+        *mbid = mbid.as_deref().and_then(normalize_mbid);
         if mbid.is_some() {
             return;
         }
@@ -439,6 +430,7 @@ impl<'a> Resolver<'a> {
         }
         match self.knowledge.resolve_artist(name).await {
             Ok(answer) => {
+                let answer = answer.as_deref().and_then(normalize_mbid);
                 mbid.clone_from(&answer);
                 self.answers.insert(key, answer);
             }
