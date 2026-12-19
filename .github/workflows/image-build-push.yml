@@ -191,10 +191,11 @@ jobs:
           build-args: |
             TIER=${{ matrix.tier }}
             BUILD_ID=${{ steps.commit.outputs.sha }}
-          cache-from: |
-            type=gha,scope=${{ github.workflow }}-${{ matrix.platform }}-${{ matrix.tier }}
-            type=gha,scope=${{ github.workflow }}-${{ matrix.platform }}-rust
-          cache-to: type=gha,mode=max,scope=${{ github.workflow }}-${{ matrix.platform }}-${{ matrix.tier }}
+          # A fixed scope name: in a run that release.yml calls, github.workflow
+          # is "Release", so a name built from it kept the release build from
+          # reading the cache of the master build of the same commit.
+          cache-from: type=gha,scope=image-${{ matrix.platform }}-${{ matrix.tier }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.platform }}-${{ matrix.tier }}
 
       # Per-tier smoke test on both arches: each job runs on a native runner
       # of its platform, and wheels and native libs differ per arch. The

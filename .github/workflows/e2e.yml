@@ -86,8 +86,7 @@ jobs:
           # it runs with a BUILD_ID build arg this one does not pass, so the
           # app build and the layers after it are built here.
           cache-from: |
-            type=gha,scope=Build and Push Docker Image-linux/amd64-light
-            type=gha,scope=Build and Push Docker Image-linux/amd64-rust
+            type=gha,scope=image-linux/amd64-light
             type=gha,scope=e2e
           # Only the main leg writes the cache, so the two legs never race
           # on one scope.
