@@ -34,6 +34,65 @@ use crate::desktop_state::{
 };
 
 #[component]
+fn DiscoveryHeader(
+    discovery_off: bool,
+    is_generating: bool,
+    syncing: bool,
+    offline_only: bool,
+    on_refresh: EventHandler<()>,
+    on_settings: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "flex flex-wrap items-center justify-between gap-3",
+            div {
+                h1 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
+                    "{t.discover_title()}"
+                }
+                if discovery_off {
+                    p { id: "discovery-disabled", class: "text-[12px] text-beet-text-secondary mt-0.5",
+                        "{t.discover_desktop_disabled()}"
+                    }
+                } else {
+                    p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
+                        "{t.discover_desktop_subtitle()}"
+                    }
+                }
+            }
+            div { class: "flex items-center gap-2",
+                button {
+                    r#type: "button",
+                    disabled: is_generating || syncing || offline_only || discovery_off,
+                    aria_describedby: if discovery_off { Some("discovery-disabled") } else { None },
+                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
+                    onclick: move |_| on_refresh.call(()),
+                    IconRefreshCw {
+                        size: 14,
+                        class: if is_generating || syncing { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                    }
+                    span {
+                        if is_generating {
+                            "{t.discover_refreshing()}"
+                        } else if syncing {
+                            "{t.discover_syncing()}"
+                        } else {
+                            "{t.discover_refresh_discovery()}"
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
+                    onclick: move |_| on_settings.call(()),
+                    IconSettings { size: 14 }
+                    span { "{t.nav_settings()}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn DiscoverView() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
@@ -176,44 +235,13 @@ pub fn DiscoverView() -> Element {
         div { class: "p-6 space-y-8 max-w-6xl mx-auto",
             // Discover Header + Inline Discovery Refresh Progress
             header { class: "space-y-3",
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    div {
-                        h1 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                            "{t.discover_title()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "{t.discover_desktop_subtitle()}"
-                        }
-                    }
-                    div { class: "flex items-center gap-2",
-                        button {
-                            r#type: "button",
-                            disabled: is_generating || sync_st.syncing || offline_only || discovery_off,
-                            title: if discovery_off { t.discover_disabled_short_banner() } else { "" },
-                            class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
-                            onclick: move |_| studio.refresh_discovery(),
-                            IconRefreshCw {
-                                size: 14,
-                                class: if is_generating || sync_st.syncing { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
-                            }
-                            span {
-                                if is_generating {
-                                    "{t.discover_refreshing()}"
-                                } else if sync_st.syncing {
-                                    "{t.discover_syncing()}"
-                                } else {
-                                    "{t.discover_refresh_discovery()}"
-                                }
-                            }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
-                            onclick: move |_| studio.active_section.set(StudioNavSection::Settings),
-                            IconSettings { size: 14 }
-                            span { "{t.nav_settings()}" }
-                        }
-                    }
+                DiscoveryHeader {
+                    discovery_off,
+                    is_generating,
+                    syncing: sync_st.syncing,
+                    offline_only,
+                    on_refresh: move |_| studio.refresh_discovery(),
+                    on_settings: move |_| studio.active_section.set(StudioNavSection::Settings),
                 }
 
                 // Sub-navigation strip matching Web (`For You` | `Play a Mood` | `Living Mixes` | `Your Sound`)
@@ -619,8 +647,10 @@ pub fn DiscoverView() -> Element {
                         p { class: "text-[14px] font-medium text-beet-text-secondary",
                             "{t.discover_desktop_all_caught_up()}"
                         }
-                        p { class: "text-[12px] text-beet-text-tertiary",
-                            "{t.discover_desktop_refresh_hint()}"
+                        if !discovery_off {
+                            p { class: "text-[12px] text-beet-text-tertiary",
+                                "{t.discover_desktop_refresh_hint()}"
+                            }
                         }
                     }
                 } else {
@@ -1219,6 +1249,58 @@ fn DesktopYourSoundView() -> Element {
             on_click_artist: Some(EventHandler::new(move |artist: String| {
                 studio.open_artist_by_name(artist);
             })),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_header_explains_why_refresh_is_disabled() {
+        for (locale, off) in [
+            (Locale::En, false),
+            (Locale::En, true),
+            (Locale::Fr, true),
+            (Locale::De, true),
+            (Locale::Es, true),
+            (Locale::Ru, true),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                |(locale, off): (Locale, bool)| {
+                    soulbeet_i18n::use_provide_i18n(locale);
+                    rsx! {
+                        DiscoveryHeader {
+                            discovery_off: off,
+                            is_generating: false,
+                            syncing: false,
+                            offline_only: false,
+                            on_refresh: |_| {},
+                            on_settings: |_| {},
+                        }
+                    }
+                },
+                (locale, off),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let button = html.split_once("<button").unwrap().1;
+            let button = button.split_once('>').unwrap().0;
+            assert_eq!(button.contains(" disabled="), off, "{html}");
+            assert_eq!(
+                button.contains(r#"aria-describedby="discovery-disabled""#),
+                off
+            );
+            assert_eq!(html.contains(r#"id="discovery-disabled""#), off);
+            let t = Translator(locale);
+            let reason = t.discover_desktop_disabled();
+            assert!(reason.contains(t.settings_tab_discovery()));
+            assert_eq!(
+                html.replace("&#38;", "&").contains(reason),
+                off,
+                "{locale:?}"
+            );
         }
     }
 }

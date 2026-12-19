@@ -565,6 +565,7 @@
   "discover.no_tracks_in_mix": "В этом миксе пока нет готовых треков.",
   "discover.preview_tracks_aria": "Треки микса {title}",
   "discover.desktop_subtitle": "Оценивайте новые рекомендации, настраивайте настроение и управляйте живыми миксами.",
+  "discover.desktop_disabled": "Обзор отключён. Включите его в веб-приложении в разделе «Настройки → Обзор и вкусы».",
   "discover.seasonal_offline_subtitle": "Сезонная подборка с офлайн-доступом.",
   "discover.seasonal_pack_auto_expires": "СЕЗОННЫЙ МИКС · ВРЕМЕННЫЙ",
   "discover.inspect_mix_tracklist": "Открыть список треков",

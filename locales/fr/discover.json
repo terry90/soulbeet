@@ -543,6 +543,7 @@
   "discover.no_tracks_in_mix": "Aucun titre prêt dans ce mix pour l'instant.",
   "discover.preview_tracks_aria": "Titres de {title}",
   "discover.desktop_subtitle": "Triez vos recommandations, créez une ambiance et gérez vos Mix évolutifs.",
+  "discover.desktop_disabled": "La découverte est désactivée. Activez-la dans l’application web sous Paramètres → Découverte et goûts.",
   "discover.seasonal_offline_subtitle": "Pack saisonnier disponible hors ligne.",
   "discover.seasonal_pack_auto_expires": "PACK SAISONNIER · TEMPORAIRE",
   "discover.inspect_mix_tracklist": "Voir les titres du mix",
