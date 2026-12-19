@@ -379,6 +379,7 @@
   "android_library_syncing_tracks": "Syncing tracks...",
   "android_library_no_tracks_match": "No tracks match \"{query}\".",
   "android_library_no_downloads_offline": "No downloads yet. When you're online, download an album or playlist to listen here.",
+  "android_library_open_failed": "Couldn’t open your library on this phone.",
   "android_library_no_tracks_synced": "No tracks synced yet.",
   "android_library_load_more_tracks": "Load more tracks ({loaded} / {total})",
   "android_library_syncing_artists": "Syncing artists...",

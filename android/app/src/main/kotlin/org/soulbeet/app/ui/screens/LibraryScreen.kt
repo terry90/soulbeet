@@ -66,7 +66,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +104,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
+import org.soulbeet.app.ui.components.LibraryRefreshBox
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
@@ -197,8 +197,9 @@ fun LibraryScreen(
             }
     }
 
-    PullToRefreshBox(
+    LibraryRefreshBox(
         isRefreshing = state.isSyncing,
+        libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
         modifier = modifier.fillMaxSize(),
     ) {

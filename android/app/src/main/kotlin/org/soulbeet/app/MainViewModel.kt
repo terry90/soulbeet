@@ -607,6 +607,7 @@ data class ForegroundShareBannerUi(
 data class AppUiState(
     val isBooting: Boolean = true,
     val hasLoadedLibrarySnapshot: Boolean = false,
+    val libraryOpenFailed: Boolean = false,
     val hasLoadedDiscoveryMeta: Boolean = false,
     val hasLoadedCultureProfile: Boolean = false,
     val isCompletingInitialSync: Boolean = false,
@@ -1156,6 +1157,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var freshLocationMixesJob: Job? = null
     private var mixesBoundaryTimerJob: Job? = null
     private var coreDomainSyncJob: Job? = null
+    private var manualSyncJob: Job? = null
     private var mixesDomainSyncJob: Job? = null
     private var weatherMixesCoreSyncJob: Job? = null
     private var discoveryProgressPollJob: Job? = null
@@ -1599,7 +1601,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 core = if (snapshotCfg.isConfigured) {
-                    withContext(Dispatchers.IO) { SoulbeetCoreProvider.awaitOrNull() }
+                    withContext(ioDispatcher) { SoulbeetCoreProvider.initializeOrNull() }
                 } else {
                     null
                 }
@@ -1630,11 +1632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isBooting = false,
-                        hasLoadedLibrarySnapshot = if (it.config.isConfigured && SoulbeetCoreProvider.getOrNull() == null) {
-                            true
-                        } else {
-                            it.hasLoadedLibrarySnapshot
-                        },
+                        libraryOpenFailed = it.config.isConfigured && !it.hasLoadedLibrarySnapshot && core == null,
                     )
                 }
             }
@@ -1945,6 +1943,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        manualSyncJob?.cancel()
         localePreferenceJob?.cancel()
         localePreferenceJob = null
         localeChangeGen.incrementAndGet()
@@ -4408,34 +4407,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerManualSync(forceFull: Boolean = false) {
-        viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            if (core.isOfflineOnly()) {
-                showNotice("Disable Offline Only to sync")
-                return@launch
-            }
+        if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
+        val session = sessionGen.get()
+        manualSyncJob = viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true) }
-            pushWeatherCoordinatesToCore(core, _uiState.value.config)
-            val localeGenBefore = localeChangeGen.get()
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
+            try {
+                val current = coreClientProvider()
+                val core = current ?: withContext(ioDispatcher) { SoulbeetCoreProvider.awaitOrNull() }
+                if (sessionGen.get() != session) return@launch
+                if (core == null) {
+                    _uiState.update { it.copy(libraryOpenFailed = true) }
+                    return@launch
+                }
+                if (current == null || _uiState.value.libraryOpenFailed) {
+                    attachCoreListener(core)
+                    refreshLibrarySnapshot()
+                }
+                if (core.isOfflineOnly()) {
+                    showNotice("Disable Offline Only to sync")
+                    return@launch
+                }
+                pushWeatherCoordinatesToCore(core, _uiState.value.config)
+                val localeGenBefore = localeChangeGen.get()
+                val report = withContext(ioDispatcher) {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
                     SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
                 }
-            }
-            _uiState.update { it.copy(isSyncing = false) }
-            result.fold(
-                onSuccess = { report ->
-                    reconcileLocaleFromCore(core, localeGenBefore)
-                    refreshLibrarySnapshot()
-                    refreshRemoteDiscoveryData()
-                    warmCoverArtInBackground(core)
-                    showNotice("Synced ${report.tracksSynced} tracks · ${report.playlistsSynced} playlists")
-                },
-                onFailure = { err ->
+                if (sessionGen.get() != session) return@launch
+                reconcileLocaleFromCore(core, localeGenBefore)
+                refreshLibrarySnapshot()
+                refreshRemoteDiscoveryData()
+                warmCoverArtInBackground(core)
+                showNotice("Synced ${report.tracksSynced} tracks · ${report.playlistsSynced} playlists")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (sessionGen.get() == session) {
                     showNotice("Sync error: ${err.localizedMessage ?: "unreachable"}", isError = true)
-                },
-            )
+                }
+            } finally {
+                if (sessionGen.get() == session) _uiState.update { it.copy(isSyncing = false) }
+            }
         }
     }
 
@@ -8500,11 +8512,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(debounceMs)
                 if (libraryTracksGen.get() != gen) return@launch
             }
-            val core = SoulbeetCoreProvider.getOrNull()
+            val core = coreClientProvider()
             if (core == null) {
                 if (libraryTracksGen.get() == gen) {
                     _uiState.update {
                         it.copy(
+                            libraryOpenFailed = true,
                             libraryTracksLoading = false,
                             libraryTracksHasMore = false,
                         )
@@ -8512,7 +8525,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
                 runCatching {
                     core.listTracks(
                         query = query,
@@ -10638,6 +10651,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.playback.currentTrackId == activeLocalTrackId
                 state.copy(
                     hasLoadedLibrarySnapshot = true,
+                    libraryOpenFailed = false,
                     quickResume = quickItems,
                     playlists = playlists,
                     artists = artists,

@@ -31,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -49,6 +48,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
+import org.soulbeet.app.ui.components.LibraryRefreshBox
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
@@ -93,8 +93,9 @@ fun HomeScreen(
         partitionDiscoverMixes(state.contextualMixes)
     }
 
-    PullToRefreshBox(
+    LibraryRefreshBox(
         isRefreshing = state.isSyncing,
+        libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
         modifier = modifier.fillMaxSize(),
     ) {

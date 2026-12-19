@@ -267,6 +267,7 @@
     <string name="android_library_no_tracks_match">No tracks match \"%1$s\".</string>
     <string name="android_library_no_tracks_synced">No tracks synced yet.</string>
     <string name="android_library_offline_cache_header">OFFLINE CACHE · %1$s</string>
+    <string name="android_library_open_failed">Couldn’t open your library on this phone.</string>
     <string name="android_library_playing_cached_only">Playing locally cached audio only</string>
     <string name="android_library_playlist_actions_cd">Playlist actions</string>
     <string name="android_library_remove_from_playlist">Remove from playlist</string>

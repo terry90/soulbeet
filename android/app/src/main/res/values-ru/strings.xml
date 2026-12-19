@@ -267,6 +267,7 @@
     <string name="android_library_no_tracks_match">По запросу «%1$s» треки не найдены.</string>
     <string name="android_library_no_tracks_synced">Треки ещё не синхронизированы.</string>
     <string name="android_library_offline_cache_header">ОФЛАЙН-КЭШ · %1$s</string>
+    <string name="android_library_open_failed">Не удалось открыть медиатеку на этом телефоне.</string>
     <string name="android_library_playing_cached_only">Только локально сохранённые треки</string>
     <string name="android_library_playlist_actions_cd">Действия с плейлистом</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>

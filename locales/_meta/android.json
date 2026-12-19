@@ -1822,6 +1822,12 @@
     "context": "Empty tracks state in Offline Only mode",
     "android": "app"
   },
+  "android_library_open_failed": {
+    "slot": "android_empty_state",
+    "max_chars": 90,
+    "context": "Saved library could not be opened on this device. Shown with Retry.",
+    "android": "app"
+  },
   "android_library_no_tracks_synced": {
     "slot": "android_empty_state",
     "max_chars": 48,

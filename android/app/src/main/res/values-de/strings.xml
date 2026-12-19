@@ -267,6 +267,7 @@
     <string name="android_library_no_tracks_match">Keine Titel passend zu „%1$s“.</string>
     <string name="android_library_no_tracks_synced">Noch keine Titel synchronisiert.</string>
     <string name="android_library_offline_cache_header">OFFLINE-CACHE · %1$s</string>
+    <string name="android_library_open_failed">Deine Mediathek lässt sich auf diesem Gerät nicht öffnen.</string>
     <string name="android_library_playing_cached_only">Spielt nur lokal gespeichertes Audio</string>
     <string name="android_library_playlist_actions_cd">Playlist-Aktionen</string>
     <string name="android_library_remove_from_playlist">Aus Playlist entfernen</string>

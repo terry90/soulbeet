@@ -51,8 +51,38 @@ pub async fn open_pool(db_path: &Path) -> CoreResult<SqlitePool> {
         .connect_with(opts)
         .await?;
 
-    MIGRATOR.run(&pool).await?;
+    match MIGRATOR.run(&pool).await {
+        Err(sqlx::migrate::MigrateError::VersionMismatch(20261225000000)) => {
+            upgrade_early_manual_pins(&pool).await?;
+        }
+        result => result?,
+    }
     Ok(pool)
+}
+
+// Two builds shipped the same column with different defaults for existing dynamic pins.
+// Only the original checksum may be upgraded to the exact replacement.
+async fn upgrade_early_manual_pins(pool: &SqlitePool) -> CoreResult<()> {
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE _sqlx_migrations
+         SET checksum = X'77c02df7d6e558b5b59df5c81c54254f9a2c57ee2ab488add9f660b2a1760894de5056d30adf18b730a42ffb32be16e7'
+         WHERE version = 20261225000000 AND success = 1
+           AND checksum = X'e2f03620eaae62105b51047c02e1198e9380f0cbf3c1ebc1a4f710612106bbde74c4c4781e0b46a980adfeff5dac03df'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 1 {
+        sqlx::query(
+            "UPDATE offline_pins SET is_manual = -1
+             WHERE is_manual = 0 AND target_kind IN ('starred', 'weekly_radar', 'seasonal_pack', 'drive_mix')",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    MIGRATOR.run_direct(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub fn now_unix() -> i64 {
@@ -1867,6 +1897,9 @@ pub async fn has_any_sonic_meta(pool: &SqlitePool) -> CoreResult<bool> {
             .await?;
     Ok(exists != 0)
 }
+
+#[cfg(test)]
+mod upgrade_tests;
 
 #[cfg(test)]
 mod tests {

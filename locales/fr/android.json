@@ -379,6 +379,7 @@
   "android_library_syncing_tracks": "Synchronisation des titres...",
   "android_library_no_tracks_match": "Aucun titre ne correspond à « {query} ».",
   "android_library_no_downloads_offline": "Aucun téléchargement. Une fois en ligne, téléchargez un album ou une playlist pour l'écouter ici.",
+  "android_library_open_failed": "Impossible d’ouvrir votre bibliothèque sur ce téléphone.",
   "android_library_no_tracks_synced": "Aucun titre synchronisé pour l'instant.",
   "android_library_load_more_tracks": "Charger plus de titres ({loaded} / {total})",
   "android_library_syncing_artists": "Synchronisation des artistes...",

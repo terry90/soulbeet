@@ -95,6 +95,17 @@ object SoulbeetCoreProvider {
         deferred.complete(null)
     }
 
+    // Let the application finish local migrations even when a short-lived media request times out.
+    suspend fun initializeOrNull(): CoreClient? = initMutex.withLock {
+        instance?.let { return@withLock it }
+        if (explicitlyUnconfigured) return@withLock null
+        val initBlock = initializer ?: return@withLock null
+        val created = initBlock() ?: return@withLock null
+        if (initializer !== initBlock || explicitlyUnconfigured) return@withLock instance
+        if (instance == null) install(created)
+        instance
+    }
+
     /**
      * Awaits the initialized [CoreClient] up to [timeoutMs].
      *
@@ -106,21 +117,8 @@ object SoulbeetCoreProvider {
         instance?.let { return it }
         if (explicitlyUnconfigured) return null
 
-        val initBlock = initializer
-        if (initBlock != null) {
-            return withTimeoutOrNull(timeoutMs) {
-                initMutex.withLock {
-                    instance?.let { return@withLock it }
-                    if (explicitlyUnconfigured) return@withLock null
-                    val created = initBlock()
-                    if (created != null) {
-                        install(created)
-                        created
-                    } else {
-                        null
-                    }
-                }
-            }
+        if (initializer != null) {
+            return withTimeoutOrNull(timeoutMs) { initializeOrNull() }
         }
 
         val deferred = readyDeferred

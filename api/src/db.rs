@@ -231,12 +231,57 @@ mod tests {
     /// A database file opened the way the server opens `DATABASE_URL`.
     async fn server_pool(dir: &std::path::Path) -> SqlitePool {
         let path = dir.join("soulbeet.db");
-        std::fs::File::create(&path).unwrap();
         let url = format!("sqlite:{}", path.display());
         super::pool_options()
             .connect_with(super::connect_options(&url).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "scripts/check-upgrades.sh supplies the previous build's SQL"]
+    async fn upgrade_from_previous_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::env::var_os("SOULBEET_UPGRADE_FROM").unwrap();
+        let previous =
+            sqlx::migrate::Migrator::new(std::path::Path::new(&base).join("api/migrations"))
+                .await
+                .unwrap();
+        let db = server_pool(dir.path()).await;
+        previous.run(&db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, password_hash, changelog_seen)
+                 VALUES ('listener', 'alice', 'saved-hash', '0.10.0');
+             INSERT INTO user_settings (user_id, last_search_type) VALUES ('listener', 'album');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db.close().await;
+        for _ in 0..2 {
+            let db = server_pool(dir.path()).await;
+            super::migrate(&db, shared::changelog::running_version())
+                .await
+                .unwrap();
+            let saved: (String, String, String) = sqlx::query_as(
+                "SELECT password_hash, changelog_seen, last_search_type
+                 FROM users JOIN user_settings ON users.id = user_settings.user_id
+                 WHERE users.username = 'alice'",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(
+                saved,
+                ("saved-hash".into(), "0.10.0".into(), "album".into())
+            );
+            assert!(sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&db)
+                .await
+                .unwrap()
+                .is_empty());
+            db.close().await;
+        }
     }
 
     #[tokio::test]
