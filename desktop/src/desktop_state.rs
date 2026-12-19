@@ -2497,10 +2497,35 @@ fn resolve_mpv_start_position(
     }
 }
 
+/// Network loaders subscribe to these settings so volume changes do not restart requests.
+#[derive(Clone, PartialEq)]
+pub(crate) struct DesktopServer {
+    pub offline_only: bool,
+    pub base_url: Option<String>,
+    pub auth: Option<SoulbeetAuth>,
+}
+
+fn use_desktop_server(config: Signal<DesktopConfig>) -> Memo<DesktopServer> {
+    use_memo(move || {
+        let cfg = config.read();
+        DesktopServer {
+            offline_only: cfg.offline_only,
+            base_url: cfg
+                .soulbeet_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            auth: cfg.soulbeet_auth(),
+        }
+    })
+}
+
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
     pub config: Signal<DesktopConfig>,
+    pub(crate) server: Memo<DesktopServer>,
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub core: Signal<Option<Arc<SoulbeetCore>>>,
     pub core_error: Signal<Option<String>>,
@@ -2955,11 +2980,7 @@ impl DesktopStudio {
 
     /// Returns `true` when a Soulbeet server URL is configured (reactive read).
     pub fn has_soulbeet_server(&self) -> bool {
-        self.config
-            .read()
-            .soulbeet_base_url
-            .as_deref()
-            .is_some_and(|u| !u.trim().is_empty())
+        self.server.read().base_url.is_some()
     }
 
     fn has_soulbeet_server_peek(&self) -> bool {
@@ -3287,7 +3308,8 @@ impl DesktopStudio {
     }
 
     pub fn push_mini_snapshot(&self, player: PlayerContext) {
-        let st = player.state_signal().peek().clone();
+        let state = player.state_signal();
+        let st = state.peek();
         let pos = *player.position_signal().peek();
         let dur = *player.duration_signal().peek();
         let oled_mode = self.config.peek().oled_mode;
@@ -3296,8 +3318,8 @@ impl DesktopStudio {
             .map(|ctx| *ctx.locale.peek())
             .unwrap_or(ui::Locale::En);
         let snap = MiniPlayerSnapshot {
-            current_track: st.current_track,
-            status: st.status,
+            current_track: st.current_track.clone(),
+            status: st.status.clone(),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -9639,6 +9661,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let offline_only = ui::use_offline_only_memo(player_state);
 
     let config = use_signal(move || initial_config);
+    let server = use_desktop_server(config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let core = use_signal(|| None::<Arc<SoulbeetCore>>);
     let core_error = use_signal(|| None::<String>);
@@ -9806,6 +9829,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     let studio = DesktopStudio {
         config,
+        server,
         bootstrap,
         core,
         core_error,
@@ -9895,6 +9919,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     };
     use_context_provider(|| studio);
 
+    let noop = use_callback(|_: PlayerCommand| {});
     let on_command = use_callback(move |cmd: PlayerCommand| {
         let mut st = studio;
         let player = PlayerContext::new(
@@ -9902,7 +9927,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             position_secs,
             duration_secs,
             offline_only,
-            Callback::new(move |_| {}),
+            noop,
         );
         st.handle_player_command(player, cmd);
     });
@@ -10284,7 +10309,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             state: player_state,
             position_secs,
             duration_secs,
-            offline_only,
             on_command,
             {children}
         }
@@ -10635,6 +10659,75 @@ mod tests {
                 .days_remaining,
             Some(14)
         );
+    }
+
+    #[test]
+    fn volume_changes_preserve_pending_share_saves_and_server_subscriptions() {
+        use std::{cell::Cell, rc::Rc};
+
+        fn flush(dom: &mut VirtualDom) {
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            dom.process_events();
+        }
+
+        let mut dom = VirtualDom::new(|| {
+            let config = use_context::<Signal<DesktopConfig>>();
+            let generation = use_context::<Rc<Cell<u64>>>();
+            let server = use_desktop_server(config);
+            // Settings renders the full configuration but its sharing effect only reads the server.
+            let _volume = config.read().volume;
+            use_effect(move || {
+                let _has_server = server.read().base_url.is_some();
+                generation.set(generation.get() + 1);
+            });
+            rsx! {}
+        });
+        let mut config = dom.in_scope(ScopeId::ROOT, || {
+            Signal::new(DesktopConfig {
+                soulbeet_base_url: Some("https://music.example.com".into()),
+                auth_token: Some("alice".into()),
+                ..Default::default()
+            })
+        });
+        let generation = Rc::new(Cell::new(0u64));
+        dom.provide_root_context(config);
+        dom.provide_root_context(generation.clone());
+        dom.rebuild_in_place();
+        flush(&mut dom);
+        assert_eq!(generation.get(), 1);
+
+        let (finish, pending) = tokio::sync::oneshot::channel::<()>();
+        let saved = Rc::new(Cell::new(false));
+        let save_id = generation.get() + 1;
+        generation.set(save_id);
+        dom.in_scope(ScopeId::ROOT, || {
+            let generation = generation.clone();
+            let saved = saved.clone();
+            spawn(async move {
+                pending.await.unwrap();
+                saved.set(generation.get() == save_id);
+            });
+        });
+        for volume in [0.2, 0.4, 0.9] {
+            dom.in_scope(ScopeId::ROOT, || config.write().volume = volume);
+            flush(&mut dom);
+        }
+        finish.send(()).unwrap();
+        flush(&mut dom);
+        assert!(saved.get());
+        assert_eq!(generation.get(), save_id);
+
+        dom.in_scope(ScopeId::ROOT, || {
+            config.write().auth_token = Some("bob".into())
+        });
+        flush(&mut dom);
+        assert_eq!(generation.get(), save_id + 1);
+        dom.in_scope(ScopeId::ROOT, || config.write().offline_only = true);
+        flush(&mut dom);
+        assert_eq!(generation.get(), save_id + 2);
+        dom.in_scope(ScopeId::ROOT, || config.write().soulbeet_base_url = None);
+        flush(&mut dom);
+        assert_eq!(generation.get(), save_id + 3);
     }
 
     #[test]

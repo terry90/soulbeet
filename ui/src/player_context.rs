@@ -2528,10 +2528,10 @@ pub fn PlayerProvider(
     state: Signal<PlayerState>,
     position_secs: Signal<f64>,
     duration_secs: Signal<f64>,
-    offline_only: Memo<bool>,
     on_command: Callback<PlayerCommand>,
     children: Element,
 ) -> Element {
+    let offline_only = use_offline_only_memo(state);
     use_context_provider(|| {
         PlayerContext::new(
             state,

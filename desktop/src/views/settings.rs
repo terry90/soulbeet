@@ -168,9 +168,7 @@ pub fn ActivityView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
-    // A memo so config writes such as volume steps do not reload the share history.
-    let has_server_memo = use_memo(move || studio.has_soulbeet_server());
-    let has_server = has_server_memo();
+    let has_server = studio.has_soulbeet_server();
     let sync_st = studio.sync_status.read().clone();
 
     let pending_rows = use_resource(move || {
@@ -195,7 +193,7 @@ pub fn ActivityView() -> Element {
 
     use_effect(move || {
         let core_opt = studio.core.read().clone();
-        let has_srv = has_server_memo();
+        let has_srv = studio.has_soulbeet_server();
         let offline = player.offline_only();
         let dir = share_direction();
         let _nonce = share_reload_nonce();

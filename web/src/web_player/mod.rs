@@ -840,7 +840,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
             state: player_state,
             position_secs,
             duration_secs,
-            offline_only,
             on_command: dispatcher,
             {children}
         }

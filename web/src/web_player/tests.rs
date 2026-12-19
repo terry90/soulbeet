@@ -2077,7 +2077,7 @@ fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
     use dioxus::prelude::*;
     use futures::FutureExt;
     use std::{cell::Cell, rc::Rc};
-    use ui::{use_offline_only_memo, use_player, PlayerCommand, PlayerProvider};
+    use ui::{use_player, PlayerCommand, PlayerProvider};
 
     #[derive(Clone)]
     struct Probe {
@@ -2106,18 +2106,15 @@ fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
         renders: Rc::new(Cell::new(0)),
         offline: Rc::new(Cell::new(false)),
     };
-    // Same wiring as WebStudioProvider: one memo over the player state feeds PlayerProvider.
     let mut dom = VirtualDom::new(|| {
         let player_state = use_context::<Signal<PlayerState>>();
         let position_secs = use_signal(|| 0.0f64);
         let duration_secs = use_signal(|| 0.0f64);
-        let offline_only = use_offline_only_memo(player_state);
         rsx! {
             PlayerProvider {
                 state: player_state,
                 position_secs,
                 duration_secs,
-                offline_only,
                 on_command: move |_: PlayerCommand| {},
                 OfflineReader {}
             }

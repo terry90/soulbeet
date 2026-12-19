@@ -1217,13 +1217,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1247,13 +1245,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1275,13 +1271,11 @@ mod tests {
             let state = use_signal(PlayerState::default);
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 0.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     StudioRightDrawer {
                         active_tab: Some(DrawerTab::Queue),
@@ -1332,13 +1326,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1381,13 +1373,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1424,13 +1414,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1477,13 +1465,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     QueueTabBody {}
                 }
@@ -1522,13 +1508,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     StudioRightDrawer {
                         active_tab: Some(DrawerTab::Inspector),
@@ -1566,13 +1550,11 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     StudioRightDrawer {
                         active_tab: Some(DrawerTab::Inspector),
@@ -1618,7 +1600,6 @@ mod tests {
                     });
                     let pos = use_signal(|| 0.0f64);
                     let dur = use_signal(|| 180.0f64);
-                    let offline_only = crate::use_offline_only_memo(state);
                     rsx! {
                         LocaleProvider {
                             initial_locale: loc,
@@ -1627,7 +1608,6 @@ mod tests {
                                 state,
                                 position_secs: pos,
                                 duration_secs: dur,
-                                offline_only,
                                 on_command: move |_: PlayerCommand| {},
                                 StudioRightDrawer {
                                     active_tab: Some(DrawerTab::Queue),

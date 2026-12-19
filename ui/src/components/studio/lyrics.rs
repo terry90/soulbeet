@@ -579,13 +579,11 @@ mod tests {
             let state = use_signal(PlayerState::default);
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 0.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     LyricsPanel {
                         lyrics: Vec::<TrackLyrics>::new(),
@@ -605,13 +603,11 @@ mod tests {
             let state = use_signal(PlayerState::default);
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 0.0f64);
-            let offline_only = crate::use_offline_only_memo(state);
             rsx! {
                 PlayerProvider {
                     state,
                     position_secs: pos,
                     duration_secs: dur,
-                    offline_only,
                     on_command: move |_: PlayerCommand| {},
                     LyricsPanel {
                         lyrics: Vec::<TrackLyrics>::new(),

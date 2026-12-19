@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use client_core::models::{PinTarget, SoulbeetAuth};
+use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixKind, ContextualMixTrack, CultureSteering,
@@ -30,7 +30,7 @@ fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
 
 use crate::desktop_state::{
     load_local_top_genres, load_pending_discovery_tracks, load_tracks_for_playlist,
-    use_desktop_studio, DesktopStudio,
+    use_desktop_studio,
 };
 
 #[component]
@@ -670,37 +670,12 @@ pub fn DiscoverView() -> Element {
     }
 }
 
-/// Server fields the Play a Mood and Living Mixes loaders read, as a memo so unrelated config
-/// writes such as volume steps do not refetch them.
-#[derive(Clone, PartialEq)]
-struct MixServer {
-    offline_only: bool,
-    base_url: Option<String>,
-    auth: Option<SoulbeetAuth>,
-}
-
-fn use_mix_server(studio: DesktopStudio) -> Memo<MixServer> {
-    use_memo(move || {
-        let cfg = studio.config.read();
-        MixServer {
-            offline_only: cfg.offline_only,
-            base_url: cfg
-                .soulbeet_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
-            auth: cfg.soulbeet_auth(),
-        }
-    })
-}
-
 #[component]
 fn DesktopPlayAMoodView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let server = use_mix_server(studio);
+    let server = studio.server;
     let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut caps_tick = use_signal(|| 0u64);
@@ -974,7 +949,7 @@ fn DesktopLivingMixesView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let server = use_mix_server(studio);
+    let server = studio.server;
     let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut refresh_tick = use_signal(|| 0u64);
@@ -1192,29 +1167,24 @@ fn DesktopYourSoundView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only() || studio.config.read().offline_only;
+    let server = studio.server;
+    let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut refresh_tick = use_signal(|| 0u64);
     let portrait_res = use_resource(move || {
         let _ = refresh_tick();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
-        let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let server = server();
+        let offline = player.offline_only() || server.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
                 return Err(t.discover_offline_only_active().to_string());
             }
-            let Some(base) = cfg
-                .soulbeet_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(base) = server.base_url else {
                 return Err(t.discover_connect_server_sound().to_string());
             };
-            let auth = cfg.soulbeet_auth();
-            crate::vibe_api::fetch_your_sound_portrait(&client, base, auth.as_ref()).await
+            crate::vibe_api::fetch_your_sound_portrait(&client, &base, server.auth.as_ref()).await
         }
     });
 
