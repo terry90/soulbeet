@@ -11,6 +11,8 @@ ui = { workspace = true }
 shared = { workspace = true }
 client-core = { workspace = true }
 soulbeet-i18n = { workspace = true, features = ["dioxus"] }
+bytes = "1"
+libmpv2-sys = "4.0.1"
 libmpv2 = { version = "7.0.1", default-features = false }
 souvlaki = "0.9.3"
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }

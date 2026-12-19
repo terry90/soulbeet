@@ -114,17 +114,15 @@ pub struct PasswordLoginResult {
 /// so unreachable hosts never hang desktop interactions indefinitely.
 pub fn try_build_desktop_http_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()
 }
 
-/// Builds a shared desktop HTTP client, logging and falling back only if TLS setup fails.
 pub fn build_desktop_http_client() -> reqwest::Client {
-    try_build_desktop_http_client().unwrap_or_else(|err| {
-        tracing::warn!("Failed to build configured reqwest::Client: {err}");
-        reqwest::Client::new()
-    })
+    try_build_desktop_http_client().expect("Cannot initialize the desktop HTTP client")
 }
 
 /// Summary returned by Soulbeet playlist CRUD endpoints (`/api/playlists/*`).
@@ -255,8 +253,10 @@ pub async fn verify_desktop_config(
             .append_pair("v", &nav.api_version)
             .append_pair("c", &nav.client_name)
             .append_pair("f", "json");
+        let client = client_core::subsonic::build_http_client(None)
+            .map_err(|e| format!("HTTP client error: {e}"))?;
         let resp = client.get(url).send().await.map_err(|e| {
-            tracing::warn!("Could not reach music server: {e}");
+            tracing::warn!("Could not reach music server: {}", e.without_url());
             "Could not reach your music server.".to_string()
         })?;
         if !resp.status().is_success() {
@@ -2486,6 +2486,7 @@ pub struct DesktopStudio {
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
     pub seek_gen: Signal<Arc<AtomicU64>>,
+    prefetch_cancel: Signal<Arc<AtomicBool>>,
     session_writes: Signal<Arc<SessionWrites>>,
     pending_session: Signal<Option<tokio::task::JoinHandle<()>>>,
     pin_downloads: Signal<Arc<PinDownloads>>,
@@ -3227,6 +3228,9 @@ impl DesktopStudio {
     }
 
     pub fn send_mpv(&self, cmd: MpvCommand) {
+        if matches!(cmd, MpvCommand::Stop | MpvCommand::Shutdown) {
+            self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        }
         if let Some(tx) = self.mpv_cmd_tx.peek().as_ref() {
             if let Err(err) = tx.try_send(cmd) {
                 tracing::warn!("failed to send mpv command: {err}");
@@ -3237,6 +3241,11 @@ impl DesktopStudio {
     /// Resolves the next upcoming track in the queue (matching `shuffle` and `repeat` identically)
     /// and preloads it into `libmpv` for zero-gap transitions.
     pub fn schedule_gapless_prefetch(&self, player: PlayerContext) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut cancel = self.prefetch_cancel;
+        cancel
+            .replace(cancelled.clone())
+            .store(true, Ordering::SeqCst);
         let Some(core) = self.core.peek().clone() else {
             return;
         };
@@ -3266,26 +3275,33 @@ impl DesktopStudio {
         spawn(async move {
             if let Some(tx) = mpv_tx {
                 if let Some(track) = next_track {
-                    match core
+                    let source = core
                         .resolve_playback_source(&track.id, &AudioQualityProfile::LosslessFlac)
-                        .await
-                    {
-                        Ok(source) => {
-                            let mpv_src = playback_source_to_mpv(source);
-                            let _ = tx.try_send(MpvCommand::PrefetchNext { source: mpv_src });
-                        }
-                        Err(_) => {
-                            let _ = tx.try_send(MpvCommand::ClearPrefetch);
-                        }
+                        .await;
+                    if cancelled.load(Ordering::SeqCst) {
+                        return;
                     }
-                } else {
+                    let cmd = match source {
+                        Ok(source) => MpvCommand::PrefetchNext {
+                            source: playback_source_to_mpv(&core, source),
+                        },
+                        Err(_) => MpvCommand::ClearPrefetch,
+                    };
+                    let _ = tx.try_send(cmd);
+                } else if !cancelled.load(Ordering::SeqCst) {
                     let _ = tx.try_send(MpvCommand::ClearPrefetch);
                 }
             }
-            if !offline_only && !queue_ids.is_empty() {
+            if !cancelled.load(Ordering::SeqCst) && !offline_only && !queue_ids.is_empty() {
                 let _ = core
                     .cache()
-                    .prefetch_queue(&queue_ids, cur_pos, &AudioQualityProfile::LosslessFlac, true)
+                    .prefetch_queue_cancellable(
+                        &queue_ids,
+                        cur_pos,
+                        &AudioQualityProfile::LosslessFlac,
+                        true,
+                        &cancelled,
+                    )
                     .await;
             }
         });
@@ -3308,6 +3324,7 @@ impl DesktopStudio {
                 PlaybackStatus::Error("Configure Soulbeet or Navidrome first".into());
             return;
         };
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         let my_gen = self.load_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
         let load_gen_arc = self.load_gen.peek().clone();
         let seek_gen_arc = self.seek_gen.peek().clone();
@@ -3338,10 +3355,8 @@ impl DesktopStudio {
                 let _ = core.enqueue_mutation(np).await;
             }
 
-            match core
-                .resolve_playback_source(&track.id, &AudioQualityProfile::LosslessFlac)
-                .await
-            {
+            let resolved = resolve_desktop_source(&core, &track.id).await;
+            match resolved {
                 Ok(source) => {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
@@ -3361,7 +3376,7 @@ impl DesktopStudio {
                         seek_gen_arc.load(Ordering::SeqCst),
                         *player.position_signal().peek(),
                     );
-                    let mpv_src = playback_source_to_mpv(source);
+                    let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
                         let _ = tx.try_send(MpvCommand::LoadTrack {
                             source: mpv_src,
@@ -4602,6 +4617,8 @@ impl DesktopStudio {
     }
 
     pub fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        self.send_mpv(MpvCommand::ClearPrefetch);
         self.config.write().offline_only = enabled;
         let _ = self.config.peek().save_to_disk();
         let core_opt = self.core.peek().clone();
@@ -7850,7 +7867,16 @@ impl DesktopStudio {
             self.core_error.set(Some(err));
             return;
         }
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.config.set(next_config.clone());
+        let mut client_cfg = next_config.to_client_config();
+        if let Some(nav) = initial_bootstrap
+            .as_ref()
+            .and_then(|b| b.navidrome.as_ref())
+        {
+            client_cfg.navidrome = Some(bootstrap_credentials(nav));
+        }
         let initial_boot_locale = initial_bootstrap.as_ref().and_then(|b| b.locale.clone());
         let has_initial_bootstrap = initial_bootstrap.is_some();
         if initial_bootstrap.is_some() {
@@ -7863,7 +7889,6 @@ impl DesktopStudio {
 
         let session_revision = studio.session_writes.peek().revision.load(Ordering::SeqCst);
         spawn(async move {
-            let client_cfg = next_config.to_client_config();
             match SoulbeetCore::init(client_cfg).await {
                 Ok(core) => {
                     let core = Arc::new(core);
@@ -8733,6 +8758,17 @@ async fn handle_desktop_acquire_event(
     }
 }
 
+fn bootstrap_credentials(nav: &shared::client::NavidromeSessionInfo) -> NavidromeCredentials {
+    NavidromeCredentials {
+        base_url: nav.base_url.clone(),
+        username: nav.username.clone(),
+        subsonic_salt: nav.subsonic_salt.clone(),
+        subsonic_token: nav.subsonic_token.clone(),
+        api_version: nav.api_version.clone(),
+        client_name: nav.client_name.clone(),
+    }
+}
+
 async fn resolve_navidrome_credentials_for_hydration(
     studio: &DesktopStudio,
     core: &SoulbeetCore,
@@ -8750,14 +8786,7 @@ async fn resolve_navidrome_credentials_for_hydration(
         .as_ref()
         .and_then(|b| b.navidrome.clone())
     {
-        let mut creds = NavidromeCredentials {
-            base_url: nav.base_url,
-            username: nav.username,
-            subsonic_salt: nav.subsonic_salt,
-            subsonic_token: nav.subsonic_token,
-            api_version: nav.api_version,
-            client_name: nav.client_name,
-        };
+        let mut creds = bootstrap_credentials(&nav);
         creds.resolve_against_server(base_url.as_deref());
         if !creds.base_url.trim().is_empty() && !creds.username.trim().is_empty() {
             return Some(creds);
@@ -9529,11 +9558,26 @@ fn apply_connect_command(
     }
 }
 
-fn playback_source_to_mpv(source: PlaybackSource) -> MpvPlaybackSource {
+// Resolve local pins immediately. A restored online session may precede the first background sync.
+async fn resolve_desktop_source(
+    core: &SoulbeetCore,
+    id: &str,
+) -> Result<PlaybackSource, CoreError> {
+    let quality = AudioQualityProfile::LosslessFlac;
+    match core.resolve_playback_source(id, &quality).await {
+        Err(CoreError::NotConfigured(_)) if !core.is_offline_only() => {
+            core.fetch_bootstrap().await?;
+            core.resolve_playback_source(id, &quality).await
+        }
+        resolved => resolved,
+    }
+}
+
+fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> MpvPlaybackSource {
     match source {
         PlaybackSource::LocalFile { path, .. } => MpvPlaybackSource::LocalFile { path },
         PlaybackSource::RemoteStream { url, headers, .. } => {
-            MpvPlaybackSource::StreamUrl { url, headers }
+            MpvPlaybackSource::remote(core, url, !headers.is_empty())
         }
     }
 }
@@ -9617,6 +9661,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let prefetch_cancel = use_signal(|| Arc::new(AtomicBool::new(false)));
     let seek_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let session_writes = use_signal(|| Arc::new(SessionWrites::default()));
     let pending_session = use_signal(|| None);
@@ -9793,6 +9838,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mpv_cmd_tx,
         mpv_error,
         load_gen,
+        prefetch_cancel,
         seek_gen,
         session_writes,
         pending_session,
@@ -11585,6 +11631,51 @@ mod tests {
             offline_only: true,
             cache_policy: CachePolicy::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn restore_fetches_missing_proxy_credentials_before_first_remote_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut cfg = test_client_config(tmp.path());
+        cfg.offline_only = false;
+        cfg.soulbeet_base_url = Some(base.clone());
+        cfg.soulbeet_auth = Some(SoulbeetAuth::SessionCookie("startup".into()));
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(client.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /api/client/bootstrap "));
+            assert!(request.contains("\r\ncookie: auth_token=startup\r\n"));
+            let body = serde_json::json!({
+                "user_id":"1", "username":"user", "is_admin":false,
+                "navidrome": {
+                    "base_url":"/api/navidrome-proxy", "username":"user",
+                    "subsonic_salt":"", "subsonic_token":"",
+                    "api_version":"1.16.1", "client_name":"Soulbeet"
+                }
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(response.as_bytes()).await.unwrap();
+        });
+        let source = resolve_desktop_source(&core, "song-1").await.unwrap();
+        server.await.unwrap();
+        let PlaybackSource::RemoteStream { url, headers, .. } = source else {
+            panic!("expected remote stream");
+        };
+        assert!(url.starts_with(&format!("{base}/api/navidrome-proxy/rest/stream?")));
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].1, "auth_token=startup");
     }
 
     fn song(id: &str) -> PlayerTrack {
