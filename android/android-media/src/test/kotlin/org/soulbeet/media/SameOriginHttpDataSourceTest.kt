@@ -2,16 +2,21 @@ package org.soulbeet.media
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.test.core.app.ApplicationProvider
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,8 +29,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 @OptIn(UnstableApi::class)
@@ -156,13 +161,14 @@ class SameOriginHttpDataSourceTest {
                 val ds = SameOriginHttpDataSource.Factory().createDataSource()
                 ds.setRequestProperty("Cookie", "auth_token=secret-cookie")
                 ds.setRequestProperty("Authorization", "Bearer secret-jwt")
-                val err = assertThrows(HttpDataSource.HttpDataSourceException::class.java) {
+                val err = assertThrows(StreamPolicyException::class.java) {
                     ds.open(
                         DataSpec(
                             Uri.parse("http://127.0.0.1:${originServer.port}/api/navidrome-proxy/rest/stream"),
                         ),
                     )
                 }
+                assertNoRecovery(err)
                 assertNotNull(err.message)
                 assertTrue(err.message!!.contains("cross-origin", ignoreCase = true))
                 assertTrue(err.message!!.contains("http://127.0.0.1:${originServer.port}"))
@@ -178,16 +184,170 @@ class SameOriginHttpDataSourceTest {
     }
 
     @Test
-    fun clearAllPinnedSourcesDropsCachedStreamHeadersImmediately() {
-        val resolveCalls = AtomicInteger(0)
+    fun sameOriginRedirectLeavingTheProxyPathIsBlockedBeforeSendingCookieOrAuthorization() {
+        TinyHttpServer { req ->
+            when (req.path) {
+                "/soulbeet/api/navidrome-proxy/rest/stream" -> (
+                    "HTTP/1.1 302 Found\r\n" +
+                        "Location: /navidrome/rest/stream\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ).toByteArray()
+                else -> "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak".toByteArray()
+            }
+        }.use { server ->
+            val ds = SameOriginHttpDataSource.Factory().createDataSource()
+            ds.setRequestProperty("Cookie", "auth_token=secret-cookie")
+            ds.setRequestProperty("Authorization", "Bearer secret-jwt")
+            val err = assertThrows(StreamPolicyException::class.java) {
+                ds.open(
+                    DataSpec(
+                        Uri.parse("http://127.0.0.1:${server.port}/soulbeet/api/navidrome-proxy/rest/stream"),
+                    ),
+                )
+            }
+            assertNoRecovery(err)
+            assertNotNull(err.message)
+            assertTrue(err.message!!.contains("outside the Soulbeet proxy"))
+            assertEquals(
+                "Co-hosted service must never receive a redirected request or auth headers",
+                listOf("/soulbeet/api/navidrome-proxy/rest/stream"),
+                server.requests.map { it.path },
+            )
+        }
+    }
+
+    @Test
+    fun proxyServerBaseIsTheOriginAndPathBeforeTheProxySegment() {
+        assertEquals(
+            "https://apps.example.com/soulbeet",
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1".toHttpUrl(),
+            ),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/",
+            SameOriginHttpDataSource.proxyServerBase(
+                "http://127.0.0.1:8080/api/navidrome-proxy/rest/stream".toHttpUrl(),
+            ),
+        )
+        assertNull(
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/navidrome/rest/stream".toHttpUrl(),
+            ),
+        )
+        assertNull(
+            SameOriginHttpDataSource.proxyServerBase(
+                "https://apps.example.com/soulbeet/api/navidrome-proxy-evil/rest/stream".toHttpUrl(),
+            ),
+        )
+    }
+
+    private fun loadErrorInfo(error: HttpDataSource.HttpDataSourceException) =
+        LoadErrorInfo(LoadEventInfo(1L, error.dataSpec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), error, 1)
+
+    private fun assertNoRecovery(error: StreamPolicyException) {
+        assertEquals(PlaybackException.ERROR_CODE_IO_NO_PERMISSION, error.reason)
+        assertEquals(C.TIME_UNSET, PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(error)))
+        val playback = PlaybackException("Stream refused", error, error.reason)
+        assertFalse(PlaybackErrorPolicy.shouldRetry(playback))
+        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
+        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = true))
+    }
+
+    @Test
+    fun invalidRedirectDoesNotExposeTheLocationOrEnterNetworkRecovery() {
+        TinyHttpServer {
+            ("HTTP/1.1 302 Found\r\nLocation: https://bad host/path?token=redact-me\r\n" +
+                "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray()
+        }.use { server ->
+            val ds = SameOriginHttpDataSource.Factory().createDataSource()
+            val uri = Uri.parse("http://127.0.0.1:${server.port}/api/navidrome-proxy/rest/stream")
+            try {
+                val error = assertThrows(StreamPolicyException::class.java) { ds.open(DataSpec(uri)) }
+                assertNoRecovery(error)
+                assertFalse(error.message.orEmpty().contains("redact-me"))
+            } finally {
+                ds.close()
+            }
+        }
+    }
+
+    @Test
+    fun networkTimeoutStillRetriesAndAllowsCachedTracks() {
+        val exception = HttpDataSource.HttpDataSourceException.createForIOException(
+            SocketTimeoutException(),
+            DataSpec(SoulbeetDataSourceFactory.trackUri("song-1")),
+            HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+        )
+        val playback = PlaybackException("Timed out", exception, exception.reason)
+        assertTrue(PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(exception)) >= 0L)
+        assertTrue(PlaybackErrorPolicy.shouldRetry(playback))
+        assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
+    }
+
+    @Test
+    fun rangeSeekKeepsTheOriginalStreamButUsesTheRenewedSession() {
+        TinyHttpServer { req ->
+            val response = if (req.headers["range"] == "bytes=4-") {
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
+                    "Content-Length: 2\r\nConnection: close\r\n\r\nef"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef"
+            }
+            response.toByteArray()
+        }.use { server ->
+            val path = "/api/navidrome-proxy/rest/stream?u=alice&t=&s=&v=1.16.1&c=Soulbeet&f=json&id=song-1&format=raw"
+            val url = "http://127.0.0.1:${server.port}$path"
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { _, _ ->
+                    FfiPlaybackSource.StreamUrl(url, "flac", null, listOf(FfiHttpHeader("authorization", "Bearer first")))
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val ds = factory.createDataSource()
+            val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            try {
+                assertEquals(6L, ds.open(initial))
+                ds.close()
+                val pin = requireNotNull(factory.getPinnedSource("song-1"))
+                assertTrue(pin.requiresSession)
+                assertTrue((pin.source as FfiPlaybackSource.StreamUrl).headers.isEmpty())
+                core.playbackSourceHandler = { _, _ -> error("Seek must keep the original byte layout") }
+                core.playbackSessionHeadersHandler = { target ->
+                    assertEquals(url, target)
+                    listOf(FfiHttpHeader("cookie", "auth_token=renewed"))
+                }
+                val seek = initial.subrange(4L)
+                assertEquals(2L, ds.open(seek))
+                ds.close()
+                core.playbackSessionHeadersHandler = { emptyList() }
+                assertNoRecovery(assertThrows(StreamPolicyException::class.java) { ds.open(seek) })
+                core.playbackSessionHeadersHandler = {
+                    core.setOfflineOnly(true)
+                    emptyList()
+                }
+                assertThrows(OfflineTrackUnavailableException::class.java) { ds.open(seek) }
+            } finally {
+                ds.close()
+            }
+            assertEquals(listOf(path, path), server.requests.map { it.path })
+            assertEquals("Bearer first", server.requests.first().headers["authorization"])
+            assertNull(server.requests.last().headers["authorization"])
+            assertEquals("auth_token=renewed", server.requests.last().headers["cookie"])
+            assertEquals("bytes=4-", server.requests.last().headers["range"])
+        }
+    }
+
+    @Test
+    fun clearAllPinnedSourcesForcesANewResolutionOnSeek() {
         val core = FakeCoreClient().apply {
             playbackSourceHandler = { _, _ ->
-                val n = resolveCalls.incrementAndGet()
                 FfiPlaybackSource.StreamUrl(
                     url = "https://music.example.com/api/navidrome-proxy/rest/stream?id=1",
                     format = "flac",
                     bitRate = null,
-                    headers = listOf(FfiHttpHeader("cookie", "auth_token=session-$n")),
+                    headers = emptyList(),
                 )
             }
         }
@@ -199,22 +359,15 @@ class SameOriginHttpDataSourceTest {
         val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
         val seek = initial.buildUpon().setPosition(1024L).build()
 
-        // First open pins session-1; range seek reuses it without re-resolving.
         ds.resolveSoulbeetSource(initial)
         ds.resolveSoulbeetSource(seek)
-        assertEquals(1, resolveCalls.get())
-        val pinnedBefore = factory.getPinnedSource("song-1") as? FfiPlaybackSource.StreamUrl
-        assertEquals("auth_token=session-1", pinnedBefore?.headers?.firstOrNull()?.value)
+        assertEquals(1, core.playbackSourceCalls.size)
 
-        // Clearing all pinned sources on logout/reset drops cached StreamUrl.headers immediately.
         factory.clearAllPinnedSources()
         assertEquals(null, factory.getPinnedSource("song-1"))
 
-        // Next seek must re-resolve instead of reusing the dropped session-1 headers.
         ds.resolveSoulbeetSource(seek)
-        assertEquals(2, resolveCalls.get())
-        val pinnedAfter = factory.getPinnedSource("song-1") as? FfiPlaybackSource.StreamUrl
-        assertEquals("auth_token=session-2", pinnedAfter?.headers?.firstOrNull()?.value)
+        assertEquals(2, core.playbackSourceCalls.size)
     }
 
     @Test

@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -34,6 +35,15 @@ class OfflineTrackUnavailableException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
+// Pin the byte layout, but never retain session headers across opens.
+internal class PinnedSource(resolved: FfiPlaybackSource) {
+    val requiresSession = resolved is FfiPlaybackSource.StreamUrl && resolved.headers.isNotEmpty()
+    val source = when (resolved) {
+        is FfiPlaybackSource.StreamUrl -> resolved.copy(headers = emptyList())
+        is FfiPlaybackSource.LocalFile -> resolved
+    }
+}
+
 /**
  * Media3 [DataSource.Factory] backed by `lib/client-core`'s offline-first [CoreClient.resolvePlaybackSource].
  *
@@ -44,8 +54,8 @@ class OfflineTrackUnavailableException(
  * - [FfiPlaybackSource.StreamUrl] without custom headers streams via [DefaultHttpDataSource] with
  *   cross-protocol redirects disabled; streams carrying custom auth headers in
  *   [FfiPlaybackSource.StreamUrl.headers] stream via [SameOriginHttpDataSource], which injects
- *   those headers and blocks all cross-origin redirects (scheme, host, or port changes) so session
- *   credentials can never leak to another origin.
+ *   those headers and blocks cross-origin redirects (scheme, host, or port changes) and redirects
+ *   that leave the Soulbeet proxy path, so session credentials never reach another service.
  * - Resolved sources are pinned per track on `dataSpec.position == 0` so mid-track HTTP Range seeks
  *   always hit the same byte-stream layout even if quality settings change or offline caching
  *   completes mid-playback.
@@ -72,24 +82,24 @@ class SoulbeetDataSourceFactory(
 
     private val appContext = context.applicationContext
 
-    private val pinnedSources = object : LinkedHashMap<String, FfiPlaybackSource>(
+    private val pinnedSources = object : LinkedHashMap<String, PinnedSource>(
         MAX_PINNED_SOURCES,
         0.75f,
         true,
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, FfiPlaybackSource>?,
+            eldest: MutableMap.MutableEntry<String, PinnedSource>?,
         ): Boolean = size > MAX_PINNED_SOURCES
     }
 
     private val timeOffsetOverrides = ConcurrentHashMap<String, Int>()
 
     @Synchronized
-    internal fun getPinnedSource(trackId: String): FfiPlaybackSource? = pinnedSources[trackId]
+    internal fun getPinnedSource(trackId: String): PinnedSource? = pinnedSources[trackId]
 
     @Synchronized
     internal fun putPinnedSource(trackId: String, source: FfiPlaybackSource) {
-        pinnedSources[trackId] = source
+        pinnedSources[trackId] = PinnedSource(source)
     }
 
     @Synchronized
@@ -104,7 +114,7 @@ class SoulbeetDataSourceFactory(
 
     @Synchronized
     fun isPinnedLocalFile(trackId: String): Boolean? =
-        pinnedSources[trackId]?.let { it is FfiPlaybackSource.LocalFile }
+        pinnedSources[trackId]?.let { it.source is FfiPlaybackSource.LocalFile }
 
     fun setTimeOffsetOverride(trackId: String, offsetSecs: Int) {
         if (trackId.isBlank()) return
@@ -190,7 +200,7 @@ internal class SoulbeetDataSource(
     private val qualityProfileProvider: () -> FfiAudioQualityProfile,
     private val httpDataSourceFactory: HttpDataSource.Factory,
     private val authenticatedHttpDataSourceFactory: HttpDataSource.Factory,
-    private val getPinnedSource: (String) -> FfiPlaybackSource? = { null },
+    private val getPinnedSource: (String) -> PinnedSource? = { null },
     private val putPinnedSource: (String, FfiPlaybackSource) -> Unit = { _, _ -> },
     private val clearPinnedSource: (String) -> Unit = {},
     private val consumeTimeOffsetOverride: (String) -> Int = { 0 },
@@ -279,6 +289,22 @@ internal class SoulbeetDataSource(
         }
     }
 
+    private fun currentSessionHeaders(core: CoreClient, url: String, dataSpec: DataSpec): List<FfiHttpHeader> {
+        val headers = try {
+            runBlocking {
+                withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) { core.playbackSessionHeaders(url) }
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while checking playback session").apply { initCause(e) }
+        } catch (e: Exception) {
+            throw IOException("Could not check playback session", e)
+        } ?: throw IOException("Timed out checking playback session")
+        if (core.isOfflineOnly()) throw OfflineTrackUnavailableException("Offline mode enabled during seek")
+        if (headers.isEmpty()) throw StreamPolicyException("Playback session unavailable", dataSpec)
+        return headers
+    }
+
     internal fun resolveSoulbeetSource(dataSpec: DataSpec): Pair<DataSource, DataSpec> {
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
@@ -301,8 +327,8 @@ internal class SoulbeetDataSource(
         val offlineOnly = core.isOfflineOnly() ||
             dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
         val pinned = if (dataSpec.position > 0L) {
-            getPinnedSource(trackId)?.takeIf { candidate ->
-                when (candidate) {
+            getPinnedSource(trackId)?.takeIf { pin ->
+                when (val candidate = pin.source) {
                     is FfiPlaybackSource.LocalFile -> canReopen(candidate.path).also { readable ->
                         if (!readable) invalidateLocalSource(trackId)
                     }
@@ -313,7 +339,7 @@ internal class SoulbeetDataSource(
             null
         }
 
-        val source = pinned ?: run {
+        val source = pinned?.source ?: run {
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
@@ -354,13 +380,18 @@ internal class SoulbeetDataSource(
             }
 
             is FfiPlaybackSource.StreamUrl -> {
-                val factory = if (source.headers.isNotEmpty()) {
+                val headers = if (pinned?.requiresSession == true) {
+                    currentSessionHeaders(core, source.url, dataSpec)
+                } else {
+                    source.headers
+                }
+                val factory = if (headers.isNotEmpty()) {
                     authenticatedHttpDataSourceFactory
                 } else {
                     httpDataSourceFactory
                 }
                 val httpSource = factory.createDataSource()
-                for (header in source.headers) {
+                for (header in headers) {
                     httpSource.setRequestProperty(header.name, header.value)
                 }
                 val offsetSecs = if (dataSpec.position == 0L) {

@@ -17,7 +17,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -1551,7 +1550,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory, extractorsFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+                    .setLoadErrorHandlingPolicy(PlaybackErrorPolicy),
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -2613,7 +2615,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 transientRetryMediaId = currentItemId
                 transientRetryCount = 0
             }
-            if (isTransientNetworkOrIoError(error) &&
+            if (PlaybackErrorPolicy.shouldRetry(error) &&
                 !offline &&
                 isDeviceOnline() &&
                 transientRetryCount < MAX_TRANSIENT_PLAYBACK_RETRIES
@@ -2626,7 +2628,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
                 return
             }
-            if (isOfflineOrNetworkFailure(error) || offline) {
+            if (PlaybackErrorPolicy.shouldSkipToCachedTrack(error, offline)) {
                 skipToNextCachedTrack(currentPlayer, core)
             } else {
                 repository.setLastError("I couldn’t play this song. Try another one.")
@@ -4001,25 +4003,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(true)
-
-    private fun isTransientNetworkOrIoError(error: PlaybackException): Boolean {
-        if (error.cause is OfflineTrackUnavailableException) return false
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-            val httpCause = error.cause as? HttpDataSource.InvalidResponseCodeException
-            return httpCause != null && httpCause.responseCode in setOf(502, 503, 504)
-        }
-        return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
-    }
-
-    private fun isOfflineOrNetworkFailure(error: PlaybackException): Boolean =
-        error.cause is OfflineTrackUnavailableException ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
 
     private fun captureSessionSnapshot(currentPlayer: ExoPlayer?): SessionSnapshot? {
         if (currentPlayer == null) return null

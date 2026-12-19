@@ -1,0 +1,51 @@
+# Proxy URL cases shared by the Rust tests for client_core::subsonic::is_soulbeet_proxy_url
+# and the Android tests for isSoulbeetProxyUrl (android-media SoulbeetProxyUrlTest). Both must
+# agree on every line. Both check the parsed URL, so dot segments are resolved before the path
+# is compared. Format: allow or deny, target URL, Soulbeet base URL, separated by tabs.
+
+# Root and subpath proxy URLs
+allow	https://music.example.com/api/navidrome-proxy	https://music.example.com
+allow	https://music.example.com/api/navidrome-proxy/	https://music.example.com
+allow	https://music.example.com/api/navidrome-proxy/rest/getArtists	https://music.example.com/
+allow	https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1	https://apps.example.com/soulbeet
+allow	https://apps.example.com/soulbeet/api/navidrome-proxy/rest/stream?id=1	https://apps.example.com/soulbeet/
+
+# Default ports, case folding, and IPv6 canonicalization
+allow	http://example.com/api/navidrome-proxy/rest/getArtists	http://example.com:80
+allow	https://example.com:443/soulbeet/api/navidrome-proxy/rest/stream	HTTPS://EXAMPLE.COM/soulbeet
+allow	https://example.com:443/soulbeet/api/navidrome-proxy/rest/stream	HTTPS://EXAMPLE.COM/soulbeet/
+allow	https://[0:0:0:0:0:0:0:1]/soulbeet/api/navidrome-proxy/rest/stream	https://[::1]:443/soulbeet
+allow	http://[::1]:3000/api/navidrome-proxy/rest/getArtists	http://[::1]:3000
+
+# Dot segments that resolve inside the proxy path, and an empty userinfo that parsing drops
+allow	https://apps.example.com/soulbeet/api/navidrome-proxy/rest/..	https://apps.example.com/soulbeet
+allow	https://apps.example.com/soulbeet/api/navidrome-proxy/rest/%2e%2e/stream?id=1	https://apps.example.com/soulbeet
+allow	https://@example.com/api/navidrome-proxy	https://example.com
+
+# Co-hosted subpaths, prefix collisions, case changes, and traversal out of the proxy path
+deny	https://apps.example.com/navidrome/rest/getArtists	https://apps.example.com/soulbeet
+deny	https://apps.example.com/api/navidrome-proxy/rest/getArtists	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy-evil/rest/getArtists	https://apps.example.com/soulbeet
+deny	https://music.example.com/API/navidrome-proxy/rest/getArtists	https://music.example.com
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy/../navidrome	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy/../navidrome/rest/getArtists	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy\..\navidrome	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy/%2e%2e/navidrome	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy/rest%2f..%2fnavidrome	https://apps.example.com/soulbeet
+deny	https://apps.example.com/soulbeet/api/navidrome-proxy/%5c/navidrome	https://apps.example.com/soulbeet
+
+# Different port, host, or scheme
+deny	http://example.com:8080/api/navidrome-proxy/rest/getArtists	http://example.com:80
+deny	http://example.com/api/navidrome-proxy/rest/getArtists	https://example.com
+deny	https://other.example.com/api/navidrome-proxy/rest/getArtists	https://example.com
+
+# Non-HTTP schemes, even when the paths match
+deny	file:///tmp/soulbeet/api/navidrome-proxy/rest/getArtists	file:///tmp/soulbeet
+deny	ftp://example.com/api/navidrome-proxy/rest/getArtists	ftp://example.com
+deny	ws://example.com/api/navidrome-proxy/rest/getArtists	ws://example.com
+
+# Userinfo on the target or the base
+deny	https://user@example.com/api/navidrome-proxy/rest/getArtists	https://example.com
+deny	https://user:pass@example.com/api/navidrome-proxy/rest/getArtists	https://example.com
+deny	https://:pass@example.com/api/navidrome-proxy/rest/getArtists	https://example.com
+deny	https://example.com/api/navidrome-proxy/rest/getArtists	https://user:pass@example.com

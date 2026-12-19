@@ -114,17 +114,15 @@ pub struct PasswordLoginResult {
 /// so unreachable hosts never hang desktop interactions indefinitely.
 pub fn try_build_desktop_http_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()
 }
 
-/// Builds a shared desktop HTTP client, logging and falling back only if TLS setup fails.
 pub fn build_desktop_http_client() -> reqwest::Client {
-    try_build_desktop_http_client().unwrap_or_else(|err| {
-        tracing::warn!("Failed to build configured reqwest::Client: {err}");
-        reqwest::Client::new()
-    })
+    try_build_desktop_http_client().expect("Cannot initialize the desktop HTTP client")
 }
 
 /// Summary returned by Soulbeet playlist CRUD endpoints (`/api/playlists/*`).
@@ -255,8 +253,10 @@ pub async fn verify_desktop_config(
             .append_pair("v", &nav.api_version)
             .append_pair("c", &nav.client_name)
             .append_pair("f", "json");
+        let client = client_core::subsonic::build_http_client(None)
+            .map_err(|e| format!("HTTP client error: {e}"))?;
         let resp = client.get(url).send().await.map_err(|e| {
-            tracing::warn!("Could not reach music server: {e}");
+            tracing::warn!("Could not reach music server: {}", e.without_url());
             "Could not reach your music server.".to_string()
         })?;
         if !resp.status().is_success() {
@@ -2199,6 +2199,53 @@ pub enum RemoteAlbumDownloadState {
     Failed(String),
 }
 
+// Setup and the shell unmount each other. Account work belongs to their shared provider.
+#[derive(Default)]
+struct AccountTasks {
+    generation: watch::Sender<u64>,
+    cleanup: Option<watch::Receiver<bool>>,
+}
+
+impl AccountTasks {
+    fn invalidate(&self) {
+        self.generation.send_modify(|g| *g = g.wrapping_add(1));
+    }
+
+    fn run(owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+        let mut generation = owner.peek().generation.subscribe();
+        let cleanup = owner.peek().cleanup.clone();
+        dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || {
+            spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = generation.changed() => {}
+                    _ = async {
+                        if let Some(mut pending) = cleanup {
+                            let _ = pending.wait_for(|done| *done).await;
+                        }
+                        work.await;
+                    } => {}
+                }
+            });
+        });
+    }
+
+    fn finish(mut owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+        owner.peek().invalidate();
+        let (done, pending) = watch::channel(false);
+        let previous = owner.write().cleanup.replace(pending);
+        dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || {
+            spawn(async move {
+                if let Some(mut pending) = previous {
+                    let _ = pending.wait_for(|done| *done).await;
+                }
+                work.await;
+                done.send_replace(true);
+            });
+        });
+    }
+}
+
 /// A slower save must never put an earlier queue back after a seek or Clear.
 /// Assign revisions synchronously, before scheduling any database work.
 #[derive(Default)]
@@ -2422,6 +2469,7 @@ pub struct DesktopStudio {
     pub config: Signal<DesktopConfig>,
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub core: Signal<Option<Arc<SoulbeetCore>>>,
+    account_tasks: Signal<AccountTasks>,
     pub core_error: Signal<Option<String>>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
@@ -2486,6 +2534,7 @@ pub struct DesktopStudio {
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
     pub seek_gen: Signal<Arc<AtomicU64>>,
+    prefetch_cancel: Signal<Arc<AtomicBool>>,
     session_writes: Signal<Arc<SessionWrites>>,
     pending_session: Signal<Option<tokio::task::JoinHandle<()>>>,
     pin_downloads: Signal<Arc<PinDownloads>>,
@@ -2743,6 +2792,40 @@ pub fn format_core_share_error(err: &CoreError) -> String {
 
 pub fn use_desktop_studio() -> DesktopStudio {
     use_context::<DesktopStudio>()
+}
+
+fn next_gapless_id(state: &PlayerState) -> Option<&str> {
+    state.effective_cursor()?;
+    let track = if state.repeat == RepeatMode::One {
+        state.current_track.as_ref()
+    } else {
+        state.peek_next_track()
+    };
+    track.map(|track| track.id.as_str())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TrackEndAction {
+    Ignore,
+    Advance,
+    StopAndReload,
+    End,
+}
+
+fn reconcile_track_end(
+    state: &PlayerState,
+    active_gen: u64,
+    ended_gen: u64,
+    advanced_to: Option<&str>,
+) -> TrackEndAction {
+    if active_gen != ended_gen {
+        return TrackEndAction::Ignore;
+    }
+    match advanced_to {
+        Some(id) if next_gapless_id(state) == Some(id) => TrackEndAction::Advance,
+        Some(_) => TrackEndAction::StopAndReload,
+        None => TrackEndAction::End,
+    }
 }
 
 impl DesktopStudio {
@@ -3038,6 +3121,9 @@ impl DesktopStudio {
         let mut studio = *self;
         spawn(async move {
             if let Ok(mixes) = core.fetch_contextual_mixes().await {
+                if !studio.is_current_core(&core) {
+                    return;
+                }
                 if !shared::recommendation::same_display_mixes(
                     &studio.contextual_mixes.peek(),
                     &mixes,
@@ -3227,6 +3313,9 @@ impl DesktopStudio {
     }
 
     pub fn send_mpv(&self, cmd: MpvCommand) {
+        if matches!(cmd, MpvCommand::Stop | MpvCommand::Shutdown) {
+            self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        }
         if let Some(tx) = self.mpv_cmd_tx.peek().as_ref() {
             if let Err(err) = tx.try_send(cmd) {
                 tracing::warn!("failed to send mpv command: {err}");
@@ -3237,26 +3326,24 @@ impl DesktopStudio {
     /// Resolves the next upcoming track in the queue (matching `shuffle` and `repeat` identically)
     /// and preloads it into `libmpv` for zero-gap transitions.
     pub fn schedule_gapless_prefetch(&self, player: PlayerContext) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut cancel = self.prefetch_cancel;
+        cancel
+            .replace(cancelled.clone())
+            .store(true, Ordering::SeqCst);
+        let st = player.state_signal().peek().clone();
+        let next_id = next_gapless_id(&st).map(str::to_owned);
+        // Discard a superseded mpv entry before waiting for the new source.
+        self.send_mpv(MpvCommand::RetainPrefetch(next_id.clone()));
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let st = player.state_signal().peek().clone();
-        let effective_indices = st.effective_queue_indices();
         let Some(cur_pos) = st.effective_cursor() else {
-            self.send_mpv(MpvCommand::ClearPrefetch);
             return;
         };
-        let mut probe = st.clone();
-        let mut probe_pos = 0.0;
-        let mut probe_dur = 0.0;
-        probe.apply_local_command(&PlayerCommand::TrackEnded, &mut probe_pos, &mut probe_dur);
-        let next_track = if probe.status == PlaybackStatus::Loading {
-            probe.current_track
-        } else {
-            None
-        };
-
-        let queue_ids: Vec<String> = effective_indices
+        let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
+        let queue_ids: Vec<String> = st
+            .effective_queue_indices()
             .iter()
             .filter_map(|&idx| st.queue.get(idx).map(|t| t.id.clone()))
             .collect();
@@ -3264,28 +3351,33 @@ impl DesktopStudio {
         let offline_only = core.is_offline_only();
 
         spawn(async move {
-            if let Some(tx) = mpv_tx {
-                if let Some(track) = next_track {
-                    match core
-                        .resolve_playback_source(&track.id, &AudioQualityProfile::LosslessFlac)
-                        .await
-                    {
-                        Ok(source) => {
-                            let mpv_src = playback_source_to_mpv(source);
-                            let _ = tx.try_send(MpvCommand::PrefetchNext { source: mpv_src });
-                        }
-                        Err(_) => {
-                            let _ = tx.try_send(MpvCommand::ClearPrefetch);
-                        }
-                    }
-                } else {
-                    let _ = tx.try_send(MpvCommand::ClearPrefetch);
+            if let (Some(tx), Some(track_id)) = (mpv_tx, next_id) {
+                let source = core
+                    .resolve_playback_source(&track_id, &AudioQualityProfile::LosslessFlac)
+                    .await;
+                if cancelled.load(Ordering::SeqCst) {
+                    return;
                 }
+                let cmd = match source {
+                    Ok(source) => MpvCommand::PrefetchNext {
+                        load_gen,
+                        track_id,
+                        source: playback_source_to_mpv(&core, source),
+                    },
+                    Err(_) => MpvCommand::RetainPrefetch(None),
+                };
+                let _ = tx.try_send(cmd);
             }
-            if !offline_only && !queue_ids.is_empty() {
+            if !cancelled.load(Ordering::SeqCst) && !offline_only && !queue_ids.is_empty() {
                 let _ = core
                     .cache()
-                    .prefetch_queue(&queue_ids, cur_pos, &AudioQualityProfile::LosslessFlac, true)
+                    .prefetch_queue_cancellable(
+                        &queue_ids,
+                        cur_pos,
+                        &AudioQualityProfile::LosslessFlac,
+                        true,
+                        &cancelled,
+                    )
                     .await;
             }
         });
@@ -3308,6 +3400,8 @@ impl DesktopStudio {
                 PlaybackStatus::Error("Configure Soulbeet or Navidrome first".into());
             return;
         };
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        self.send_mpv(MpvCommand::RetainPrefetch(None));
         let my_gen = self.load_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
         let load_gen_arc = self.load_gen.peek().clone();
         let seek_gen_arc = self.seek_gen.peek().clone();
@@ -3338,10 +3432,8 @@ impl DesktopStudio {
                 let _ = core.enqueue_mutation(np).await;
             }
 
-            match core
-                .resolve_playback_source(&track.id, &AudioQualityProfile::LosslessFlac)
-                .await
-            {
+            let resolved = resolve_desktop_source(&core, &track.id).await;
+            match resolved {
                 Ok(source) => {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
@@ -3361,9 +3453,10 @@ impl DesktopStudio {
                         seek_gen_arc.load(Ordering::SeqCst),
                         *player.position_signal().peek(),
                     );
-                    let mpv_src = playback_source_to_mpv(source);
+                    let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
                         let _ = tx.try_send(MpvCommand::LoadTrack {
+                            load_gen: my_gen,
                             source: mpv_src,
                             start_paused,
                             start_position_secs,
@@ -4602,6 +4695,8 @@ impl DesktopStudio {
     }
 
     pub fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        self.send_mpv(MpvCommand::RetainPrefetch(None));
         self.config.write().offline_only = enabled;
         let _ = self.config.peek().save_to_disk();
         let core_opt = self.core.peek().clone();
@@ -6774,7 +6869,7 @@ impl DesktopStudio {
         self.sync_status.write().last_error = None;
         let cfg = self.config.peek().clone();
         let mut studio = *self;
-        spawn(async move {
+        AccountTasks::run(self.account_tasks, async move {
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {
                 tracing::warn!("outbox drain before sync failed: {err}");
@@ -7850,7 +7945,16 @@ impl DesktopStudio {
             self.core_error.set(Some(err));
             return;
         }
+        self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
+        self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.config.set(next_config.clone());
+        let mut client_cfg = next_config.to_client_config();
+        if let Some(nav) = initial_bootstrap
+            .as_ref()
+            .and_then(|b| b.navidrome.as_ref())
+        {
+            client_cfg.navidrome = Some(bootstrap_credentials(nav));
+        }
         let initial_boot_locale = initial_bootstrap.as_ref().and_then(|b| b.locale.clone());
         let has_initial_bootstrap = initial_bootstrap.is_some();
         if initial_bootstrap.is_some() {
@@ -7862,8 +7966,9 @@ impl DesktopStudio {
         let mut studio = *self;
 
         let session_revision = studio.session_writes.peek().revision.load(Ordering::SeqCst);
-        spawn(async move {
-            let client_cfg = next_config.to_client_config();
+        self.account_tasks.peek().invalidate();
+        self.sync_status.set(SyncUiStatus::default());
+        AccountTasks::run(self.account_tasks, async move {
             match SoulbeetCore::init(client_cfg).await {
                 Ok(core) => {
                     let core = Arc::new(core);
@@ -7967,21 +8072,7 @@ impl DesktopStudio {
     }
 
     pub fn disconnect_server(&mut self, player: PlayerContext) {
-        // Flush any staged Undo drop before detaching core so pending mutations are never lost.
-        let staged = self.pending_drops.write().drain_active();
-        if let Some(item) = staged {
-            if let Some(core) = self.core.peek().clone() {
-                spawn(async move {
-                    let _ = core
-                        .enqueue_mutation(OutboxMutation::Drop {
-                            song_id: item.song_id,
-                            discovery_track_id: item.discovery_track_id,
-                            confirm_delete: true,
-                        })
-                        .await;
-                });
-            }
-        }
+        // An undoable drop must not enter the shared outbox during a switch of accounts.
         self.pending_drops.set(PendingDropQueue::new());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -8004,15 +8095,16 @@ impl DesktopStudio {
         self.transfers_supervisor_running
             .peek()
             .store(false, Ordering::SeqCst);
-        if let Some(core) = self.core.peek().clone() {
-            spawn(async move {
+        let old_core = self.core.peek().clone();
+        AccountTasks::finish(self.account_tasks, async move {
+            if let Some(core) = old_core {
                 if let Err(err) = core.clear_locale_state().await {
                     tracing::warn!("Failed to clear locale state on disconnect: {err}");
                 }
                 core.connect_client().disconnect().await;
                 core.disconnect_transfers_ws().await;
-            });
-        }
+            }
+        });
         self.controlled_device_id.set(None);
         self.saved_local_player.set(None);
         self.remote_queue_offset.set(0);
@@ -8055,7 +8147,7 @@ impl DesktopStudio {
         self.playlist_mutating.set(false);
         self.connect_devices.set(Vec::new());
         self.connect_status.set(ui::ConnectHubStatus::Connecting);
-        self.sync_status.write().connect_online = false;
+        self.sync_status.set(SyncUiStatus::default());
         self.endless_in_flight.set(false);
         self.endless_retry_after.set(None);
         self.endless_empty_key.set(None);
@@ -8733,6 +8825,17 @@ async fn handle_desktop_acquire_event(
     }
 }
 
+fn bootstrap_credentials(nav: &shared::client::NavidromeSessionInfo) -> NavidromeCredentials {
+    NavidromeCredentials {
+        base_url: nav.base_url.clone(),
+        username: nav.username.clone(),
+        subsonic_salt: nav.subsonic_salt.clone(),
+        subsonic_token: nav.subsonic_token.clone(),
+        api_version: nav.api_version.clone(),
+        client_name: nav.client_name.clone(),
+    }
+}
+
 async fn resolve_navidrome_credentials_for_hydration(
     studio: &DesktopStudio,
     core: &SoulbeetCore,
@@ -8750,14 +8853,7 @@ async fn resolve_navidrome_credentials_for_hydration(
         .as_ref()
         .and_then(|b| b.navidrome.clone())
     {
-        let mut creds = NavidromeCredentials {
-            base_url: nav.base_url,
-            username: nav.username,
-            subsonic_salt: nav.subsonic_salt,
-            subsonic_token: nav.subsonic_token,
-            api_version: nav.api_version,
-            client_name: nav.client_name,
-        };
+        let mut creds = bootstrap_credentials(&nav);
         creds.resolve_against_server(base_url.as_deref());
         if !creds.base_url.trim().is_empty() && !creds.username.trim().is_empty() {
             return Some(creds);
@@ -8979,8 +9075,12 @@ async fn hydrate_connect_tracks(
             let http = core.http_client();
             let cfg_snap = studio.config.peek().clone();
             let soulbeet_auth = Arc::new(tokio::sync::RwLock::new(cfg_snap.soulbeet_auth()));
-            let subsonic = client_core::subsonic::SubsonicClient::new(http, creds)
-                .with_session_auth(soulbeet_auth, cfg_snap.soulbeet_base_url.as_deref());
+            let subsonic = client_core::subsonic::SubsonicClient::with_session_auth(
+                http,
+                creds,
+                soulbeet_auth,
+                cfg_snap.soulbeet_base_url.as_deref(),
+            );
             const MAX_REMOTE_HYDRATE_CONCURRENCY: usize = 6;
             const REMOTE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -9525,11 +9625,26 @@ fn apply_connect_command(
     }
 }
 
-fn playback_source_to_mpv(source: PlaybackSource) -> MpvPlaybackSource {
+// Resolve local pins immediately. A restored online session may precede the first background sync.
+async fn resolve_desktop_source(
+    core: &SoulbeetCore,
+    id: &str,
+) -> Result<PlaybackSource, CoreError> {
+    let quality = AudioQualityProfile::LosslessFlac;
+    match core.resolve_playback_source(id, &quality).await {
+        Err(CoreError::NotConfigured(_)) if !core.is_offline_only() => {
+            core.fetch_bootstrap().await?;
+            core.resolve_playback_source(id, &quality).await
+        }
+        resolved => resolved,
+    }
+}
+
+fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> MpvPlaybackSource {
     match source {
         PlaybackSource::LocalFile { path, .. } => MpvPlaybackSource::LocalFile { path },
         PlaybackSource::RemoteStream { url, headers, .. } => {
-            MpvPlaybackSource::StreamUrl { url, headers }
+            MpvPlaybackSource::remote(core, url, !headers.is_empty())
         }
     }
 }
@@ -9559,6 +9674,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let config = use_signal(move || initial_config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let core = use_signal(|| None::<Arc<SoulbeetCore>>);
+    let account_tasks = use_signal(AccountTasks::default);
     let core_error = use_signal(|| None::<String>);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
@@ -9613,6 +9729,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let prefetch_cancel = use_signal(|| Arc::new(AtomicBool::new(false)));
     let seek_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let session_writes = use_signal(|| Arc::new(SessionWrites::default()));
     let pending_session = use_signal(|| None);
@@ -9726,6 +9843,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         config,
         bootstrap,
         core,
+        account_tasks,
         core_error,
         http_client,
         active_section,
@@ -9789,6 +9907,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mpv_cmd_tx,
         mpv_error,
         load_gen,
+        prefetch_cancel,
         seek_gen,
         session_writes,
         pending_session,
@@ -9990,14 +10109,28 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             st.publish_connect_snapshot(p_ctx);
                         }
                     }
-                    MpvEvent::TrackEnded { gapless_advanced } => {
+                    MpvEvent::TrackEnded {
+                        load_gen,
+                        advanced_to,
+                    } => {
                         if in_remote_mode {
                             continue;
                         }
-                        if gapless_advanced {
-                            st.handle_gapless_advance(p_ctx);
-                        } else {
-                            st.apply_local_player_command(p_ctx, PlayerCommand::TrackEnded);
+                        let action = reconcile_track_end(
+                            &player_state.peek(),
+                            st.load_gen.peek().load(Ordering::SeqCst),
+                            load_gen,
+                            advanced_to.as_deref(),
+                        );
+                        match action {
+                            TrackEndAction::Ignore => continue,
+                            TrackEndAction::Advance => st.handle_gapless_advance(p_ctx),
+                            TrackEndAction::StopAndReload | TrackEndAction::End => {
+                                if action == TrackEndAction::StopAndReload {
+                                    st.send_mpv(MpvCommand::Stop);
+                                }
+                                st.apply_local_player_command(p_ctx, PlayerCommand::TrackEnded);
+                            }
                         }
                     }
                     MpvEvent::Error(msg) => {
@@ -10248,6 +10381,76 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_tasks_survive_setup_and_shell_unmounts_and_serialize_relogin() {
+        use std::{cell::Cell, rc::Rc};
+        use tokio::sync::oneshot;
+
+        #[component]
+        fn Page() -> Element {
+            use_context::<Rc<Cell<Option<ScopeId>>>>().set(Some(dioxus::core::current_scope_id()));
+            rsx! {}
+        }
+
+        let page = Rc::new(Cell::new(None::<ScopeId>));
+        let mut dom = VirtualDom::new(|| {
+            let visible = use_context::<Signal<bool>>();
+            rsx! { if visible() { Page {} } }
+        });
+        let mut visible = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
+        dom.provide_root_context(visible);
+        dom.provide_root_context(page.clone());
+        dom.rebuild_in_place();
+        let owner = dom.in_scope(ScopeId::APP, || Signal::new(AccountTasks::default()));
+        let setup = page.get().unwrap();
+        let (open, wait_open) = oneshot::channel();
+        let (connected, mut opened) = oneshot::channel();
+        dom.in_scope(setup, || {
+            visible.set(false);
+            AccountTasks::run(owner, async move {
+                wait_open.await.unwrap();
+                connected.send(dioxus::core::current_scope_id()).unwrap();
+            });
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert!(dom.get_scope(setup).is_none());
+        open.send(()).unwrap();
+        dom.process_events();
+        assert_eq!(opened.try_recv().unwrap(), ScopeId::APP);
+
+        dom.in_scope(ScopeId::ROOT, || visible.set(true));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let shell = page.get().unwrap();
+        let (old, wait_old) = oneshot::channel();
+        let (close, wait_close) = oneshot::channel();
+        let (next, mut ready) = oneshot::channel();
+        dom.in_scope(shell, || {
+            AccountTasks::run(owner, async move {
+                wait_old.await.unwrap();
+                panic!("old sync published after logout");
+            });
+        });
+        dom.process_events();
+        dom.in_scope(shell, || {
+            AccountTasks::finish(owner, async move {
+                wait_close.await.unwrap();
+                assert_eq!(dioxus::core::current_scope_id(), ScopeId::APP);
+            });
+            visible.set(false);
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert!(dom.get_scope(shell).is_none());
+        dom.in_scope(ScopeId::APP, || {
+            AccountTasks::run(owner, async move { next.send(()).unwrap() });
+        });
+        dom.process_events();
+        assert!(old.send(()).is_err());
+        assert_eq!(ready.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        close.send(()).unwrap();
+        dom.process_events();
+        assert_eq!(ready.try_recv(), Ok(()));
+    }
 
     #[test]
     fn scrobble_tracker_enforces_opensubsonic_duration_and_monotonic_time() {
@@ -11583,12 +11786,94 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn restore_fetches_missing_proxy_credentials_before_first_remote_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut cfg = test_client_config(tmp.path());
+        cfg.offline_only = false;
+        cfg.soulbeet_base_url = Some(base.clone());
+        cfg.soulbeet_auth = Some(SoulbeetAuth::SessionCookie("startup".into()));
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(client.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /api/client/bootstrap "));
+            assert!(request.contains("\r\ncookie: auth_token=startup\r\n"));
+            let body = serde_json::json!({
+                "user_id":"1", "username":"user", "is_admin":false,
+                "navidrome": {
+                    "base_url":"/api/navidrome-proxy", "username":"user",
+                    "subsonic_salt":"", "subsonic_token":"",
+                    "api_version":"1.16.1", "client_name":"Soulbeet"
+                }
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(response.as_bytes()).await.unwrap();
+        });
+        let source = resolve_desktop_source(&core, "song-1").await.unwrap();
+        server.await.unwrap();
+        let PlaybackSource::RemoteStream { url, headers, .. } = source else {
+            panic!("expected remote stream");
+        };
+        assert!(url.starts_with(&format!("{base}/api/navidrome-proxy/rest/stream?")));
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].1, "auth_token=startup");
+    }
+
     fn song(id: &str) -> PlayerTrack {
         PlayerTrack {
             id: id.into(),
             duration_secs: Some(180),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn delayed_gapless_event_rechecks_queue_order_and_load_generation() {
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(
+            vec![song("a"), song("b"), song("c")],
+            0,
+            PlaybackStatus::Playing,
+        );
+        assert_eq!(next_gapless_id(&state), Some("b"));
+        state.apply_local_command(&PlayerCommand::RemoveFromQueue(1), &mut 0.0, &mut 0.0);
+        assert_eq!(
+            reconcile_track_end(&state, 4, 4, Some("b")),
+            TrackEndAction::StopAndReload
+        );
+        assert_eq!(
+            reconcile_track_end(&state, 4, 4, Some("c")),
+            TrackEndAction::Advance
+        );
+        assert_eq!(reconcile_track_end(&state, 4, 4, None), TrackEndAction::End);
+        for id in [Some("b"), Some("c"), None] {
+            assert_eq!(reconcile_track_end(&state, 5, 4, id), TrackEndAction::Ignore);
+        }
+        state.repeat = RepeatMode::One;
+        assert_eq!(next_gapless_id(&state), Some("a"));
+        assert_eq!(
+            reconcile_track_end(&state, 4, 4, Some("c")),
+            TrackEndAction::StopAndReload
+        );
+        state.repeat = RepeatMode::Off;
+        state.apply_local_command(&PlayerCommand::RemoveFromQueue(1), &mut 0.0, &mut 0.0);
+        assert_eq!(next_gapless_id(&state), None);
+        assert_eq!(
+            reconcile_track_end(&state, 4, 4, Some("c")),
+            TrackEndAction::StopAndReload
+        );
     }
 
     #[test]
@@ -12055,8 +12340,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let sso_client = client_core::subsonic::SubsonicClient::new(http.clone(), sso_creds)
-            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        let sso_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http.clone(),
+            sso_creds,
+            auth.clone(),
+            Some(&soulbeet_base),
+        );
         let track = fetch_remote_subsonic_song(&sso_client, "song-42")
             .await
             .expect("hydrated track for SSO user");
@@ -12073,8 +12362,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let tok_client = client_core::subsonic::SubsonicClient::new(http.clone(), tok_creds)
-            .with_session_auth(auth.clone(), Some(&soulbeet_base));
+        let tok_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http.clone(),
+            tok_creds,
+            auth.clone(),
+            Some(&soulbeet_base),
+        );
         assert!(fetch_remote_subsonic_song(&tok_client, "song-42").await.is_some());
 
         // 3. Co-hosted non-proxy subpath (/navidrome) -> sends NO Soulbeet session
@@ -12086,8 +12379,12 @@ mod tests {
             api_version: "1.16.1".into(),
             client_name: "Soulbeet".into(),
         };
-        let cohosted_client = client_core::subsonic::SubsonicClient::new(http, cohosted_creds)
-            .with_session_auth(auth, Some(&soulbeet_base));
+        let cohosted_client = client_core::subsonic::SubsonicClient::with_session_auth(
+            http,
+            cohosted_creds,
+            auth,
+            Some(&soulbeet_base),
+        );
         assert!(fetch_remote_subsonic_song(&cohosted_client, "song-42").await.is_some());
 
         assert_eq!(

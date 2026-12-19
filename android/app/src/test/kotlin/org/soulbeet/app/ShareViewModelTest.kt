@@ -42,6 +42,7 @@ import org.soulbeet.core.FfiEndlessResponse
 import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
@@ -950,6 +951,7 @@ class ShareViewModelTest {
         override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
         override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+        override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSourceWithOffline(
             trackId: String,

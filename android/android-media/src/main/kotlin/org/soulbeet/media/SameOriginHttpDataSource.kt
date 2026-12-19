@@ -21,8 +21,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Media3 [HttpDataSource] for authenticated streams that only follows redirects within the exact
- * same origin (scheme, canonical host, and effective port). Cross-origin redirects are blocked
- * before connecting so `Cookie` and `Authorization` headers can never leak to another host.
+ * same origin (scheme, canonical host, and effective port) and under the initial URL's
+ * `<server_base_path>/api/navidrome-proxy` path, like the Rust client. Other redirects are blocked
+ * before connecting so `Cookie` and `Authorization` headers never reach another host or a service
+ * co-hosted on the same origin.
  */
 @UnstableApi
 internal class SameOriginHttpDataSource(
@@ -67,7 +69,7 @@ internal class SameOriginHttpDataSource(
 
         val initialUrl = dataSpec.uri.toString().toHttpUrlOrNull()
             ?: throw HttpDataSource.HttpDataSourceException(
-                "Invalid stream URL: ${dataSpec.uri}",
+                "Invalid stream URL",
                 dataSpec,
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN,
@@ -164,35 +166,22 @@ internal class SameOriginHttpDataSource(
                 val location = resp.header("Location")
                 resp.close()
                 if (location.isNullOrBlank()) {
-                    throw HttpDataSource.HttpDataSourceException(
-                        "Redirect missing Location header",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    throw StreamPolicyException("Redirect missing Location header", dataSpec)
                 }
                 if (++redirects > MAX_REDIRECTS) {
-                    throw HttpDataSource.HttpDataSourceException(
-                        "Too many redirects ($redirects)",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    throw StreamPolicyException("Too many redirects ($redirects)", dataSpec)
                 }
                 val resolved = currentUrl.resolve(location)
-                    ?: throw HttpDataSource.HttpDataSourceException(
-                        "Invalid redirect Location: $location",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    ?: throw StreamPolicyException("Invalid redirect Location", dataSpec)
                 if (!isSameOrigin(initialUrl, resolved)) {
-                    throw HttpDataSource.HttpDataSourceException(
+                    throw StreamPolicyException(
                         "Blocked cross-origin redirect from ${originLabel(initialUrl)} to ${originLabel(resolved)}",
                         dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
                     )
+                }
+                val proxyBase = proxyServerBase(initialUrl)
+                if (proxyBase == null || !isSoulbeetProxyUrl(resolved.toString(), proxyBase)) {
+                    throw StreamPolicyException("Blocked redirect outside the Soulbeet proxy", dataSpec)
                 }
                 currentUrl = resolved
                 continue
@@ -337,6 +326,7 @@ internal class SameOriginHttpDataSource(
 
     companion object {
         private const val MAX_REDIRECTS = 5
+        private const val PROXY_PATH = "/api/navidrome-proxy"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 15_000
         private const val DEFAULT_READ_TIMEOUT_MS = 60_000
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
@@ -349,6 +339,23 @@ internal class SameOriginHttpDataSource(
         internal fun originLabel(url: HttpUrl): String {
             val host = if (':' in url.host) "[${url.host}]" else url.host
             return "${url.scheme}://$host:${url.port}"
+        }
+
+        /**
+         * The Soulbeet server base [url] was built from: its origin plus the path before its last
+         * `/api/navidrome-proxy` segment. Null when [url] is not a Soulbeet proxy URL.
+         */
+        internal fun proxyServerBase(url: HttpUrl): String? {
+            val path = url.encodedPath
+            val proxyStart = path.lastIndexOf(PROXY_PATH)
+            if (proxyStart < 0) return null
+            val base = url.newBuilder()
+                .encodedPath(path.substring(0, proxyStart).ifEmpty { "/" })
+                .query(null)
+                .fragment(null)
+                .build()
+                .toString()
+            return base.takeIf { isSoulbeetProxyUrl(url.toString(), it) }
         }
     }
 }

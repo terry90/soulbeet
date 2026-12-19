@@ -335,7 +335,7 @@ pub struct CacheStats {
     pub max_audio_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum PlaybackSource {
     LocalFile {
@@ -351,6 +351,42 @@ pub enum PlaybackSource {
         #[serde(default)]
         headers: Vec<(String, String)>,
     },
+}
+
+// Both the URL query and HTTP headers can carry credentials.
+impl std::fmt::Debug for PlaybackSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalFile {
+                path,
+                format,
+                bit_rate,
+            } => f
+                .debug_struct("LocalFile")
+                .field("path", path)
+                .field("format", format)
+                .field("bit_rate", bit_rate)
+                .finish(),
+            Self::RemoteStream {
+                format,
+                bit_rate,
+                headers,
+                ..
+            } => f
+                .debug_struct("RemoteStream")
+                .field("url", &"[REDACTED]")
+                .field("format", format)
+                .field("bit_rate", bit_rate)
+                .field(
+                    "headers",
+                    &headers
+                        .iter()
+                        .map(|(name, _)| (name, "[REDACTED]"))
+                        .collect::<Vec<_>>(),
+                )
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1002,6 +1038,30 @@ pub enum ConnectServerEventDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_source_debug_redacts_url_and_stream_header_values() {
+        let source = PlaybackSource::RemoteStream {
+            url: "https://music.example.com/api/navidrome-proxy/rest/stream?id=1&t=secret-token&s=secret-salt".into(),
+            format: "flac".into(),
+            bit_rate: Some(900),
+            headers: vec![("cookie".into(), "auth_token=secret-session".into())],
+        };
+
+        for rendered in [
+            format!("{source:?}"),
+            format!("{:?}", crate::ffi::FfiPlaybackSource::from(source.clone())),
+        ] {
+            assert!(rendered.contains("cookie"), "{rendered}");
+            assert!(rendered.contains("[REDACTED]"), "{rendered}");
+            assert!(!rendered.contains("secret-session"), "{rendered}");
+            assert!(!rendered.contains("secret-token"), "{rendered}");
+            assert!(!rendered.contains("secret-salt"), "{rendered}");
+        }
+        assert!(serde_json::to_string(&source)
+            .unwrap()
+            .contains("auth_token=secret-session"));
+    }
 
     #[test]
     fn resolves_relative_proxy_base_url_against_soulbeet_server_url() {
