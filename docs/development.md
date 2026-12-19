@@ -152,8 +152,18 @@ For a device check, use a test account with queue prefetch downloads disabled an
 | First Opus conversion with no byte length | With 52 seconds buffered, seek to 9, 15 and 19 seconds, then to 136 seconds | Nearby seeks use retained samples. Only the distant jump needs a fresh offset. |
 | Short song followed by an Opus conversion | Seek in the fully received response, let playback advance and seek in the preloaded part of the next song | Both songs keep their own duration. Neither seek restarts a stream. |
 | Seekable stream starting partway through a song | Seek within the retained part, then earlier than its start | The first seek uses the relative position. The second can open an earlier stream. Both keep the full duration. |
+| Interrupted stream starting at 136 seconds | After seven more seconds, interrupt the connection and let the player retry. Repeat with a new seek while offline. | The retry resumes at 143 seconds or at the newer selection. Restarting the app restores the same position. |
+| Automatic quality on mobile data | Switch to Wi-Fi during an Opus conversion, then seek beyond the buffer and try another song. | Offset requests keep the original conversion quality. The next song can use the current Wi-Fi setting. |
 
 Change tracks twice and return twice, then restart the app. Check the queue, playback position and duration after each step. Test the mini-player and Now Playing. Compare request counts after playback has settled as well as immediately after release.
+
+### Checking the Android player layout
+
+Run `./gradlew :app:testDebugUnitTest --tests '*NowPlayingSmallScreenComposeTest' --tests '*PlaybackSeekBarTest' --tests '*LocalizationOverflowComposeTest'` in `android/`. Set `SOULBEET_SCREENSHOT_DIR` to an absolute directory to save the full player test windows.
+
+Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. The usable area can be noticeably smaller than the screen.
+
+Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no song, only the tabs should remain.
 
 ## Refreshing the screenshots
 

@@ -260,6 +260,16 @@ class NowPlayingSmallScreenComposeTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w770dp-h272dp-xhdpi")
+    fun shortLandscapeKeepsTimeAndControlsTogetherAtLargeFontSize() {
+        showPlayer(1.5f)
+        assertFullyVisible(composeRule.onNodeWithText(playingState.playback.title))
+        assertFullyVisible(composeRule.onNodeWithText("00:21"))
+        assertFullyVisible(composeRule.onNodeWithText("03:20"))
+        assertTransportOnScreen("landscape-with-insets-large-font")
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w560dp-h260dp-xhdpi")
     fun landscapeLyricsRetryIsReachableAtLargeFontSize() {
         showPlayer(

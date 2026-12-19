@@ -444,7 +444,8 @@ fun NowPlayingSheet(
 
             // Preserve a full seek target and readable timestamps above the pinned buttons.
             val shortPlayer = viewportHeight < 360.dp
-            val inlineAlbum = landscape && shortPlayer && pb.album.isNotBlank()
+            val detailsUnderCover = landscape && shortPlayer
+            val inlineAlbum = detailsUnderCover && pb.album.isNotBlank()
             val inlineRating = !landscape && maxWidth >= 500.dp && viewportHeight < 450.dp
 
             val header: @Composable () -> Unit = {
@@ -773,7 +774,10 @@ fun NowPlayingSheet(
                 }
                 val trackInfo: @Composable () -> Unit = {
                     // Title/Album, Artist & Discovery Reason Pill (clickable navigation)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalAlignment = if (detailsUnderCover) Alignment.CenterHorizontally else Alignment.Start,
+                    ) {
                         Text(
                             text = pb.title.ifBlank { stringResource(R.string.android_player_nothing_playing) },
                             style = if (shortPlayer) type.titleMd else type.titleLg,
@@ -1004,7 +1008,7 @@ fun NowPlayingSheet(
                 }
                 val detailsSection: @Composable () -> Unit = {
                     if (scrollRemoteControls) remoteBanner()
-                    if (!artBesideTitle) trackInfo()
+                    if (!artBesideTitle && !detailsUnderCover) trackInfo()
                     scrubberAndCuration()
                     if (scrollRemoteControls) volumeControls()
                 }
@@ -1117,9 +1121,13 @@ fun NowPlayingSheet(
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(0.45f).fillMaxHeight()) {
+                        Column(
+                            modifier = Modifier.weight(0.45f).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             header()
                             artSlot(Modifier.weight(1f).fillMaxWidth(), NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP)
+                            if (detailsUnderCover) trackInfo()
                         }
                         Column(
                             modifier = Modifier
