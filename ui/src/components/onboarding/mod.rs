@@ -1712,22 +1712,18 @@ mod tests {
     #[test]
     fn ssr_renders_dismissed_strip_with_restore_button() {
         #[component]
-        fn Harness() -> Element {
+        fn Harness(#[props(default)] state: NavidromeOnboardingState) -> Element {
             rsx! {
                 DismissedOnboardingStrip {
+                    navidrome_state: state,
                     on_restore: |_| {},
                     on_search: |_| {},
                 }
             }
         }
         let html = dioxus_ssr::render_element(rsx! { Harness {} });
-
         let standalone = dioxus_ssr::render_element(rsx! {
-            DismissedOnboardingStrip {
-                navidrome_state: NavidromeOnboardingState::Unconfigured,
-                on_restore: |_| {},
-                on_search: |_| {},
-            }
+            Harness { state: NavidromeOnboardingState::Unconfigured }
         });
         assert!(standalone.contains("Show getting started"));
         assert!(!standalone.contains("Your library is still empty."));
