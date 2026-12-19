@@ -2,6 +2,15 @@
 
 This page lists what changes on the first start after an upgrade, and what to do where something needs doing.
 
+## Updating the players and server
+
+- **Sign-in and playback.** Update the server and your native players together. Leave `NAVIDROME_PUBLIC_URL` unset to use Soulbeet’s built-in proxy. If you use a direct address, check that it is the final address your devices can reach. Accounts that use a trusted user header still stream through Soulbeet. See [client connections](clients.md#navidrome-url-built-in-proxy-and-cors).
+- **Desktop accounts.** Before changing accounts, reconnect and let offline edits finish syncing. On shared computers, use a separate operating system account for each listener. Older pending edits have no account identifier.
+- **Discovery.** On startup the server adds a field for the source profile. New drops record that profile. A past drop only affects artist preferences when its history identifies a rolling profile unambiguously. You do not need to rebuild your library.
+- **Existing music.** Scanning a personal folder defaults to **Tag In-Place**. Choose **Register As-Is** to leave both tags and paths alone. Check the [import guide](beets.md#existing-library-import) before moving files.
+- **Cover art logs.** Earlier versions could include a Navidrome request address in the log when fetching a cover failed. Check older logs for authentication details before sharing them. New failures omit the address.
+- **Soulseek searches.** The default wait after the last peer response is 15 seconds. If you have slower peers, see [search settings](configuration.md) for `SLSKD_SEARCH_INACTIVITY_SECS`.
+
 ## Upgrading to Endless playback and local Sonic analysis (`:full`)
 
 -   **Endless continuous playback is ON by default.** Existing users automatically receive default Endless settings (`endless_enabled = true`, `endless_feel = 'balanced'`, `endless_batch_size = 5`, `endless_trigger_remaining = 2`, `endless_include_discovery = false`) via SQLite migration. You can toggle Endless or adjust its feel from the Queue drawer/sheet or **Settings > General & Playback > Endless Playback**.

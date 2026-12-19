@@ -46,10 +46,10 @@ Because the identity provider only ever sees `/api/auth/oidc/callback`, adding A
 
 ### QR Device Pairing (`Link a Device`)
 
-Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone or desktop client in seconds without typing server URLs or passwords:
+Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone or desktop without re-entering their password.
 
 1. Open **Settings > Account & Apps > Link a Device** in the Soulbeet web UI to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
-2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, switch to the **Pairing Code** tab and enter the code.
+2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, choose **Pairing Code**, then paste the full pairing link or enter the server address and eight-character code.
 3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the browser polls `GET /api/auth/pairing/status` and shows confirmation (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`).
 
 ## Settings
@@ -138,6 +138,8 @@ services:
 ```
 
 For any user without a stored Navidrome password (for example, users who signed in via OIDC or reverse-proxy header auth), Soulbeet sends `<NAVIDROME_PROXY_USER_HEADER>: <username>` on Navidrome Subsonic and native API requests and captures Navidrome's `X-ND-Authorization` JWT automatically. Users who do have a stored Navidrome password continue using standard password authentication.
+
+When Navidrome authenticates a listener by header, Soulbeet routes that listener’s browser, desktop player and phone through `/api/navidrome-proxy`. This remains true when `NAVIDROME_PUBLIC_URL` is set for other accounts. A listener who signed in through a browser and has a stored Navidrome password can still use the direct address.
 
 ### 2. Inbound trusted proxy authentication (`TRUST_PROXY_AUTH_HEADER` + `TRUST_PROXY_AUTH_CIDRS`)
 

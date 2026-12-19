@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>org.soulbeet.Desktop</id>
   <name>Soulbeet</name>
-  <summary>Music studio, library manager, and offline-first desktop player</summary>
+  <summary>Browse your music library and listen offline</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer id="org.soulbeet">
@@ -17,7 +17,9 @@
     </p>
     <ul>
       <li>Gapless audio playback with ReplayGain and lossless codec support</li>
-      <li>Offline library caching with background sync</li>
+      <li>Open albums from search without interrupting playback</li>
+      <li>Save albums for offline listening while you keep browsing</li>
+      <li>Follow synced lyrics as you move through a song</li>
       <li>Floating always-on-top mini-player and system media key controls</li>
       <li>Personalized mixes, playlists, and library discovery</li>
     </ul>

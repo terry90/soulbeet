@@ -197,14 +197,14 @@ Both `.github/workflows/release.yml` and `.github/workflows/publish-google-play.
 
 ### How It Works
 
-1. `scripts/prepare_play_whatsnew.py` always generates `play-whatsnew/whatsnew-en-US` from the matching release section of `CHANGELOG.md`, safely truncated within Google Play's 500-character limit.
-2. To ship human-translated Play Store release notes for a specific release, add version-scoped files under `.github/play-whatsnew/<core-version>/` (for example `.github/play-whatsnew/1.1.0/`) or `.github/play-whatsnew/<exact-tag>/`:
+1. `scripts/prepare_play_whatsnew.py` starts with the matching section of `CHANGELOG.md` for English. A core version such as `1.0.0` covers its prereleases too. Keep one changelog heading per core version. Updating that section leaves it marked as read for listeners who have already seen it. GitHub generates its release description separately.
+2. For Android-specific notes, add files under `.github/play-whatsnew/<core-version>/` or `.github/play-whatsnew/<exact-tag>/`. An exact tag takes precedence for that language. Keep each file within 500 characters.
    - `whatsnew-en-US` (optional custom override for `CHANGELOG.md`)
    - `whatsnew-fr-FR`
    - `whatsnew-de-DE`
    - `whatsnew-es-ES`
    - `whatsnew-ru-RU`
-3. Scoping overrides by version directory ensures stale release notes from an earlier version can never leak into a future release. When no translated file exists for a locale in the release being published, Google Play automatically falls back to `en-US`.
+3. The `1.0.0` folder supplies all five languages, including English, for the entire 1.0.0 series. Review the files before each beta or release. A new core version starts with the changelog unless it has its own files.
 
 ### Local Validation
 
@@ -212,7 +212,7 @@ Validate any checked-in Play Store release note files (filename format and 500-c
 
 ```bash
 python3 scripts/prepare_play_whatsnew.py --check-source
-python3 scripts/prepare_play_whatsnew.py --tag v1.1.0 --out-dir /tmp/play-whatsnew-preview
+python3 scripts/prepare_play_whatsnew.py --tag v1.0.0 --out-dir "$HOME/.cache/soulbeet/play-whatsnew-preview"
 python3 scripts/test_release.py
 ```
 
