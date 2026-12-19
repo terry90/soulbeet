@@ -1081,47 +1081,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_lossless_and_lossy_codec_badges_cleanly() {
-        let flac_hires = AudioTelemetry {
-            codec_name: Some("flac".into()),
-            sample_rate_hz: Some(96_000),
-            sample_format: Some("s32p".into()),
-            bitrate_bps: Some(2_840_000),
-            replaygain_mode: ReplayGainMode::Track,
-            is_local_cache: true,
-        };
-        assert_eq!(
-            flac_hires.format_codec_badge().as_deref(),
-            Some("FLAC · 24/96")
-        );
-        assert!(flac_hires.format_signal_chain().contains("2840 kbps"));
-        assert!(flac_hires.format_signal_chain().contains("Cached offline"));
-
-        let flac_cd = AudioTelemetry {
-            codec_name: Some("flac".into()),
-            sample_rate_hz: Some(44_100),
-            sample_format: Some("s16p".into()),
-            bitrate_bps: Some(910_000),
-            replaygain_mode: ReplayGainMode::Album,
-            is_local_cache: false,
-        };
-        assert_eq!(
-            flac_cd.format_codec_badge().as_deref(),
-            Some("FLAC · 16/44.1")
-        );
-
-        let opus = AudioTelemetry {
-            codec_name: Some("opus".into()),
-            sample_rate_hz: Some(48_000),
-            sample_format: Some("floatp".into()),
-            bitrate_bps: Some(160_000),
-            replaygain_mode: ReplayGainMode::Track,
-            is_local_cache: false,
-        };
-        assert_eq!(opus.format_codec_badge().as_deref(), Some("OPUS 160"));
-    }
-
-    #[test]
     fn telemetry_property_repeats_emit_no_telemetry_event() {
         fn feed(
             mpv: &Mpv,
@@ -1181,6 +1140,47 @@ mod tests {
             drain(&mut event_rx),
             vec![MpvEvent::Telemetry(st.telemetry.clone())]
         );
+    }
+
+    #[test]
+    fn formats_lossless_and_lossy_codec_badges_cleanly() {
+        let flac_hires = AudioTelemetry {
+            codec_name: Some("flac".into()),
+            sample_rate_hz: Some(96_000),
+            sample_format: Some("s32p".into()),
+            bitrate_bps: Some(2_840_000),
+            replaygain_mode: ReplayGainMode::Track,
+            is_local_cache: true,
+        };
+        assert_eq!(
+            flac_hires.format_codec_badge().as_deref(),
+            Some("FLAC · 24/96")
+        );
+        assert!(flac_hires.format_signal_chain().contains("2840 kbps"));
+        assert!(flac_hires.format_signal_chain().contains("Cached offline"));
+
+        let flac_cd = AudioTelemetry {
+            codec_name: Some("flac".into()),
+            sample_rate_hz: Some(44_100),
+            sample_format: Some("s16p".into()),
+            bitrate_bps: Some(910_000),
+            replaygain_mode: ReplayGainMode::Album,
+            is_local_cache: false,
+        };
+        assert_eq!(
+            flac_cd.format_codec_badge().as_deref(),
+            Some("FLAC · 16/44.1")
+        );
+
+        let opus = AudioTelemetry {
+            codec_name: Some("opus".into()),
+            sample_rate_hz: Some(48_000),
+            sample_format: Some("floatp".into()),
+            bitrate_bps: Some(160_000),
+            replaygain_mode: ReplayGainMode::Track,
+            is_local_cache: false,
+        };
+        assert_eq!(opus.format_codec_badge().as_deref(), Some("OPUS 160"));
     }
 
     #[test]
