@@ -1,0 +1,122 @@
+package org.soulbeet.app
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.os.Looper
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.media3.session.MediaLibraryService
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SoulbeetMediaLibraryService
+import org.soulbeet.media.SoulbeetMediaRepository
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class PhoneQueueConnectTest {
+    private suspend fun awaitMain(condition: () -> Boolean) = withTimeout(5_000) {
+        while (!condition()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            delay(1)
+        }
+    }
+
+    private val phoneIds = listOf("first", "second")
+
+    private fun withDelayedQueue(
+        saved: FfiPersistedPlaybackSession?,
+        check: suspend (MainViewModel, FfiConnectState) -> Unit,
+    ) = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tracks = phoneIds.associateWith { sampleTrack(it, it, "Artist") }
+        val readStarted = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks) {
+            override suspend fun loadPlaybackSession(): FfiPersistedPlaybackSession? {
+                readStarted.complete(Unit)
+                proceed.await()
+                return saved
+            }
+        }
+        val web = buildPlaybackSnapshotFromState(
+            MediaPlaybackUiState(currentTrackId = "pc", queueTrackIds = listOf("pc"), isPlaying = true),
+            0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF,
+        )
+        val pc = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 1L, web)
+        val online = FfiConnectState(true, listOf(pc), pc.deviceId, mapOf(pc.deviceId to web))
+        val store = ViewModelStore()
+        SoulbeetMediaRepository.shared.reset()
+        SoulbeetCoreProvider.install(core)
+        val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
+        try {
+            val name = ComponentName(app, SoulbeetMediaLibraryService::class.java)
+            val binder = service.get().onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(name))
+            shadowOf(app).setComponentNameAndServiceForBindService(name, binder)
+            val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+            awaitMain { readStarted.isCompleted && !vm.uiState.value.isBooting }
+            vm.updateUiStateForTest { it.copy(config = it.config.copy(deviceId = "phone")) }
+            vm.onConnectStateUpdated(online)
+            assertFalse(vm.uiState.value.isRemoteControlling)
+            proceed.complete(Unit)
+            check(vm, online)
+        } finally {
+            proceed.complete(Unit)
+            store.clear()
+            service.destroy()
+            SoulbeetCoreProvider.clear()
+            SoulbeetMediaRepository.shared.reset()
+        }
+    }
+
+    @Test
+    fun webArrivesBeforeThePhoneQueueThenReconnectsAfterManualControl() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "Phone", 1L)
+        withDelayedQueue(saved) { vm, online ->
+            awaitMain { vm.uiState.value.queueTracks.size == 2 && vm.playbackPositionMs.value == 32_000L }
+            vm.onConnectStateUpdated(online)
+            assertEquals(phoneIds, vm.uiState.value.effectivePlayback.queueTrackIds)
+            vm.selectRemoteDeviceToControl("web")
+            assertTrue(vm.uiState.value.isRemoteControlling)
+            assertEquals("pc", vm.uiState.value.effectivePlayback.currentTrackId)
+            assertEquals(phoneIds, vm.uiState.value.playback.queueTrackIds)
+            vm.switchToLocalControl()
+            vm.onConnectStateUpdated(null)
+            vm.onConnectStateUpdated(online)
+            assertFalse(vm.uiState.value.isRemoteControlling)
+            assertEquals("second", vm.uiState.value.effectivePlayback.currentTrackId)
+            assertEquals(32_000L, vm.playbackPositionMs.value)
+        }
+    }
+
+    @Test
+    fun emptyPhoneFollowsPlaybackButRespectsUseLocalAcrossAReconnect() = withDelayedQueue(null) { vm, online ->
+        awaitMain { vm.uiState.value.isRemoteControlling }
+        assertEquals("pc", vm.uiState.value.effectivePlayback.currentTrackId)
+        vm.switchToLocalControl()
+        vm.onConnectStateUpdated(null)
+        vm.onConnectStateUpdated(online)
+        assertFalse(vm.uiState.value.isRemoteControlling)
+        assertTrue(vm.uiState.value.effectivePlayback.queueTrackIds.isEmpty())
+    }
+}
