@@ -128,6 +128,9 @@ class PhoneQueueRestoreTest {
             player.seekTo(player.currentMediaItemIndex, 30_000L)
             player.seekTo(player.currentMediaItemIndex, 0L)
             assertNull(service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 31_000L)
+            player.seekTo(0, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
         }
     }
 

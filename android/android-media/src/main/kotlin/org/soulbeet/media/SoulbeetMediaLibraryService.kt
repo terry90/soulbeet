@@ -2357,6 +2357,19 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             val currentPlayer = this@SoulbeetMediaLibraryService.player ?: return
             if (player !== currentPlayer) return
+            // Process the final window after any track transition or newer seek in this event batch.
+            if (restoredStreamPositionMs != null && events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+                val timeline = currentPlayer.currentTimeline
+                val index = currentPlayer.currentMediaItemIndex
+                if (index in 0 until timeline.windowCount) {
+                    val window = timeline.getWindow(index, Timeline.Window())
+                    val trackId = AutoBrowseTree.resolveTrackId(window.mediaItem)
+                    val streaming = dataSourceFactory?.isPinnedLocalFile(trackId) == false
+                    takeStreamResumePosition(window, streaming)?.let { target ->
+                        reloadStreamAt(target, trackId, fromRestore = true)
+                    }
+                }
+            }
             // Capture the final order after all synchronous queue edits, including Endless moves.
             val shouldSave = playlistEdited || events.containsAny(
                 Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -2421,17 +2434,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             val currentPlayer = player ?: return
-            val index = currentPlayer.currentMediaItemIndex
-            if (restoredStreamPositionMs != null && reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE &&
-                index in 0 until timeline.windowCount
-            ) {
-                val window = timeline.getWindow(index, Timeline.Window())
-                val trackId = AutoBrowseTree.resolveTrackId(window.mediaItem)
-                val streaming = dataSourceFactory?.isPinnedLocalFile(trackId) == false
-                takeStreamResumePosition(window, streaming)?.let { target ->
-                    reloadStreamAt(target, trackId, fromRestore = true)
-                }
-            }
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 playlistEdited = true
                 // A fresh service can be empty before a host asks to resume. Only clear a
