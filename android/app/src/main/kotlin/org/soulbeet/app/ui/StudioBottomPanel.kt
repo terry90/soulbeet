@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -113,24 +115,33 @@ internal fun StudioBottomPanel(
                 )
             }
         }
+        val safe = WindowInsets.navigationBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         val content = Modifier.fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
         if (showPlayer && maxWidth >= 560.dp && maxHeight < 480.dp && maxWidth >= maxHeight * 1.25f) {
+            // Mirror a one-sided camera cutout so the two halves meet at the screen center.
+            val direction = LocalLayoutDirection.current
+            val insets = safe.asPaddingValues()
+            val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
             Row(
-                modifier = content.padding(top = 5.dp),
+                modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
+                    .padding(horizontal = margin, vertical = 3.dp)
+                    .testTag("WidePlayerContent"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f)) { player { swatch = it } }
-                VerticalDivider(Modifier.height(52.dp), color = colors.borderDefault)
+                VerticalDivider(Modifier.height(52.dp).testTag("PlayerDivider"), color = colors.borderDefault)
                 SoulbeetBottomNavigationBar(selectedTab, onSelectTab, Modifier.weight(1f))
             }
         } else {
-            Column(content.padding(top = if (showPlayer) 9.dp else 4.dp)) {
+            Column(content.windowInsetsPadding(safe).padding(top = if (showPlayer) 9.dp else 4.dp)) {
                 if (showPlayer) {
                     Box {
                         player { swatch = it }
+                        // The rail is 29 dp above the end of its hit area. Tab icons start 7 dp below it.
                         HorizontalDivider(
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp),
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(start = 24.dp, end = 24.dp, bottom = 10.5.dp)
+                                .testTag("PlayerDivider"),
                             color = colors.borderDefault,
                         )
                     }
@@ -192,15 +203,16 @@ internal fun SoulbeetBottomNavigationBar(
                             interactionSource = interaction,
                             indication = ripple(color = Color.White),
                             onClick = { onSelectTab(tab) },
-                        ),
+                        )
+                        .padding(vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.Top),
                 ) {
                     Icon(
                         imageVector = tab.tabIcon(selected),
                         contentDescription = null,
                         tint = if (selected) SelectedIcon else labelColor,
-                        modifier = Modifier.size(22.dp).graphicsLayer {
+                        modifier = Modifier.size(22.dp).testTag("TabIcon-${tab.name}").graphicsLayer {
                             scaleX = zoom.value
                             scaleY = zoom.value
                         },

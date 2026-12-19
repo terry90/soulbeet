@@ -218,6 +218,11 @@ class PlaybackSeekBarTest {
         assertEquals(panel.bottom, songs.bottom, 1f)
         assertEquals(panel.height, with(compose.density) { inset.toPx() }, 1f)
         val rail = bounds("MiniPlayerRail")
+        val divider = bounds("PlayerDivider")
+        val icon = bounds("TabIcon-HOME")
+        assertEquals(divider.center.y - rail.center.y, icon.top - divider.center.y, 1.5f)
+        compose.onRoot().performTouchInput { click(divider.center + Offset(0f, 4.dp.toPx())) }
+        compose.runOnIdle { assertTrue(seeks.isEmpty()) }
         compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), rail.center.y)) }
         compose.runOnIdle { assertEquals(0, taps) }
         compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), panel.top - 16.dp.toPx())) }
@@ -245,6 +250,24 @@ class PlaybackSeekBarTest {
             assertTrue(seeks.isEmpty())
             assertEquals(1, taps)
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w800dp-h320dp-land")
+    fun landscapeDividerBisectsBothHalvesOfThePanel() {
+        compose.setContent {
+            SoulbeetTheme {
+                StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) {
+                    Box(Modifier.fillMaxWidth().height(94.dp))
+                }
+            }
+        }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val divider = bounds("PlayerDivider")
+        val panel = bounds("StudioBottomPanel")
+        assertEquals(panel.center.x, divider.center.x, 1f)
+        assertEquals(bounds("WidePlayerContent").center.y, divider.center.y, 1f)
+        assertTrue(divider.height > divider.width)
     }
 
     @Test

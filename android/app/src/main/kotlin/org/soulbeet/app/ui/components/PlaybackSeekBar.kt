@@ -186,7 +186,9 @@ private suspend fun PointerInputScope.detectSeekGestures(
     awaitEachGesture {
         val down = awaitFirstDown()
         down.consume()
-        onPreview(fraction(down.position.x))
+        // The extra area below the player accepts drags, never a stray tap towards a tab.
+        val dragOnly = scroll == null && down.position.y >= size.height - MiniPlayerGap.toPx()
+        if (!dragOnly) onPreview(fraction(down.position.x))
         var scrolling = false
         var seeking = false
         try {
@@ -195,6 +197,10 @@ private suspend fun PointerInputScope.detectSeekGestures(
                 if (change.id != down.id || change.isConsumed) break
                 change.consume()
                 val delta = change.position - down.position
+                if (dragOnly && abs(delta.x) <= viewConfiguration.touchSlop) {
+                    if (!change.pressed) break
+                    continue
+                }
                 // Allow some drift before a horizontal seek. A sustained vertical drag scrolls short sheets.
                 if (scroll != null && !seeking) {
                     if (scrolling || (abs(delta.y) > 24.dp.toPx() && abs(delta.y) > 2 * abs(delta.x))) {
