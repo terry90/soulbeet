@@ -5,8 +5,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.ui.screens.NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP
 import org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
+import org.soulbeet.app.ui.screens.NowPlayingLayoutMode
+import org.soulbeet.app.ui.screens.nowPlayingLayoutMode
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
@@ -114,6 +117,39 @@ class MobileErgonomicsAndWidgetTest {
             isPendingDiscovery = true,
         )
         assertTrue("Artwork should stay cleanly visible on compact screens", artworkDp in 150f..200f)
+    }
+
+    @Test
+    fun nowPlayingPicksTheLayoutFromTheScreenShape() {
+        // Unihertz Titan 2 Elite: 1076x1200 px at 290 dpi, about 594x570dp below the status bar.
+        assertEquals(NowPlayingLayoutMode.Square, nowPlayingLayoutMode(594f, 570f))
+        // Open book-style foldable.
+        assertEquals(NowPlayingLayoutMode.Square, nowPlayingLayoutMode(700f, 780f))
+        // Phone in landscape and landscape tablet.
+        assertEquals(NowPlayingLayoutMode.SideBySide, nowPlayingLayoutMode(800f, 360f))
+        assertEquals(NowPlayingLayoutMode.SideBySide, nowPlayingLayoutMode(1280f, 800f))
+        // Normal phone, small square phone (about 400x400dp) and portrait tablet.
+        assertEquals(NowPlayingLayoutMode.Column, nowPlayingLayoutMode(411f, 860f))
+        assertEquals(NowPlayingLayoutMode.Column, nowPlayingLayoutMode(400f, 400f))
+        assertEquals(NowPlayingLayoutMode.Column, nowPlayingLayoutMode(800f, 1232f))
+    }
+
+    @Test
+    fun nowPlayingWideLayoutsLetTheArtworkGrowPastTheColumnCap() {
+        // Single column keeps the 300dp cap.
+        assertEquals(300f, computeNowPlayingArtworkSizeDp(420f, 700f, false), 0.01f)
+        // Two panes on an open foldable: the artwork fills its pane.
+        assertEquals(
+            420f,
+            computeNowPlayingArtworkSizeDp(420f, 700f, false, NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP),
+            0.01f,
+        )
+        // Titan 2 left pane (about 240x500dp): limited by the pane width.
+        assertEquals(
+            240f,
+            computeNowPlayingArtworkSizeDp(240f, 500f, false, NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP),
+            0.01f,
+        )
     }
 
     @Test

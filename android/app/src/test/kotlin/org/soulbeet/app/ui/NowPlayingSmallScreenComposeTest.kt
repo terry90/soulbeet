@@ -1,0 +1,166 @@
+package org.soulbeet.app.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onLast
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.media.MediaPlaybackUiState
+import java.io.File
+
+/**
+ * The transport row (previous, play, next) must be on screen without a scroll on every screen
+ * shape: tall phones, square phones (Unihertz Titan 2, Clicks-class) and large font scales.
+ * Set SOULBEET_SCREENSHOT_DIR to also save a PNG of each case.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class NowPlayingSmallScreenComposeTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val playingState = AppUiState(
+        isBooting = false,
+        playback = MediaPlaybackUiState(
+            currentTrackId = "t-1",
+            title = "Indifference",
+            artist = "The Eggs Box Garage",
+            album = "Live Sessions (2027 Remaster)",
+            durationMs = 200_000L,
+            isOfflineCached = true,
+            queueTrackIds = listOf("t-1", "t-2", "t-3"),
+        ),
+    )
+
+    private fun showPlayer(fontScale: Float) {
+        // The player sheet is a window of its own that reads the system font scale, so set
+        // the system value (as Settings > Display > Font size does), not LocalDensity.
+        RuntimeEnvironment.setFontScale(fontScale)
+        composeRule.setContent {
+            SoulbeetTheme {
+                NowPlayingSheet(
+                    state = playingState,
+                    playbackPositionMs = MutableStateFlow(21_000L),
+                    artAuthority = "test.art",
+                    onDismiss = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onKeepDiscovery = {},
+                    onDropDiscovery = {},
+                    onStarToggle = {},
+                    onRate = {},
+                    onRequestLibraryRemoval = {},
+                    onAddToPlaylist = {},
+                    onShareTrack = {},
+                    onStartRadio = {},
+                    onClickPlayingFrom = {},
+                    onClickTitleOrAlbum = {},
+                    onClickArtist = {},
+                    onToggleLyrics = {},
+                    onFetchLyrics = {},
+                    onOpenQueue = {},
+                    onDismissQueue = {},
+                    onPlayQueueIndex = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onClearQueue = {},
+                    onOpenConnect = {},
+                    onClaimActiveDevice = {},
+                    onSetRemoteVolume = {},
+                    onToggleRemoteMute = {},
+                    onUndoPendingDrop = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun assertTransportOnScreen(case: String) {
+        val root = composeRule.onAllNodes(isRoot()).onLast()
+        val rootBounds = root.getBoundsInRoot()
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir -> saveTopWindow(File(dir), case) }
+        for (label in listOf("Previous track", "Play", "Next track")) {
+            val bounds = composeRule.onAllNodesWithContentDescription(label).onLast().getUnclippedBoundsInRoot()
+            // Unclipped: a button scrolled out of view reports clipped bounds of zero height.
+            assertTrue(
+                "[$case] '$label' at ${bounds.top}..${bounds.bottom} is outside the screen ${rootBounds.top}..${rootBounds.bottom}",
+                bounds.top >= rootBounds.top && bounds.bottom <= rootBounds.bottom,
+            )
+        }
+    }
+
+    /** Draws the top window (the player sheet is a window of its own) into a PNG. */
+    private fun saveTopWindow(dir: File, case: String) {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<*>
+        val view = views.last() as View
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        composeRule.runOnUiThread { view.draw(Canvas(bitmap)) }
+        dir.mkdirs()
+        File(dir, "$case.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w594dp-h570dp-290dpi")
+    fun titan2EliteWithLargeFontShowsTransport() {
+        showPlayer(fontScale = 1.5f)
+        assertTransportOnScreen("titan2-elite-font150")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
+    fun smallSquarePhoneShowsTransport() {
+        showPlayer(fontScale = 1.0f)
+        assertTransportOnScreen("square-400-font100")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
+    fun smallSquarePhoneWithLargeFontShowsTransport() {
+        showPlayer(fontScale = 1.3f)
+        assertTransportOnScreen("square-400-font130")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h860dp-xxhdpi")
+    fun tallPhoneShowsTransport() {
+        showPlayer(fontScale = 1.0f)
+        assertTransportOnScreen("tall-411x860-font100")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w700dp-h780dp-xhdpi")
+    fun openFoldableShowsTransport() {
+        showPlayer(fontScale = 1.0f)
+        assertTransportOnScreen("foldable-700x780-font100")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w800dp-h360dp-xxhdpi")
+    fun phoneInLandscapeShowsTransport() {
+        showPlayer(fontScale = 1.0f)
+        assertTransportOnScreen("landscape-800x360-font100")
+    }
+}
