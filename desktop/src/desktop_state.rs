@@ -11662,6 +11662,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_server_error_message_suppresses_html_and_truncates_plain_text() {
+        let html_502 = "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>nginx/1.25</p></body></html>";
+        let (msg, already) = parse_server_error_message(html_502, 502);
+        assert_eq!(msg, "Server error (HTTP 502)");
+        assert!(!already);
+        assert!(!msg.contains('<'));
+
+        let bare_tag = "  <html><body>Upstream down</body></html>";
+        let (msg, already) = parse_server_error_message(bare_tag, 503);
+        assert_eq!(msg, "Server error (HTTP 503)");
+        assert!(!already);
+
+        let embedded_html = "Proxy failure: <html><body>Bad Gateway</body></html>";
+        let (msg, already) = parse_server_error_message(embedded_html, 502);
+        assert_eq!(msg, "Server error (HTTP 502)");
+        assert!(!already);
+
+        let long_plain = "é".repeat(260);
+        let (msg, already) = parse_server_error_message(&long_plain, 500);
+        assert!(!already);
+        let body_part = msg.strip_prefix("HTTP 500: ").expect("HTTP prefix");
+        assert!(body_part.ends_with("..."));
+        assert!(body_part.chars().count() <= 200);
+    }
+
+    #[test]
     fn parse_server_error_message_reads_the_clean_text_of_a_server_function_failure() {
         let body = serde_json::json!({
             "message": "error running server function: Discovery is not enabled (details: Some(\n    Object {\n        \"code\": String(\"invalid_input\"),\n    },\n))",
@@ -11686,32 +11712,6 @@ mod tests {
         })
         .to_string();
         assert!(parse_server_error_message(&running, 409).1);
-    }
-
-    #[test]
-    fn parse_server_error_message_suppresses_html_and_truncates_plain_text() {
-        let html_502 = "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>nginx/1.25</p></body></html>";
-        let (msg, already) = parse_server_error_message(html_502, 502);
-        assert_eq!(msg, "Server error (HTTP 502)");
-        assert!(!already);
-        assert!(!msg.contains('<'));
-
-        let bare_tag = "  <html><body>Upstream down</body></html>";
-        let (msg, already) = parse_server_error_message(bare_tag, 503);
-        assert_eq!(msg, "Server error (HTTP 503)");
-        assert!(!already);
-
-        let embedded_html = "Proxy failure: <html><body>Bad Gateway</body></html>";
-        let (msg, already) = parse_server_error_message(embedded_html, 502);
-        assert_eq!(msg, "Server error (HTTP 502)");
-        assert!(!already);
-
-        let long_plain = "é".repeat(260);
-        let (msg, already) = parse_server_error_message(&long_plain, 500);
-        assert!(!already);
-        let body_part = msg.strip_prefix("HTTP 500: ").expect("HTTP prefix");
-        assert!(body_part.ends_with("..."));
-        assert!(body_part.chars().count() <= 200);
     }
 
     #[test]
