@@ -322,7 +322,19 @@ class SameOriginHttpDataSourceTest {
 
     @Test
     fun sixSeeksReusingCurrentAndPreloadedAudioMakeNoMoreRequests() {
-        rangeServer().use { server ->
+        assertBufferedSeeksWithPreload("next")
+    }
+
+    @Test
+    fun preloadingTheSameSongDoesNotEvictItsPlayingOffsetStream() {
+        assertBufferedSeeksWithPreload("current")
+    }
+
+    private fun assertBufferedSeeksWithPreload(nextId: String) {
+        TinyHttpServer { request ->
+            val body = if (request.path.endsWith("&timeOffset=31")) "offset" else "abcdef"
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n$body".toByteArray()
+        }.use { server ->
             val core = FakeCoreClient().apply {
                 playbackSourceHandler = { id, _ ->
                     val url = "http://127.0.0.1:${server.port}/rest/stream?id=$id&format=opus"
@@ -331,14 +343,14 @@ class SameOriginHttpDataSourceTest {
             }
             val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
             val current = DataSpec(SoulbeetDataSourceFactory.trackUri("current"))
-            val next = DataSpec(SoulbeetDataSourceFactory.trackUri("next"))
+            val next = DataSpec(SoulbeetDataSourceFactory.trackUri(nextId))
             factory.setTimeOffsetOverride("current", 31)
             val active = factory.createDataSource()
-            active.assertRead(current, "abcdef")
+            active.assertRead(current, "offset")
             factory.createDataSource().assertRead(next, "abcdef")
             assertEquals(2, server.requests.size)
             repeat(6) { index ->
-                active.assertRead(current.subrange(index.toLong()), "abcdef".drop(index))
+                active.assertRead(current.subrange(index.toLong()), "offset".drop(index))
                 // Media3 discards the next period on seek and reopens its header and end probe.
                 val preload = factory.createDataSource()
                 preload.assertRead(next, "abcdef")

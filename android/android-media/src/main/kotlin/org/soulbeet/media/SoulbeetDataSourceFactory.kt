@@ -148,9 +148,12 @@ class SoulbeetDataSourceFactory(
 
     @Synchronized
     private fun bufferFor(period: PlaybackPeriod, url: String, requiresSession: Boolean): StreamBuffer? {
-        if (period.generation != generation || periods[period.trackId] !== period) return null
+        if (period.generation != generation) return null
         val key = BufferKey(url, requiresSession)
         val existing = buffers.get(key)
+        // A preload of the same song can own the latest pin while the previous slot still plays.
+        // That slot may read its complete response, but cannot create or fill a newer buffer.
+        if (periods[period.trackId] !== period) return existing?.takeIf { it.hasCompleteStream() }
         if (existing != null && existing.size > 0L) return existing
         // A partial unknown-length response has no safe byte ranges to resume from.
         return StreamBuffer(bufferPool).also { buffers.put(key, it) }
