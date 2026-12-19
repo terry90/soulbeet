@@ -2864,9 +2864,6 @@
   .pr-12 {
     padding-right: calc(var(--spacing) * 12);
   }
-  .pr-\[4\%\] {
-    padding-right: 4%;
-  }
   .pr-\[6px\] {
     padding-right: 6px;
   }
@@ -2881,6 +2878,9 @@
   }
   .pr-\[calc\(1rem\+var\(--beet-window-edge\,0px\)\+env\(safe-area-inset-right\,0px\)\)\] {
     padding-right: calc(1rem + var(--beet-window-edge,0px) + env(safe-area-inset-right,0px));
+  }
+  .pr-\[calc\(4\%\+4px\)\] {
+    padding-right: calc(4% + 4px);
   }
   .safe-right {
     padding-right: env(safe-area-inset-right, 0px);
@@ -2977,6 +2977,9 @@
   }
   .pl-123 {
     padding-left: calc(var(--spacing) * 123);
+  }
+  .pl-\[5px\] {
+    padding-left: 5px;
   }
   .pl-\[calc\(0\.75rem\+env\(safe-area-inset-left\,0px\)\)\] {
     padding-left: calc(0.75rem + env(safe-area-inset-left,0px));

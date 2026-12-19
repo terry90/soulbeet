@@ -229,6 +229,8 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
+    /// Distinguish intentional seeks from jitter in the playback clock.
+    pub(crate) seek_revision: u64,
     pub recent_played_ids: Vec<String>,
     pub recent_skipped_ids: Vec<String>,
     pub session_history_ids: Vec<String>,
@@ -273,6 +275,7 @@ impl Default for PlayerState {
             endless_feel: EndlessFeel::Balanced,
             endless_loading: false,
             queue_generation: 0,
+            seek_revision: 0,
             recent_played_ids: Vec::new(),
             recent_skipped_ids: Vec::new(),
             session_history_ids: Vec::new(),
@@ -1078,6 +1081,7 @@ impl PlayerState {
                 if !secs.is_finite() {
                     return;
                 }
+                self.seek_revision = self.seek_revision.wrapping_add(1);
                 *position_secs = if *duration_secs > 0.0 {
                     secs.clamp(0.0, *duration_secs)
                 } else {
