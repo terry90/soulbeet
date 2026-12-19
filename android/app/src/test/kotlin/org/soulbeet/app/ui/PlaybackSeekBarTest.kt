@@ -262,6 +262,16 @@ class PlaybackSeekBarTest {
     }
 
     @Test
+    fun landscapeLeavesSpaceForTheTitleAndTheLibraryAroundSystemBars() {
+        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 0.dp))
+        assertTrue(!useSideBySidePlayer(560.dp, 320.dp, 48.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 260.dp, 48.dp))
+        assertTrue(useSideBySidePlayer(640.dp, 260.dp, 48.dp))
+        assertTrue(useSideBySidePlayer(800.dp, 320.dp, 48.dp))
+        assertTrue(!useSideBySidePlayer(400.dp, 400.dp, 0.dp))
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "en-w800dp-h320dp-land")
     fun landscapeDividerBisectsBothHalvesOfThePanel() {
         compose.setContent {

@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -74,6 +75,12 @@ internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): Lis
     // Leave room for the swipe highlight over bright covers.
     val strength = lerp(0.33f, 0.26f, (2f * tint.luminance() - 1f).coerceIn(0f, 1f))
     return listOf(tint.copy(alpha = strength).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
+}
+
+internal fun useSideBySidePlayer(width: Dp, height: Dp, sideInset: Dp): Boolean {
+    if (width < 560.dp || height >= 480.dp || width < height * 1.25f) return false
+    // Reserve 260 dp per half for the song and tabs unless stacking would cover the library.
+    return height < 320.dp || width - sideInset * 2 >= 520.dp
 }
 
 @Composable
@@ -126,7 +133,7 @@ internal fun StudioBottomPanel(
         val direction = LocalLayoutDirection.current
         val insets = safe.asPaddingValues()
         val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
-        if (showPlayer && maxWidth - margin * 2 >= 560.dp && maxHeight < 480.dp && maxWidth >= maxHeight * 1.25f) {
+        if (showPlayer && useSideBySidePlayer(maxWidth, maxHeight, margin)) {
             Row(
                 modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
                     .padding(horizontal = margin)
