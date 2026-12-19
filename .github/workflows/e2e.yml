@@ -81,6 +81,7 @@ jobs:
           tags: soulbeet:e2e
           build-args: |
             TIER=light
+            SOURCE_DATE_EPOCH=0
           # Reuse the layer cache from the image publishing workflow. Its
           # light/amd64 build matches this one up to the app build, which
           # it runs with a BUILD_ID build arg this one does not pass, so the

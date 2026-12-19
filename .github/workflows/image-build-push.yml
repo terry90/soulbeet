@@ -51,6 +51,7 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.checkout.outputs.commit }}
+      build_id: ${{ steps.revision.outputs.build_id }}
       master_tested: ${{ steps.master.outputs.tested }}
       tag_names: ${{ steps.tag-names.outputs.names }}
       labels: ${{ steps.meta.outputs.labels }}
@@ -62,6 +63,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || inputs.ref || github.sha }}
+
+      - name: Read the build ID for the server and every tier
+        id: revision
+        run: git log -1 --format='build_id=%h' >> "$GITHUB_OUTPUT"
 
       # A release tag is often pushed with the master commit it points to, and
       # the master run of this workflow tests and builds that same commit.
@@ -195,11 +200,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      # Same build id as the tier builds, or their builder stage misses this cache.
-      - name: Read the commit
-        id: commit
-        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
+      # WORKDIR includes SOURCE_DATE_EPOCH in its cache key. All builds use the same epoch.
       - name: Build the server stage into the cache
         uses: docker/build-push-action@v7
         with:
@@ -208,7 +209,8 @@ jobs:
           target: builder
           outputs: type=cacheonly
           build-args: |
-            BUILD_ID=${{ steps.commit.outputs.sha }}
+            BUILD_ID=${{ needs.metadata.outputs.build_id }}
+            SOURCE_DATE_EPOCH=0
           cache-from: type=gha,scope=image-${{ matrix.platform }}-rust
           # A failed cache upload must not fail the release: the tier builds
           # then compile the server themselves.
@@ -234,9 +236,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # tests and e2e are skipped when the master run tested this commit.
     if: >-
-      !cancelled() && needs.metadata.result == 'success' &&
+      !cancelled() && needs.metadata.result == 'success' && needs.server.result == 'success' &&
       ((needs.tests.result == 'success' && needs.e2e.result == 'success') ||
-       needs.metadata.outputs.master_tested == 'true')
+       (needs.metadata.outputs.master_tested == 'true' &&
+        needs.tests.result == 'skipped' && needs.e2e.result == 'skipped'))
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -253,25 +256,11 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # The build id (api/build.rs). The image has no .git, so it is passed
-      # in: the commit checked out above. Its time is SOURCE_DATE_EPOCH below.
-      - name: Read the commit
-        id: commit
-        run: |
-          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
-
       # No tag is moved until all six builds and smoke tests pass.
-      # SOURCE_DATE_EPOCH and rewrite-timestamp set the file times in the
-      # layers to the commit time, so a stage rebuilt with the same content
-      # gives the same layer digest and users do not download it again. This
-      # needs the hash-based .pyc files of the Dockerfile: timestamp-based
-      # ones would all be stale.
+      # Hash-based Python bytecode stays valid after rewriting layer timestamps.
       - name: Build and push platform-specific by digest
         id: build
         uses: docker/build-push-action@v7
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.commit.outputs.epoch }}
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -279,7 +268,8 @@ jobs:
           labels: ${{ needs.metadata.outputs.labels }}
           build-args: |
             TIER=${{ matrix.tier }}
-            BUILD_ID=${{ steps.commit.outputs.sha }}
+            BUILD_ID=${{ needs.metadata.outputs.build_id }}
+            SOURCE_DATE_EPOCH=0
           # A fixed scope name: in a run that release.yml calls, github.workflow
           # is "Release", so a name built from it kept the release build from
           # reading the cache of the master build of the same commit.
@@ -327,6 +317,18 @@ jobs:
           # packages via the PYTHONPATH baked into the image. Same reason
           # the Dockerfile patches the beet shebang.
           py() { docker run --rm --entrypoint=/usr/bin/python3 "$IMG" "$@"; }
+          # Exercise the decoder that beets selects, including in the image without ffmpeg.
+          if [[ "${{ matrix.tier }}" != light ]]; then
+            docker run --rm --entrypoint=/usr/bin/fpcalc "$IMG" -version
+            docker run --rm --entrypoint=/usr/bin/python3 \
+              -v "$GITHUB_WORKSPACE/lib/soulbeet/src/gdstudio/fixtures/silence-40.flac:/probe.flac:ro" \
+              "$IMG" -P -c '
+          import acoustid
+          duration, fingerprint = acoustid.fingerprint_file("/probe.flac")
+          if duration <= 0 or not fingerprint:
+              raise SystemExit("FAIL: empty FLAC fingerprint")
+          '
+          fi
           case "${{ matrix.tier }}" in
             light)
               # Light must NOT have chroma deps in /opt/venv or /opt/sonic. The import is
@@ -340,9 +342,6 @@ jobs:
               echo "light tier smoke OK"
               ;;
             medium)
-              # Medium must have fpcalc on PATH and pyacoustid in /opt/venv, and must NOT have /opt/sonic.
-              docker run --rm --entrypoint=/usr/bin/fpcalc "$IMG" -version
-              py -c "import acoustid"
               py -c "import os, sys; sys.exit(0 if not os.path.exists('/opt/sonic') else 1)" \
                 || { echo "FAIL: medium tier should not have /opt/sonic"; exit 1; }
               echo "medium tier smoke OK"
