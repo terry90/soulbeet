@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
@@ -77,10 +78,11 @@ internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): Lis
     return listOf(tint.copy(alpha = strength).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
 }
 
-internal fun useSideBySidePlayer(width: Dp, height: Dp, sideInset: Dp): Boolean {
+internal fun useSideBySidePlayer(width: Dp, height: Dp, sideInset: Dp, verticalInsets: Dp): Boolean {
     if (width < 560.dp || height >= 480.dp || width < height * 1.25f) return false
-    // Reserve 260 dp per half for the song and tabs unless stacking would cover the library.
-    return height < 320.dp || width - sideInset * 2 >= 520.dp
+    // At 150% text the toolbar and stacked remote player need 271 dp before system bars.
+    // Keep room for a library row even when the cutout leaves less than 260 dp per half.
+    return height - verticalInsets < 360.dp || width - sideInset * 2 >= 520.dp
 }
 
 @Composable
@@ -133,7 +135,9 @@ internal fun StudioBottomPanel(
         val direction = LocalLayoutDirection.current
         val insets = safe.asPaddingValues()
         val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
-        if (showPlayer && useSideBySidePlayer(maxWidth, maxHeight, margin)) {
+        val bars = WindowInsets.systemBars.asPaddingValues()
+        val verticalInsets = bars.calculateTopPadding() + bars.calculateBottomPadding()
+        if (showPlayer && useSideBySidePlayer(maxWidth, maxHeight, margin, verticalInsets)) {
             Row(
                 modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
                     .padding(horizontal = margin)

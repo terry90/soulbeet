@@ -2,7 +2,11 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Insets
+import android.graphics.Rect
+import android.view.DisplayCutout
 import android.view.View
+import android.view.WindowInsets
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -54,13 +58,19 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PlaybackSeekBar
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.MediaPlaybackUiState
 
 @RunWith(RobolectricTestRunner::class)
@@ -262,13 +272,85 @@ class PlaybackSeekBarTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "en-w560dp-h320dp-land-xhdpi")
+    fun remotePlayerLeavesLibraryReachableBesideACutout() = checkRemoteLibrary(1f)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "en-w560dp-h320dp-land-xhdpi")
+    fun remotePlayerLeavesLibraryReachableWithLargeText() = checkRemoteLibrary(1.5f)
+
+    private fun checkRemoteLibrary(fontScale: Float) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Night Drive", artist = "Avery Lane", durationMs = duration.value)
+        val snapshot = buildPlaybackSnapshotFromState(
+            playback, position.value, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
+        ).copy(coverArtId = "")
+        val pc = FfiConnectDevice("pc", "Studio PC", FfiDevicePlatform.DESKTOP, true, 100L, snapshot)
+        val state = AppUiState(
+            connectState = FfiConnectState(true, listOf(pc), pc.deviceId, mapOf(pc.deviceId to snapshot)),
+            controlledDeviceId = pc.deviceId,
+        )
+        var taps = 0
+        compose.setContent {
+            playerView = LocalView.current
+            SoulbeetTheme {
+                StudioScaffold(
+                    topBar = {
+                        SoulbeetTopAppBar(
+                            title = "Library", offlineOnly = false, unreadNotifications = 0, activeTransfers = 0,
+                            needsAttentionTransfers = 0, showConnectAction = true, isRemoteControlling = true,
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {}, onOpenSettings = {},
+                        )
+                    },
+                    bottomBar = {
+                        StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) { tint ->
+                            MiniPlayer(
+                                state, position, "test", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                                onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
+                            )
+                        }
+                    },
+                ) { padding ->
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { Box(Modifier.fillMaxWidth().height(48.dp).testTag("playlist").clickable { taps++ }) }
+                    }
+                }
+            }
+        }
+        compose.runOnIdle {
+            val inset = with(compose.density) { 24.dp.roundToPx() }
+            val cutout = DisplayCutout.Builder()
+                .setSafeInsets(Insets.of(inset, 0, 0, 0))
+                .setBoundingRectLeft(Rect(0, 284, inset, 356))
+                .build()
+            val bars = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, inset, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, inset))
+                .setDisplayCutout(cutout)
+                .build()
+            playerView.rootView.findViewById<View>(android.R.id.content).dispatchApplyWindowInsets(bars)
+        }
+        val row = compose.onNodeWithTag("playlist").fetchSemanticsNode().boundsInRoot
+        val panel = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("A full playlist row must fit above the remote player: $row, $panel", row.bottom <= panel.top)
+        compose.onNodeWithText(pc.name, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Controlling Studio PC", useUnmergedTree = true).assertIsDisplayed()
+        compose.onRoot().performTouchInput { click(row.center) }
+        compose.runOnIdle { assertEquals(1, taps) }
+    }
+
+    @Test
     fun landscapeLeavesSpaceForTheTitleAndTheLibraryAroundSystemBars() {
-        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 0.dp))
-        assertTrue(!useSideBySidePlayer(560.dp, 320.dp, 48.dp))
-        assertTrue(useSideBySidePlayer(560.dp, 260.dp, 48.dp))
-        assertTrue(useSideBySidePlayer(640.dp, 260.dp, 48.dp))
-        assertTrue(useSideBySidePlayer(800.dp, 320.dp, 48.dp))
-        assertTrue(!useSideBySidePlayer(400.dp, 400.dp, 0.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 0.dp, 0.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 48.dp, 24.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 380.dp, 24.dp, 48.dp))
+        assertTrue(!useSideBySidePlayer(560.dp, 420.dp, 48.dp, 24.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 260.dp, 48.dp, 0.dp))
+        assertTrue(useSideBySidePlayer(800.dp, 420.dp, 48.dp, 0.dp))
+        assertTrue(!useSideBySidePlayer(400.dp, 400.dp, 0.dp, 0.dp))
     }
 
     @Test

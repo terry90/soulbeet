@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -1119,7 +1120,7 @@ internal fun AppTab.labelRes(): Int = when (this) {
 }
 
 @Composable
-private fun SoulbeetTopAppBar(
+internal fun SoulbeetTopAppBar(
     title: String,
     offlineOnly: Boolean,
     unreadNotifications: Int,
@@ -1466,10 +1467,18 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
-        val trackPadding = if (maxHeight < 480.dp && !isRemote) 6.dp else 8.dp
+        val compactDevice = maxWidth <= 300.dp
+        val showConnect = !state.config.offlineOnly && !compactDevice
+        val compact = maxWidth < 240.dp
+        val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
+        val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
             if (controlledDevice != null) {
+                val deviceLabel = if (pb.isPlaying) {
+                    stringResource(R.string.android_player_listening_on, controlledDevice.name)
+                } else {
+                    stringResource(R.string.android_player_controlling, controlledDevice.name)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1494,27 +1503,34 @@ internal fun MiniPlayer(
                                 .background(colors.leafGlow),
                         )
                     }
-                    Text(
-                        text = if (pb.isPlaying) {
-                            stringResource(R.string.android_player_listening_on, controlledDevice.name)
-                        } else {
-                            stringResource(R.string.android_player_controlling, controlledDevice.name)
-                        },
-                        style = type.monoXs,
-                        color = colors.leafText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = stringResource(R.string.android_player_devices).uppercase(),
-                        style = type.monoXs,
-                        color = colors.leafText.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 104.dp),
-                    )
+                    Box(Modifier.weight(1f).clearAndSetSemantics { contentDescription = deviceLabel }) {
+                        Text(
+                            text = if (compactDevice) controlledDevice.name else deviceLabel,
+                            style = type.monoXs,
+                            color = colors.leafText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val devices = stringResource(R.string.android_player_devices)
+                    if (compactDevice) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = devices,
+                            tint = colors.leafText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Text(
+                            text = devices.uppercase(),
+                            style = type.monoXs,
+                            color = colors.leafText.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 104.dp),
+                        )
+                    }
                 }
                 HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
             }
@@ -1547,7 +1563,7 @@ internal fun MiniPlayer(
                         )
                     }
                     .clickable(interactionSource = expand, indication = null, role = Role.Button, onClick = onExpand)
-                    .padding(start = 2.dp, end = 2.dp, top = if (isRemote) 12.dp else 6.dp)
+                    .padding(start = 2.dp, end = 2.dp, top = topPadding)
                     .playerHighlight(if (rowActive) MiniPlayerHighlightAlpha else 0f, trackPadding)
                     .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1561,7 +1577,7 @@ internal fun MiniPlayer(
                             target = expand,
                             rowActive = rowActive,
                             verticalInset = trackPadding,
-                            padding = PaddingValues(start = 8.dp, end = 12.dp),
+                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = 12.dp),
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1575,7 +1591,7 @@ internal fun MiniPlayer(
                         onArtworkTint = onArtworkTint,
                     )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(if (compact) 6.dp else 10.dp))
 
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
