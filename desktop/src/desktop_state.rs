@@ -2895,9 +2895,15 @@ fn mix_opens_in_discover(playlist_id: &str, is_local_playlist: bool) -> bool {
 /// `already_running` so callers can attach cleanly to an in-flight discovery run.
 fn parse_server_error_message(body: &str, status: u16) -> (String, bool) {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        let code = val.pointer("/data/code").and_then(|v| v.as_str());
+        // A server function failure carries its clean text and code in `data.ServerError`;
+        // the top-level `message` is the debug form of the full error.
+        let code = val
+            .pointer("/data/ServerError/details/code")
+            .or_else(|| val.pointer("/data/code"))
+            .and_then(|v| v.as_str());
         let msg = val
-            .get("message")
+            .pointer("/data/ServerError/message")
+            .or_else(|| val.get("message"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -7022,12 +7028,15 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
+            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
+                if let Some(nav) = &boot.navidrome {
+                    core.set_navidrome_credentials(bootstrap_credentials(nav)).await;
+                }
+                studio.bootstrap.set(Some(boot));
+            }
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {
                 tracing::warn!("outbox drain before sync failed: {err}");
-            }
-            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
-                studio.bootstrap.set(Some(boot));
             }
             let sync_result = core.sync_now(force_full).await;
             studio.sync_locale_from_core(&core, None);
@@ -7050,6 +7059,7 @@ impl DesktopStudio {
                     studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
+                    studio.refresh_outbox_counts().await;
                     let mut st = studio.sync_status.write();
                     st.syncing = false;
                     st.last_error = Some(err.to_string());
@@ -10139,6 +10149,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                                     if !c.is_offline_only() {
                                         let _ = c.drain_outbox().await;
                                     }
+                                    if st.is_current_core(&c) {
+                                        st.refresh_outbox_counts().await;
+                                    }
                                 });
                             }
                         }
@@ -11691,6 +11704,33 @@ mod tests {
         let body_part = msg.strip_prefix("HTTP 500: ").expect("HTTP prefix");
         assert!(body_part.ends_with("..."));
         assert!(body_part.chars().count() <= 200);
+    }
+
+    #[test]
+    fn parse_server_error_message_reads_the_clean_text_of_a_server_function_failure() {
+        let body = serde_json::json!({
+            "message": "error running server function: Discovery is not enabled (details: Some(\n    Object {\n        \"code\": String(\"invalid_input\"),\n    },\n))",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": "Discovery is not enabled",
+                "code": 409,
+                "details": { "code": "invalid_input", "message": "Discovery is not enabled" }
+            }}
+        })
+        .to_string();
+        let (msg, already) = parse_server_error_message(&body, 409);
+        assert_eq!(msg, "Discovery is not enabled");
+        assert!(!already);
+
+        let running = serde_json::json!({
+            "message": "error running server function: busy",
+            "data": { "ServerError": {
+                "message": "busy",
+                "details": { "code": "already_running" }
+            }}
+        })
+        .to_string();
+        assert!(parse_server_error_message(&running, 409).1);
     }
 
     #[test]

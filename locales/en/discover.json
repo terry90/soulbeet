@@ -543,6 +543,7 @@
   "discover.no_tracks_in_mix": "No tracks ready in this mix yet.",
   "discover.preview_tracks_aria": "{title} tracks",
   "discover.desktop_subtitle": "Review staged recommendations, shape a mood, and manage Living Mixes.",
+  "discover.desktop_disabled": "Discovery is off. Turn it on in the web app under Settings → Discovery & Taste.",
   "discover.seasonal_offline_subtitle": "Curated seasonal discovery pack mirrored offline.",
   "discover.seasonal_pack_auto_expires": "SEASONAL PACK · AUTO-EXPIRES",
   "discover.inspect_mix_tracklist": "Inspect Mix Tracklist",

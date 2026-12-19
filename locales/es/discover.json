@@ -543,6 +543,7 @@
   "discover.no_tracks_in_mix": "Aún no hay canciones listas en este mix.",
   "discover.preview_tracks_aria": "Canciones de {title}",
   "discover.desktop_subtitle": "Revisa recomendaciones preparadas, crea un ambiente y gestiona tus Mix dinámicos.",
+  "discover.desktop_disabled": "El descubrimiento está desactivado. Actívalo en la aplicación web en Ajustes → Descubrimiento y gustos.",
   "discover.seasonal_offline_subtitle": "Pack estacional curado disponible sin conexión.",
   "discover.seasonal_pack_auto_expires": "PACK ESTACIONAL · TEMPORAL",
   "discover.inspect_mix_tracklist": "Ver lista del mix",

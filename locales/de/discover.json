@@ -543,6 +543,7 @@
   "discover.no_tracks_in_mix": "Noch keine Titel in diesem Mix bereit.",
   "discover.preview_tracks_aria": "Titel in {title}",
   "discover.desktop_subtitle": "Prüfe bereitgestellte Empfehlungen, forme eine Stimmung und verwalte Dynamische Mixe.",
+  "discover.desktop_disabled": "Die Musik-Entdeckung ist ausgeschaltet. Aktiviere sie in der Web-App unter Einstellungen → Entdeckung & Geschmack.",
   "discover.seasonal_offline_subtitle": "Kuratierter Saison-Mix offline gespiegelt.",
   "discover.seasonal_pack_auto_expires": "SAISON-PAKET · ZEITLICH BEGRENZT",
   "discover.inspect_mix_tracklist": "Mix-Titelliste ansehen",
