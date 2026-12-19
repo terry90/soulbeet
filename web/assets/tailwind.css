@@ -4538,16 +4538,13 @@
     .motion-safe\:animate-\[spin_9s_linear_infinite\] {
       animation: spin 9s linear infinite;
     }
+    .motion-safe\:active\:scale-\[0\.98\]:active {
+      scale: 0.98;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .motion-reduce\:animate-none {
       animation: none;
-    }
-    .motion-reduce\:active\:scale-100:active {
-      --tw-scale-x: 100%;
-      --tw-scale-y: 100%;
-      --tw-scale-z: 100%;
-      scale: var(--tw-scale-x) var(--tw-scale-y);
     }
   }
   @media (width < 399px) {

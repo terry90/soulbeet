@@ -12,7 +12,7 @@ use crate::{
 };
 use mcp::McpSetup;
 
-const PRIMARY_BTN_CLASS: &str = "inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] max-w-full px-4 py-2 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 active:scale-[0.98] motion-reduce:active:scale-100 transition-[filter,transform] duration-150 cursor-pointer shrink-0";
+const PRIMARY_BTN_CLASS: &str = "inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] max-w-full px-4 py-2 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 motion-safe:active:scale-[0.98] transition-[filter,transform] duration-150 cursor-pointer shrink-0";
 const SECONDARY_BTN_CLASS: &str = "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] max-w-full px-3.5 py-1.5 rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[12.5px] font-medium hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer shrink-0";
 const GHOST_BTN_CLASS: &str = "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] max-w-full px-3 py-1.5 rounded-[8px] border border-transparent text-beet-text-tertiary text-[12.5px] font-medium hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-subtle transition-colors duration-150 cursor-pointer shrink-0";
 
@@ -689,7 +689,7 @@ pub fn EmptyLibraryWorkbench(
                                         }
                                         button {
                                             r#type: "submit",
-                                            class: "inline-flex items-center justify-center gap-2 min-h-[44px] max-w-full px-5 py-2 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13.5px] font-semibold hover:brightness-105 active:scale-[0.98] motion-reduce:active:scale-100 transition-[filter,transform] duration-150 cursor-pointer shrink-0",
+                                            class: "inline-flex items-center justify-center gap-2 min-h-[44px] max-w-full px-5 py-2 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13.5px] font-semibold hover:brightness-105 motion-safe:active:scale-[0.98] transition-[filter,transform] duration-150 cursor-pointer shrink-0",
                                             "{t.home_onboarding_playlist_preview_btn()}"
                                             IconArrowRight { size: 16 }
                                         }
