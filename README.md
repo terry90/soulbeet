@@ -36,6 +36,7 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
    - Open Navidrome at **`http://localhost:4533`** and create your first admin user (using the same username you want in Soulbeet, such as `admin`).
    - Open Soulbeet at **`http://localhost:9765`**, sign in with `admin` / `admin`, and choose your new password. Your personal library folder (`/music/admin`) is created automatically, and no manual `SECRET_KEY` or `beets_config.yaml` setup is needed.
    - Follow the **Admin Setup Checklist** on the Home page to link your Navidrome account (**Settings > Account & Apps**), add your slskd API key (or enable another download source in **Settings > Connections & Backends**; `SLSKD_URL` is pre-filled from `compose.yaml`), and check plain-English **System Readiness** under **Settings > System & Health**.
+   - While your library is empty, use the **First-Run Onboarding** workbench on the Home page to bring in your first music: paste a public playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz (up to 500 tracks), scan an existing music folder on disk, or connect an AI assistant over MCP with a ready-to-paste starter prompt.
 
 Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local audio analysis for Endless playback, Daily Mixes, Play a Mood, and Track Sound Profiles (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
 
@@ -77,14 +78,18 @@ See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NO
 Already have MP3s or FLACs on disk? You can import them into Soulbeet in one click (even when 0 tracks are currently indexed):
 
 1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
-2. Open **Settings > Library & Quality** (or use **Import Existing Library** from the Home setup card) and select **Import Existing Library**.
+2. On a fresh library, pick **Import from disk** right on the Home onboarding workbench (or open **Settings > Library & Quality > Import Existing Library** anytime). External folders are copied into your personal library so your original files stay untouched.
 3. Pick an import mode:
-   - **Tag & Organize** (recommended): matches tracks with MusicBrainz, writes clean tags, and organizes files neatly into your library folder.
+   - **Tag & Organize** (recommended, selected by default on the Home onboarding workbench): matches tracks with MusicBrainz, writes clean tags, and organizes files neatly into your library folder.
    - **Tag In-Place**: updates tags without moving or renaming your existing files.
    - **Register As-Is**: registers your files in Soulbeet's beets database using their current tags without modifying them.
 4. Any albums beets is unsure about show up in the **Match Picker** on the **Activity** page so you can pick the right release or import them as-is. Skipping or cancelling never deletes your files.
 
 ## Screenshots
+
+| First-Run Onboarding | System Readiness |
+| :---: | :---: |
+| ![Soulbeet First-Run Onboarding](screenshots/onboarding.png) | ![Soulbeet System Readiness](screenshots/settings.png) |
 
 | Play a Mood | Library Care Studio |
 | :---: | :---: |
@@ -102,17 +107,18 @@ Already have MP3s or FLACs on disk? You can import them into Soulbeet in one cli
   <img src="screenshots/mobile.png" alt="Soulbeet Mobile" width="280" />
 </p>
 
-More screenshots (`home`, `vibe`, `library-care`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
+More screenshots (`home`, `onboarding`, `vibe`, `library-care`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
 
 ## Core Features
 
+- **First-Run Onboarding & Playlist Import**: Start a fresh library right from the Home onboarding workbench: import public playlists (up to 500 tracks) from Spotify, YouTube Music, Deezer, or ListenBrainz with lossless-first acquisition and in-order playlist building, scan an existing music folder on disk with **Tag & Organize** preselected, or jump straight to **Search & Acquire** and **Taste & Weather** while a live warming-up ribbon tracks your first imports. You can dismiss or restore the guide anytime while your library is empty.
 - **Play a Mood, Living Mixes, Track Sound Profile & Your Sound**: Start instantly with 1-tap Quick Moods (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`) or dial in energy, pace, feel, style, era, and rotation in **Play a Mood**. Save any session as a custom **Living Mix** with weather, schedule, and taste rules alongside adaptive **Daily Mixes** and weather-reactive **Moment Mixes**. Open any track's **Track Sound Profile** for **Sounds Like This** and **Drift From Here** (with offline fallback on Desktop and Android), and explore your **Your Sound** listening portrait. See [Discovery](docs/discovery.md).
 - **Library Care Studio & System Readiness**: Audit your personal library for missing cover art and lyrics with dry-run previews and cancellable background backfill, clean up duplicate tracks protected by household deletion safety, find and upgrade low-bitrate tracks to lossless FLAC, safely retag or rematch tracks in place without breaking Navidrome playlists, and review plain-English **System Readiness** under **Settings > System & Health**. See [Health Check](docs/health-check.md).
 - **Zero-Friction Household & Mobile Experience**: Link phones and desktops in 3 seconds with QR **Link a Device** (`Settings > Account & Apps`), sign in with zero-reconfig native Browser SSO on Android and Desktop, and send tracks, albums, or playlists from Spotify, YouTube Music, Deezer, or ListenBrainz via the Android OS Share Sheet or Web PWA share target. Android adds Smart Auto quality (Wi-Fi FLAC / Cellular Opus), Sleep Timer, lockscreen media controls, a 4x2 Glance Home Screen widget, and offline Android Auto parity, while Desktop ships as a self-contained Linux AppImage, single-file Linux Flatpak, and Windows app. See [Clients](docs/clients.md) and [Single Sign-On](docs/sso.md).
 - **Web Studio Player & Endless Continuous Playback**: Stream directly from Navidrome with URL-synced tabs, a persistent desktop right drawer (Queue, synced karaoke Lyrics, Track Inspector), a unified Transfers drawer, inline star rating, `?` keyboard shortcuts, Command Palette (`Ctrl+K`), ReplayGain volume normalization, and **Soulbeet Connect** playback handoff across devices. Keep music flowing automatically with ON-by-default **Endless** mode (`Tight`, `Balanced`, `Adventurous`), live skip steering, unified **Start Radio**, and optional 100% local audio analysis on `:latest-full` with zero cloud uploads and zero idle RAM. See [Endless](docs/endless.md).
 - **1-Tap Acquire & Play across Multiple Backends**: Search your library and MusicBrainz in one place, then tap any unowned track to acquire and start playing automatically. Supports **Soulseek** (via slskd) plus optional **Internet Archive**, **YouTube Music**, **NetEase (GD Studio)**, and **Direct Connect (AirDC++)**, with optional background FLAC upgrades when you keep or star a track. See [Download Backends](docs/download-backends.md).
 - **1-Click Household Track & Album Sharing & Clickable Share Notifications**: Each user gets a personal library folder (`/music/<username>`) and dedicated Navidrome library. Share any track or full album with household members in one click using CoW reflinks (or filesystem hardlinks on ext4): zero extra disk space, independent libraries, and independent 1-star deletion (deleting a shared track only removes your copy, never anyone else's). Recipients receive clickable share notifications via the Web Notifications drawer, opt-in Web Push alerts (**Settings > General & Playback > Browser Notifications**), and Android Share Notifications (live WebSocket plus 15-minute WorkManager polling without FCM, `soulbeet://share` and `soulbeet://notifications`), opening `/shared/:batch_id` in a non-hijacking **"Shared With You"** preview (`Play Now`, `Play Next`, `Add to Queue`, `Open Album`). For multi-user households, keep listener accounts as non-admin in Navidrome and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Connections & Backends**.
-- **AI Assistant Ready (MCP Server)**: Connect Claude, ChatGPT, Cursor, or any MCP client over OAuth (`https://your-domain/mcp`) and ask for albums, playlists, or library audits in plain English. See [MCP Server](docs/mcp.md).
+- **AI Assistant Ready (MCP Server)**: Connect Claude, ChatGPT, Cursor, or any MCP client over OAuth 2.1 (`https://your-domain/mcp`) and ask for albums, playlists, or library audits in plain English. Fresh libraries include a guided 3-step setup on the Home workbench with your auto-derived MCP URL, client instructions, and editable starter prompts across 4 vibe presets; destructive file actions stay off until you enable them in **Connected Apps**. See [MCP Server](docs/mcp.md).
 
 ## Documentation
 

@@ -79,12 +79,12 @@ When beets handled the import as one task (one track, or one album folder that b
 
 ## Existing library import
 
-If you already have music files on disk, you can import them into your personal library in one click from **Settings > Library & Quality** (or the import banner on the **Home** page) using **Import Existing Library**.
+If you already have music files on disk, you can import them into your personal library in one click. New users with an empty library can launch **Import from disk** directly from the **Home** onboarding workbench, where **Tag & Organize** is selected by default (you can scan either `/music/<username>` or an approved external folder on disk). Once your library has tracks, or anytime later, open **Settings > Library & Quality** and select **Import Existing Library**, which defaults to **Tag In-Place** so already-organized files and play counts stay intact unless you pick another mode.
 
 Four import modes are available:
 
--   **Tag & Organize** (recommended): matches albums and tracks against MusicBrainz, writes clean metadata tags, and organizes files into your personal library folder.
--   **Tag In-Place**: matches against MusicBrainz and updates file tags where they sit, without moving or renaming files.
+-   **Tag & Organize** (recommended, default on the Home onboarding workbench): matches albums and tracks against MusicBrainz, writes clean metadata tags, and organizes files into your personal library folder.
+-   **Tag In-Place** (default in **Settings > Library & Quality**): matches against MusicBrainz and updates file tags where they sit, without moving or renaming files.
 -   **Register As-Is**: registers files directly into your folder's beets library database using their existing tags without looking up external metadata or modifying the audio files.
 -   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library & Quality** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
 

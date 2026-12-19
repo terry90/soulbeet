@@ -1,17 +1,22 @@
 // Desktop showcase screenshots (2560x1600 @ 2x) covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
-// Detail, Settings System Readiness, and Active Transfers drawer.
+// Detail, Settings System Readiness, Active Transfers drawer, and Empty-Library
+// Onboarding Workbench.
 
 import { expect, test } from '@playwright/test';
 import {
   expandCollapsedAlbumCards,
+  loginViaApi,
   openDownloadsPanel,
   openSettings,
   openSoulseekSearch,
   performSearch,
+  registerUser,
+  uniqueUser,
 } from '../helpers/app.js';
 import { openSeededStudio, save, startSeededPlayback } from './save.js';
+import { stageApp, stageOutside } from './stage.js';
 import { holdTransfers } from './transfers.js';
 
 test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
@@ -149,6 +154,98 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   await save(page, 'downloads');
   await page.getByRole('button', { name: 'Close downloads' }).click();
   transfers.clear();
+
+  expect(outside).toEqual([]);
+});
+
+test('desktop empty-library onboarding showcase screenshot', async ({ page }) => {
+  const outside = await stageOutside(page);
+  await stageApp(page);
+
+  const user = uniqueUser('onboarding');
+  await registerUser(page.request, user);
+  await loginViaApi(page.context(), user);
+
+  // Override seeded library slices on this isolated page so onboarding renders cleanly
+  // with Navidrome linked, a clean showcase username matching home.png/settings.png,
+  // and a personal folder ready (zero warning banners or admin checklist cards).
+  await page.route('**/api/auth/me', async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), `${route.request().url()}: ${response.status()}`).toBeTruthy();
+    const me = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: { ...me, username: 'admin', role: 'user', navidrome_status: 'Connected' },
+    });
+  });
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), `${route.request().url()}: ${response.status()}`).toBeTruthy();
+    const boot = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...boot,
+        username: 'admin',
+        is_admin: false,
+        navidrome: boot.navidrome ?? {
+          base_url: '/api/navidrome-proxy',
+          username: 'admin',
+          subsonic_salt: 'showcase-salt',
+          subsonic_token: 'showcase-token',
+          api_version: '1.16.1',
+          client_name: 'Soulbeet',
+          server_version: '0.55.0',
+        },
+      },
+    });
+  });
+  await page.route('**/api/discovery/contextual-mixes*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/discovery/pending*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: null, playlist_job_ids: [] } }),
+  );
+  await page.route('**/api/navidrome/library-stats', (route) =>
+    route.fulfill({
+      json: {
+        total_tracks: 0,
+        rated_tracks: 0,
+        unrated_tracks: 0,
+        average_rating: 0,
+        rating_distribution: [0, 0, 0, 0, 0],
+        total_albums: 0,
+        total_artists: 0,
+        total_plays: 0,
+        total_duration_secs: 0,
+        top_played_artists: [],
+        top_played_tracks: [],
+        genres: [],
+      },
+    }),
+  );
+  await page.route('**/rest/getAlbumList2*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: {} } },
+    }),
+  );
+  await page.route('**/rest/getPlaylists*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', playlists: {} } },
+    }),
+  );
+  await page.route('**/rest/getStarred2*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', starred2: {} } },
+    }),
+  );
+
+  await page.goto('/');
+  await expect(
+    page.getByRole('heading', { name: 'Your studio is ready for its first record.' }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Link your Navidrome account/)).toBeHidden();
+  await expect(page.getByText('Connect Navidrome to browse playlists.')).toBeHidden();
+  await save(page, 'onboarding');
 
   expect(outside).toEqual([]);
 });

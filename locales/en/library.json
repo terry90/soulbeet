@@ -1610,5 +1610,9 @@
   "library.desktop_volume_badge": "Volume: {mode}",
   "library.desktop_volume_tooltip": "Open Playback & Volume Settings",
   "library.desktop_pl_placeholder": "Late Night Synth",
-  "library.desktop_desc_placeholder": "Mood, notes, or curation theme..."
+  "library.desktop_desc_placeholder": "Mood, notes, or curation theme...",
+  "library.empty_connected_playlists": "No playlists yet. Import one from Spotify, YouTube Music, Deezer, or ListenBrainz, or create a new one above.",
+  "library.empty_cta_import_playlist": "Import Playlist",
+  "library.empty_cta_import_disk": "Import from Disk",
+  "library.empty_cta_search": "Search & Acquire"
 }

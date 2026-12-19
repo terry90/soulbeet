@@ -485,6 +485,7 @@ impl WebStudioContext {
         self.dirty_domains.write().clear();
         self.discovery_progress.set(None);
         self.library_care_backfill.set(None);
+        self.library_import_event.set(None);
         self.retag_modal_song_id.set(None);
         self.shortcuts_modal_open.set(false);
         self.inspector_guard_preview.set(None);

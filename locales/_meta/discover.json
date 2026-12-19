@@ -278,5 +278,278 @@
     "slot": "badge",
     "max_chars": 24,
     "context": "Offline Endless track provenance label for artist radio seed track"
+  },
+  "home.onboarding.subtitle": {
+    "slot": "body",
+    "context": "Empty-library onboarding subtitle on Home",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.tab_playlist_desc": {
+    "slot": "body",
+    "context": "Description for Import a playlist onboarding tab",
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "home.onboarding.tab_disk_desc": {
+    "slot": "body",
+    "context": "Description for Import from disk onboarding tab",
+    "protected_terms": [
+      "FLAC",
+      "MP3"
+    ]
+  },
+  "home.onboarding.tab_mcp_badge": {
+    "slot": "badge",
+    "context": "Badge for Ask an AI assistant onboarding tab",
+    "protected_terms": [
+      "MCP"
+    ]
+  },
+  "home.onboarding.tab_mcp_desc": {
+    "slot": "body",
+    "context": "Description for Ask an AI assistant onboarding tab",
+    "protected_terms": [
+      "Claude",
+      "ChatGPT",
+      "Cursor"
+    ]
+  },
+  "home.onboarding.playlist_lead": {
+    "slot": "body",
+    "context": "Lead copy in playlist import onboarding panel",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.playlist_empty_url_hint": {
+    "slot": "status",
+    "context": "Validation hint when playlist URL input is empty",
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "home.onboarding.playlist_step2_desc": {
+    "slot": "body",
+    "context": "Second step description in playlist import onboarding panel",
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "home.onboarding.playlist_reassure": {
+    "slot": "body",
+    "context": "Reassurance line noting no external login is required",
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ]
+  },
+  "home.onboarding.playlist_navidrome_notice": {
+    "slot": "banner",
+    "context": "Notice prompting user to link Navidrome before saving imported playlists",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.playlist_unconfigured_notice": {
+    "slot": "banner",
+    "context": "Listener guidance for a server without Navidrome",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.disk_heading": {
+    "slot": "heading",
+    "context": "Heading for disk import onboarding panel",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.disk_mode_inplace_desc": {
+    "slot": "body",
+    "context": "Description for Tag in place disk import mode",
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "home.onboarding.disk_empty_hint": {
+    "slot": "body",
+    "context": "Empty folder hint referencing specific path on server",
+    "protected_terms": [
+      "FLAC",
+      "MP3"
+    ]
+  },
+  "home.onboarding.disk_empty_hint_generic": {
+    "slot": "body",
+    "context": "Generic empty folder hint for disk import onboarding",
+    "protected_terms": [
+      "FLAC",
+      "MP3"
+    ]
+  },
+  "home.onboarding.disk_empty_external_hint": {
+    "slot": "status",
+    "context": "Inline validation hint when scanning with an empty external folder path"
+  },
+  "home.onboarding.mcp_lead": {
+    "slot": "body",
+    "context": "Introduction for a connected music library",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.mcp_step1_title": {
+    "slot": "label",
+    "context": "Copy the server address"
+  },
+  "home.onboarding.mcp_client_claude": {
+    "slot": "body",
+    "context": "Setup steps for connecting Claude to Soulbeet MCP",
+    "protected_terms": [
+      "Claude"
+    ]
+  },
+  "home.onboarding.mcp_client_chatgpt": {
+    "slot": "body",
+    "context": "Setup steps for connecting ChatGPT to Soulbeet MCP",
+    "protected_terms": [
+      "ChatGPT"
+    ]
+  },
+  "home.onboarding.mcp_client_cursor": {
+    "slot": "body",
+    "context": "Cursor setup with a custom server",
+    "protected_terms": [
+      "Cursor",
+      "mcpServers",
+      "~/.cursor/mcp.json",
+      "url"
+    ]
+  },
+  "home.onboarding.mcp_step3_desc": {
+    "slot": "body",
+    "context": "Review the request before using it"
+  },
+  "home.onboarding.mcp_http_warning": {
+    "slot": "banner",
+    "context": "Remote access requires a secure connection"
+  },
+  "home.onboarding.mcp_security_warning": {
+    "slot": "banner",
+    "context": "Connection refused until the server passes its security checks"
+  },
+  "home.onboarding.mcp_off_warning": {
+    "slot": "banner",
+    "context": "Remote assistant connections are disabled"
+  },
+  "home.onboarding.mcp_copy_failed": {
+    "slot": "status",
+    "context": "Inline fallback message when clipboard copy fails"
+  },
+  "home.onboarding.mcp_prompt_midnight": {
+    "slot": "body",
+    "context": "Starter prompt template for Late-Night Electronic theme",
+    "protected_terms": [
+      "Soulbeet",
+      "MusicBrainz"
+    ]
+  },
+  "home.onboarding.mcp_prompt_triphop": {
+    "slot": "body",
+    "context": "Starter prompt template for 90s Trip-Hop theme",
+    "protected_terms": [
+      "Soulbeet",
+      "MusicBrainz"
+    ]
+  },
+  "home.onboarding.mcp_prompt_folk": {
+    "slot": "body",
+    "context": "Starter prompt template for Morning Acoustic theme",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.mcp_prompt_personal": {
+    "slot": "body",
+    "context": "Starter prompt template for My 3 Favorite Artists theme",
+    "protected_terms": [
+      "Soulbeet",
+      "MusicBrainz"
+    ]
+  },
+  "home.onboarding.escape_text": {
+    "slot": "body",
+    "context": "Escape-hatch prompt linking to direct MusicBrainz search and acquire",
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "home.onboarding.warming_tracks_in_progress": {
+    "slot": "status",
+    "context": "Pluralized count of tracks acquiring and tagging in background during onboarding"
+  },
+  "home.onboarding.playlist_admin_notice": {
+    "slot": "body",
+    "context": "Administrator setup for a server without Navidrome",
+    "protected_terms": [
+      "Navidrome",
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.playlist_unavailable_notice": {
+    "slot": "body",
+    "context": "Playlist preview could not check the library",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.playlist_offline_notice": {
+    "slot": "body",
+    "context": "Navidrome temporarily unavailable",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.playlist_limit": {
+    "slot": "body",
+    "context": "Spotify has a shorter public preview than other providers",
+    "protected_terms": [
+      "Spotify",
+      "100",
+      "500"
+    ]
+  },
+  "home.onboarding.mcp_list_lead": {
+    "slot": "body",
+    "context": "Song suggestions without playlist creation",
+    "protected_terms": [
+      "Soulbeet",
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.mcp_local_warning": {
+    "slot": "body",
+    "context": "Local address unavailable to hosted assistants",
+    "protected_terms": [
+      "Claude",
+      "ChatGPT",
+      "Cursor",
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.mcp_unavailable": {
+    "slot": "body",
+    "context": "Server address unavailable"
   }
 }

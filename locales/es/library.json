@@ -1610,5 +1610,9 @@
   "library.desktop_volume_badge": "Volumen: {mode}",
   "library.desktop_volume_tooltip": "Abrir ajustes de reproducción y volumen",
   "library.desktop_pl_placeholder": "Synth nocturno",
-  "library.desktop_desc_placeholder": "Ambiente, notas o tema..."
+  "library.desktop_desc_placeholder": "Ambiente, notas o tema...",
+  "library.empty_connected_playlists": "Aún no hay playlists. Importa una desde Spotify, YouTube Music, Deezer o ListenBrainz, o crea una nueva arriba.",
+  "library.empty_cta_import_playlist": "Importar playlist",
+  "library.empty_cta_import_disk": "Importar del disco",
+  "library.empty_cta_search": "Buscar y adquirir"
 }
