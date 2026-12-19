@@ -11852,8 +11852,8 @@ mod tests {
         let saved = desktop_session(&state, 9.0);
         for id in &saved.queue_track_ids {
             sqlx::query(
-                "INSERT INTO tracks (id, title, artist_name, album_name, updated_at) \
-                 VALUES (?, 'Song', 'Band', 'LP', 1)",
+                "INSERT INTO tracks (id, title, artist_name, album_name, album_id, updated_at) \
+                 VALUES (?, 'Song', 'Band', 'LP', 'lp', 1)",
             )
             .bind(id)
             .execute(core.pool())
@@ -11874,6 +11874,10 @@ mod tests {
                 _ => {}
             }
         }
+        let album = load_tracks_for_album(&core, "lp").await;
+        let (playable, _) = collection_queue(album, true, 0);
+        assert_eq!(playable.len(), 1);
+        assert_eq!(playable[0].id, "full");
         let tracks = load_session_tracks(&core, &saved.queue_track_ids)
             .await
             .unwrap();

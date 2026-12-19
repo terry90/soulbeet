@@ -460,7 +460,6 @@ pub fn SearchView() -> Element {
                         }
 
                         LocalArtistDetailPanel {
-                            key: "artist-{artist_id}",
                             artist_id,
                             name_hint: artist_name,
                             on_name: move |name: String| {
