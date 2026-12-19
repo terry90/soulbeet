@@ -10,8 +10,7 @@ Start with a playlist or a folder of music, then listen on the web, desktop, And
 - **Discovery**: Play a mood or save a Living Mix, and hear a different mix of artists each week as Discovery learns from the songs you keep and drop.
 - **Desktop listening**: Browse albums while the music plays, keep downloads running when you go back and control playback from the macOS menu bar.
 - **Listening across devices**: Pair your phone or desktop, preview shared tracks without changing your queue and follow synced lyrics when you seek. Android now keeps your phone's queue and place in the song when you reopen the app with another player connected.
-- **Library care**: Find duplicates, fill in missing covers and lyrics, or upgrade a recording to lossless audio while protecting music other listeners use.
-- **Android library**: Fix an upgrade that could leave a saved library looking empty. Pulling down now retries opening it and the refresh indicator clears if it cannot open.
+- **Library care**: Find duplicates, fill in missing covers and lyrics, or upgrade a recording to lossless audio while protecting music other listeners use. On Android, a fix restores libraries that appeared empty after an update and lets you pull down to retry.
 
 [Explore the players and setup options](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
 
