@@ -6,6 +6,7 @@ import android.view.View
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -220,6 +221,42 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.onNodeWithText(playingState.playback.artist).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(playingState.playback.album).performScrollTo().assertIsDisplayed()
         assertTransportOnScreen("square-lyrics")
+    }
+
+    private fun assertFullyVisible(node: SemanticsNodeInteraction) {
+        val full = node.getUnclippedBoundsInRoot()
+        val visible = node.assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Clipped control: $visible, expected $full", visible == full)
+    }
+
+    // Available space after the system bars and a one-sided camera cutout.
+    @Test
+    @Config(sdk = [34], qualifiers = "w530dp-h417dp-xhdpi")
+    fun shortSquareShowsTheWholeRatingStrip() {
+        showPlayer(1f)
+        for (rating in 1..5) {
+            assertFullyVisible(composeRule.onNodeWithContentDescription("Rate $rating stars"))
+        }
+        assertTransportOnScreen("square-with-insets")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w400dp-h352dp-xhdpi")
+    fun smallSquareWithSystemBarsKeepsTimestampsVisibleAtLargeFontSize() {
+        showPlayer(1.5f)
+        assertFullyVisible(composeRule.onNodeWithText("00:21"))
+        assertFullyVisible(composeRule.onNodeWithText("03:20"))
+        assertTransportOnScreen("small-square-with-insets")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w770dp-h272dp-xhdpi")
+    fun shortLandscapeShowsAlbumAndTimestampsTogether() {
+        showPlayer(1f)
+        assertFullyVisible(composeRule.onNodeWithText(playingState.playback.album))
+        assertFullyVisible(composeRule.onNodeWithText("00:21"))
+        assertFullyVisible(composeRule.onNodeWithText("03:20"))
+        assertTransportOnScreen("landscape-with-insets")
     }
 
     @Test

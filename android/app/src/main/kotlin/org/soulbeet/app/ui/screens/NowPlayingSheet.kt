@@ -107,6 +107,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -118,6 +119,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
@@ -375,6 +378,16 @@ fun NowPlayingSheet(
         scrimColor = colors.scrim,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
+        // The sheet has its own window. Its dark canvas needs light system icons
+        // even when Android is using a light theme.
+        val sheetView = LocalView.current
+        LaunchedEffect(sheetView) {
+            val window = (sheetView.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, sheetView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        }
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -428,6 +441,11 @@ fun NowPlayingSheet(
             val scrollRemoteControls = isRemote && (landscape || viewportHeight < 420.dp)
             val artBesideTitle = !state.showLyricsPanel && !landscape &&
                 (layoutMode == NowPlayingLayoutMode.Square || viewportHeight < 480.dp)
+
+            // Preserve a full seek target and readable timestamps above the pinned buttons.
+            val shortPlayer = viewportHeight < 360.dp
+            val inlineAlbum = landscape && shortPlayer && pb.album.isNotBlank()
+            val inlineRating = !landscape && maxWidth >= 500.dp && viewportHeight < 450.dp
 
             val header: @Composable () -> Unit = {
                 // --- Top Bar: Dismiss, Playing From Context, Symmetric Spacer ---
@@ -739,12 +757,26 @@ fun NowPlayingSheet(
                 }
 
                 // --- Track details: title, artist, album, badges ---
+                val album: @Composable (Modifier) -> Unit = { albumModifier ->
+                    if (pb.album.isNotBlank()) {
+                        Text(
+                            text = pb.album,
+                            style = type.bodySm,
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = albumModifier
+                                .clip(SoulbeetShapes.xs)
+                                .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
+                        )
+                    }
+                }
                 val trackInfo: @Composable () -> Unit = {
                     // Title/Album, Artist & Discovery Reason Pill (clickable navigation)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = pb.title.ifBlank { stringResource(R.string.android_player_nothing_playing) },
-                            style = type.titleLg,
+                            style = if (shortPlayer) type.titleMd else type.titleLg,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -758,7 +790,7 @@ fun NowPlayingSheet(
                         ) {
                             Text(
                                 text = pb.artist.ifBlank { stringResource(R.string.android_player_pick_track) },
-                                style = type.body,
+                                style = if (shortPlayer) type.bodySm else type.body,
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -767,6 +799,10 @@ fun NowPlayingSheet(
                                     .clip(SoulbeetShapes.xs)
                                     .clickable(enabled = pb.artist.isNotBlank(), onClick = onClickArtist),
                             )
+                            if (inlineAlbum) {
+                                Text("·", style = type.bodySm, color = colors.textMuted)
+                                album(Modifier.weight(1f, fill = false))
+                            }
                             if (pb.isPendingDiscovery && state.showLyricsPanel) {
                                 val previewCd = stringResource(R.string.android_player_preview_cd)
                                 Surface(
@@ -804,18 +840,7 @@ fun NowPlayingSheet(
                                 }
                             }
                         }
-                        if (pb.album.isNotBlank()) {
-                            Text(
-                                text = pb.album,
-                                style = type.bodySm,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(SoulbeetShapes.xs)
-                                    .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
-                            )
-                        }
+                        if (!inlineAlbum) album(Modifier)
                         if (!reasonPill.isNullOrBlank()) {
                             Text(
                                 text = reasonPill.uppercase(),
@@ -875,16 +900,9 @@ fun NowPlayingSheet(
                                 )
                             }
                         } else {
-                            // Permanent Library Curation Rows:
-                            // Row 1: evenly spaced actions [Remove] [Favorite] [Add to Playlist] [Share] [Radio]
-                            // Row 2: centered 1-5 star rating strip (prevents horizontal overflow on 360-390dp phones)
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                            val actions: @Composable (Modifier) -> Unit = { rowModifier ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = rowModifier,
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -944,12 +962,33 @@ fun NowPlayingSheet(
                                         )
                                     }
                                 }
-
+                            }
+                            val rating: @Composable () -> Unit = {
                                 StarStrip(
                                     rating = pb.userRating,
                                     onRate = onRate,
                                     buttonSize = starButtonSize,
                                 )
+                            }
+                            if (inlineRating) {
+                                // A short, wide square can fit both groups without cutting a row in half.
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    actions(Modifier.weight(1f))
+                                    rating()
+                                }
+                            } else {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    actions(Modifier.fillMaxWidth())
+                                    rating()
+                                }
                             }
                         }
                     }
