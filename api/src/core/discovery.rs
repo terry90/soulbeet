@@ -929,6 +929,7 @@ async fn promote_claimed(
         &source_folder.user_id,
         &track.artist,
         &track.title,
+        &DiscoveryHistoryRow::profile_for(&track),
         "promoted",
     )
     .await

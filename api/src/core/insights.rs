@@ -537,14 +537,15 @@ pub(crate) async fn recommendations_preview_in(
     .map_err(|(_, failure)| failure)?;
 
     let mut build = build_profile(&histories, knowledge.as_ref()).await;
-    recommend::add_drops_and_rotation_in(db, &user_id, &mut build.profile).await?;
+    let excluded = recommend::apply_feedback_in(db, &user_id, &mut build.profile).await?;
     if !build.profile.has_seeds() {
         return Err(recommend::no_seeds(build.errors.into_vec()));
     }
 
     let config = settings.profile_config(profile);
-    let (candidates, report) =
+    let (mut candidates, report) =
         recommend(&build, &generators, knowledge.as_ref(), &config, limit).await;
+    recommend::retain_unseen(&mut candidates, &excluded);
 
     let mut all_errors = errors;
     all_errors.extend(report.source_errors.into());
@@ -1047,6 +1048,34 @@ mod tests {
             )
         );
         assert!(c.signals.contains(&"artist_hop1".to_string()));
+
+        crate::models::contextual::DiscoveryRejectionRow::record_in(
+            &db,
+            "alice",
+            "Vela Norte",
+            "Foglight (2011 Remaster)",
+            None,
+            "removed",
+            "Balanced",
+        )
+        .await
+        .unwrap();
+        let after_drop = recommendations_preview_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services_at(&db, &lb.url, &labs.url),
+            &UserId::new("alice"),
+            DiscoveryProfile::Balanced,
+            10,
+        )
+        .await
+        .unwrap();
+        assert!(
+            after_drop.source_errors.is_empty(),
+            "{:?}",
+            after_drop.source_errors
+        );
+        assert!(after_drop.candidates.is_empty());
 
         // Verify strictly read-only: no writes to discovery_candidates or engine_reports.
         let (candidate_rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM discovery_candidates")

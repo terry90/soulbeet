@@ -10692,9 +10692,16 @@ mod tests {
 
         {
             let mut conn = db.acquire().await.unwrap();
-            DiscoveryCandidateRow::upsert_batch_in(&mut conn, &uid, "Balanced", &candidates, false)
-                .await
-                .unwrap();
+            DiscoveryCandidateRow::upsert_batch_in(
+                &mut conn,
+                &uid,
+                "Balanced",
+                &candidates,
+                false,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         }
 
         // Verify scores_for_user_in returns all 4 normalized scores.

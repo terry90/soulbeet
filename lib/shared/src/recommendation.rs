@@ -257,6 +257,11 @@ fn fold_non_decomposing_latin(s: &str) -> String {
     out
 }
 
+/// Artist identity shared by recording exclusions, drop counts and keep decisions.
+pub fn discovery_artist_key(artist: &str) -> String {
+    fold_non_decomposing_latin(&crate::search_norm::canonical_artist_key(artist))
+}
+
 /// Canonical `(artist_key, track_key)` pair used across Discovery history, rejections,
 /// deletions, candidate sets, and live-library deduplication.
 ///
@@ -265,7 +270,7 @@ fn fold_non_decomposing_latin(s: &str) -> String {
 /// (such as `(2011 Remaster)`, `(Deluxe Edition)`, `[Explicit]`) while keeping meaningful version
 /// differences like `(Live)` or `(Remix)`.
 pub fn canonical_track_parts(artist: &str, track: &str) -> (String, String) {
-    let artist_key = fold_non_decomposing_latin(&crate::search_norm::canonical_artist_key(artist));
+    let artist_key = discovery_artist_key(artist);
     let track_key = fold_non_decomposing_latin(&crate::search_norm::canonical_title_key(track));
     (artist_key, track_key)
 }
@@ -358,15 +363,25 @@ pub struct KnownMusic {
     pub track_keys: BTreeSet<String>,
     pub recording_mbids: BTreeSet<String>,
     /// Discovery tracks the user dropped or removed, counted per artist by
-    /// [`discovery_name`]. An artist the user also kept a track of is not listed.
+    /// [`discovery_artist_key`]. An artist the user also kept a track of is not listed.
     #[serde(default)]
     pub dropped_artists: BTreeMap<String, u32>,
+}
+
+/// The multiplier for both fresh and cached recommendations. None suppresses the artist.
+pub fn artist_drop_factor(drops: u32) -> Option<f64> {
+    match drops {
+        0 | 1 => Some(1.0),
+        2 => Some(0.5),
+        3 => Some(0.25),
+        _ => None,
+    }
 }
 
 impl KnownMusic {
     /// Records `count` dropped discovery tracks of `artist`, keeping the higher count.
     pub fn add_artist_drops(&mut self, artist: &str, count: u32) {
-        let name = discovery_name(artist);
+        let name = discovery_artist_key(artist);
         if name.is_empty() || count == 0 {
             return;
         }
@@ -377,7 +392,7 @@ impl KnownMusic {
     /// How many discovery tracks of `artist` the user dropped.
     pub fn artist_drops(&self, artist: &str) -> u32 {
         self.dropped_artists
-            .get(&discovery_name(artist))
+            .get(&discovery_artist_key(artist))
             .copied()
             .unwrap_or(0)
     }
@@ -2839,6 +2854,20 @@ mod tests {
         assert_eq!(
             CandidateSet::key("SKÁLD", "Ódinn"),
             CandidateSet::key("SKALD", "Odinn")
+        );
+    }
+
+    #[test]
+    fn artist_feedback_uses_the_same_primary_credit_as_track_history() {
+        let mut known = KnownMusic::default();
+        known.add_artist_drops("Röyksopp feat. Susanne Sundfør", 4);
+        assert_eq!(known.artist_drops("Royksopp"), 4);
+        assert_eq!(known.artist_drops("Röyksopp ft. Another Guest"), 4);
+        assert_eq!(known.artist_drops("Susanne Sundfør"), 0);
+        assert_eq!(artist_drop_factor(known.artist_drops("Röyksopp")), None);
+        assert_eq!(
+            artist_drop_factor(known.artist_drops("Another Guest")),
+            Some(1.0)
         );
     }
 

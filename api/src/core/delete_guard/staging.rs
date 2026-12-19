@@ -135,11 +135,13 @@ pub(crate) async fn remove_claimed_with_mbid_in(
             &[song_id.to_string()],
         );
     }
+    let profile = DiscoveryHistoryRow::profile_for(track);
     if let Err(e) = DiscoveryHistoryRow::update_outcome_in(
         db,
         &folder.user_id,
         &track.artist,
         &track.title,
+        &profile,
         outcome.as_str(),
     )
     .await
@@ -157,6 +159,7 @@ pub(crate) async fn remove_claimed_with_mbid_in(
             &track.title,
             recording_mbid,
             outcome.as_str(),
+            &profile,
         )
         .await
         {
@@ -475,13 +478,30 @@ mod tests {
         let folder = alices_folder(&lib);
 
         let mut track = lib
-            .pending_track("t-season", "alice-music", "Balanced", &staged, None)
+            .pending_track(
+                "t-season",
+                "alice-music",
+                "Seasonal:winter_holiday",
+                &staged,
+                None,
+            )
             .await;
-        sqlx::query("UPDATE discovery_tracks SET pack_slug = 'winter_holiday' WHERE id = 't-season'")
-            .execute(&lib.db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome, created_at)
+             VALUES ('old', 'alice', 'Marrow Choir', 't-season', 'Balanced', 'expired', datetime('now', '-200 days'))",
+        )
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE discovery_tracks SET pack_slug = 'winter_holiday' WHERE id = 't-season'",
+        )
+        .execute(&lib.db)
+        .await
+        .unwrap();
         track.pack_slug = Some("winter_holiday".into());
+        // A legacy track can still carry a rolling profile alongside its pack slug.
+        track.profile = "Balanced".into();
 
         remove_staged_in(&lib.db, &queue, &track, &folder, StagedOutcome::Removed)
             .await
@@ -490,6 +510,26 @@ mod tests {
         assert!(!staged.exists());
         assert!(lib.root.join("music/alice/Discovery/Seasonal/winter_holiday").is_dir());
         assert_eq!(stub.forgets_once(1).await, vec![(seasonal_root, canonical)]);
+
+        assert_eq!(lib.history_outcome("t-season").await, "removed");
+        let prior: String =
+            sqlx::query_scalar("SELECT outcome FROM discovery_history WHERE id = 'old'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        assert_eq!(prior, "expired");
+        let profile: String =
+            sqlx::query_scalar("SELECT profile FROM discovery_rejections WHERE user_id = 'alice'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        assert_eq!(profile, "Seasonal:winter_holiday");
+        assert!(
+            crate::models::discovery_history::artist_drop_counts_in(&lib.db, "alice")
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         let rejected = DiscoveryRejectionRow::keys_for_user_in(&lib.db, "alice")
             .await

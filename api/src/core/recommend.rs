@@ -9,7 +9,7 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, User
 use shared::navidrome::LastRun;
 use shared::recommendation::{
     canonicalize_stored_track_key, Candidate, CandidateSet, DiscoveryProfile, EngineReport,
-    EngineState, SourceError, SourceErrors, UserMusicProfile, NO_LISTENING_DATA,
+    EngineState, KnownMusic, SourceError, SourceErrors, UserMusicProfile, NO_LISTENING_DATA,
 };
 use soulbeet::deezer::DeezerClient;
 use soulbeet::engine::catalog::CatalogGenerator;
@@ -329,33 +329,15 @@ fn order_profiles_for_generation(profiles: &[DiscoveryProfile]) -> Vec<Discovery
     ordered
 }
 
-/// Persistent per-track exclusions split into:
-/// - `hard`: tracks the user has already seen, rejected, disliked, missed repeatedly, or currently
-///   has pending. Never relaxed.
-/// - `other_profile_unused`: unused candidates currently held in other profiles' pools when
-///   regenerating a subset of profiles. Applied as a soft disjointness preference so normal pools
-///   have zero cross-profile overlap while tiny/cold-start pools never starve to zero tracks.
-struct PersistentExclusions {
-    hard: HashSet<String>,
-    other_profile_unused: HashSet<String>,
-}
-
-/// Loads all persistent per-track exclusions (`discovery_history`, `discovery_rejections`,
-/// disliked `deletion_reviews`, repeated search misses, currently pending `discovery_tracks`, and
-/// unused candidates already held by *other* profiles) so candidate generation skips them upfront
-/// instead of wasting candidate slots.
+/// Load hard track exclusions before selection, retaining the keys for a final check.
 async fn load_persistent_excluded_track_keys(
     db: &SqlitePool,
     user_id: &str,
-    regenerating_profiles: &[DiscoveryProfile],
-) -> Result<PersistentExclusions, Failure> {
-    let mut hard = DiscoveryHistoryRow::active_exclusion_keys_in(
-        db,
-        user_id,
-        DISCOVERY_HISTORY_COOLDOWN_DAYS,
-    )
-    .await
-    .map_err(|e| database_failure(Stage::Input, e))?;
+) -> Result<HashSet<String>, Failure> {
+    let mut hard =
+        DiscoveryHistoryRow::active_exclusion_keys_in(db, user_id, DISCOVERY_HISTORY_COOLDOWN_DAYS)
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))?;
 
     let rejected = DiscoveryRejectionRow::keys_for_user_in(db, user_id)
         .await
@@ -383,41 +365,31 @@ async fn load_persistent_excluded_track_keys(
         hard.insert(CandidateSet::key(&dt.artist, &dt.title));
     }
 
-    let other_profile_unused = if regenerating_profiles.len() < DiscoveryProfile::ALL.len() {
-        let names: Vec<&str> = regenerating_profiles
-            .iter()
-            .copied()
-            .map(DiscoveryProfile::name)
-            .collect();
-        DiscoveryCandidateRow::unused_keys_for_other_profiles_in(db, user_id, &names)
-            .await
-            .map_err(|e| database_failure(Stage::Input, e))?
-    } else {
-        HashSet::new()
-    };
-
-    Ok(PersistentExclusions {
-        hard,
-        other_profile_unused,
-    })
+    Ok(hard)
 }
 
-/// Adds to a freshly built profile the artists whose discovery tracks the user keeps
-/// dropping, which the engine lowers and then leaves out (`apply_artist_drops`), and this
-/// ISO week's rotation seed. Runs and previews both call it, so they rank alike.
-pub(crate) async fn add_drops_and_rotation_in(
+pub(crate) fn retain_unseen(candidates: &mut Vec<Candidate>, excluded: &HashSet<String>) {
+    if !excluded.is_empty() {
+        candidates.retain(|c| !excluded.contains(&CandidateSet::key(&c.artist, &c.track)));
+    }
+}
+
+/// Apply the same track exclusions, artist feedback and weekly rotation to runs and previews.
+pub(crate) async fn apply_feedback_in(
     db: &SqlitePool,
     user_id: &str,
     profile: &mut UserMusicProfile,
-) -> Result<(), Failure> {
-    let drops = crate::models::discovery_history::artist_drop_counts_in(db, user_id)
+) -> Result<HashSet<String>, Failure> {
+    let hard = load_persistent_excluded_track_keys(db, user_id).await?;
+    for key in &hard {
+        profile.known.add_excluded_track_key(key.clone());
+    }
+    let feedback = crate::models::discovery_history::artist_feedback_in(db, user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    for (artist, count) in drops {
-        profile.known.add_artist_drops(&artist, count);
-    }
+    profile.known.extend(&feedback);
     profile.rotation_seed = weekly_rotation_seed(user_id, chrono::Utc::now().date_naive());
-    Ok(())
+    Ok(hard)
 }
 
 /// Returns how many candidates were stored in all. Fails when the Navidrome library cannot
@@ -439,8 +411,6 @@ pub(crate) async fn generate_in(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     let ordered_profiles = order_profiles_for_generation(profiles);
-    let persistent_exclusions =
-        load_persistent_excluded_track_keys(db, &user_id, &ordered_profiles).await?;
 
     let RunSources {
         histories,
@@ -458,18 +428,46 @@ pub(crate) async fn generate_in(
     };
 
     let mut base_build = build_profile(&histories, knowledge.as_ref()).await;
-    for key in &persistent_exclusions.hard {
-        base_build.profile.known.add_excluded_track_key(key.clone());
-    }
-    add_drops_and_rotation_in(db, &user_id, &mut base_build.profile).await?;
+    let hard = apply_feedback_in(db, &user_id, &mut base_build.profile).await?;
 
     let stored = |e: String| database_failure(Stage::Input, e);
-    let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;
+    let mut soft_cross_profile = if ordered_profiles.len() < DiscoveryProfile::ALL.len() {
+        let names: Vec<_> = ordered_profiles.iter().map(|p| p.name()).collect();
+        DiscoveryCandidateRow::unused_keys_for_other_profiles_in(db, &user_id, &names)
+            .await
+            .map_err(stored)?
+    } else {
+        HashSet::new()
+    };
     let mut total = 0u32;
     for profile in ordered_profiles {
         let config = settings.profile_config(profile);
-        let (candidates, mut report) = if soft_cross_profile.is_empty() {
-            let (mut cands, mut rep) = recommend(
+        let mut disjoint_build;
+        let build = if soft_cross_profile.is_empty() {
+            &base_build
+        } else {
+            disjoint_build = base_build.clone();
+            for key in &soft_cross_profile {
+                disjoint_build
+                    .profile
+                    .known
+                    .add_excluded_track_key(key.clone());
+            }
+            &disjoint_build
+        };
+        let (mut candidates, mut report) = recommend(
+            build,
+            &generators,
+            knowledge.as_ref(),
+            &config,
+            CANDIDATES_PER_PROFILE,
+        )
+        .await;
+        retain_unseen(&mut candidates, &hard);
+        retain_unseen(&mut candidates, &soft_cross_profile);
+        // Only the preference for disjoint profiles may be relaxed for a small pool.
+        if candidates.is_empty() && !soft_cross_profile.is_empty() {
+            (candidates, report) = recommend(
                 &base_build,
                 &generators,
                 knowledge.as_ref(),
@@ -477,61 +475,9 @@ pub(crate) async fn generate_in(
                 CANDIDATES_PER_PROFILE,
             )
             .await;
-            if !persistent_exclusions.hard.is_empty() {
-                cands.retain(|c| {
-                    !persistent_exclusions
-                        .hard
-                        .contains(&CandidateSet::key(&c.artist, &c.track))
-                });
-                rep.final_count = cands.len();
-            }
-            (cands, rep)
-        } else {
-            let mut disjoint_build = base_build.clone();
-            for key in &soft_cross_profile {
-                disjoint_build
-                    .profile
-                    .known
-                    .add_excluded_track_key(key.clone());
-            }
-            let (mut cands, mut rep) = recommend(
-                &disjoint_build,
-                &generators,
-                knowledge.as_ref(),
-                &config,
-                CANDIDATES_PER_PROFILE,
-            )
-            .await;
-            cands.retain(|c| {
-                let key = CandidateSet::key(&c.artist, &c.track);
-                !persistent_exclusions.hard.contains(&key) && !soft_cross_profile.contains(&key)
-            });
-            rep.final_count = cands.len();
-            if cands.is_empty() {
-                // Tiny / cold-start candidate pools (where an earlier profile already consumed
-                // every available track) fall back to base_build so this profile is not starved
-                // to zero tracks, while still strictly honoring all hard exclusions.
-                let (mut fallback_cands, mut fallback_rep) = recommend(
-                    &base_build,
-                    &generators,
-                    knowledge.as_ref(),
-                    &config,
-                    CANDIDATES_PER_PROFILE,
-                )
-                .await;
-                if !persistent_exclusions.hard.is_empty() {
-                    fallback_cands.retain(|c| {
-                        !persistent_exclusions
-                            .hard
-                            .contains(&CandidateSet::key(&c.artist, &c.track))
-                    });
-                    fallback_rep.final_count = fallback_cands.len();
-                }
-                (fallback_cands, fallback_rep)
-            } else {
-                (cands, rep)
-            }
-        };
+            retain_unseen(&mut candidates, &hard);
+        }
+        report.final_count = candidates.len();
         for c in &candidates {
             soft_cross_profile.insert(CandidateSet::key(&c.artist, &c.track));
         }
@@ -540,9 +486,16 @@ pub(crate) async fn generate_in(
         all.extend(report.source_errors.into());
         report.source_errors = all.into_vec();
         let name = profile.name();
-        store_run_in(db, &user_id, name, &candidates, &report)
-            .await
-            .map_err(stored)?;
+        store_run_with_feedback_in(
+            db,
+            &user_id,
+            name,
+            &candidates,
+            &report,
+            &base_build.profile.known,
+        )
+        .await
+        .map_err(stored)?;
         info!("{name}: {} candidates for {user_id}", candidates.len());
         total += candidates.len() as u32;
     }
@@ -723,16 +676,35 @@ pub(crate) fn no_listening_data() -> Failure {
     ))
 }
 
-/// Stores a run's report, keeping the user's last `REPORTS_KEPT`, and its candidates. A run
-/// that found candidates replaces the profile's pool. One that found none keeps the pool when
-/// a source failed, so an outage does not empty it, and clears it when every source answered.
-/// One transaction, so a concurrent run of the profile never leaves it empty or mixed.
 pub(crate) async fn store_run_in(
     db: &SqlitePool,
     user_id: &str,
     profile: &str,
     candidates: &[Candidate],
     report: &EngineReport,
+) -> Result<(), String> {
+    store_run_with_feedback_in(
+        db,
+        user_id,
+        profile,
+        candidates,
+        report,
+        &KnownMusic::default(),
+    )
+    .await
+}
+
+/// Stores a run's report, keeping the user's last `REPORTS_KEPT`, and its candidates. A run
+/// that found candidates replaces the profile's pool. One that found none keeps the pool when
+/// a source failed, so an outage does not empty it, and clears it when every source answered.
+/// One transaction, so a concurrent run of the profile never leaves it empty or mixed.
+async fn store_run_with_feedback_in(
+    db: &SqlitePool,
+    user_id: &str,
+    profile: &str,
+    candidates: &[Candidate],
+    report: &EngineReport,
+    known: &KnownMusic,
 ) -> Result<(), String> {
     let report_json = serde_json::to_string(report).map_err(|e| e.to_string())?;
     // The first statement writes, so the transaction waits for other writers instead of
@@ -756,6 +728,7 @@ pub(crate) async fn store_run_in(
         profile,
         candidates,
         report.skip_live_recordings,
+        known,
     )
     .await?;
     tx.commit().await.map_err(|e| e.to_string())
@@ -951,6 +924,65 @@ mod tests {
         .await
         .unwrap();
         assert!(pool().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cached_candidates_follow_drops_and_keeps_without_applying_penalties_twice() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        let record = |artist, title| {
+            DiscoveryRejectionRow::record_in(
+                &db,
+                "alice",
+                artist,
+                title,
+                None,
+                "removed",
+                "Conservative",
+            )
+        };
+        record("Röyksopp", "One").await.unwrap();
+        record("Royksopp feat. Guest", "Two").await.unwrap();
+        let mut profile = UserMusicProfile::default();
+        apply_feedback_in(&db, "alice", &mut profile).await.unwrap();
+        let mut fifth = cand("Röyksopp ft. Guest", "Fifth");
+        fifth.score = 0.5;
+        let mut other = cand("Another Artist", "Other");
+        other.score = 0.4;
+        store_run_with_feedback_in(
+            &db,
+            "alice",
+            "Balanced",
+            &[fifth, other],
+            &EngineReport::default(),
+            &profile.known,
+        )
+        .await
+        .unwrap();
+        let pool = |limit| DiscoveryCandidateRow::get_unused_in(&db, "alice", "Balanced", limit);
+        assert_eq!(pool(1).await.unwrap()[0].score, 0.5);
+        record("Röyksopp", "Three").await.unwrap();
+        assert_eq!(pool(1).await.unwrap()[0].track, "Other");
+        assert_eq!(pool(2).await.unwrap()[1].score, 0.25);
+        record("Röyksopp", "Four").await.unwrap();
+        let outage = report_of(&[], &[("ListenBrainz", "down")]);
+        store_run_in(&db, "alice", "Balanced", &[], &outage)
+            .await
+            .unwrap();
+        assert_eq!(tracks(pool(10).await.unwrap()), ["Other"]);
+        DiscoveryHistoryRow::update_outcome_in(
+            &db,
+            "alice",
+            "Röyksopp feat. Guest",
+            "Loved",
+            "Balanced",
+            "promoted",
+        )
+        .await
+        .unwrap();
+        let restored = pool(1).await.unwrap();
+        assert_eq!(restored[0].track, "Fifth");
+        assert_eq!(restored[0].score, 1.0);
     }
 
     #[tokio::test]
@@ -1501,9 +1533,17 @@ mod tests {
         let rec_drop = "44444444-4444-4444-8444-444444444444";
 
         // Reject "Vela Norte" - "Foglight" in discovery_rejections.
-        DiscoveryRejectionRow::record_in(&db, "alice", "Vela Norte", "Foglight", None, "removed")
-            .await
-            .unwrap();
+        DiscoveryRejectionRow::record_in(
+            &db,
+            "alice",
+            "Vela Norte",
+            "Foglight",
+            None,
+            "removed",
+            "Balanced",
+        )
+        .await
+        .unwrap();
 
         let navi = NavidromeStub::start();
         let songs = serde_json::json!([
@@ -1761,6 +1801,7 @@ mod tests {
                 },
             ],
             false,
+            &KnownMusic::default(),
         )
         .await
         .unwrap();
@@ -2342,9 +2383,11 @@ mod tests {
             ("Thrice Dropped", "Drop 3"),
             ("Suppressed Artist", "Drop 4"),
         ] {
-            DiscoveryRejectionRow::record_in(&db, "alice", artist, track, None, "removed")
-                .await
-                .unwrap();
+            DiscoveryRejectionRow::record_in(
+                &db, "alice", artist, track, None, "removed", "Balanced",
+            )
+            .await
+            .unwrap();
         }
 
         let navi = NavidromeStub::start();

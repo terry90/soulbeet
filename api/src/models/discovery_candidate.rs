@@ -4,6 +4,8 @@ use shared::recommendation::Candidate;
 #[cfg(feature = "server")]
 use crate::db::DB;
 #[cfg(feature = "server")]
+use shared::recommendation::{artist_drop_factor, KnownMusic};
+#[cfg(feature = "server")]
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -15,6 +17,9 @@ pub struct DiscoveryCandidateRow {
     pub track: String,
     pub album: Option<String>,
     pub score: f64,
+    #[cfg(feature = "server")]
+    #[serde(skip)]
+    artist_drop_factor: f64,
     pub signals: String,
     pub source: String,
     pub profile: String,
@@ -50,16 +55,21 @@ impl DiscoveryCandidateRow {
         profile: &str,
         candidates: &[Candidate],
         skip_live_recordings: bool,
+        known: &KnownMusic,
     ) -> Result<(), String> {
         for c in candidates {
+            let Some(factor) = artist_drop_factor(known.artist_drops(&c.artist)) else {
+                continue;
+            };
             let id = Uuid::new_v4().to_string();
             let signals = serde_json::to_string(&c.signals).unwrap_or_default();
             sqlx::query(
-                "INSERT INTO discovery_candidates (id, user_id, artist, track, album, score, signals, source, profile, skip_live_recordings)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO discovery_candidates (id, user_id, artist, track, album, score, signals, source, profile, skip_live_recordings, artist_drop_factor)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(user_id, profile, artist, track) DO UPDATE SET
                    album = excluded.album, skip_live_recordings = excluded.skip_live_recordings,
                    score = excluded.score, signals = excluded.signals, source = excluded.source,
+                   artist_drop_factor = excluded.artist_drop_factor,
                    created_at = datetime('now')",
             )
             .bind(&id)
@@ -72,6 +82,7 @@ impl DiscoveryCandidateRow {
             .bind(&c.source)
             .bind(profile)
             .bind(skip_live_recordings)
+            .bind(factor)
             .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
@@ -96,16 +107,30 @@ impl DiscoveryCandidateRow {
         let rows = sqlx::query_as::<_, Self>(
             "SELECT * FROM discovery_candidates WHERE user_id = ?1 AND profile = ?2 AND used = 0
              AND skip_live_recordings = COALESCE(
-                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)
-             ORDER BY score DESC LIMIT ?3",
+                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)",
         )
         .bind(user_id)
         .bind(profile)
-        .bind(limit)
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A pool can outlive a drop, keep or expiry. Replace its old multiplier
+        // before selecting a page so suppressed rows never consume a slot.
+        let feedback = super::discovery_history::artist_feedback_in(db, user_id).await?;
+        let mut candidates: Vec<Candidate> = rows
+            .into_iter()
+            .filter_map(|mut row| {
+                let factor = artist_drop_factor(feedback.artist_drops(&row.artist))?;
+                row.score *= factor / row.artist_drop_factor;
+                Some(row.into())
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        candidates.truncate(limit as usize);
+        Ok(candidates)
     }
 
     /// Returns canonical track keys for unused candidates currently stored for `user_id` under
