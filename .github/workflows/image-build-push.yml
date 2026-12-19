@@ -139,8 +139,51 @@ jobs:
           echo "Prior :latest compressed size (amd64): ${OLD_SIZE} bytes"
           echo "size=${OLD_SIZE}" >> "$GITHUB_OUTPUT"
 
+  # The Rust server is the same in every tier. Compile it once per platform,
+  # while the tests run, and keep the builder stage in a cache scope of its
+  # own: the three tier builds below read it instead of each compiling it.
+  # A cache miss there only means that tier compiles the server itself.
+  server:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.metadata.outputs.commit }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Same build id as the tier builds, or their builder stage misses this cache.
+      - name: Read the commit
+        id: commit
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the server stage into the cache
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          target: builder
+          outputs: type=cacheonly
+          build-args: |
+            BUILD_ID=${{ steps.commit.outputs.sha }}
+          cache-from: type=gha,scope=image-${{ matrix.platform }}-rust
+          # A failed cache upload must not fail the release: the tier builds
+          # then compile the server themselves.
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.platform }}-rust,ignore-error=true
+
   build:
-    needs: [metadata, tests, e2e]
+    needs: [metadata, tests, e2e, server]
     strategy:
       fail-fast: false
       matrix:
@@ -194,7 +237,9 @@ jobs:
           # A fixed scope name: in a run that release.yml calls, github.workflow
           # is "Release", so a name built from it kept the release build from
           # reading the cache of the master build of the same commit.
-          cache-from: type=gha,scope=image-${{ matrix.platform }}-${{ matrix.tier }}
+          cache-from: |
+            type=gha,scope=image-${{ matrix.platform }}-${{ matrix.tier }}
+            type=gha,scope=image-${{ matrix.platform }}-rust
           cache-to: type=gha,mode=max,scope=image-${{ matrix.platform }}-${{ matrix.tier }}
 
       # Per-tier smoke test on both arches: each job runs on a native runner
