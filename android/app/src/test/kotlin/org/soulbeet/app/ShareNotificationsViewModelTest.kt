@@ -344,20 +344,20 @@ class ShareNotificationsViewModelTest {
 
         vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg(), shareNotificationsEnabled = true) }
 
-        vm.setShareNotificationsEnabled(false)
+        vm.setShareNotificationsEnabled(false).join()
         advanceUntilIdle()
         assertFalse(store.isNotificationsEnabled())
         assertEquals(1, cancelCount)
         assertEquals(0, scheduleCount)
 
-        vm.setShareNotificationsEnabled(true)
+        vm.setShareNotificationsEnabled(true).join()
         advanceUntilIdle()
         assertTrue(store.isNotificationsEnabled())
         assertEquals(1, scheduleCount)
 
         // While offline, enabling share notifications must NOT schedule background work.
         vm.updateUiStateForTest { it.copy(config = configuredCfg().copy(offlineOnly = true)) }
-        vm.setShareNotificationsEnabled(true)
+        vm.setShareNotificationsEnabled(true).join()
         advanceUntilIdle()
         assertEquals(1, scheduleCount)
     }
@@ -381,7 +381,7 @@ class ShareNotificationsViewModelTest {
         }
 
         // Go offline -> cancels periodic share notification worker
-        vm.toggleOfflineOnly()
+        vm.toggleOfflineOnly().join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(1, cancelCount)
@@ -389,7 +389,7 @@ class ShareNotificationsViewModelTest {
 
         // Disable share notifications while offline, then go back online -> must NOT reschedule
         store.setNotificationsEnabled(false)
-        vm.toggleOfflineOnly()
+        vm.toggleOfflineOnly().join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(0, scheduleCount)
@@ -397,12 +397,12 @@ class ShareNotificationsViewModelTest {
 
         // Enable notifications, toggle offline then online -> reschedules cleanly
         store.setNotificationsEnabled(true)
-        vm.toggleOfflineOnly()
+        vm.toggleOfflineOnly().join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(3, cancelCount)
 
-        vm.toggleOfflineOnly()
+        vm.toggleOfflineOnly().join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(1, scheduleCount)
