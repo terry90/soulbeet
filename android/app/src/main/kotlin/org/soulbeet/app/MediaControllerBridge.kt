@@ -115,6 +115,7 @@ class MediaControllerBridge(
                 add(
                     QueueTrackMeta(
                         trackId = songId,
+                        durationMs = item.mediaMetadata.durationMs ?: 0L,
                         isEndless = AutoBrowseTree.isEndlessFromExtras(extras),
                         reasonLabel = AutoBrowseTree.reasonLabelFromExtras(extras),
                     ),

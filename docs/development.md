@@ -149,7 +149,8 @@ For a device check, use a test account with queue prefetch downloads disabled an
 | Downloaded song, last in queue | Seek forward and back while playing and paused | No audio request. Playback stays paused when appropriate. |
 | Completed server conversion with the next song already preloaded | Make six seeks inside the buffered part | Reopening the same buffered ranges of either song adds no requests. New audio may load as the buffer advances. |
 | Long seekable stream | Jump beyond buffered audio | The player requests missing byte ranges on the same stream. Check the position after playback continues. |
-| First conversion with no byte length | Seek before the response finishes, then seek within a short, fully received response | A fresh offset can be needed before completion. A retained complete response supports local seeks. |
+| First Opus conversion with no byte length | With 52 seconds buffered, seek to 9, 15 and 19 seconds, then to 136 seconds | Nearby seeks use retained samples. Only the distant jump needs a fresh offset. |
+| Short song followed by an Opus conversion | Seek in the fully received response, let playback advance and seek in the preloaded part of the next song | Both songs keep their own duration. Neither seek restarts a stream. |
 | Seekable stream starting partway through a song | Seek within the retained part, then earlier than its start | The first seek uses the relative position. The second can open an earlier stream. Both keep the full duration. |
 
 Change tracks twice and return twice, then restart the app. Check the queue, playback position and duration after each step. Test the mini-player and Now Playing. Compare request counts after playback has settled as well as immediately after release.

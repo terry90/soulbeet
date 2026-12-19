@@ -28,6 +28,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPlaybackSource
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -427,6 +428,35 @@ class SameOriginHttpDataSourceTest {
             assertEquals("bytes=4-", resumed["range"])
             assertNull(resumed["authorization"])
             assertEquals("auth_token=renewed", resumed["cookie"])
+        }
+    }
+
+    @Test
+    fun aShortRangeCannotSilentlyCutOffTheBufferedEndOfTheSong() {
+        TinyHttpServer { request ->
+            val (range, data) = when (request.headers["range"]) {
+                "bytes=4-" -> "4-5" to "ef"
+                "bytes=2-3" -> "2-2" to "c"
+                else -> "0-5" to "abcdef"
+            }
+            ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $range/6\r\n" +
+                "Content-Length: ${data.length}\r\nConnection: close\r\n\r\n$data").toByteArray()
+        }.use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            val stream = factory.createDataSource()
+            try {
+                stream.open(spec)
+                DataSourceUtil.readExactly(stream, 2)
+                stream.close()
+                stream.assertRead(spec.subrange(4L), "ef")
+                stream.open(spec)
+                assertThrows(EOFException::class.java) { DataSourceUtil.readToEnd(stream) }
+                assertEquals("bytes=2-3", server.requests.last().headers["range"])
+            } finally {
+                stream.close()
+            }
         }
     }
 

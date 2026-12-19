@@ -1531,10 +1531,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val extractorsFactory = BufferedOggExtractors(
             DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true),
         ) { trackId ->
-            val state = repository.playbackState.value
             // A cold resume needs the server offset before the first samples are available.
-            if (state.currentTrackId != trackId || restoredStreamPositionMs != null) null
-            else dsFactory.enableBufferedSeeks(trackId, state.durationMs)
+            if (restoredStreamPositionMs != null) null
+            else dsFactory.enableBufferedSeeks(trackId, repository.streamDurationMs(trackId))
         }
 
         val loadControl = DefaultLoadControl.Builder()
@@ -4138,6 +4137,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 metas.add(
                     QueueTrackMeta(
                         trackId = id,
+                        durationMs = item.mediaMetadata.durationMs ?: 0L,
                         isEndless = AutoBrowseTree.isEndlessFromExtras(extras),
                         reasonLabel = AutoBrowseTree.reasonLabelFromExtras(extras),
                     ),

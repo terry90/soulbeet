@@ -46,6 +46,7 @@ data class QueueTrackMeta(
     val trackId: String,
     val isEndless: Boolean = false,
     val reasonLabel: String? = null,
+    val durationMs: Long = 0L,
 )
 
 /**
@@ -128,6 +129,13 @@ class SoulbeetMediaRepository {
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
         _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
+    }
+
+    // Media3 can start extracting an upcoming track before it becomes the current one.
+    internal fun streamDurationMs(trackId: String): Long {
+        val state = playbackState.value
+        if (state.currentTrackId == trackId && state.durationMs > 0L) return state.durationMs
+        return state.queueTrackMetas.firstOrNull { it.trackId == trackId }?.durationMs ?: 0L
     }
 
     // After a timeOffset request Media3 measures only the remaining audio.

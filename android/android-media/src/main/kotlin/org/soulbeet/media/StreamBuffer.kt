@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import java.io.EOFException
 import java.io.IOException
 import java.util.BitSet
 
@@ -187,6 +188,8 @@ internal class BufferedStreamDataSource(
         if (count > 0) {
             buffer.write(position, target, offset, count)
             position += count
+        } else if (count == C.RESULT_END_OF_INPUT && position < upstreamEnd) {
+            throw EOFException("Stream ended before the requested range was complete")
         } else if (count == C.RESULT_END_OF_INPUT && end < 0L && spec.position == 0L && spec.length < 0L) {
             // A cancelled or failed chunked transfer must never become seekable.
             buffer.finishChunked(position)

@@ -80,6 +80,7 @@ class PhoneQueueRestoreTest {
         }
         core.persistedSession = saved
         saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        core.tracksById["b"] = FakeCoreClient.sampleTrack("b", durationSecs = 315L)
         withService(core) { service, player ->
             assertEquals(0, player.mediaItemCount)
             assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
@@ -93,6 +94,9 @@ class PhoneQueueRestoreTest {
             assertEquals(2, phone.currentIndex)
             assertEquals(42_000L, phone.positionMs)
             assertEquals("Road trip", phone.sourceLabel)
+            assertEquals(200_000L, SoulbeetMediaRepository.shared.streamDurationMs("a"))
+            assertEquals(315_000L, SoulbeetMediaRepository.shared.streamDurationMs("b"))
+            assertEquals(0L, SoulbeetMediaRepository.shared.streamDurationMs("unknown"))
             assertTrue(phone.queueTrackMetas[2].isEndless)
             assertFalse(phone.queueTrackMetas[0].isEndless)
             assertEquals(SessionResult.RESULT_INFO_SKIPPED, service.restorePhoneQueue().resultCode)
