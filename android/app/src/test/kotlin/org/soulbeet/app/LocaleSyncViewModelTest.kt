@@ -6,6 +6,7 @@ import androidx.core.os.LocaleListCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -59,12 +60,14 @@ class LocaleSyncViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
+    private suspend fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = MainViewModel(app)
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        // The startup snapshot runs on real Dispatchers.IO, outside the test scheduler.
+        vm.uiState.first { !it.isBooting }
         return vm to core
     }
 
