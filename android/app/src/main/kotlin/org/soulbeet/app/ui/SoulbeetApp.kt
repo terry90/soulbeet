@@ -1460,6 +1460,7 @@ internal fun MiniPlayer(
     val pb = state.effectivePlayback
     val controlledDevice = state.controlledDevice
     val isRemote = controlledDevice != null
+    val idle = isRemote && pb.currentTrackId == null
     val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
     val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
@@ -1467,18 +1468,20 @@ internal fun MiniPlayer(
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
         val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
-        val compact = maxWidth < 240.dp
+        val compact = maxWidth <= 276.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
             if (controlledDevice != null) {
+                val devices = remember { MutableInteractionSource() }
                 PlaybackDeviceLabel(
                     device = controlledDevice,
                     playing = pb.isPlaying,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(SoulbeetShapes.sm)
-                        .clickable(role = Role.Button, onClick = onOpenConnect)
+                        .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)
+                        .wrapContentWidth(Alignment.Start)
+                        .playerFeedback(devices, rowActive = false)
                         .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
                 )
             }
@@ -1529,31 +1532,30 @@ internal fun MiniPlayer(
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TrackArtwork(
-                        coverArtId = pb.coverArtId,
-                        artAuthority = artAuthority,
-                        fallbackTitle = pb.title.ifBlank { controlledDevice?.name ?: "Soulbeet" },
-                        size = 44.dp,
-                        modifier = Modifier.testTag("MiniPlayerArtwork"),
-                        shape = SoulbeetShapes.xs,
-                        onArtworkTint = onArtworkTint,
-                    )
-
-                    Spacer(modifier = Modifier.width(if (compact) 6.dp else 10.dp))
+                    if (!idle || !compact) {
+                        TrackArtwork(
+                            coverArtId = pb.coverArtId,
+                            artAuthority = artAuthority,
+                            fallbackTitle = pb.title,
+                            size = 44.dp,
+                            modifier = Modifier.testTag("MiniPlayerArtwork"),
+                            shape = SoulbeetShapes.xs,
+                            onArtworkTint = onArtworkTint,
+                        )
+                        Spacer(modifier = Modifier.width(if (compact) 6.dp else 10.dp))
+                    }
 
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = pb.title.ifBlank {
-                                if (controlledDevice != null) {
-                                    stringResource(R.string.android_player_nothing_playing)
-                                } else {
-                                    stringResource(R.string.app_name)
-                                }
+                            text = if (idle) {
+                                stringResource(R.string.android_player_nothing_playing)
+                            } else {
+                                pb.title.ifBlank { stringResource(R.string.android_common_untitled_track) }
                             },
-                            style = type.body,
+                            style = if (compact) type.bodySm else type.body,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1563,14 +1565,12 @@ internal fun MiniPlayer(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = pb.artist.ifBlank {
-                                    if (controlledDevice != null) {
-                                        stringResource(R.string.android_player_pick_track)
-                                    } else {
-                                        ""
-                                    }
+                                text = if (idle) {
+                                    stringResource(R.string.android_player_pick_track)
+                                } else {
+                                    pb.artist.ifBlank { stringResource(R.string.android_common_unknown_artist) }
                                 },
-                                style = type.bodySm,
+                                style = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm,
                                 color = MiniPlayerSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1667,20 +1667,24 @@ internal fun MiniPlayer(
                         contentDescription = stringResource(
                             if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
                         ),
-                        tint = MiniPlayerMint,
+                        tint = if (idle && pb.queueTrackIds.isEmpty()) MiniPlayerSecondary else MiniPlayerMint,
                         modifier = Modifier.size(28.dp),
                     )
                 }
             }
-            PlaybackSeekBar(
-                trackId = pb.currentTrackId,
-                deviceId = controlledDevice?.deviceId,
-                playbackPositionMs = playbackPositionMs,
-                durationMs = pb.durationMs,
-                bufferedPositionMs = pb.bufferedPositionMs,
-                onSeekTo = onSeekTo,
-                miniPlayerHeightPx = playerHeightPx,
-            )
+            if (idle) {
+                Spacer(Modifier.height(24.dp))
+            } else {
+                PlaybackSeekBar(
+                    trackId = pb.currentTrackId,
+                    deviceId = controlledDevice?.deviceId,
+                    playbackPositionMs = playbackPositionMs,
+                    durationMs = pb.durationMs,
+                    bufferedPositionMs = pb.bufferedPositionMs,
+                    onSeekTo = onSeekTo,
+                    miniPlayerHeightPx = playerHeightPx,
+                )
+            }
         }
         SeamLightBar(
             active = pb.isBuffering || state.activeAcquisitionsCount > 0,

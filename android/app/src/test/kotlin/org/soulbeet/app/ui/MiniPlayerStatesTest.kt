@@ -3,7 +3,11 @@ package org.soulbeet.app.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Insets
+import android.graphics.Rect
+import android.view.DisplayCutout
 import android.view.View
+import android.view.WindowInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,11 +34,14 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.memory.MemoryCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,6 +64,13 @@ import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
 import kotlin.math.roundToInt
 
+internal fun cachePlayerTestArtwork() {
+    val context = RuntimeEnvironment.getApplication()
+    val sleeve = checkNotNull(AutoArtworkRenderer.renderOrGetCachedSleeve(context, "drive"))
+    val key = MemoryCache.Key(CoverArtContentProvider.uriFor("test.art", "drive").toString())
+    checkNotNull(context.imageLoader.memoryCache)[key] = MemoryCache.Value(BitmapFactory.decodeFile(sleeve.path))
+}
+
 /** SOULBEET_SCREENSHOT_DIR saves the real panel and its interaction states at 2x. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -72,15 +87,13 @@ class MiniPlayerStatesTest {
     private val state = mutableStateOf(local)
     private val width = mutableStateOf(390.dp)
     private val position = MutableStateFlow(45_000L)
+    private val taps = mutableListOf<String>()
     private lateinit var view: View
     private lateinit var input: InputModeManager
 
     private fun showPanel(fontScale: Float = 1f) {
         RuntimeEnvironment.setFontScale(fontScale)
-        val context = RuntimeEnvironment.getApplication()
-        val sleeve = checkNotNull(AutoArtworkRenderer.renderOrGetCachedSleeve(context, "drive"))
-        val key = MemoryCache.Key(CoverArtContentProvider.uriFor("test.art", "drive").toString())
-        checkNotNull(context.imageLoader.memoryCache)[key] = MemoryCache.Value(BitmapFactory.decodeFile(sleeve.path))
+        cachePlayerTestArtwork()
         var tinted = false
         compose.setContent {
             view = LocalView.current
@@ -91,10 +104,11 @@ class MiniPlayerStatesTest {
                 Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.width(width.value)) {
                         val showPlayer = pb.currentTrackId != null || app.isRemoteControlling
-                        StudioBottomPanel(AppTab.LIBRARY, {}, "test.art", pb.coverArtId, showPlayer) { tint ->
+                        StudioBottomPanel(AppTab.LIBRARY, { taps += it.name }, "test.art", pb.coverArtId, showPlayer) { tint ->
                             MiniPlayer(
-                                app, position, "test.art", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
-                                onSeekTo = { position.value = it }, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
+                                app, position, "test.art", onExpand = { taps += "expand" }, onOpenConnect = { taps += "devices" },
+                                onTogglePlayPause = { taps += "toggle" }, onSeekTo = { position.value = it },
+                                onSkipNext = {}, onSkipPrevious = {}, onContextAction = { taps += "favorite" },
                                 onArtworkTint = { tint(it); tinted = true },
                             )
                         }
@@ -151,12 +165,14 @@ class MiniPlayerStatesTest {
         track("rated", song.copy(userRating = 5))
         track("discovery", song.copy(isPendingDiscovery = true), "Keep discovery track")
         press("keep", "Keep discovery track")
-        track("no-artwork", song.copy(coverArtId = null))
-        track("missing-title", song.copy(coverArtId = null, title = "", artist = ""))
         val cached = song.copy(isOfflineCached = true, bufferedPositionMs = song.durationMs)
         track("cached", cached)
         render("local-offline", local.copy(config = local.config.copy(offlineOnly = true), playback = cached), "Pause")
         compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
+        track("no-artwork", song.copy(coverArtId = null))
+        track("missing-title", song.copy(coverArtId = null, title = "", artist = ""))
+        compose.onNodeWithText("Untitled track").assertIsDisplayed()
+        compose.onNodeWithText("Unknown artist").assertIsDisplayed()
         compose.runOnIdle { state.value = AppUiState(isBooting = false) }
         compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).assertDoesNotExist()
         capture("local-no-song")
@@ -172,27 +188,35 @@ class MiniPlayerStatesTest {
     }
 
     @Test
-    @OptIn(ExperimentalTestApi::class)
+    @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
     fun otherPlayers() {
         showPanel()
         val desk = remote(FfiDevicePlatform.DESKTOP, "Studio PC", song)
         render("local-devices-available", desk.copy(controlledDeviceId = null), "Connect devices")
         render("remote-desktop-playing", desk, "Pause")
         compose.onNodeWithContentDescription("Connect devices").assertIsDisplayed()
-        val device = compose.onNodeWithContentDescription("Listening on Studio PC").fetchSemanticsNode().boundsInRoot
+        val device = compose.onNodeWithText("Studio PC", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         compose.onRoot().performMouseInput { enter(device.center) }
         capture("hover-remote")
         compose.onRoot().performMouseInput { exit(Offset(-1f, -1f)) }
         press("remote", "Listening on Studio PC")
         render("remote-desktop-paused", remote(FfiDevicePlatform.DESKTOP, "Studio PC", paused), "Play")
         compose.onNodeWithContentDescription("Controlling Studio PC").assertIsDisplayed()
-        render("remote-desktop-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play")
-        compose.onNodeWithText("Pick a track to begin").assertIsDisplayed()
+        render("remote-missing-artist", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song.copy(artist = "")), "Pause")
+        compose.onNodeWithText("Unknown artist").assertIsDisplayed()
+        compose.onNodeWithText("Pick a track to begin").assertDoesNotExist()
         render("remote-web-paused", remote(FfiDevicePlatform.WEB, "Kitchen", paused), "Play")
-        render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
         render("remote-car-compact", remote(FfiDevicePlatform.ANDROID_AUTO, "Family car", song), "Pause", 320)
         compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
         render("remote-long-name", remote(FfiDevicePlatform.DESKTOP, "Recording studio in the upstairs bedroom", paused), "Play", 320)
+        render("remote-desktop-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play")
+        compose.onNodeWithText("Pick a track to begin").assertIsDisplayed()
+        compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).assertDoesNotExist()
+        render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
+        compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
+        compose.onNodeWithContentDescription("Controlling Phone")
+            .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        capture("focus-remote")
     }
 
     @Test
@@ -202,6 +226,44 @@ class MiniPlayerStatesTest {
         render("layout-large-type", local.copy(playback = longSong), "Pause")
         render("layout-narrow-oled", local.copy(playback = longSong, config = local.config.copy(oledMode = true)), "Pause", 320)
         render("layout-remote-large-type", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song), "Pause", 320)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w560dp-h320dp-land-xhdpi")
+    fun landscapeWithSideCutoutAndLargeText() {
+        width.value = 560.dp
+        showPanel(1.5f)
+        compose.runOnIdle {
+            val side = with(compose.density) { 48.dp.roundToPx() }
+            val cutout = DisplayCutout.Builder()
+                .setSafeInsets(Insets.of(side, 0, 0, 0))
+                .setBoundingRectLeft(Rect(0, 284, side, 356))
+                .build()
+            val insets = WindowInsets.Builder().setDisplayCutout(cutout)
+                .setInsets(WindowInsets.Type.displayCutout(), Insets.of(side, 0, 0, 0)).build()
+            view.rootView.findViewById<View>(android.R.id.content).dispatchApplyWindowInsets(insets)
+        }
+        fun assertFits(text: String) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertFalse(text, layouts.single().isLineEllipsized(0))
+        }
+        render("layout-landscape-playing", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song), "Pause", 560)
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Cutout must be applied: $card", card.left >= with(compose.density) { 48.dp.toPx() })
+        assertFits(song.title)
+        assertFits(song.artist)
+        assertFits("Discover")
+        compose.onNodeWithContentDescription("Favorite").performTouchInput { click(center) }
+        compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
+        render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
+        assertFits("Nothing playing")
+        assertFits("Pick a track to begin")
+        compose.onNodeWithContentDescription("Controlling Studio PC").performTouchInput { click(center) }
+        compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
+        compose.onNodeWithText("Library").performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(listOf("favorite", "toggle", "devices", "toggle", "LIBRARY"), taps) }
     }
 
     private fun press(name: String, description: String) {
@@ -233,7 +295,11 @@ class MiniPlayerStatesTest {
         capture("touch-release")
         val rail = compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true)
         rail.performTouchInput { down(percentOffset(0.25f, 0.5f)); moveTo(center) }
-        capture("touch-seek-preview", top = 40)
+        val preview = compose.onNodeWithText("01:30 / 03:00").fetchSemanticsNode()
+        val panel = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val bubbleBottom = preview.positionInRoot.y + preview.size.height + with(compose.density) { 7.dp.toPx() }
+        assertTrue("Seek preview must clear the panel", bubbleBottom + with(compose.density) { 6.dp.toPx() } <= panel.top)
+        capture("touch-seek-preview", top = 48)
         rail.performTouchInput { up() }
         compose.runOnIdle { assertEquals(90_000L, position.value) }
         capture("touch-seek-release")

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -60,6 +61,7 @@ class NowPlayingSmallScreenComposeTest {
         isBooting = false,
         playback = MediaPlaybackUiState(
             currentTrackId = "t-1",
+            coverArtId = "drive",
             title = "Indifference",
             artist = "The Eggs Box Garage",
             album = "Live Sessions (2027 Remaster)",
@@ -76,6 +78,7 @@ class NowPlayingSmallScreenComposeTest {
         // The player sheet is a window of its own that reads the system font scale, so set
         // the system value (as Settings > Display > Font size does), not LocalDensity.
         RuntimeEnvironment.setFontScale(fontScale)
+        if (state.effectivePlayback.coverArtId == "drive") cachePlayerTestArtwork()
         composeRule.setContent {
             SoulbeetTheme {
                 NowPlayingSheet(
@@ -190,9 +193,10 @@ class NowPlayingSmallScreenComposeTest {
     @Test
     @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
     fun smallSquareRetainsDiscoveryPreviewAndCover() {
-        showPlayer(1.3f, playingState.copy(playback = playingState.playback.copy(isPendingDiscovery = true)))
+        showPlayer(1.3f, playingState.copy(playback = playingState.playback.copy(isPendingDiscovery = true, coverArtId = null)))
         composeRule.onNodeWithText("I", useUnmergedTree = true).assertIsDisplayed()
         val badge = composeRule.onNodeWithContentDescription("Preview, not scrobbled until kept")
+        assertTransportOnScreen("small-square-preview-badge")
         badge.assertIsDisplayed().performClick()
         val message = composeRule.onNodeWithText("PREVIEW:", substring = true, useUnmergedTree = true)
         val layouts = mutableListOf<TextLayoutResult>()
@@ -203,8 +207,15 @@ class NowPlayingSmallScreenComposeTest {
         val visible = message.getBoundsInRoot()
         assertEquals(full.bottom - full.top, visible.bottom - visible.top)
         assertTransportOnScreen("small-square-preview")
+        val title = composeRule.onNodeWithText(playingState.playback.title, useUnmergedTree = true)
+        assertFullyVisible(title)
+        assertFullyVisible(composeRule.onNodeWithTag("NowPlayingCover", useUnmergedTree = true))
+        assertTrue("Preview covers the song title", title.getBoundsInRoot().top >= visible.bottom)
         composeRule.onNodeWithText("PREVIEW:", substring = true).performClick()
         message.assertDoesNotExist()
+        val end = composeRule.onNodeWithContentDescription("Rate 5 stars").performScrollTo()
+        assertFullyVisible(end)
+        assertTransportOnScreen("small-square-preview-actions")
     }
 
     @Test
@@ -213,6 +224,9 @@ class NowPlayingSmallScreenComposeTest {
         showPlayer(1.5f)
         composeRule.onNodeWithText(playingState.playback.album).performScrollTo().assertIsDisplayed()
         assertTransportOnScreen("square-album")
+        for (rating in 1..5) {
+            assertFullyVisible(composeRule.onNodeWithContentDescription("Rate $rating stars"))
+        }
     }
 
     @Test
@@ -239,6 +253,29 @@ class NowPlayingSmallScreenComposeTest {
             assertFullyVisible(composeRule.onNodeWithContentDescription("Rate $rating stars"))
         }
         assertTransportOnScreen("square-with-insets")
+    }
+
+    // A 320 × 560 phone with a 48 dp cutout and a 24 dp gesture bar.
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h488dp-xhdpi")
+    fun narrowPortraitKeepsAllFiveRatingsAboveTransport() {
+        showPlayer(1f)
+        assertTransportOnScreen("short-portrait")
+        for (rating in 1..5) {
+            assertFullyVisible(composeRule.onNodeWithContentDescription("Rate $rating stars"))
+        }
+        assertFullyVisible(composeRule.onNodeWithTag("NowPlayingCover", useUnmergedTree = true))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h488dp-xhdpi")
+    fun narrowRemotePortraitKeepsTimestampsAndVolumeVisible() {
+        checkRemotePlayer("short-portrait", playingState.playback)
+        assertFullyVisible(composeRule.onNodeWithText("00:21"))
+        assertFullyVisible(composeRule.onNodeWithText("03:20"))
+        assertFullyVisible(composeRule.onNodeWithTag("RemoteVolumeRow"))
+        assertFullyVisible(composeRule.onNodeWithContentDescription("Rate 5 stars").performScrollTo())
+        assertTransportOnScreen("remote-short-portrait-actions")
     }
 
     @Test
@@ -281,9 +318,24 @@ class NowPlayingSmallScreenComposeTest {
                 lyricsError = "We couldn’t find the lyrics for this song. Check your connection and try again.",
             ),
         )
-        composeRule.onNodeWithText("Try Again").performScrollTo().assertIsDisplayed().performClick()
-        composeRule.runOnIdle { assertEquals(1, lyricRequests) }
         assertTransportOnScreen("landscape-lyrics-retry")
+        assertFullyVisible(composeRule.onNodeWithText("We couldn’t find", substring = true))
+        val action = composeRule.onNodeWithTag("LyricsAction")
+        assertFullyVisible(action)
+        action.performClick()
+        composeRule.runOnIdle { assertEquals(1, lyricRequests) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w560dp-h260dp-xhdpi")
+    fun landscapeLyricsLoadingStaysVisible() {
+        // Capture the spinner mid-turn. The automatic clock cancels infinite animations.
+        composeRule.mainClock.autoAdvance = false
+        showPlayer(1.5f, playingState.copy(showLyricsPanel = true, isFetchingLyrics = true))
+        composeRule.mainClock.advanceTimeBy(416)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("LyricsAction").assertDoesNotExist()
+        assertTransportOnScreen("landscape-lyrics-loading")
     }
 
     @Test
@@ -314,7 +366,7 @@ class NowPlayingSmallScreenComposeTest {
     private fun checkRemotePlayer(case: String, playback: MediaPlaybackUiState, name: String = "Studio PC", scale: Float = 1f) {
         val snapshot = buildPlaybackSnapshotFromState(
             playback, 21_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
-        ).copy(coverArtId = "")
+        ).copy(coverArtId = playback.coverArtId.orEmpty())
         val device = FfiConnectDevice("desk", name, FfiDevicePlatform.DESKTOP, true, 100L, snapshot)
         showPlayer(
             scale,
@@ -329,6 +381,10 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.onNodeWithText("Devices").assertIsDisplayed()
         composeRule.onNodeWithText("Play here").assertIsDisplayed()
         System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), "remote-$case") }
+        if (playback.currentTrackId == null) {
+            composeRule.onNodeWithText("FLAC").assertDoesNotExist()
+            composeRule.onNodeWithText("00:00").assertDoesNotExist()
+        }
     }
 
     @Test
@@ -378,7 +434,9 @@ class NowPlayingSmallScreenComposeTest {
         val seek = sliders.onFirst().performScrollTo().assertIsDisplayed()
         seek.performTouchInput { swipe(percentOffset(0.25f, 0.5f), percentOffset(0.75f, 0.5f)) }
         composeRule.runOnIdle { assertTrue(seeks.singleOrNull()?.let { it in 130_000L..170_000L } == true) }
-        sliders.onLast().performScrollTo().assertIsDisplayed()
+        val volume = composeRule.onNodeWithTag("RemoteVolumeRow").performScrollTo()
+        assertFullyVisible(volume)
+        sliders.onLast().assertIsDisplayed()
         assertTransportOnScreen("remote-landscape")
     }
 }

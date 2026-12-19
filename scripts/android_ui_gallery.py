@@ -16,12 +16,15 @@ GROUPS = {
     "hover": "Pointer",
     "focus": "Keyboard focus",
     "player": "Now Playing",
+    "square": "Square and foldable",
+    "landscape": "Landscape",
 }
 
 
 def label_for(key: str) -> str:
     words = re.sub(r"font(\d+)", r"\1% text", key.replace("-", " "))
-    return html.escape(words.capitalize().replace("oled", "OLED").replace("titan2", "Titan 2"))
+    words = re.sub(r"(\d+)x(\d+)", r"\1 × \2", words)
+    return html.escape(words.capitalize().replace("oled", "OLED").replace("Titan2", "Titan 2"))
 
 
 def gallery(directory: Path) -> str:
@@ -37,6 +40,10 @@ def gallery(directory: Path) -> str:
         group, label = "player", path.stem
         if label.startswith("mini-"):
             _, group, label = label.split("-", 2)
+        elif "landscape" in label:
+            group = "landscape"
+        elif label.startswith(("square-", "small-square-", "foldable-", "titan2-")):
+            group = "square"
         name = label_for(label)
         data = base64.b64encode(path.read_bytes()).decode("ascii")
         groups[group].append(
@@ -65,10 +72,12 @@ body{margin:0 auto;padding:24px 4% 60px;max-width:1580px;background:#f7f7f4;colo
 h1,h2{letter-spacing:-.03em}h2{margin:36px 0 12px;scroll-margin-top:12px}
 small{font-size:15px;color:#686174;font-weight:500;margin-left:6px}
 nav{display:flex;flex-wrap:wrap;gap:8px 20px}a{color:#603791;text-underline-offset:4px}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:22px;align-items:start}
+section{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:22px;align-items:start}
+#landscape+section{grid-template-columns:repeat(auto-fill,minmax(min(510px,100%),1fr))}
 button{display:block;width:100%;max-width:500px;background:none;border:0;text-align:left;padding:0;cursor:zoom-in;color:inherit;font:inherit}
 span{display:block;margin-bottom:8px;font-size:15px;font-weight:550}
 img{display:block;width:100%;border-radius:8px}
+#landscape+section button{max-width:none}
 dialog{border:none;padding:0;background:transparent;cursor:zoom-out;max-width:96vw}
 dialog img{max-height:85vh;width:auto;max-width:96vw;object-fit:contain}
 dialog::backdrop{background:#0e071ae0}dialog button{color:white;cursor:pointer;text-align:center;padding:8px;max-width:none}

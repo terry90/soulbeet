@@ -149,7 +149,7 @@ internal fun PlaybackSeekBar(
             if (miniPlayerHeightPx != null && enabled && (preview != null || focused)) {
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter).offset {
-                        IntOffset(0, -miniPlayerHeightPx - 8.dp.roundToPx())
+                        IntOffset(0, -miniPlayerHeightPx - 16.dp.roundToPx())
                     },
                     color = colors.surfaceHigh,
                     shape = SoulbeetShapes.sm,

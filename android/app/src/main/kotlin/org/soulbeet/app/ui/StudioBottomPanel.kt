@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -131,23 +132,29 @@ internal fun StudioBottomPanel(
         }
         val safe = WindowInsets.navigationBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         val content = Modifier.fillMaxWidth()
-        // Mirror a one-sided camera cutout so the two halves meet at the screen center.
         val direction = LocalLayoutDirection.current
         val insets = safe.asPaddingValues()
-        val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
+        val left = insets.calculateLeftPadding(direction)
+        val right = insets.calculateRightPadding(direction)
+        val margin = maxOf(left, right)
         val bars = WindowInsets.systemBars.asPaddingValues()
         val verticalInsets = bars.calculateTopPadding() + bars.calculateBottomPadding()
         if (showPlayer && useSideBySidePlayer(maxWidth, maxHeight, margin, verticalInsets)) {
+            // Center the divider when both halves fit. In tight windows let the song use the space opposite a cutout.
+            val centered = maxWidth - margin * 2 >= 600.dp
+            val edges = if (centered) safe.only(WindowInsetsSides.Bottom) else safe
+            val tabWidth = (maxWidth - left - right - 300.dp).coerceAtLeast(216.dp)
             Row(
-                modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
-                    .padding(horizontal = margin)
+                modifier = content.windowInsetsPadding(edges)
+                    .padding(horizontal = if (centered) margin else 0.dp)
                     .testTag("WidePlayerContent"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // The seek target already includes space below the rail.
                 Box(Modifier.weight(1f).padding(top = 6.dp)) { player { swatch = it } }
                 VerticalDivider(Modifier.height(52.dp).testTag("PlayerDivider"), color = colors.borderDefault)
-                SoulbeetBottomNavigationBar(selectedTab, onSelectTab, Modifier.weight(1f))
+                val tabs = if (centered) Modifier.weight(1f) else Modifier.width(tabWidth)
+                SoulbeetBottomNavigationBar(selectedTab, onSelectTab, tabs)
             }
         } else {
             Column(content.windowInsetsPadding(safe).padding(top = if (showPlayer) 9.dp else 4.dp)) {
