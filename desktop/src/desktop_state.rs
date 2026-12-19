@@ -778,6 +778,25 @@ pub fn filter_tracks_for_offline_play(
     }
 }
 
+fn collection_queue(
+    tracks: Vec<PlayerTrack>,
+    offline_only: bool,
+    start_index: usize,
+) -> (Vec<PlayerTrack>, usize) {
+    let index = if offline_only {
+        tracks
+            .iter()
+            .take(start_index)
+            .filter(|track| track.is_offline_cached)
+            .count()
+    } else {
+        start_index
+    };
+    let playable = filter_tracks_for_offline_play(tracks, offline_only);
+    let index = index.min(playable.len().saturating_sub(1));
+    (playable, index)
+}
+
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MiniPlayerSnapshot {
@@ -1499,9 +1518,14 @@ pub async fn load_all_matching_library_tracks(
 }
 
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {
-    let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    let rows = client_core::db::list_tracks_by_album(core.pool(), album_id)
+    let rows = core
+        .list_tracks_by_album(album_id)
+        .await
+        .unwrap_or_default();
+    let cached_ids = core
+        .auto_browse()
+        .offline_track_set_for(rows.iter().map(|track| track.id.as_str()))
         .await
         .unwrap_or_default();
 
@@ -2338,6 +2362,14 @@ struct PinDownloads {
     cancelled: AtomicBool,
 }
 
+// Pin work belongs to the studio provider and survives leaving an album or search.
+fn spawn_pin_task(
+    downloads: Signal<Arc<PinDownloads>>,
+    task: impl std::future::Future<Output = ()> + 'static,
+) {
+    dioxus::core::Runtime::current().in_scope(downloads.origin_scope(), || spawn(task));
+}
+
 impl PinDownloads {
     // The serial lock spans network I/O. Cancellation must never wait for it.
     fn cancel(&self, target: Option<&PinTarget>) {
@@ -3158,7 +3190,7 @@ impl DesktopStudio {
         playlist_id: Option<String>,
     ) {
         let offline = player.offline_only();
-        let filtered = filter_tracks_for_offline_play(tracks, offline);
+        let (filtered, idx) = collection_queue(tracks, offline, start_index);
         if filtered.is_empty() {
             self.status_toast.set(Some(if offline {
                 format!("No tracks in \"{label}\" are cached offline: pin it first")
@@ -3167,7 +3199,6 @@ impl DesktopStudio {
             }));
             return;
         }
-        let idx = start_index.min(filtered.len() - 1);
         player.play_queue(filtered, idx);
         player.set_playback_source(mix_slug, playlist_id);
     }
@@ -6742,6 +6773,9 @@ impl DesktopStudio {
             .await
             .map(|v| v.len())
             .unwrap_or(0);
+        if !self.is_current_core(&core) {
+            return;
+        }
         let mut st = self.sync_status.write();
         st.pending_outbox_count = pending;
         st.dead_letter_count = dead;
@@ -6751,10 +6785,14 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        if let Ok(stats) = core.cache_stats().await {
+        let stats = core.cache_stats().await;
+        let pls = load_desktop_playlists(&core).await;
+        if !self.is_current_core(&core) {
+            return;
+        }
+        if let Ok(stats) = stats {
             self.cache_stats.set(Some(stats));
         }
-        let pls = load_desktop_playlists(&core).await;
         self.playlists.set(pls);
         self.refresh_outbox_counts().await;
     }
@@ -6834,6 +6872,14 @@ impl DesktopStudio {
             .is_some_and(|active| Arc::ptr_eq(active, core))
     }
 
+    async fn refresh_pin_state(&mut self, core: &Arc<SoulbeetCore>) {
+        self.refresh_cache_and_playlists().await;
+        if self.is_current_core(core) {
+            self.spawn_refresh_contextual_mixes();
+            self.bump_library();
+        }
+    }
+
     /// Once the library is current, repair missing or replaced audio for manual
     /// pins. Serialize with explicit downloads and never recreate a removed pin.
     fn refresh_pinned_downloads(
@@ -6843,7 +6889,10 @@ impl DesktopStudio {
     ) {
         let mut studio = *self;
         let downloads = self.pin_downloads.peek().clone();
-        spawn(async move {
+        spawn_pin_task(self.pin_downloads, async move {
+            if !studio.is_current_core(&core) || core.is_offline_only() {
+                return;
+            }
             let targets = match &requested {
                 Some((target, _)) => vec![target.clone()],
                 None => match core.list_pinned_targets().await {
@@ -6869,6 +6918,9 @@ impl DesktopStudio {
                             continue;
                         }
                     };
+                if !studio.is_current_core(&core) {
+                    return;
+                }
                 changed |= completed > 0;
                 if let Some((_, label)) = &requested {
                     if remaining > 0 {
@@ -6879,9 +6931,7 @@ impl DesktopStudio {
                 }
             }
             if changed && studio.is_current_core(&core) {
-                studio.refresh_cache_and_playlists().await;
-                studio.spawn_refresh_contextual_mixes();
-                studio.bump_library();
+                studio.refresh_pin_state(&core).await;
             }
         });
     }
@@ -6891,7 +6941,10 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn(async move {
+        spawn_pin_task(self.pin_downloads, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let result = core.pin(&target).await;
             if !studio.is_current_core(&core) {
                 return;
@@ -6908,10 +6961,8 @@ impl DesktopStudio {
                     } else {
                         format!("Downloading {total} songs from “{label}”")
                     }));
-                    studio.refresh_cache_and_playlists().await;
-                    studio.spawn_refresh_contextual_mixes();
-                    studio.bump_library();
-                    if total > 0 && !core.is_offline_only() {
+                    studio.refresh_pin_state(&core).await;
+                    if total > 0 && studio.is_current_core(&core) && !core.is_offline_only() {
                         studio.refresh_pinned_downloads(core, Some((target, label)));
                     }
                 }
@@ -6929,7 +6980,10 @@ impl DesktopStudio {
         };
         self.pin_downloads.peek().cancel(Some(&target));
         let mut studio = *self;
-        spawn(async move {
+        spawn_pin_task(self.pin_downloads, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let result = core.unpin(&target).await;
             if !studio.is_current_core(&core) {
                 return;
@@ -6938,9 +6992,7 @@ impl DesktopStudio {
                 Ok(_) => {
                     studio.pin_downloads.peek().cancel(Some(&target));
                     studio.show_notice(format!("Unpinned “{label}”"));
-                    studio.refresh_cache_and_playlists().await;
-                    studio.spawn_refresh_contextual_mixes();
-                    studio.bump_library();
+                    studio.refresh_pin_state(&core).await;
                 }
                 Err(err) => {
                     tracing::warn!("Failed to unpin music: {err}");
@@ -10667,6 +10719,24 @@ mod tests {
     }
 
     #[test]
+    fn offline_album_queue_remaps_the_selected_row() {
+        let tracks: Vec<_> = ["one", "two", "three", "four"]
+            .into_iter()
+            .map(|id| PlayerTrack {
+                is_offline_cached: id != "two",
+                ..song(id)
+            })
+            .collect();
+        let (queue, index) = collection_queue(tracks.clone(), true, 0);
+        assert_eq!(queue[index].id, "one");
+        assert_eq!(queue[index + 1].id, "three");
+        let (queue, index) = collection_queue(tracks.clone(), true, 2);
+        assert_eq!(index, 1);
+        assert_eq!(queue[index].id, "three");
+        assert_eq!(collection_queue(tracks.clone(), false, 2), (tracks, 2));
+    }
+
+    #[test]
     fn offline_collection_filter_retains_only_cached_tracks() {
         let tracks = vec![
             PlayerTrack {
@@ -11849,6 +11919,90 @@ mod tests {
         let missing = core.pin(&album).await.unwrap();
         assert_eq!(missing.len(), 2);
         (tmp, core, album, listener)
+    }
+
+    #[tokio::test]
+    async fn album_artist_detail_tracks_the_primary_id_and_library_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(test_client_config(tmp.path()))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, name, updated_at) VALUES ('a','Alpha',1);
+             INSERT INTO albums (id, name, artist_id, artist_name, updated_at) VALUES
+                ('duet','Duet','a','Alpha & Beta',1), ('solo','Solo','a','Alpha',1),
+                ('other','Other','b','Alpha',1);
+             INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at) VALUES
+                ('t1','Shine','a','Alpha & Beta','duet','Duet',1),
+                ('t2','Dusk','a','Alpha','solo','Solo',1),
+                ('t3','Rain','b','Alpha','other','Other',1);",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        let duet = core.get_album("duet").await.unwrap().unwrap();
+        let artist_id = duet.artist_id.unwrap();
+        let (artist, albums, tracks) = load_artist_detail(&core, &artist_id, false).await.unwrap();
+        assert_eq!(artist.name, "Alpha");
+        assert_eq!(albums.len(), 2);
+        assert_eq!(
+            (albums[0].0.id.as_str(), albums[1].0.id.as_str()),
+            ("duet", "solo")
+        );
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[1].id, "t2");
+        assert!(!tracks[1].starred);
+        sqlx::query("UPDATE tracks SET starred = 1 WHERE id = 't2'")
+            .execute(core.pool())
+            .await
+            .unwrap();
+        let (_, _, tracks) = load_artist_detail(&core, &artist_id, false).await.unwrap();
+        assert!(tracks[1].starred);
+    }
+
+    #[test]
+    fn album_pin_and_download_survive_back() {
+        use std::{cell::Cell, rc::Rc};
+        use tokio::sync::oneshot;
+
+        #[component]
+        fn Detail() -> Element {
+            let detail = use_context::<Rc<Cell<Option<ScopeId>>>>();
+            detail.set(Some(dioxus::core::current_scope_id()));
+            rsx! {}
+        }
+
+        let detail = Rc::new(Cell::new(None::<ScopeId>));
+        let mut dom = VirtualDom::new(|| {
+            let showing = use_context::<Signal<bool>>();
+            rsx! { if showing() { Detail {} } }
+        });
+        let mut showing = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
+        dom.provide_root_context(showing);
+        dom.provide_root_context(detail.clone());
+        dom.rebuild_in_place();
+        let page = detail.get().unwrap();
+        let downloads = dom.in_scope(ScopeId::APP, || {
+            Signal::new(Arc::new(PinDownloads::default()))
+        });
+        let (release, wait) = oneshot::channel();
+        let (complete, mut done) = oneshot::channel();
+        dom.in_scope(page, || {
+            spawn_pin_task(downloads, async move {
+                assert_eq!(dioxus::core::current_scope_id(), downloads.origin_scope());
+                spawn_pin_task(downloads, async move {
+                    wait.await.unwrap();
+                    complete.send(dioxus::core::current_scope_id()).unwrap();
+                });
+            });
+        });
+        dom.process_events();
+        dom.in_scope(ScopeId::ROOT, || showing.set(false));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert!(dom.get_scope(page).is_none());
+        release.send(()).unwrap();
+        dom.process_events();
+        assert_eq!(done.try_recv().unwrap(), ScopeId::APP);
     }
 
     async fn serve_download(listener: &tokio::net::TcpListener, before_reply: impl FnOnce()) {

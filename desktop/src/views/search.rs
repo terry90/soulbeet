@@ -13,16 +13,15 @@ use client_core::models::{
 };
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use shared::search_norm::canonical_artist_key;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, IconCheck, IconChevronLeft, IconChevronRight, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch, IconWifiOff, IconX,
-    PlayerTrack, TrackRow, TrackRowState,
+    TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
-    desktop_cover_art_url, load_cached_track_ids, load_pending_discovery_map,
+    desktop_cover_art_url, load_artist_detail, load_cached_track_ids, load_pending_discovery_map,
     local_track_to_player_track, remote_album_download_key, remote_track_acquire_key,
     use_desktop_studio, RemoteAlbumDownloadState,
 };
@@ -50,11 +49,6 @@ enum CatalogDetailView {
     LocalArtist {
         artist_id: String,
         artist_name: String,
-        cover_art_id: Option<String>,
-        loading: bool,
-        albums: Vec<LocalAlbum>,
-        tracks: Vec<PlayerTrack>,
-        error: Option<String>,
     },
     LocalAlbum {
         album_id: String,
@@ -290,28 +284,13 @@ pub fn SearchView() -> Element {
         });
     };
 
-    // Helper closure to open Local Artist Detail View (works offline and online)
-    let open_local_artist =
-        move |artist_id: String, artist_name: String, cover_art_id: Option<String>| {
-            let mut detail_stack = detail_stack;
-            let Some(core) = studio.core.peek().clone() else {
-                return;
-            };
-            let gen_arc = detail_gen.peek().clone();
-            let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-
-            detail_stack.write().push(CatalogDetailView::LocalArtist {
-                artist_id: artist_id.clone(),
-                artist_name: artist_name.clone(),
-                cover_art_id,
-                loading: true,
-                albums: Vec::new(),
-                tracks: Vec::new(),
-                error: None,
-            });
-
-            spawn_local_artist_fetch(core, artist_id, artist_name, gen_arc, req_gen, detail_stack);
-        };
+    let open_local_artist = move |artist_id: String, artist_name: String| {
+        let mut detail_stack = detail_stack;
+        detail_stack.write().push(CatalogDetailView::LocalArtist {
+            artist_id,
+            artist_name,
+        });
+    };
 
     // Helper closure to open Local Album Detail View (works offline and online)
     let open_local_album = move |album_id: String, album_name: String| {
@@ -455,15 +434,7 @@ pub fn SearchView() -> Element {
 
             // Active Drill-Down Detail View OR Unified Search Results
             match active_detail {
-                CatalogDetailView::LocalArtist {
-                    artist_id,
-                    artist_name,
-                    cover_art_id,
-                    loading,
-                    albums,
-                    tracks,
-                    error,
-                } => {
+                CatalogDetailView::LocalArtist { artist_id, artist_name } => {
                     let prev_label = if stack_snapshot.len() > 1 {
                         Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
                     } else {
@@ -473,9 +444,7 @@ pub fn SearchView() -> Element {
                         .iter()
                         .map(|v| v.breadcrumb_label(t))
                         .collect();
-                    let retry_id = artist_id.clone();
-                    let retry_name = artist_name.clone();
-                    let explore_name = artist_name.clone();
+                    let name_target = artist_id.clone();
                     rsx! {
                         DetailNavHeader {
                             prev_label: prev_label,
@@ -490,60 +459,24 @@ pub fn SearchView() -> Element {
                             },
                         }
 
-                        if loading {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 flex items-center justify-center gap-3 text-beet-text-secondary",
-                                IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
-                                span { class: "text-[14px]", "{t.search_desktop_loading_artist_lib(&artist_name)}" }
-                            }
-                        } else if let Some(err_msg) = error {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
-                                p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "{t.search_desktop_local_artist_err()}"
+                        LocalArtistDetailPanel {
+                            key: "artist-{artist_id}",
+                            artist_id,
+                            name_hint: artist_name,
+                            on_name: move |name: String| {
+                                let mut stack = detail_stack.write();
+                                if let Some(CatalogDetailView::LocalArtist { artist_id, artist_name }) = stack.last_mut() {
+                                    if *artist_id == name_target {
+                                        *artist_name = name;
+                                    }
                                 }
-                                p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid text-[12px] font-semibold cursor-pointer",
-                                    onclick: move |_| {
-                                        if let Some(core) = studio.core.peek().clone() {
-                                            let gen_arc = detail_gen.peek().clone();
-                                            let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-                                            if let Some(CatalogDetailView::LocalArtist { loading, error, .. }) =
-                                                detail_stack.write().last_mut()
-                                            {
-                                                *loading = true;
-                                                *error = None;
-                                            }
-                                            spawn_local_artist_fetch(
-                                                core,
-                                                retry_id.clone(),
-                                                retry_name.clone(),
-                                                gen_arc,
-                                                req_gen,
-                                                detail_stack,
-                                            );
-                                        }
-                                    },
-                                    IconRefreshCw { size: 13 }
-                                    "{t.modal_retry()}"
-                                }
-                            }
-                        } else {
-                            LocalArtistDetailPanel {
-                                artist_name: artist_name,
-                                cover_art_id: cover_art_id,
-                                albums: albums,
-                                tracks: tracks,
-                                offline_only: offline_only,
-                                current_id: current_id.clone(),
-                                is_playing: is_playing,
-                                on_explore_catalog: move |_| {
-                                    open_remote_artist(String::new(), Some(explore_name.clone()), false);
-                                },
-                                on_open_album: move |album: LocalAlbum| {
-                                    open_local_album(album.id, album.name);
-                                },
-                            }
+                            },
+                            on_explore_catalog: move |name: String| {
+                                open_remote_artist(String::new(), Some(name), false);
+                            },
+                            on_open_album: move |album: LocalAlbum| {
+                                open_local_album(album.id, album.name);
+                            },
                         }
                     }
                 }
@@ -575,7 +508,7 @@ pub fn SearchView() -> Element {
                         LocalAlbumDetail {
                             album_id: album_id,
                             on_open_artist: move |(artist_id, artist_name): (String, String)| {
-                                open_local_artist(artist_id, artist_name, None);
+                                open_local_artist(artist_id, artist_name);
                             },
                         }
                     }
@@ -923,7 +856,6 @@ pub fn SearchView() -> Element {
                                                         {
                                                             let artist_id = artist.id.clone();
                                                             let artist_name = artist.name.clone();
-                                                            let cover_art_id = artist.cover_art_id.clone();
                                                             let art_url = desktop_cover_art_url(
                                                                 artist.cover_art_id.as_deref(),
                                                             );
@@ -937,7 +869,6 @@ pub fn SearchView() -> Element {
                                                                         open_local_artist(
                                                                             artist_id.clone(),
                                                                             artist_name.clone(),
-                                                                            cover_art_id.clone(),
                                                                         );
                                                                     },
                                                                     RemoteArtistAvatar {
@@ -1294,84 +1225,6 @@ pub fn SearchView() -> Element {
     }
 }
 
-fn local_artist_matches(
-    item_artist_id: Option<&str>,
-    item_artist_name: &str,
-    target_artist_id: &str,
-    target_artist_key: &str,
-) -> bool {
-    if !target_artist_id.trim().is_empty() && item_artist_id == Some(target_artist_id) {
-        return true;
-    }
-    !target_artist_key.is_empty() && canonical_artist_key(item_artist_name) == target_artist_key
-}
-
-fn spawn_local_artist_fetch(
-    core: Arc<SoulbeetCore>,
-    artist_id: String,
-    artist_name: String,
-    gen_arc: Arc<AtomicU64>,
-    req_gen: u64,
-    mut detail_stack: Signal<Vec<CatalogDetailView>>,
-) {
-    spawn(async move {
-        let cached = load_cached_track_ids(&core).await;
-        let disc = load_pending_discovery_map(&core).await;
-        let result = core.search_local(&artist_name, 100).await;
-        if gen_arc.load(Ordering::SeqCst) != req_gen {
-            return;
-        }
-        let target_key = canonical_artist_key(&artist_name);
-        if let Some(CatalogDetailView::LocalArtist {
-            artist_id: active_id,
-            artist_name: active_name,
-            loading,
-            albums,
-            tracks,
-            error,
-            ..
-        }) = detail_stack.write().last_mut()
-        {
-            if *active_id == artist_id && *active_name == artist_name {
-                *loading = false;
-                match result {
-                    Ok(res) => {
-                        *albums = res
-                            .local_albums
-                            .into_iter()
-                            .filter(|a| {
-                                local_artist_matches(
-                                    a.artist_id.as_deref(),
-                                    &a.artist_name,
-                                    &artist_id,
-                                    &target_key,
-                                )
-                            })
-                            .collect();
-                        *tracks = res
-                            .local_tracks
-                            .into_iter()
-                            .filter(|t| {
-                                local_artist_matches(
-                                    t.artist_id.as_deref(),
-                                    &t.artist_name,
-                                    &artist_id,
-                                    &target_key,
-                                )
-                            })
-                            .map(|t| local_track_to_player_track(&t, &cached, &disc))
-                            .collect();
-                        *error = None;
-                    }
-                    Err(err) => {
-                        *error = Some(err.to_string());
-                    }
-                }
-            }
-        }
-    });
-}
-
 fn spawn_album_detail_fetch(
     core: Arc<SoulbeetCore>,
     album_id: String,
@@ -1523,20 +1376,62 @@ fn DetailNavHeader(
 
 #[component]
 fn LocalArtistDetailPanel(
-    artist_name: String,
-    cover_art_id: Option<String>,
-    albums: Vec<LocalAlbum>,
-    tracks: Vec<PlayerTrack>,
-    offline_only: bool,
-    current_id: Option<String>,
-    is_playing: bool,
-    on_explore_catalog: EventHandler<()>,
+    artist_id: String,
+    name_hint: String,
+    on_name: EventHandler<String>,
+    on_explore_catalog: EventHandler<String>,
     on_open_album: EventHandler<LocalAlbum>,
 ) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let art_url = desktop_cover_art_url(cover_art_id.as_deref());
+    let offline = use_memo(move || player.offline_only());
+    let mut detail = use_resource(use_reactive(&artist_id, move |artist_id| {
+        let core = studio.core.read().clone();
+        let _rev = (studio.library_revision)();
+        let offline_only = offline();
+        async move {
+            let core = core?;
+            load_artist_detail(&core, &artist_id, offline_only).await
+        }
+    }));
+    let label = name_hint.clone();
+    use_effect(move || {
+        if let Some(Some((artist, _, _))) = detail.read().as_ref() {
+            if artist.name != label {
+                on_name.call(artist.name.clone());
+            }
+        }
+    });
+    let Some(result) = detail.read().clone() else {
+        return rsx! {
+            div { role: "status", class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 flex items-center justify-center gap-3 text-beet-text-secondary",
+                IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
+                span { class: "text-[14px]", "{t.search_desktop_loading_artist_lib(&name_hint)}" }
+            }
+        };
+    };
+    let Some((artist, albums, tracks)) = result else {
+        return rsx! {
+            div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
+                p { class: "text-[14px] font-semibold text-beet-crimson-text", "{t.search_desktop_local_artist_err()}" }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/50 text-[12px] font-semibold cursor-pointer",
+                    onclick: move |_| detail.restart(),
+                    IconRefreshCw { size: 13 }
+                    "{t.modal_retry()}"
+                }
+            }
+        };
+    };
+    let offline_only = offline();
+    let current_id = player.current_track().map(|t| t.id);
+    let is_playing = player.is_playing();
+    let artist_name = artist.name;
+    let art_url = desktop_cover_art_url(artist.cover_art_id.as_deref());
+    let explore_name = artist_name.clone();
+    let tracks = std::rc::Rc::new(tracks);
     let album_label = t.library_album_count_upper(albums.len() as u64);
     let track_label = t.library_track_count_upper(tracks.len() as u64);
     let play_tracks = tracks.clone();
@@ -1571,7 +1466,7 @@ fn LocalArtistDetailPanel(
                                 r#type: "button",
                                 class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| {
-                                    studio.play_collection(player, play_tracks.clone(), 0, &play_label);
+                                    studio.play_collection(player, play_tracks.as_ref().clone(), 0, &play_label);
                                 },
                                 IconPlay { size: 13, filled: true }
                                 span { "{t.share_play_all()}" }
@@ -1580,7 +1475,7 @@ fn LocalArtistDetailPanel(
                         button {
                             r#type: "button",
                             class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:border-beet-leaf-solid/50 text-beet-text-primary text-[13px] font-semibold cursor-pointer transition-colors",
-                            onclick: move |_| on_explore_catalog.call(()),
+                            onclick: move |_| on_explore_catalog.call(explore_name.clone()),
                             IconDisc3 { size: 14 }
                             span { "{t.search_desktop_explore_catalog()}" }
                         }
@@ -1595,7 +1490,7 @@ fn LocalArtistDetailPanel(
                         "{t.library_desktop_albums_n(albums.len())}"
                     }
                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3",
-                        for album in albums.iter() {
+                        for (album, _) in albums.iter() {
                             {
                                 let album_open = album.clone();
                                 let aid_play = album.id.clone();
@@ -1668,7 +1563,7 @@ fn LocalArtistDetailPanel(
                                         is_playing: row_playing,
                                         state: row_state,
                                         on_play: move |_| {
-                                            studio.play_collection(player, queue.clone(), idx, &row_artist_label);
+                                            studio.play_collection(player, queue.as_ref().clone(), idx, &row_artist_label);
                                         },
                                         on_star: move |next| studio.star_track(player, t_star.clone(), next),
                                         on_keep: move |_| studio.keep_track(player, t_keep.clone()),
@@ -2380,28 +2275,5 @@ mod tests {
             classify_discography_group(&[String::from("Single")]),
             DiscographyFilter::Singles
         );
-    }
-
-    #[test]
-    fn local_artist_matches_by_id_or_canonical_unicode_key() {
-        let key = canonical_artist_key("Blue Öyster Cult");
-        assert!(local_artist_matches(
-            Some("ar-1"),
-            "Blue Oyster Cult",
-            "ar-1",
-            &key,
-        ));
-        assert!(local_artist_matches(
-            None,
-            "Blue Oyster Cult feat. Guest",
-            "ar-1",
-            &key,
-        ));
-        assert!(!local_artist_matches(
-            Some("ar-2"),
-            "Boards of Canada",
-            "ar-1",
-            &key,
-        ));
     }
 }

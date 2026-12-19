@@ -1,5 +1,7 @@
 //! Library album card and album detail shared by the Home, Library and Search views.
 
+use std::rc::Rc;
+
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use ui::{
@@ -56,7 +58,7 @@ pub fn LocalAlbumCard(
                     title: play_aria.clone(),
                     aria_label: play_aria,
                     // z-10 lifts the play action above the title button's card-wide ::after hit layer.
-                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf transition-opacity shadow-lg cursor-pointer hover:brightness-105",
+                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:w-11 [@media(hover:none)]:h-11 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf transition-opacity shadow-lg cursor-pointer hover:brightness-105",
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
                         on_play.call(());
@@ -115,8 +117,15 @@ pub fn LocalAlbumDetail(
         }
     }));
 
-    let detail = album_detail_res.read().clone().flatten();
+    let Some(detail) = album_detail_res.read().clone() else {
+        return rsx! {
+            div { role: "status", class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
+                "{t.search_desktop_loading_album()}"
+            }
+        };
+    };
     if let Some((album, is_pinned, album_tracks)) = detail {
+        let album_tracks = Rc::new(album_tracks);
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let aid_pin = album.id.clone();
         let aname_pin = album.name.clone();
@@ -181,7 +190,7 @@ pub fn LocalAlbumDetail(
                                 r#type: "button",
                                 disabled: album_tracks.is_empty(),
                                 class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                                onclick: move |_| studio.play_collection(player, play_tracks.clone(), 0, &aname_play),
+                                onclick: move |_| studio.play_collection(player, play_tracks.as_ref().clone(), 0, &aname_play),
                                 IconPlay { size: 13, filled: true }
                                 span { "{t.library_play_album()}" }
                             }
@@ -189,7 +198,7 @@ pub fn LocalAlbumDetail(
                                 r#type: "button",
                                 disabled: album_tracks.is_empty(),
                                 class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
-                                onclick: move |_| studio.shuffle_collection(player, shuffle_tracks.clone(), &aname_shuffle),
+                                onclick: move |_| studio.shuffle_collection(player, shuffle_tracks.as_ref().clone(), &aname_shuffle),
                                 IconShuffle { size: 13 }
                                 span { "{t.player_shuffle()}" }
                             }
@@ -253,6 +262,7 @@ pub fn LocalAlbumDetail(
                         for (idx, track) in album_tracks.iter().enumerate() {
                             {
                                 let queue = album_tracks.clone();
+                                let queue_name = album.name.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
                                 let t_keep = track.clone();
@@ -291,7 +301,7 @@ pub fn LocalAlbumDetail(
                                                 track_number: Some((idx + 1) as u32),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(queue.clone(), idx),
+                                                on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
                                                 on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),
@@ -319,7 +329,7 @@ pub fn LocalAlbumDetail(
     } else {
         rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
-                "{t.library_desktop_alb_not_found()}"
+                "{t.library_album_not_found()}"
             }
         }
     }
@@ -437,6 +447,7 @@ mod tests {
         assert!(html.contains("aria-label=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("title=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("focus-visible:opacity-100"), "{html}");
+        assert!(html.contains("[@media(hover:none)]:opacity-100"), "{html}");
         assert!(
             html.contains("focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf"),
             "{html}"
