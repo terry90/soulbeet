@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs on macOS with a release desktop executable.
+# Run after cargo build -p desktop --release --features macos-smoke --locked.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -89,6 +89,8 @@ _ = NSApplication.shared
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let config = NSWorkspace.OpenConfiguration()
 config.createsNewApplicationInstance = true
+let hideRequest = url.deletingLastPathComponent().appendingPathComponent("request-hide")
+config.environment = ["SOULBEET_MACOS_SMOKE_HIDE": hideRequest.path]
 var launched: NSRunningApplication?
 NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
     DispatchQueue.main.async {
@@ -106,7 +108,13 @@ guard waitUntil({
     app.isTerminated || (app.isFinishedLaunching && app.activationPolicy == .regular &&
                          !app.isHidden && hasWindow(app) == true)
 }), !app.isTerminated else { fail("No visible application window", app) }
-guard app.hide() else { fail("AppKit refused Hide", app) }
+// AppKit can refuse another process's hide() even for a visible, active app.
+// Ask this test instance to perform the native Hide action itself.
+do {
+    try Data().write(to: hideRequest, options: .atomic)
+} catch {
+    fail("Could not request Hide: \(error)", app)
+}
 guard waitUntil({
     app.isTerminated || (app.isHidden && hasWindow(app) == false)
 }), !app.isTerminated else { fail("Hide did not hide the running app", app) }

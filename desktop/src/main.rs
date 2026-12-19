@@ -65,6 +65,8 @@ fn main() {
     // window ("Show Soulbeet" in that menu does that).
     #[cfg(target_os = "macos")]
     let cfg = cfg.with_tray_icon_show_window_on_click(false);
+    #[cfg(all(target_os = "macos", feature = "macos-smoke"))]
+    let cfg = macos_menu_bar::with_smoke_hide(cfg);
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
 }

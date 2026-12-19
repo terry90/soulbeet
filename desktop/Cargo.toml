@@ -40,4 +40,5 @@ tempfile = "3.22.0"
 [features]
 default = ["desktop"]
 desktop = []
+macos-smoke = []
 pseudo-locale = ["ui/pseudo-locale", "soulbeet-i18n/pseudo-locale"]

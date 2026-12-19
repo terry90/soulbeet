@@ -2,6 +2,48 @@
 //! icon) with playback controls. Test builds compile this module on every platform, so the
 //! template-icon SVG rasterizer tests run on Linux and Windows CI too.
 
+// Exercise the menu's native Hide action on the app's main thread. The external
+// controller signals only after it has seen our window, then observes the result.
+#[cfg(all(target_os = "macos", feature = "macos-smoke"))]
+pub fn with_smoke_hide(cfg: dioxus_desktop::Config) -> dioxus_desktop::Config {
+    use dioxus_desktop::tao::platform::macos::EventLoopWindowTargetExtMacOS;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let Some(path) = std::env::var_os("SOULBEET_MACOS_SMOKE_HIDE") else {
+        return cfg;
+    };
+    let mut request = Some(std::path::PathBuf::from(path));
+    let ready = Arc::new(AtomicBool::new(false));
+    let signal = ready.clone();
+    cfg.with_on_window(move |window, _| {
+        let Some(request) = request.take() else {
+            return;
+        };
+        let window = Arc::downgrade(&window);
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline {
+                if request.is_file() {
+                    if let Some(window) = window.upgrade() {
+                        signal.store(true, Ordering::Release);
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    })
+    .with_custom_event_handler(move |_, target| {
+        if ready.swap(false, Ordering::Acquire) {
+            target.hide_application();
+        }
+    })
+}
+
 #[cfg(target_os = "macos")]
 mod appkit {
     use std::cell::{Cell, RefCell};

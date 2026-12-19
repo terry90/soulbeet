@@ -137,13 +137,13 @@ jobs:
           echo "LIBRARY_PATH=$(brew --prefix mpv)/lib" >> "$GITHUB_ENV"
 
       - name: Lint desktop crate
-        run: cargo clippy -p desktop --all-targets --locked -- -D warnings
+        run: cargo clippy -p desktop --all-targets --features macos-smoke --locked -- -D warnings
 
       - name: Test playback session shutdown
         run: cargo test -p desktop --locked desktop_session_
 
-      - name: Link the release player
-        run: cargo build -p desktop --release --locked
+      - name: Link the release player for the bundle test
+        run: cargo build -p desktop --release --features macos-smoke --locked
 
       - name: Build, verify and launch the signed app
         run: bash desktop/packaging/macos/test-app-bundle.sh
