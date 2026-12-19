@@ -187,7 +187,7 @@ impl ShareClient {
         soulbeet_base_url: Option<String>,
         soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     ) -> CoreResult<Self> {
-        let share_http = Client::builder()
+        let share_http = crate::api_http_client_builder()
             .connect_timeout(Duration::from_secs(SHARE_CONNECT_TIMEOUT_SECS))
             .read_timeout(Duration::from_secs(SHARE_READ_TIMEOUT_SECS))
             .timeout(Duration::from_secs(SHARE_TOTAL_TIMEOUT_SECS))

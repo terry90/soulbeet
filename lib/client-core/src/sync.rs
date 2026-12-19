@@ -143,6 +143,7 @@ impl Drop for SingleSongSyncGuard {
 pub struct SyncEngine {
     pool: SqlitePool,
     http: Client,
+    subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
@@ -157,6 +158,7 @@ impl SyncEngine {
     pub fn new(
         pool: SqlitePool,
         http: Client,
+        subsonic_http: Client,
         soulbeet_base_url: Option<String>,
         soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
         navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
@@ -165,6 +167,7 @@ impl SyncEngine {
         Self {
             pool,
             http,
+            subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
             navidrome,
@@ -426,7 +429,7 @@ impl SyncEngine {
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
+            self.subsonic_http.clone(),
             creds,
             self.soulbeet_auth.clone(),
             self.soulbeet_base_url.as_deref(),
@@ -539,7 +542,7 @@ impl SyncEngine {
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
+            self.subsonic_http.clone(),
             creds,
             self.soulbeet_auth.clone(),
             self.soulbeet_base_url.as_deref(),
@@ -3953,7 +3956,15 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, Some(base.clone()), auth, navi, cache);
+        let engine = SyncEngine::new(
+            pool.clone(),
+            http.clone(),
+            http,
+            Some(base.clone()),
+            auth,
+            navi,
+            cache,
+        );
 
         // Bootstrap persists capabilities.sonic_analysis into CURSOR_SONIC_AVAILABLE.
         let boot = engine.fetch_bootstrap().await.unwrap().unwrap();
@@ -4364,7 +4375,7 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
 
         // 1. Happy path: persists song + album + sibling track atomically.
         let fetched = engine.sync_song_by_id("s-new").await.unwrap().unwrap();
@@ -4684,7 +4695,7 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
 
         // Initial full sync
         let full = engine.sync(false).await.unwrap();
@@ -4917,7 +4928,7 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
 
         // Initial full sync
         assert!(engine.sync(false).await.unwrap().full_sync);
@@ -5115,7 +5126,7 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
 
         assert!(engine.sync(false).await.unwrap().full_sync);
         assert_eq!(db::get_track(&pool, "s1").await.unwrap().unwrap().play_count, 1);
@@ -5328,7 +5339,15 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache.clone());
+        let engine = SyncEngine::new(
+            pool.clone(),
+            http.clone(),
+            http,
+            None,
+            auth,
+            navi,
+            cache.clone(),
+        );
 
         assert!(engine.sync(false).await.unwrap().full_sync);
         let before = db::get_track(&pool, "s1").await.unwrap().unwrap();
@@ -5649,7 +5668,7 @@ mod tests {
             CachePolicy::default(),
             navi.clone(),
         );
-        let engine = SyncEngine::new(pool.clone(), http, None, auth, navi, cache);
+        let engine = SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
 
         let delta = engine.sync(false).await.unwrap();
         assert!(!delta.full_sync);

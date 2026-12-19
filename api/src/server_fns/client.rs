@@ -158,14 +158,9 @@ fn looks_like_internal_navidrome_url(raw: &str) -> bool {
     !lower.contains('.') && !lower.contains(':') && lower != "localhost"
 }
 
-/// Resolves the Navidrome base URL advertised in `GET /api/client/bootstrap`.
-///
-/// - When `NAVIDROME_PUBLIC_URL` is configured, returns it unchanged (direct-to-Navidrome mode).
-/// - When `NAVIDROME_PUBLIC_URL` is unset, returns `"/api/navidrome-proxy"` so Web, Desktop, and
-///   Android clients proxy Subsonic browsing, artwork, and streaming through Soulbeet without
-///   extra CORS setup or exposing Navidrome's port.
+/// The public override applies only to users with direct Subsonic credentials.
 #[cfg(feature = "server")]
-pub(crate) fn resolve_bootstrap_navidrome_base_url(public_override: Option<&str>) -> String {
+fn resolve_bootstrap_navidrome_base_url(public_override: Option<&str>) -> String {
     match public_override.map(str::trim).filter(|u| !u.is_empty()) {
         Some(url) => {
             let trimmed = url.trim_end_matches('/').to_string();
@@ -180,6 +175,26 @@ pub(crate) fn resolve_bootstrap_navidrome_base_url(public_override: Option<&str>
             trimmed
         }
         None => crate::navidrome_proxy::PROXY_BASE_PATH.to_string(),
+    }
+}
+
+#[cfg(feature = "server")]
+fn bootstrap_navidrome_session(
+    client: &soulbeet::NavidromeClient,
+    public_override: Option<&str>,
+    server_version: Option<String>,
+) -> NavidromeSessionInfo {
+    let (subsonic_salt, subsonic_token) = client.subsonic_credentials();
+    let base_url =
+        resolve_bootstrap_navidrome_base_url(public_override.filter(|_| !client.is_proxy_auth()));
+    NavidromeSessionInfo {
+        base_url,
+        username: client.username().to_string(),
+        subsonic_salt,
+        subsonic_token,
+        api_version: SUBSONIC_API_VERSION.to_string(),
+        client_name: SUBSONIC_CLIENT_NAME.to_string(),
+        server_version,
     }
 }
 
@@ -267,19 +282,11 @@ pub(crate) async fn build_client_bootstrap_for_user(
                             None
                         }
                     };
-                    let (subsonic_salt, subsonic_token) = client.subsonic_credentials();
-                    let base_url = resolve_bootstrap_navidrome_base_url(
+                    Some(bootstrap_navidrome_session(
+                        &client,
                         crate::config::CONFIG.navidrome_public_url(),
-                    );
-                    Some(NavidromeSessionInfo {
-                        base_url,
-                        username: client.username().to_string(),
-                        subsonic_salt,
-                        subsonic_token,
-                        api_version: SUBSONIC_API_VERSION.to_string(),
-                        client_name: SUBSONIC_CLIENT_NAME.to_string(),
                         server_version,
-                    })
+                    ))
                 }
             }
         }
@@ -359,9 +366,8 @@ pub(crate) async fn build_client_bootstrap_for_user(
 /// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
 /// never the plaintext password), curation settings, active discovery context, and capabilities.
 ///
-/// Uses `NAVIDROME_PUBLIC_URL` when set (direct-to-Navidrome mode). When unset, returns
-/// `"/api/navidrome-proxy"` so clients proxy Subsonic requests through Soulbeet with zero
-/// CORS configuration or extra exposed ports.
+/// Proxy-authenticated users always use the built-in proxy. Users with direct Subsonic
+/// credentials may use `NAVIDROME_PUBLIC_URL` when set.
 #[get("/api/client/bootstrap", auth: AuthSession)]
 pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     build_client_bootstrap_for_user(&auth.0).await
@@ -701,6 +707,30 @@ pub async fn curation_drop_album(
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_routes_users_by_auth_even_with_a_public_navidrome_url() {
+        let upstream = "http://navidrome:4533";
+        let public = Some("https://music.example.com/");
+        let proxy =
+            soulbeet::NavidromeClient::with_proxy_user(upstream, "Remote-User", "alice").unwrap();
+        let password = soulbeet::NavidromeClientBuilder::new()
+            .base_url(upstream)
+            .username("bob")
+            .password("test-pass")
+            .build()
+            .unwrap();
+
+        let alice = bootstrap_navidrome_session(&proxy, public, None);
+        assert_eq!(alice.base_url, crate::navidrome_proxy::PROXY_BASE_PATH);
+        assert_eq!(alice.username, "alice");
+        assert!(alice.subsonic_token.is_empty() && alice.subsonic_salt.is_empty());
+
+        let bob = bootstrap_navidrome_session(&password, public, None);
+        assert_eq!(bob.base_url, "https://music.example.com");
+        assert_eq!(bob.username, "bob");
+        assert!(!bob.subsonic_token.is_empty() && !bob.subsonic_salt.is_empty());
+    }
 
     #[test]
     fn bootstrap_defaults_to_same_origin_proxy_when_public_url_unset() {

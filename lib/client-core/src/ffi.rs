@@ -341,7 +341,13 @@ impl std::fmt::Debug for FfiHttpHeader {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+impl From<(String, String)> for FfiHttpHeader {
+    fn from((name, value): (String, String)) -> Self {
+        Self { name, value }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiPlaybackSource {
     LocalFile {
         path: String,
@@ -354,6 +360,35 @@ pub enum FfiPlaybackSource {
         bit_rate: Option<u32>,
         headers: Vec<FfiHttpHeader>,
     },
+}
+
+impl std::fmt::Debug for FfiPlaybackSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalFile {
+                path,
+                format,
+                bit_rate,
+            } => f
+                .debug_struct("LocalFile")
+                .field("path", path)
+                .field("format", format)
+                .field("bit_rate", bit_rate)
+                .finish(),
+            Self::StreamUrl {
+                format,
+                bit_rate,
+                headers,
+                ..
+            } => f
+                .debug_struct("StreamUrl")
+                .field("url", &"[REDACTED]")
+                .field("format", format)
+                .field("bit_rate", bit_rate)
+                .field("headers", headers)
+                .finish(),
+        }
+    }
 }
 
 impl From<PlaybackSource> for FfiPlaybackSource {
@@ -377,10 +412,7 @@ impl From<PlaybackSource> for FfiPlaybackSource {
                 url,
                 format,
                 bit_rate,
-                headers: headers
-                    .into_iter()
-                    .map(|(name, value)| FfiHttpHeader { name, value })
-                    .collect(),
+                headers: headers.into_iter().map(Into::into).collect(),
             },
         }
     }
@@ -3965,6 +3997,22 @@ impl SoulbeetCoreHandle {
     }
 
     // --- Playback, Cache & Cover Art ---
+
+    pub async fn playback_session_headers(
+        &self,
+        url: String,
+    ) -> Result<Vec<FfiHttpHeader>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            Ok(core
+                .playback_session_headers(&url)
+                .await
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
 
     pub async fn resolve_playback_source(
         &self,

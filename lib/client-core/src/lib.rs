@@ -62,7 +62,7 @@ use crate::sync::SyncEngine;
 /// Unified offline-first Soulbeet client engine shared across Desktop and Android (via UniFFI).
 pub struct SoulbeetCore {
     pool: SqlitePool,
-    http: Client,
+    subsonic_http: Client,
     runtime: tokio::runtime::Handle,
     config: ClientConfig,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -89,13 +89,24 @@ pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
+// Never replay a session or request body such as a password change through a redirect.
+fn api_http_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 impl SoulbeetCore {
     pub async fn init(mut config: ClientConfig) -> CoreResult<Self> {
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
-        let http = crate::subsonic::build_http_client(config.soulbeet_base_url.as_deref())?;
+        let http = api_http_client_builder().build()?;
+        let subsonic_http =
+            crate::subsonic::build_http_client(config.soulbeet_base_url.as_deref())?;
 
         let soulbeet_auth = Arc::new(RwLock::new(config.soulbeet_auth.clone()));
         let mut initial_navidrome = config.navidrome.clone();
@@ -105,7 +116,7 @@ impl SoulbeetCore {
         let navidrome = Arc::new(RwLock::new(initial_navidrome));
         let cache = CacheManager::new(
             pool.clone(),
-            http.clone(),
+            subsonic_http.clone(),
             config.cache_dir.clone(),
             config.cover_art_dir.clone(),
             config.cache_policy.clone(),
@@ -117,6 +128,7 @@ impl SoulbeetCore {
         let sync = SyncEngine::new(
             pool.clone(),
             http.clone(),
+            subsonic_http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
             navidrome.clone(),
@@ -126,6 +138,7 @@ impl SoulbeetCore {
         let outbox = MutationOutbox::new(
             pool.clone(),
             http.clone(),
+            subsonic_http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
             navidrome.clone(),
@@ -157,7 +170,7 @@ impl SoulbeetCore {
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
         let transfers = Arc::new(TransfersClient::new(
-            http.clone(),
+            http,
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
@@ -174,7 +187,7 @@ impl SoulbeetCore {
 
         Ok(Self {
             pool,
-            http,
+            subsonic_http,
             runtime,
             config,
             soulbeet_auth,
@@ -198,9 +211,9 @@ impl SoulbeetCore {
         &self.pool
     }
 
-    /// Returns the shared HTTP client configured with client-core timeouts and redirect hardening.
+    /// Subsonic reads and media ranges only. Account requests use a separate client.
     pub fn http_client(&self) -> Client {
-        self.http.clone()
+        self.subsonic_http.clone()
     }
 
     pub fn sync_engine(&self) -> &SyncEngine {
@@ -597,6 +610,24 @@ impl SoulbeetCore {
     }
 
     // --- Playback, Cache & Cover Art ---
+
+    /// Refreshes the credentials on a pinned stream without changing its encoding or byte layout.
+    pub async fn playback_session_headers(&self, url: &str) -> Vec<(String, String)> {
+        if self.is_offline_only() {
+            return Vec::new();
+        }
+        let Some(creds) = self.navidrome.read().await.clone() else {
+            return Vec::new();
+        };
+        crate::subsonic::SubsonicClient::with_session_auth(
+            self.http_client(),
+            creds,
+            self.soulbeet_auth.clone(),
+            self.config.soulbeet_base_url.as_deref(),
+        )
+        .playback_session_headers(url)
+        .await
+    }
 
     pub async fn resolve_playback_source(
         &self,

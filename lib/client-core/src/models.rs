@@ -353,7 +353,7 @@ pub enum PlaybackSource {
     },
 }
 
-// Stream header values carry the Soulbeet session, so Debug shows only their names.
+// Both the URL query and HTTP headers can carry credentials.
 impl std::fmt::Debug for PlaybackSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -368,13 +368,13 @@ impl std::fmt::Debug for PlaybackSource {
                 .field("bit_rate", bit_rate)
                 .finish(),
             Self::RemoteStream {
-                url,
                 format,
                 bit_rate,
                 headers,
+                ..
             } => f
                 .debug_struct("RemoteStream")
-                .field("url", url)
+                .field("url", &"[REDACTED]")
                 .field("format", format)
                 .field("bit_rate", bit_rate)
                 .field(
@@ -1040,9 +1040,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playback_source_debug_redacts_stream_header_values() {
+    fn playback_source_debug_redacts_url_and_stream_header_values() {
         let source = PlaybackSource::RemoteStream {
-            url: "https://music.example.com/api/navidrome-proxy/rest/stream?id=1".into(),
+            url: "https://music.example.com/api/navidrome-proxy/rest/stream?id=1&t=secret-token&s=secret-salt".into(),
             format: "flac".into(),
             bit_rate: Some(900),
             headers: vec![("cookie".into(), "auth_token=secret-session".into())],
@@ -1055,6 +1055,8 @@ mod tests {
             assert!(rendered.contains("cookie"), "{rendered}");
             assert!(rendered.contains("[REDACTED]"), "{rendered}");
             assert!(!rendered.contains("secret-session"), "{rendered}");
+            assert!(!rendered.contains("secret-token"), "{rendered}");
+            assert!(!rendered.contains("secret-salt"), "{rendered}");
         }
         assert!(serde_json::to_string(&source)
             .unwrap()

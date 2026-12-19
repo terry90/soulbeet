@@ -4648,6 +4648,64 @@ async fn bootstrap_and_core_resolve_relative_navidrome_proxy_base_url() {
 }
 
 #[tokio::test]
+async fn account_redirects_never_replay_passwords_or_sessions() {
+    use axum::body::Bytes;
+    use axum::http::{Method, Uri};
+    use axum::response::Redirect;
+
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| async move {
+            sent.send((method, uri, headers, body)).unwrap();
+            "unexpected request"
+        },
+    );
+    let foreign = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/account", foreign.local_addr().unwrap());
+    let other = sink.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(foreign, other).await;
+    });
+
+    let app = sink
+        .route(
+            "/api/users/password",
+            post(move || async move { Redirect::temporary(&target) }),
+        )
+        .route(
+            "/api/client/bootstrap",
+            get(|| async { Redirect::permanent("/other-service") }),
+        )
+        .route(
+            "/api/shares/recipients",
+            get(|| async { Redirect::temporary("/other-service") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(server), 10_000_000))
+        .await
+        .unwrap();
+    assert!(matches!(
+        core.change_password("old-value", "new-value").await,
+        Err(CoreError::ServerHttp { status: 307, .. })
+    ));
+    assert!(matches!(
+        core.fetch_bootstrap().await,
+        Err(CoreError::ServerHttp { status: 308, .. })
+    ));
+    assert!(matches!(
+        core.list_share_recipients(Some("track"), None).await,
+        Err(CoreError::ServerHttp { status: 307, .. })
+    ));
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn stream_without_subsonic_token_carries_the_soulbeet_session() {
     // Single sign-on users have no Navidrome password: the bootstrap gives an empty token.
     let dir = TempDir::new().unwrap();
@@ -4676,6 +4734,26 @@ async fn stream_without_subsonic_token_carries_the_soulbeet_session() {
                 headers,
                 vec![("cookie".to_string(), "auth_token=test-token".to_string())]
             );
+            core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("renewed".into())))
+                .await;
+            assert_eq!(
+                core.playback_session_headers(&url).await,
+                vec![("authorization".to_string(), "Bearer renewed".to_string())]
+            );
+            for other in [
+                url.replace("example.com", "other.example.com"),
+                url.replace("/soulbeet/", "/another-app/"),
+                url.replace("rest/stream", "rest/scrobble"),
+                url.replace("u=alice", "u=bob"),
+                format!("{url}&u=bob"),
+            ] {
+                assert!(core.playback_session_headers(&other).await.is_empty());
+            }
+            core.set_offline_only(true);
+            assert!(core.playback_session_headers(&url).await.is_empty());
+            core.set_offline_only(false);
+            core.set_soulbeet_auth(None).await;
+            assert!(core.playback_session_headers(&url).await.is_empty());
         }
         other => panic!("expected RemoteStream, got {other:?}"),
     }
@@ -5027,7 +5105,7 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
     assert_eq!(report.tracks_synced, 1);
 
     // 2. Stream URL carries Soulbeet session header
-    match core
+    let pinned_url = match core
         .resolve_playback_source("sso-song-1", &AudioQualityProfile::LosslessFlac)
         .await
         .unwrap()
@@ -5038,9 +5116,10 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
                 headers,
                 vec![("cookie".to_string(), "auth_token=cookie-1".to_string())]
             );
+            url
         }
         other => panic!("expected RemoteStream, got {other:?}"),
-    }
+    };
 
     // 3. Offline pin download succeeds with Soulbeet session header
     let cached = core
@@ -5060,6 +5139,13 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
     *active_expected_auth.lock().await = "auth:Bearer jwt-renewed".to_string();
     core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("jwt-renewed".into())))
         .await;
+    assert_eq!(
+        core.playback_session_headers(&pinned_url).await,
+        vec![(
+            "authorization".to_string(),
+            "Bearer jwt-renewed".to_string()
+        )]
+    );
     core.enqueue_mutation(OutboxMutation::Scrobble {
         song_id: "sso-song-1".into(),
         submission: true,
@@ -5095,6 +5181,7 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
         client_name: "Soulbeet".into(),
     })
     .await;
+    assert!(core.playback_session_headers(&pinned_url).await.is_empty());
     match core
         .resolve_playback_source("sso-song-uncached", &AudioQualityProfile::LosslessFlac)
         .await

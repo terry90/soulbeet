@@ -445,14 +445,7 @@ impl CacheManager {
             self.soulbeet_base_url.as_deref(),
         );
         let url = subsonic.stream_url(track_id, profile)?;
-        let headers = match url::Url::parse(&url) {
-            Ok(parsed) => subsonic
-                .session_header_for_url(&parsed)
-                .await
-                .map(|(name, value)| vec![(name.to_string(), value)])
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
+        let headers = subsonic.playback_session_headers(&url).await;
         let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
             .await?
             .media_info(profile, None, &[]);

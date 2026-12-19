@@ -37,6 +37,7 @@ enum DispatchError {
 pub struct MutationOutbox {
     pool: SqlitePool,
     http: Client,
+    subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
@@ -48,6 +49,7 @@ impl MutationOutbox {
     pub fn new(
         pool: SqlitePool,
         http: Client,
+        subsonic_http: Client,
         soulbeet_base_url: Option<String>,
         soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
         navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
@@ -55,6 +57,7 @@ impl MutationOutbox {
         Self {
             pool,
             http,
+            subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
             navidrome,
@@ -619,7 +622,7 @@ impl MutationOutbox {
                         retry_after_secs: None,
                     })?;
                 let subsonic = SubsonicClient::with_session_auth(
-                    self.http.clone(),
+                    self.subsonic_http.clone(),
                     creds,
                     self.soulbeet_auth.clone(),
                     self.soulbeet_base_url.as_deref(),
@@ -676,7 +679,7 @@ impl MutationOutbox {
                             retry_after_secs: None,
                         })?;
                     SubsonicClient::with_session_auth(
-                        self.http.clone(),
+                        self.subsonic_http.clone(),
                         creds,
                         self.soulbeet_auth.clone(),
                         self.soulbeet_base_url.as_deref(),
@@ -715,7 +718,7 @@ impl MutationOutbox {
                             retry_after_secs: None,
                         })?;
                     SubsonicClient::with_session_auth(
-                        self.http.clone(),
+                        self.subsonic_http.clone(),
                         creds,
                         self.soulbeet_auth.clone(),
                         self.soulbeet_base_url.as_deref(),
