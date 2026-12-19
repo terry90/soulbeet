@@ -114,13 +114,16 @@ RUN . /tmp/tier.env \
 # thousands of .py files on every beet / probe.py launch (slow on NAS CPUs).
 # Keep the *.dist-info metadata: some packages read their own version from it
 # at import time (httpx2 via pylast breaks lastgenre without it, issue #82).
+# The .pyc files are hash-based (-f replaces the timestamp-based ones pip
+# wrote): they stay valid when a build rewrites the file times in the layers
+# (SOURCE_DATE_EPOCH with rewrite-timestamp), which timestamp-based ones do not.
 RUN pip uninstall -y numba llvmlite scipy pip wheel setuptools \
   && find /opt/venv/lib/python3.11/site-packages -type d \( \
        -name tests -o -name test -o -name testing \
        -o -name docs -o -name doc -o -name examples \
        -o -name locale \
      \) -prune -exec rm -rf {} + \
-  && python3 -m compileall -q /opt/venv/lib/python3.11/site-packages
+  && python3 -m compileall -q -f --invalidation-mode unchecked-hash /opt/venv/lib/python3.11/site-packages
 
 # Template beets_config.yaml's `plugins:` line from BEETS_PLUGINS, and ensure
 # `pluginpath:` is present. The sed pattern is anchored to `^plugins:` so the
@@ -134,7 +137,7 @@ RUN . /tmp/tier.env \
 
 # Pre-compile bundled plugins with the same CPython 3.11 interpreter.
 COPY beets_plugins /opt/beets-plugins
-RUN python3 -m compileall -q /opt/beets-plugins
+RUN python3 -m compileall -q -f --invalidation-mode unchecked-hash /opt/beets-plugins
 
 # rewrite shebang line in the executable script.
 RUN sed -i '1s|^.*$|#!/usr/bin/python3|' $VIRTUAL_ENV/bin/beet
@@ -158,7 +161,7 @@ RUN . /tmp/tier.env \
        && rm -rf "${site:?}/bin" "${site:?}/share" "${site:?}/deno" "${site:?}"/deno-*.dist-info \
        && find "$site" -type d \( -name tests -o -name test -o -name docs -o -name doc \) \
             -prune -exec rm -rf {} + \
-       && python3 -m compileall -q -s /out "$site" ; \
+       && python3 -m compileall -q -f --invalidation-mode unchecked-hash -s /out "$site" ; \
      fi
 
 # --- Endless sonic analysis worker: onnxruntime, numpy, and Discogs-EffNet ONNX model ---
@@ -180,7 +183,7 @@ RUN . /tmp/tier.env \
        && rm -rf "${site:?}/bin" \
        && find "$site" -type d \( -name tests -o -name test -o -name docs -o -name doc -o -name include \) \
             -prune -exec rm -rf {} + \
-       && python3 -m compileall -q -s /out "$site" ; \
+       && python3 -m compileall -q -f --invalidation-mode unchecked-hash -s /out "$site" ; \
      fi
 
 # Layer 2: Essentia ONNX models (cached across worker.py edits).
@@ -199,7 +202,7 @@ RUN . /tmp/tier.env \
        mkdir -p /out/opt/sonic \
        && cp /tmp/sonic-worker.py /out/opt/sonic/worker.py \
        && chmod 0755 /out/opt/sonic/worker.py \
-       && python3 -m compileall -q -s /out /out/opt/sonic/worker.py ; \
+       && python3 -m compileall -q -f --invalidation-mode unchecked-hash -s /out /out/opt/sonic/worker.py ; \
      fi
 
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
