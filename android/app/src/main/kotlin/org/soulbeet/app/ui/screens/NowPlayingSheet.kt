@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -104,6 +105,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -112,6 +114,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -164,19 +167,88 @@ internal fun devicePlatformLabel(platform: FfiDevicePlatform): String =
         FfiDevicePlatform.ANDROID_AUTO -> "Android Auto"
     }
 
+/** Largest artwork edge (dp) in the single-column player. */
+internal const val NOW_PLAYING_MAX_ARTWORK_DP = 300f
+
+/** Largest artwork edge (dp) in the square and side-by-side players. */
+internal const val NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP = 480f
+
+/** Smallest viewport width (dp) for the square and side-by-side layouts. */
+internal const val NOW_PLAYING_WIDE_MIN_WIDTH_DP = 560f
+
+/** How [NowPlayingSheet] arranges the artwork and the controls. */
+internal enum class NowPlayingLayoutMode {
+    /** Artwork over the details, controls below: normal phones and portrait tablets. */
+    Column,
+
+    /**
+     * Artwork next to the track info on top, controls across the full width below, with a
+     * big transport row: square and near-square screens (Unihertz Titan 2 at about 594x570dp,
+     * open book-style foldables). A single column is too short there, and controls in half
+     * the width are too small to hit at a glance.
+     */
+    Square,
+
+    /** Artwork on the left, controls on the right: phones in landscape, landscape tablets. */
+    SideBySide,
+}
+
+/** Picks the [NowPlayingLayoutMode] for a viewport of the given size. */
+internal fun nowPlayingLayoutMode(viewportWidthDp: Float, viewportHeightDp: Float): NowPlayingLayoutMode =
+    when {
+        viewportWidthDp < NOW_PLAYING_WIDE_MIN_WIDTH_DP -> NowPlayingLayoutMode.Column
+        viewportWidthDp >= viewportHeightDp * 1.25f -> NowPlayingLayoutMode.SideBySide
+        viewportWidthDp >= viewportHeightDp * 0.8f -> NowPlayingLayoutMode.Square
+        else -> NowPlayingLayoutMode.Column
+    }
+
 /**
- * Computes the square artwork edge length (in dp) that fits inside the weighted middle slot
- * of [NowPlayingSheet] without ever overflowing or requiring vertical scrolling.
+ * Computes the square artwork edge length (in dp) that fits inside the artwork slot
+ * of [NowPlayingSheet] without ever overflowing it.
  */
 internal fun computeNowPlayingArtworkSizeDp(
     availableWidthDp: Float,
     availableHeightDp: Float,
     isPendingDiscovery: Boolean,
+    maxSizeDp: Float = NOW_PLAYING_MAX_ARTWORK_DP,
 ): Float {
     val previewOverheadDp = if (isPendingDiscovery) 34f else 0f
     val verticalPaddingDp = 12f
     val usableHeight = (availableHeightDp - previewOverheadDp - verticalPaddingDp).coerceAtLeast(0f)
-    return minOf(availableWidthDp.coerceAtLeast(0f), usableHeight, 300f)
+    return minOf(availableWidthDp.coerceAtLeast(0f), usableHeight, maxSizeDp)
+}
+
+/**
+ * Stacks [art] over [details]. [details] is measured first at its full height; [art] gets the
+ * rest of [viewportHeight], but never less than [minArtHeight]. When both do not fit, the
+ * layout is taller than [viewportHeight] and the caller's vertical scroll shows the rest.
+ * A `Column` cannot do this: `weight` does not work inside a vertical scroll.
+ */
+@Composable
+private fun ArtworkOverDetailsLayout(
+    viewportHeight: Dp,
+    minArtHeight: Dp,
+    art: @Composable () -> Unit,
+    details: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        content = {
+            Box(propagateMinConstraints = true) { art() }
+            Box(propagateMinConstraints = true) { details() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val detailsPlaceable = measurables[1].measure(Constraints(minWidth = width, maxWidth = width))
+        val artHeight = (viewportHeight.roundToPx() - detailsPlaceable.height)
+            .coerceAtLeast(minArtHeight.roundToPx())
+        val artPlaceable = measurables[0].measure(Constraints.fixed(width, artHeight))
+        layout(width, artHeight + detailsPlaceable.height) {
+            artPlaceable.place(0, 0)
+            detailsPlaceable.place(0, artHeight)
+        }
+    }
 }
 
 /**
@@ -327,26 +399,30 @@ fun NowPlayingSheet(
                 .navigationBarsPadding(),
         ) {
             val viewportHeight = maxHeight
-            val density = LocalDensity.current
-            val needsEmergencyScroll = viewportHeight < 540.dp || density.fontScale > 1.2f
+            val layoutMode = nowPlayingLayoutMode(maxWidth.value, viewportHeight.value)
             val isCompact = viewportHeight < 700.dp || isRemote
             val sectionGap = if (isCompact) 6.dp else 10.dp
-            val playButtonSize = if (isCompact) 58.dp else 64.dp
+            // Square screens put the transport row across the full width: make it big enough
+            // to hit at a glance (in a car mount, for example).
+            val bigTransport = layoutMode == NowPlayingLayoutMode.Square
+            val playButtonSize = when {
+                bigTransport -> 80.dp
+                isCompact -> 58.dp
+                else -> 64.dp
+            }
+            val playIconSize = if (bigTransport) 40.dp else 32.dp
+            val skipButtonSize = if (bigTransport) 64.dp else 48.dp
+            val skipIconSize = if (bigTransport) 40.dp else 30.dp
+            val sideButtonSize = if (bigTransport) 56.dp else 44.dp
+            val sideIconSize = if (bigTransport) 30.dp else 24.dp
             val starButtonSize = if (isCompact) 38.dp else 42.dp
 
-            // Strictly 100% viewport fit with zero outer vertical scrolling on standard phones
-            // (640dp-900dp+); emergency scroll activates only under extreme height or font-scale
-            // constraints so controls remain accessible everywhere.
+            // The transport row and the utility strip are pinned: they never scroll off screen.
+            // The artwork takes the height that is left. When the track details alone do not fit
+            // (short or square screens, large font scale), only the details scroll.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (needsEmergencyScroll) {
-                            Modifier.verticalScroll(rememberScrollState())
-                        } else {
-                            Modifier
-                        },
-                    )
                     .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
                 // --- Top Bar: Dismiss, Playing From Context, Symmetric Spacer ---
@@ -522,143 +598,138 @@ fun NowPlayingSheet(
                     }
                 }
 
-                // --- Middle Weighted Flex Slot: Artwork (with swipe-to-skip) OR Synced Lyrics ---
-                BoxWithConstraints(
-                    modifier = if (needsEmergencyScroll) {
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 180.dp, max = 260.dp)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (state.showLyricsPanel) {
-                        SyncedLyricsPanel(
-                            state = state,
-                            playbackPositionMs = playbackPositionMs,
-                            onSeekTo = onSeekTo,
-                            onFetchLyrics = onFetchLyrics,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 6.dp),
-                        )
-                    } else {
-                        var artDragX by remember(pb.currentTrackId) { mutableFloatStateOf(0f) }
-                        val artworkSize = computeNowPlayingArtworkSizeDp(
-                            availableWidthDp = maxWidth.value,
-                            availableHeightDp = maxHeight.value,
-                            isPendingDiscovery = pb.isPendingDiscovery,
-                        ).dp
+                // --- Artwork (with swipe-to-skip) OR Synced Lyrics ---
+                val artSlot: @Composable (Modifier, Float) -> Unit = { slotModifier, maxArtworkDp ->
+                    BoxWithConstraints(
+                        modifier = slotModifier,
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.showLyricsPanel) {
+                            SyncedLyricsPanel(
+                                state = state,
+                                playbackPositionMs = playbackPositionMs,
+                                onSeekTo = onSeekTo,
+                                onFetchLyrics = onFetchLyrics,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 6.dp),
+                            )
+                        } else {
+                            var artDragX by remember(pb.currentTrackId) { mutableFloatStateOf(0f) }
+                            val artworkSize = computeNowPlayingArtworkSizeDp(
+                                availableWidthDp = maxWidth.value,
+                                availableHeightDp = maxHeight.value,
+                                isPendingDiscovery = pb.isPendingDiscovery,
+                                maxSizeDp = maxArtworkDp,
+                            ).dp
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(pb.currentTrackId) {
-                                    detectHorizontalDragGestures(
-                                        onDragEnd = {
-                                            when {
-                                                artDragX < -120f -> onSkipNext()
-                                                artDragX > 120f -> onSkipPrevious()
-                                            }
-                                            artDragX = 0f
-                                        },
-                                        onDragCancel = { artDragX = 0f },
-                                        onHorizontalDrag = { _, delta ->
-                                            artDragX += delta
-                                        },
-                                    )
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (artworkSize >= 56.dp) {
-                                    TrackArtwork(
-                                        coverArtId = pb.coverArtId,
-                                        artAuthority = artAuthority,
-                                        fallbackTitle = pb.title.ifBlank { "Soulbeet" },
-                                        size = artworkSize,
-                                        shape = SoulbeetShapes.lg,
-                                    )
-                                }
-                                if (pb.isPendingDiscovery) {
-                                    val previewCd = stringResource(R.string.android_player_preview_cd)
-                                    val previewBadge = stringResource(R.string.android_player_preview).uppercase()
-                                    Surface(
-                                        onClick = {
-                                            val next = !showPreviewInfo
-                                            showPreviewInfo = next
-                                            if (next) showCodecInfo = false
-                                        },
-                                        color = colors.accentSurface,
-                                        shape = SoulbeetShapes.full,
-                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
-                                        modifier = Modifier.semantics {
-                                            contentDescription = previewCd
-                                        },
-                                    ) {
-                                        Text(
-                                            text = expiryPill?.let { "$previewBadge · $it" } ?: previewBadge,
-                                            style = type.monoXs,
-                                            color = colors.accentText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(pb.currentTrackId) {
+                                        detectHorizontalDragGestures(
+                                            onDragEnd = {
+                                                when {
+                                                    artDragX < -120f -> onSkipNext()
+                                                    artDragX > 120f -> onSkipPrevious()
+                                                }
+                                                artDragX = 0f
+                                            },
+                                            onDragCancel = { artDragX = 0f },
+                                            onHorizontalDrag = { _, delta ->
+                                                artDragX += delta
+                                            },
                                         )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (artworkSize >= 56.dp) {
+                                        TrackArtwork(
+                                            coverArtId = pb.coverArtId,
+                                            artAuthority = artAuthority,
+                                            fallbackTitle = pb.title.ifBlank { "Soulbeet" },
+                                            size = artworkSize,
+                                            shape = SoulbeetShapes.lg,
+                                        )
+                                    }
+                                    if (pb.isPendingDiscovery) {
+                                        val previewCd = stringResource(R.string.android_player_preview_cd)
+                                        val previewBadge = stringResource(R.string.android_player_preview).uppercase()
+                                        Surface(
+                                            onClick = {
+                                                val next = !showPreviewInfo
+                                                showPreviewInfo = next
+                                                if (next) showCodecInfo = false
+                                            },
+                                            color = colors.accentSurface,
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                            modifier = Modifier.semantics {
+                                                contentDescription = previewCd
+                                            },
+                                        ) {
+                                            Text(
+                                                text = expiryPill?.let { "$previewBadge · $it" } ?: previewBadge,
+                                                style = type.monoXs,
+                                                color = colors.accentText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Compact dismissible info overlays anchored inside the middle slot so opening
-                    // Signal Chain or Preview Info never shifts or clips the bottom utility bar.
-                    if (pb.isPendingDiscovery && showPreviewInfo) {
-                        Surface(
-                            onClick = { showPreviewInfo = false },
-                            color = colors.surfaceHigh.copy(alpha = 0.96f),
-                            shape = SoulbeetShapes.sm,
-                            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_player_preview_info_banner),
-                                style = type.monoXs,
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            )
-                        }
-                    } else if (showCodecInfo) {
-                        Surface(
-                            onClick = { showCodecInfo = false },
-                            color = colors.surfaceHigh.copy(alpha = 0.96f),
-                            shape = SoulbeetShapes.sm,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                        ) {
-                            Text(
-                                text = signalChainText,
-                                style = type.monoXs,
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            )
+                        // Compact dismissible info overlays anchored inside the middle slot so opening
+                        // Signal Chain or Preview Info never shifts or clips the bottom utility bar.
+                        if (pb.isPendingDiscovery && showPreviewInfo) {
+                            Surface(
+                                onClick = { showPreviewInfo = false },
+                                color = colors.surfaceHigh.copy(alpha = 0.96f),
+                                shape = SoulbeetShapes.sm,
+                                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.android_player_preview_info_banner),
+                                    style = type.monoXs,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        } else if (showCodecInfo) {
+                            Surface(
+                                onClick = { showCodecInfo = false },
+                                color = colors.surfaceHigh.copy(alpha = 0.96f),
+                                shape = SoulbeetShapes.sm,
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                            ) {
+                                Text(
+                                    text = signalChainText,
+                                    style = type.monoXs,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
 
-                // --- Bottom Controls Stack: Thumb-Zone Ergonomics ---
-                Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+                // --- Track details: title, artist, album, badges ---
+                val trackInfo: @Composable () -> Unit = {
                     // Title/Album, Artist & Discovery Reason Pill (clickable navigation)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -745,7 +816,10 @@ fun NowPlayingSheet(
                             )
                         }
                     }
+                }
 
+                // --- Scrubber and curation rows ---
+                val scrubberAndCuration: @Composable () -> Unit = {
                     // Scrubber + Commit Mono timestamps + Tappable Codec Pill
                     NowPlayingScrubberSection(
                         trackId = pb.currentTrackId,
@@ -868,26 +942,35 @@ fun NowPlayingSheet(
                             }
                         }
                     }
+                }
 
+                val detailsSection: @Composable () -> Unit = {
+                    trackInfo()
+                    scrubberAndCuration()
+                }
+
+                // --- Pinned controls: transport, remote volume, utility strip (never scroll) ---
+                val pinnedControls: @Composable () -> Unit = {
                     // Primary Transport Controls
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(sideButtonSize)) {
                             Icon(
                                 imageVector = Icons.Filled.Shuffle,
                                 contentDescription = stringResource(R.string.android_player_shuffle_cd),
                                 tint = if (effectiveShuffle) colors.leafText else colors.textMuted,
+                                modifier = Modifier.size(sideIconSize),
                             )
                         }
-                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(skipButtonSize)) {
                             Icon(
                                 imageVector = Icons.Filled.SkipPrevious,
                                 contentDescription = stringResource(R.string.android_player_prev_cd),
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(skipIconSize),
                             )
                         }
                         val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
@@ -916,19 +999,19 @@ fun NowPlayingSheet(
                                         if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
                                     ),
                                     tint = colors.leafInk,
-                                    modifier = Modifier.size(32.dp),
+                                    modifier = Modifier.size(playIconSize),
                                 )
                             }
                         }
-                        IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = onSkipNext, modifier = Modifier.size(skipButtonSize)) {
                             Icon(
                                 imageVector = Icons.Filled.SkipNext,
                                 contentDescription = stringResource(R.string.android_player_next_cd),
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(skipIconSize),
                             )
                         }
-                        IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onCycleRepeat, modifier = Modifier.size(sideButtonSize)) {
                             val icon = if (effectiveRepeat == Player.REPEAT_MODE_ONE) {
                                 Icons.Filled.RepeatOne
                             } else {
@@ -938,6 +1021,7 @@ fun NowPlayingSheet(
                                 imageVector = icon,
                                 contentDescription = stringResource(R.string.android_player_repeat_cd),
                                 tint = if (effectiveRepeat != Player.REPEAT_MODE_OFF) colors.leafText else colors.textMuted,
+                                modifier = Modifier.size(sideIconSize),
                             )
                         }
                     }
@@ -970,6 +1054,105 @@ fun NowPlayingSheet(
                         onToggleLyrics = onToggleLyrics,
                         onOpenQueue = onOpenQueue,
                     )
+                }
+
+                if (layoutMode == NowPlayingLayoutMode.Square) {
+                    // Square screens: cover next to the track info on top, then the scrubber,
+                    // curation rows and a big transport row across the full width.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.showLyricsPanel) {
+                            artSlot(Modifier.fillMaxSize(), NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP)
+                        } else {
+                            val artEdge = minOf(maxHeight, maxWidth * 0.45f, NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                artSlot(Modifier.size(artEdge), NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    trackInfo()
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.padding(top = sectionGap),
+                        verticalArrangement = Arrangement.spacedBy(sectionGap),
+                    ) {
+                        scrubberAndCuration()
+                        pinnedControls()
+                    }
+                } else if (layoutMode == NowPlayingLayoutMode.SideBySide) {
+                    // Landscape and wide screens: artwork on the left, controls on the right.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        artSlot(
+                            Modifier
+                                .weight(0.45f)
+                                .fillMaxHeight(),
+                            NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(0.55f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(sectionGap, Alignment.CenterVertically),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(sectionGap),
+                            ) {
+                                detailsSection()
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+                                pinnedControls()
+                            }
+                        }
+                    }
+                } else {
+                    // Single column: artwork over details; the controls stay pinned below.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        ArtworkOverDetailsLayout(
+                            viewportHeight = maxHeight,
+                            minArtHeight = if (state.showLyricsPanel) 160.dp else 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            art = {
+                                artSlot(Modifier.fillMaxSize(), NOW_PLAYING_MAX_ARTWORK_DP)
+                            },
+                            details = {
+                                Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+                                    detailsSection()
+                                }
+                            },
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.padding(top = sectionGap),
+                        verticalArrangement = Arrangement.spacedBy(sectionGap),
+                    ) {
+                        pinnedControls()
+                    }
                 }
             }
 
