@@ -47,6 +47,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
@@ -1456,6 +1457,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var enablingRestoredShuffle = false
     private var hadLiveQueue = false
     private var playlistEdited = false
+    private var resumptionRequested = false
+    private var installingPhoneQueue = false
+    private var untouchedPhoneQueue: SessionSnapshot? = null
     private var consecutiveEndlessFailures: Int = 0
     private var lastEndlessFailureMs: Long = 0L
     private var lastActiveTrackId: String? = null
@@ -2054,6 +2058,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
 
                 // Commit only a current selection, on the same thread that delivers it to Media3.
+                untouchedPhoneQueue = null
                 val gen = queueGeneration.incrementAndGet()
                 cancelEndlessJob()
                 consecutiveEndlessFailures = 0
@@ -2135,6 +2140,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (sessionPlayer.isRejected(controller)) {
                     throw UnsupportedOperationException("Selection rejected")
                 }
+                resumptionRequested = true
                 val request = transportIntent.generation
                 val localOnly = isOfflineBrowser(controller) || repository.playbackState.value.offlineOnly
                 val restored = withContext(Dispatchers.IO) {
@@ -2163,6 +2169,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> = serviceScope.future(Dispatchers.Main.immediate) {
             val action = customCommand.customAction
+            if (action == ACTION_RESTORE_PHONE_QUEUE && controller.packageName == packageName) {
+                return@future restorePhoneQueue()
+            }
             if (action == ACTION_SEEK_NON_SEEKABLE_STREAM) {
                 return@future handleSeekNonSeekableStream(args, customCommand.customExtras)
             }
@@ -2207,6 +2216,47 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 displayed.release()
             }
         }
+    }
+
+    internal suspend fun restorePhoneQueue(): SessionResult {
+        val active = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val core = coreOrNull() ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val offline = repository.playbackState.value.offlineOnly || core.isOfflineOnly()
+        // Only a fresh player is eligible. A clear, a car selection or a handoff wins even
+        // when it is still resolving and Media3 has no items yet.
+        fun canRestore() = player === active && coreOrNull() === core && !resumptionRequested &&
+            transportIntent.generation == 0L && active.mediaItemCount == 0 && !active.playWhenReady &&
+            offline == (repository.playbackState.value.offlineOnly || core.isOfflineOnly())
+        if (!canRestore()) return SessionResult(SessionResult.RESULT_INFO_SKIPPED)
+        val restored = try {
+            withContext(Dispatchers.IO) {
+                PlaybackSessionStore.restoreSession(core, artAuthority, offlineOnly = offline)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SoulbeetMedia", "Could not read the phone queue", e)
+            return SessionResult(SessionError.ERROR_IO)
+        }
+        if (!canRestore()) return SessionResult(SessionResult.RESULT_INFO_SKIPPED)
+        if (restored != null) {
+            prepareRestoredShuffle(restored.items, restored.shuffleOrder)
+            installingPhoneQueue = true
+            try {
+                active.setMediaItems(restored.items, restored.startIndex, restored.startPositionMs)
+            } finally {
+                installingPhoneQueue = false
+            }
+            untouchedPhoneQueue = captureSessionSnapshot(active)
+            repository.updatePlaybackStatus(
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = effectivePositionMs(active),
+                durationMs = repository.playbackState.value.durationMs,
+                playWhenReady = false,
+            )
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
     private suspend fun handleTrackAction(
@@ -2308,7 +2358,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 Player.EVENT_IS_PLAYING_CHANGED,
             )
             playlistEdited = false
-            if (shouldSave) persistSessionDetached(coreOrNull(), captureSessionSnapshot(currentPlayer))
+            if (shouldSave && !installingPhoneQueue) {
+                persistSessionDetached(coreOrNull(), captureSessionSnapshot(currentPlayer))
+            }
         }
 
         override fun onPositionDiscontinuity(
@@ -2369,6 +2421,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 // A fresh service can be empty before a host asks to resume. Only clear a
                 // previously populated player, and enqueue the clear before teardown can run.
                 if (hadLiveQueue && currentPlayer.mediaItemCount == 0) {
+                    untouchedPhoneQueue = null
                     persistSessionDetached(coreOrNull(), SessionSnapshot.CLEARED)
                     serviceScope.launch {
                         PlaybackSessionStore.awaitPendingSave()
@@ -2495,6 +2548,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
 
             if (isPlaying) {
+                if (untouchedPhoneQueue != null) maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
                 pendingAutoResumeOnEndlessAppend = false
                 resetTransientRetryState()
                 startProgressPolling()
@@ -2772,6 +2826,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             prefetchCursorIdx = currentIdx
         }
 
+        val deferPrefetch = installingPhoneQueue
         trackRefreshJob = serviceScope.launch(Dispatchers.IO) {
             val freshTrack = runCatching { core.getTrack(baseContext.trackId) }.getOrNull()
             if (freshTrack != null) {
@@ -2808,6 +2863,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
             }
 
+            if (deferPrefetch) repository.playbackState.first { it.isPlaying }
             if (!core.isOfflineOnly() && extras?.getBoolean(AutoBrowseTree.EXTRA_OFFLINE_ONLY) != true) {
                 if (upcomingCoverArtIds.isNotEmpty()) {
                     prefetchCoverArtAsync(core, upcomingCoverArtIds)
@@ -3147,6 +3203,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (!AutoLibraryState.supportsSearch()) remove(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)
             for (button in trackButtons.layout) button.sessionCommand?.let { add(it) }
             if (controller.packageName == packageName) {
+                add(SessionCommand(ACTION_RESTORE_PHONE_QUEUE, Bundle.EMPTY))
                 for (command in AutoCustomActions.PHONE_COMMANDS) add(command)
             }
             for (command in AutoCustomActions.QUEUE_AND_TIMER_COMMANDS) add(command)
@@ -3782,6 +3839,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         forceBypassCooldown: Boolean = false,
     ) {
         if (!endlessEnabled) return
+        if (installingPhoneQueue) return
+        if (untouchedPhoneQueue != null && !currentPlayer.isPlaying && !forceBypassCooldown) return
         if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
         if (repository.playbackState.value.isRemoteControlling) return
         if (currentPlayer.mediaItemCount <= 0) return
@@ -4008,7 +4067,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         if (currentPlayer == null) return null
         val queueIds = extractQueueTrackIds(currentPlayer)
         if (queueIds.isEmpty() || queueIds.size != currentPlayer.mediaItemCount) return null
-        return SessionSnapshot(
+        val snapshot = SessionSnapshot(
             queueTrackIds = queueIds,
             currentIndex = currentPlayer.currentMediaItemIndex.coerceAtLeast(0),
             positionMs = effectivePositionMs(currentPlayer),
@@ -4021,6 +4080,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             },
             endlessIndices = collectEndlessRawIndices(currentPlayer).toList(),
         )
+        // Viewing a downloads-only subset must not replace the full saved queue.
+        if (snapshot == untouchedPhoneQueue) return null
+        untouchedPhoneQueue = null
+        return snapshot
     }
 
     private fun extractQueueTrackIds(currentPlayer: ExoPlayer): List<String> {
@@ -4070,6 +4133,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     companion object {
+        const val ACTION_RESTORE_PHONE_QUEUE: String = "org.soulbeet.media.RESTORE_PHONE_QUEUE"
         const val ACTION_SEEK_NON_SEEKABLE_STREAM: String = "org.soulbeet.media.SEEK_NON_SEEKABLE_STREAM"
         const val EXTRA_SEEK_TARGET_MS: String = "target_ms"
         private const val BACK_BUFFER_DURATION_MS: Int = 30_000

@@ -18,6 +18,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -503,6 +504,21 @@ class MediaControllerBridge(
         )
     }
 
+    suspend fun restorePhoneQueue(): Boolean {
+        val active = controller ?: return false
+        if (active.mediaItemCount > 0) return true
+        val command = SessionCommand(SoulbeetMediaLibraryService.ACTION_RESTORE_PHONE_QUEUE, Bundle.EMPTY)
+        return try {
+            val result = active.sendCustomCommand(command, Bundle.EMPTY).await()
+            controller === active && result.resultCode == SessionResult.RESULT_SUCCESS
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SoulbeetMedia", "Could not restore the phone queue", e)
+            false
+        }
+    }
+
     private fun withControllerOrQueue(action: (MediaController) -> Unit) {
         if (released) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -925,7 +941,7 @@ class MediaControllerBridge(
             if (index in 0 until active.mediaItemCount) {
                 clearPendingSeek(updateRepo = false)
                 active.seekTo(index, 0L)
-                active.play()
+                prepareAndPlayFromCurrentState(active)
                 _playbackPositionMs.value = 0L
                 _snapshotTriggerFlow.tryEmit(Unit)
             }

@@ -1,0 +1,196 @@
+package org.soulbeet.media
+
+import android.os.Bundle
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.corebindings.SoulbeetCoreProvider
+
+@OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PhoneQueueRestoreTest {
+    private val saved = FfiPersistedPlaybackSession(
+        queueTrackIds = listOf("a", "b", "a"),
+        currentIndex = 2u,
+        positionMs = 42_000uL,
+        isPlaying = true,
+        sourceLabel = "Road trip",
+        updatedAt = 123L,
+        shuffleOrder = listOf(1u, 2u, 0u),
+        endlessIndices = listOf(2u),
+    )
+
+    private suspend fun withService(
+        core: FakeCoreClient,
+        check: suspend (SoulbeetMediaLibraryService, Player) -> Unit,
+    ) {
+        SoulbeetMediaRepository.shared.reset()
+        SoulbeetCoreProvider.install(core)
+        val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
+        try {
+            val caller = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                service.get().packageName, 1, 1, 1, 1, true, Bundle.EMPTY,
+            )
+            val session = requireNotNull(service.get().onGetSession(caller))
+            check(service.get(), session.player)
+        } finally {
+            service.destroy()
+            PlaybackSessionStore.awaitPendingSave()
+            SoulbeetCoreProvider.clear()
+            SoulbeetMediaRepository.shared.reset()
+        }
+    }
+
+    @Test
+    fun reopeningRestoresTheExactOccurrencePausedWithoutReplacingTheSavedQueue() = runTest {
+        val prefetch = CompletableDeferred<Unit>()
+        val core = object : FakeCoreClient() {
+            override suspend fun prefetchQueue(
+                queueTrackIds: List<String>,
+                currentIndex: UInt,
+                profile: FfiAudioQualityProfile,
+                isWifi: Boolean,
+            ): List<String> {
+                prefetch.complete(Unit)
+                return emptyList()
+            }
+        }
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            assertEquals(0, player.mediaItemCount)
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertFalse(player.playWhenReady)
+            assertTrue(player.shuffleModeEnabled)
+            assertEquals(42_000L, player.currentPosition)
+            val phone = SoulbeetMediaRepository.shared.playbackState.value
+            assertEquals(saved.queueTrackIds, phone.queueTrackIds)
+            assertEquals(listOf(1, 2, 0), phone.shuffleOrder)
+            assertEquals(2, phone.currentIndex)
+            assertEquals(42_000L, phone.positionMs)
+            assertEquals("Road trip", phone.sourceLabel)
+            assertTrue(phone.queueTrackMetas[2].isEndless)
+            assertFalse(phone.queueTrackMetas[0].isEndless)
+            assertEquals(SessionResult.RESULT_INFO_SKIPPED, service.restorePhoneQueue().resultCode)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(core.endlessNextScopes.isEmpty())
+            assertTrue(core.playbackSourceCalls.isEmpty())
+        }
+        assertFalse(prefetch.isCompleted)
+        assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun seeingOnlyAvailableTracksDoesNotForgetMissingOnesAndAnEditStillSaves() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        core.tracksById["a"] = FakeCoreClient.sampleTrack("a")
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, player.mediaItemCount)
+            assertEquals(1, player.currentMediaItemIndex)
+        }
+        assertEquals(saved, core.persistedSession)
+        core.tracksById["b"] = FakeCoreClient.sampleTrack("b")
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            assertEquals(3, player.mediaItemCount)
+            player.seekTo(1, 17_000L)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(1u, core.persistedSession?.currentIndex)
+        assertEquals(17_000uL, core.persistedSession?.positionMs)
+    }
+
+    @Test
+    fun goingOnlineCanRestoreASavedQueueWithNoDownloads() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        core.offlineOnlyFlag = true
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            assertEquals(0, player.mediaItemCount)
+            core.setOfflineOnly(false)
+            service.restorePhoneQueue()
+            assertEquals(3, player.mediaItemCount)
+            assertEquals(2, player.currentMediaItemIndex)
+            assertEquals(42_000L, player.currentPosition)
+        }
+        assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun clearingARestoredQueueSurvivesServiceRecreation() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        core.tracksById["a"] = FakeCoreClient.sampleTrack("a")
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            player.clearMediaItems()
+        }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            assertEquals(0, player.mediaItemCount)
+        }
+    }
+
+    @Test
+    fun anEmptyPlayerAfterAnExplicitClearStaysEmpty() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        core.tracksById["a"] = FakeCoreClient.sampleTrack("a")
+        withService(core) { service, player ->
+            player.clearMediaItems()
+            assertEquals(SessionResult.RESULT_INFO_SKIPPED, service.restorePhoneQueue().resultCode)
+            assertEquals(0, player.mediaItemCount)
+        }
+    }
+
+    @Test
+    fun slowRestoreCannotOverwriteANewerSelectionOrAnotherAccount() = runTest {
+        for (switchAccount in listOf(false, true)) {
+            val resumeRead = CompletableDeferred<Unit>()
+            val core = object : FakeCoreClient() {
+                override suspend fun loadPlaybackSession(): FfiPersistedPlaybackSession {
+                    resumeRead.await()
+                    return saved
+                }
+            }
+            core.tracksById["a"] = FakeCoreClient.sampleTrack("a")
+            withService(core) { service, player ->
+                val result = async(start = CoroutineStart.UNDISPATCHED) { service.restorePhoneQueue() }
+                if (switchAccount) {
+                    SoulbeetCoreProvider.install(FakeCoreClient())
+                } else {
+                    player.setMediaItem(MediaItem.fromUri("file:///example/new.flac").buildUpon().setMediaId("new").build())
+                }
+                resumeRead.complete(Unit)
+                assertEquals(SessionResult.RESULT_INFO_SKIPPED, result.await().resultCode)
+                assertEquals(if (switchAccount) null else "new", player.currentMediaItem?.mediaId)
+            }
+        }
+    }
+}

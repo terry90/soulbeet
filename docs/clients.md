@@ -74,6 +74,12 @@ Dragging or moving an Endless track upward into `Up Next` promotes it to a manua
 
 Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from the Connect picker in the player bar. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
 
+On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing.
+
+- Choose **Control** to use your phone as a remote. Your phone's queue stays in place.
+- Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
+- **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
+
 ### 1-Tap Acquire & Play and On-Keep Archival Upgrade
 
 From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:

@@ -2409,11 +2409,7 @@ fun ConnectDevicesSheet(
                             Surface(
                                 onClick = {
                                     if (isSelf) {
-                                        if (state.isRemoteControlling || hasOtherActive) {
-                                            onClaimActive()
-                                        } else {
-                                            onUseLocal()
-                                        }
+                                        onUseLocal()
                                     } else {
                                         onControlRemote(dev.deviceId)
                                     }

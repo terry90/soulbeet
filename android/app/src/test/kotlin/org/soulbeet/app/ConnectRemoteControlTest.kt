@@ -452,7 +452,7 @@ class ConnectRemoteControlTest {
                 connectState = connectedState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -463,7 +463,7 @@ class ConnectRemoteControlTest {
                 connectState = connectedState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = true,
+                localPlayback = MediaPlaybackUiState(isPlaying = true),
                 dismissedDeviceId = null,
             ),
         )
@@ -474,7 +474,7 @@ class ConnectRemoteControlTest {
                 connectState = connectedState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = "desk-1",
             ),
         )
@@ -486,7 +486,7 @@ class ConnectRemoteControlTest {
                 connectState = withoutDesktop,
                 selfDeviceId = "phone-1",
                 currentControlledId = "desk-1",
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -497,10 +497,44 @@ class ConnectRemoteControlTest {
                 connectState = connectedState.copy(connected = false),
                 selfDeviceId = "phone-1",
                 currentControlledId = "desk-1",
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
+    }
+
+    @Test
+    fun webPlaybackWaitsForAnEmptyPhoneAndNeverReplacesALocalSession() {
+        val playing = sampleSnapshot(songId = "web-track")
+        val web = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 100L, playing)
+        val online = FfiConnectState(true, listOf(web), web.deviceId, mapOf("web" to playing))
+        val paused = online.copy(snapshots = mapOf("web" to playing.copy(isPlaying = false)))
+        val phone = MediaPlaybackUiState(
+            currentTrackId = "local",
+            queueTrackIds = listOf("local", "next"),
+            positionMs = 42_000L,
+        )
+        val empty = MediaPlaybackUiState()
+        for (local in listOf(
+            null, phone, empty.copy(queueTrackIds = phone.queueTrackIds),
+            empty.copy(currentTrackId = "local"), empty.copy(playWhenReady = true),
+            empty.copy(isBuffering = true), empty.copy(isPlaying = true),
+        )) {
+            for (state in listOf(online, paused)) {
+                assertNull(resolveRemoteControlTarget(state, "phone", null, local, null))
+                assertNull(resolveRemoteControlTarget(state, "phone", "web", local, null, automaticRemote = true))
+            }
+        }
+        assertEquals("web", resolveRemoteControlTarget(online, "phone", null, empty, null))
+        assertNull(resolveRemoteControlTarget(paused, "phone", null, empty, null))
+        // Pausing from the phone keeps the remote play button available.
+        assertEquals("web", resolveRemoteControlTarget(paused, "phone", "web", empty, null, automaticRemote = true))
+        assertEquals("web", resolveRemoteControlTarget(paused, "phone", "web", phone, null))
+        assertNull(resolveRemoteControlTarget(online.copy(activeDeviceId = "phone"), "phone", "web", empty, null, true))
+        assertNull(resolveRemoteControlTarget(online, "phone", null, empty, "web"))
+        assertNull(resolveRemoteControlTarget(online, "", null, empty, null))
+        assertNull(resolveRemoteControlTarget(online, "web", null, empty, null))
+        assertNull(resolveRemoteControlTarget(online.copy(devices = emptyList()), "phone", null, empty, null))
     }
 
     @Test
@@ -520,7 +554,7 @@ class ConnectRemoteControlTest {
                 connectState = nullSnapState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -536,7 +570,7 @@ class ConnectRemoteControlTest {
                 connectState = emptySnapState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -551,24 +585,23 @@ class ConnectRemoteControlTest {
                 connectState = blankSnapState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
 
-        // Paused snapshot WITH a loaded songId IS an active session -> auto-enters
+        // A paused player with a loaded song must not capture the phone controls.
         val pausedWithSong = sampleSnapshot(songId = "song-99", isPlaying = false)
         val pausedWithSongState = nullSnapState.copy(
             devices = listOf(phone, idleDesktop.copy(snapshot = pausedWithSong)),
             snapshots = mapOf("desk-1" to pausedWithSong),
         )
-        assertEquals(
-            "desk-1",
+        assertNull(
             resolveRemoteControlTarget(
                 connectState = pausedWithSongState,
                 selfDeviceId = "phone-1",
                 currentControlledId = null,
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -580,7 +613,7 @@ class ConnectRemoteControlTest {
                 connectState = nullSnapState,
                 selfDeviceId = "phone-1",
                 currentControlledId = "desk-1",
-                localIsPlaying = false,
+                localPlayback = MediaPlaybackUiState(),
                 dismissedDeviceId = null,
             ),
         )
@@ -626,6 +659,52 @@ class ConnectRemoteControlTest {
             assertEquals(listOf(listOf("a", "a"), listOf("b")), bridge.enqueueCalls)
         } finally {
             controllerScope.cancel()
+        }
+    }
+
+    @Test
+    fun webPresenceAndPauseKeepThePhoneQueueUntilAPausedTransferArrives() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val phone = SoulbeetMediaRepository().apply { updateQueue(listOf("local", "next"), 1) }
+        val bridge = FakeConnectPlaybackBridge()
+        val ids = listOf("a", "b", "a")
+        val core = StubCoreClient(tracks = ids.associateWith { sampleTrack(it, it, "Artist") })
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = scope,
+            playbackBridge = bridge,
+            mediaRepository = phone,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        try {
+            controller.attachCore(core)
+            val listener = requireNotNull(core.capturedEventListener)
+            val snapshot = sampleSnapshot(
+                songId = "a", isPlaying = false, queueSongIds = ids, queueIndex = 2u,
+                queueEndless = listOf(false, false, true), positionMs = 32_000uL,
+            )
+            val pc = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 1L, snapshot)
+            listener.onConnectStateChanged(FfiConnectState(true, listOf(pc), "web", mapOf("web" to snapshot)))
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.Pause))
+            advanceUntilIdle()
+            assertTrue(bridge.playQueueCalls.isEmpty())
+            assertEquals(listOf("local", "next"), controller.buildLocalPlaybackSnapshot().queueSongIds)
+
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot)))
+            advanceUntilIdle()
+            val transfer = bridge.playQueueCalls.single()
+            assertEquals(ids, transfer.tracks.map { it.id })
+            assertEquals(2, transfer.startIndex)
+            assertEquals(32_000L, transfer.startPositionMs)
+            assertEquals(snapshot.queueEndless, transfer.queueEndless)
+            assertFalse(transfer.autoPlay)
+        } finally {
+            controller.detachAndDisconnect(core)
+            scope.cancel()
         }
     }
 
@@ -1350,37 +1429,6 @@ class ConnectRemoteControlTest {
         endless = endless,
     )
 
-    private fun sampleTrack(id: String, title: String, artist: String): FfiTrack = FfiTrack(
-        id = id,
-        title = title,
-        artistId = "ar-1",
-        artistName = artist,
-        albumId = "al-1",
-        albumName = "Album",
-        trackNumber = 1L,
-        discNumber = 1L,
-        durationSecs = 180L,
-        year = 2024L,
-        genre = "Electronic",
-        bitRate = 320L,
-        suffix = "flac",
-        contentType = "audio/flac",
-        sizeBytes = 1_000_000L,
-        coverArtId = "cov-1",
-        path = null,
-        starred = false,
-        userRating = 0L,
-        playCount = 0L,
-        lastPlayedAt = null,
-        musicbrainzId = null,
-        isDiscovery = false,
-        rgTrackGain = null,
-        rgAlbumGain = null,
-        rgTrackPeak = null,
-        rgAlbumPeak = null,
-        updatedAt = 0L,
-    )
-
     private data class PlayQueueCall(
         val tracks: List<FfiTrack>,
         val startIndex: Int,
@@ -1655,3 +1703,34 @@ class ConnectRemoteControlTest {
             throw UnsupportedOperationException()
     }
 }
+
+internal fun sampleTrack(id: String, title: String, artist: String): FfiTrack = FfiTrack(
+    id = id,
+    title = title,
+    artistId = "ar-1",
+    artistName = artist,
+    albumId = "al-1",
+    albumName = "Album",
+    trackNumber = 1L,
+    discNumber = 1L,
+    durationSecs = 180L,
+    year = 2024L,
+    genre = "Electronic",
+    bitRate = 320L,
+    suffix = "flac",
+    contentType = "audio/flac",
+    sizeBytes = 1_000_000L,
+    coverArtId = "cov-1",
+    path = null,
+    starred = false,
+    userRating = 0L,
+    playCount = 0L,
+    lastPlayedAt = null,
+    musicbrainzId = null,
+    isDiscovery = false,
+    rgTrackGain = null,
+    rgAlbumGain = null,
+    rgTrackPeak = null,
+    rgAlbumPeak = null,
+    updatedAt = 0L,
+)

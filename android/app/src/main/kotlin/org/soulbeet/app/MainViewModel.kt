@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1189,6 +1192,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
     private var userDismissedRemoteAutoForDeviceId: String? = null
+    private var phoneQueueChecked = false
+    private var automaticRemote = false
     private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
         scope = viewModelScope,
         ioDispatcher = Dispatchers.IO,
@@ -1281,6 +1286,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         mediaBridge.connect()
+        viewModelScope.launch {
+            val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
+            combine(mediaBridge.isConnected, SoulbeetCoreProvider.clients, offline) { connected, core, _ ->
+                core.takeIf { connected }
+            }.collectLatest { core ->
+                phoneQueueChecked = false
+                if (core == null) return@collectLatest
+                phoneQueueChecked = mediaBridge.restorePhoneQueue()
+                _uiState.value.connectState?.let(::onConnectStateUpdated)
+            }
+        }
 
         // Observe persisted preferences (OLED, Offline Only, Auto secondary action, recent searches).
         viewModelScope.launch {
@@ -1346,9 +1362,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val trackChanged = pb.currentTrackId != prev.currentTrackId
                 val queueChanged = pb.queueTrackIds != prev.queueTrackIds
 
-                // If local ExoPlayer starts playing (e.g. from notification, Android Auto, or handoff),
-                // exit Remote Control Mode automatically so the UI mirrors local playback.
-                if (pb.isPlaying && !prev.isPlaying && _controlledDeviceId.value != null) {
+                val localStarted = (pb.isPlaying && !prev.isPlaying) || (pb.playWhenReady && !prev.playWhenReady)
+                if (_controlledDeviceId.value != null && (localStarted || (automaticRemote && pb.hasLocalSession()))) {
                     setControlledDeviceInternal(null, clearDismissed = true)
                 }
 
@@ -1685,6 +1700,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
         undoController.flushAsync()
+        SoulbeetMediaRepository.shared.setRemoteControlling(false)
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
         if (ownsMediaAndConnect) {
@@ -2031,6 +2047,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remotePositionTickerJob?.cancel()
             remotePositionTickerJob = null
             _controlledDeviceId.value = null
+            automaticRemote = false
             SoulbeetMediaRepository.shared.setRemoteControlling(false)
             userDismissedRemoteAutoForDeviceId = null
             connectController.cancelDialJobs(clearConnectState = true)
@@ -4167,6 +4184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        mediaBridge.connect()
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
         if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
@@ -9447,7 +9465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val device = _uiState.value.connectState?.devices?.firstOrNull { it.deviceId == deviceId }
         if (device == null) return
-        if (_uiState.value.playback.isPlaying) {
+        if (_uiState.value.playback.isPlaying || _uiState.value.playback.playWhenReady) {
             mediaBridge.pause()
         }
         setControlledDeviceInternal(deviceId, clearDismissed = true)
@@ -9649,20 +9667,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun onConnectStateUpdated(state: FfiConnectState?) {
-        val selfId = _uiState.value.config.deviceId
-        val localIsPlaying = _uiState.value.playback.isPlaying
-        if (state?.activeDeviceId == null || state.activeDeviceId == selfId) {
+        val config = _uiState.value.config
+        val selfId = config.deviceId
+        if (state?.activeDeviceId == selfId) {
             userDismissedRemoteAutoForDeviceId = null
         }
 
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
         val nextControlled = resolveRemoteControlTarget(
-            connectState = state,
+            connectState = state?.takeUnless { config.offlineOnly },
             selfDeviceId = selfId,
             currentControlledId = prevControlled,
-            localIsPlaying = localIsPlaying,
+            localPlayback = SoulbeetMediaRepository.shared.playbackState.value.takeIf {
+                phoneQueueChecked && !it.offlineOnly
+            },
             dismissedDeviceId = userDismissedRemoteAutoForDeviceId,
+            automaticRemote = automaticRemote,
         )
 
         val prevControlledSnap = _uiState.value.controlledSnapshot
@@ -9688,6 +9709,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (nextControlled != prevControlled) {
+            automaticRemote = nextControlled != null
             _controlledDeviceId.value = nextControlled
             SoulbeetMediaRepository.shared.setRemoteControlling(nextControlled != null)
         }
@@ -9725,6 +9747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
+        automaticRemote = false
         if (clearDismissed) {
             userDismissedRemoteAutoForDeviceId = null
         }
@@ -11700,40 +11723,36 @@ internal fun trackSortLabel(sort: FfiTrackSort): String = when (sort) {
     FfiTrackSort.DURATION -> "Duration"
 }
 
-/**
- * Pure state-transition rule for Soulbeet Connect 2.0 Remote Control Mode:
- * - Clears back to local (`null`) when disconnected, when the controlled device leaves the device
- *   list, or when the controlled device resolves to self.
- * - Auto-enters Remote Control Mode for another active device when local ExoPlayer is not playing
- *   and the user has not explicitly dismissed auto-control for that active device.
- */
+private fun MediaPlaybackUiState.hasLocalSession(): Boolean =
+    isPlaying || playWhenReady || isBuffering || !currentTrackId.isNullOrBlank() || queueTrackIds.isNotEmpty()
+
+// A null playback state means the phone has not finished checking its saved queue.
 internal fun resolveRemoteControlTarget(
     connectState: FfiConnectState?,
     selfDeviceId: String,
     currentControlledId: String?,
-    localIsPlaying: Boolean,
+    localPlayback: MediaPlaybackUiState?,
     dismissedDeviceId: String?,
+    automaticRemote: Boolean = false,
 ): String? {
     if (connectState == null || !connectState.connected) return null
-    val deviceIds = connectState.devices.mapTo(HashSet()) { it.deviceId }
-
     if (currentControlledId != null) {
-        if (currentControlledId == selfDeviceId || currentControlledId !in deviceIds) {
+        if (currentControlledId == selfDeviceId || connectState.devices.none { it.deviceId == currentControlledId }) {
             return null
+        }
+        if (automaticRemote) {
+            if (localPlayback == null || localPlayback.hasLocalSession()) return null
+            if (connectState.activeDeviceId != currentControlledId) return null
         }
         return currentControlledId
     }
 
-    if (localIsPlaying || selfDeviceId.isBlank()) return null
+    if (localPlayback == null || localPlayback.hasLocalSession() || selfDeviceId.isBlank()) return null
     val activeId = connectState.activeDeviceId ?: return null
-    if (activeId == selfDeviceId) return null
-    if (activeId !in deviceIds) return null
-    if (activeId == dismissedDeviceId) return null
+    if (activeId.isBlank() || activeId == selfDeviceId || activeId == dismissedDeviceId) return null
     val activeDev = connectState.devices.firstOrNull { it.deviceId == activeId } ?: return null
     val activeSnap = connectState.snapshots[activeId] ?: activeDev.snapshot
-    val hasActiveSession = activeSnap?.let { it.isPlaying || !it.songId.isNullOrBlank() } == true
-    if (!hasActiveSession) return null
-    return activeId
+    return activeId.takeIf { activeSnap?.isPlaying == true && activeSnap.hasTransferableContent() }
 }
 
 internal fun FfiPlaybackSnapshot.hasTransferableContent(): Boolean =
