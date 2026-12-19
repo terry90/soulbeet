@@ -44,6 +44,12 @@ pub fn DiscoverView() -> Element {
     let progress_label = studio.discovery_progress_label.read().clone();
     let progress_pct = (studio.discovery_progress_pct)();
     let refresh_error = studio.discovery_refresh_error.read().clone();
+    // The server refuses a refresh when Discovery is off for the account.
+    let discovery_off = studio
+        .bootstrap
+        .read()
+        .as_ref()
+        .is_some_and(|b| !b.discovery_enabled);
     let mut steering = use_signal(|| CultureSteering::Balanced);
 
     // Reactive reads INSIDE `use_resource` so triage & genres refresh automatically on sync/curation.
@@ -182,7 +188,8 @@ pub fn DiscoverView() -> Element {
                     div { class: "flex items-center gap-2",
                         button {
                             r#type: "button",
-                            disabled: is_generating || sync_st.syncing || offline_only,
+                            disabled: is_generating || sync_st.syncing || offline_only || discovery_off,
+                            title: if discovery_off { t.discover_disabled_short_banner() } else { "" },
                             class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
                             onclick: move |_| studio.refresh_discovery(),
                             IconRefreshCw {
