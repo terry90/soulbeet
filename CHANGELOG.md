@@ -2,17 +2,17 @@
 
 ## 1.0.0 - 2026-12-12
 
-### Play a Mood, Living Mixes, Library Care Studio, QR pairing, and native apps
+### Build your library and discover new music
 
-Soulbeet now plays your Navidrome library across Web, Linux, Windows, Android, and Android Auto with Play a Mood, Living Mixes, Daily Mixes, Endless continuous playback, clickable household share notifications and opt-in Web Push alerts with non-hijacking shared-batch previews, Library Care Studio, QR device pairing, zero-reconfig native Browser SSO, five download sources, and admin MCP tools.
+Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian.
 
-- **Play a Mood, Living Mixes, Track Sound Profile, and Your Sound**: Launch 1-tap Quick Moods or dial in energy, pace, feel, style, era, and rotation, save custom weather and schedule Living Mixes alongside Daily Mixes and weather-reactive Moment Mixes, explore Track Sound Profiles with Sounds Like This and Drift From Here (including offline fallback on Desktop and Android), and view your Your Sound listening portrait.
-- **Library Care Studio and System Readiness**: Audit missing cover art and lyrics with dry-run previews and cancellable background backfill, clean up duplicate tracks guarded by household deletion safety, upgrade low-bitrate files to lossless FLAC, retag or rematch tracks in place without breaking playlists, and review plain-English System Readiness in Settings.
-- **Zero-friction household setup, share notifications, and mobile experience**: Link Android and Desktop apps in 3 seconds via QR Link a Device or zero-reconfig native Browser SSO, get clickable household share notifications (opt-in Web Push on Web/PWA and direct WebSocket plus periodic polling on Android without FCM) that open non-hijacking shared-batch previews without interrupting playback, share links via the Android Share Sheet or Web PWA, and enjoy Smart Auto quality, Sleep Timer, lockscreen controls, a 4x2 Glance Home Screen widget, offline Android Auto parity, and self-contained Linux AppImage, Linux Flatpak, and Windows desktop builds.
-- **Web Studio Player, Endless playback, and local audio analysis**: Stream with URL-synced tabs, persistent desktop right drawer (Queue, synced lyrics, Track Inspector), unified Transfers drawer, inline star rating, `?` shortcuts, ReplayGain normalization, Connect 2.0 handoff, and ON-by-default Endless playback with live skip steering and optional 100% local audio analysis in `:full`.
-- **Discovery, five download backends, and MCP**: Curate Seasonal Packs and rolling profiles with fast 5-second undo Triage, acquire missing music in one tap across Soulseek, Internet Archive, YouTube Music, NetEase, and Direct Connect with on-keep archival FLAC upgrades, and connect AI assistants over OAuth MCP.
+- **Your first import**: From Home, preview a public playlist, connect an assistant or scan a folder with the option to leave your files and tags untouched.
+- **Discovery**: Play a mood or save a Living Mix, and hear a different mix of artists each week as Discovery learns from the songs you keep and drop.
+- **Desktop listening**: Browse albums while the music plays, keep downloads running when you go back and control playback from the macOS menu bar.
+- **Listening across devices**: Pair your phone or desktop, preview shared tracks without changing your queue and follow synced lyrics when you seek.
+- **Library care**: Find duplicates, fill in missing covers and lyrics, or upgrade a recording to lossless audio while protecting music other listeners use.
 
-[Clients and setup guide](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
+[Explore the players and setup options](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
 
 ## 0.10.0 - 2026-11-22
 

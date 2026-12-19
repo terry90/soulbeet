@@ -92,15 +92,28 @@ Build a self-contained single-file Linux Flatpak bundle (includes WebKitGTK 4.1 
 ./desktop/packaging/build-linux-flatpak.sh
 ```
 
-On macOS, install libmpv with Homebrew and point the linker at it, then build `Soulbeet.app` (the beet app icon, an ad-hoc signature, and a menu bar status item):
+### Building the macOS app
+
+Install mpv with Homebrew, then build the desktop executable and the app bundle from the repository root.
 
 ```bash
 brew install mpv
-MACOSX_DEPLOYMENT_TARGET=12.0 LIBRARY_PATH="$(brew --prefix)/lib" cargo build -p desktop --release --locked
+export MACOSX_DEPLOYMENT_TARGET=12.0
+export LIBRARY_PATH="$(brew --prefix mpv)/lib"
+cargo build -p desktop --release --locked
 ./desktop/packaging/macos/build-app-bundle.sh   # writes target/Soulbeet.app, or set OUTPUT_PATH
 ```
 
-The binary is built for the build machine's architecture only and links that machine's Homebrew `libmpv`, so another Mac needs the same architecture and `brew install mpv`. A bundle you build yourself is not quarantined and opens normally. A downloaded copy is not notarized: on macOS 15 and later, try to open it once, then allow it in System Settings > Privacy & Security > Open Anyway.
+The app targets the build machine’s architecture and links to Homebrew’s `libmpv`. The bundle has an ad hoc signature and is built locally. The script verifies the staged bundle before replacing an existing copy. If you set `OUTPUT_PATH`, choose a path ending in `.app`. The script rejects symlinks and apps with a different bundle identifier.
+
+To run the same check as CI, use a graphical macOS session and the environment above. The test builds a temporary bundle, checks what happens if signing fails, launches the app and verifies that Hide leaves it running and Quit closes it.
+
+```bash
+cargo build -p desktop --release --features macos-smoke --locked
+bash desktop/packaging/macos/test-app-bundle.sh
+```
+
+The `macos-smoke` feature lets the test request Hide after the window appears. Run the ordinary release build again before packaging a copy for everyday use.
 
 ## Android and Android Auto (`android/`)
 

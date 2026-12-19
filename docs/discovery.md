@@ -93,7 +93,9 @@ Pending discovery tracks can be triaged directly inside the Web Studio Player, D
 
 - **Keep (Promote):** Moves the staged track out of `Discovery/` into your permanent library folder via beets.
 - **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again.
-- **Repeated drops of one artist:** A single drop says nothing about the artist, but more do. With two dropped tracks the artist's recommendations score half as much, with three a quarter, and from four on the artist is no longer recommended. Only drops from the last 180 days in the rolling profiles count; drops in Seasonal Packs do not. Keeping any track by the artist clears it.
+- **Repeated drops** count distinct songs by the same artist across your rolling profiles over the past 180 days. One drop affects only that song. Two halve the artist’s score for new suggestions, three reduce it to a quarter, and four or more stop new suggestions from that artist. Seasonal Pack drops do not count. An artist with a song you kept is exempt.
+
+These preferences also apply when Soulbeet reuses earlier suggestions to refill a playlist. They can change the order of tracks waiting for review. Music already downloaded for review stays available until you act on it or it expires.
 
 ### On-Keep archival FLAC upgrade
 

@@ -26,9 +26,8 @@ services:
       # Auto-bootstraps initial slskd URL (and optional API key) on first start; still editable in Settings.
       - SLSKD_URL=${SLSKD_URL:-http://slskd:5030}
       - SLSKD_API_KEY=${SLSKD_API_KEY:-}
-      # Optional: leave unset to proxy Navidrome browsing, cover art, and streaming through
-      # Soulbeet automatically (zero CORS setup or extra exposed ports). Set this only if you
-      # want clients to connect and stream directly from a publicly reachable Navidrome URL.
+      # Leave unset to use the built-in proxy. A direct URL applies to accounts with
+      # Navidrome credentials. Header-authenticated accounts still use the proxy.
       # - NAVIDROME_PUBLIC_URL=https://music.example.com
       # Optional (multi-user households): seed a dedicated Navidrome admin service account on
       # first start so household listeners stay non-admin in Navidrome (keeping libraries isolated)

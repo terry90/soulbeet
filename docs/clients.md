@@ -6,7 +6,7 @@ The Desktop and Android apps both embed `lib/client-core`, an offline-first Rust
 
 ## Web Studio Player
 
-The built-in web UI browses your Navidrome library, loads cover art, scrobbles, and streams audio using scoped OpenSubsonic credentials (salt + MD5 token, never your plaintext password) returned by `/api/client/bootstrap`.
+The web player uses the connection details returned by `/api/client/bootstrap` to browse your Navidrome library, play music, load covers and record plays. The server chooses a connection for each account.
 
 ### Studio workspace highlights
 
@@ -23,8 +23,10 @@ The built-in web UI browses your Navidrome library, loads cover art, scrobbles, 
 When Soulbeet and Navidrome run on the same Docker network, `NAVIDROME_URL` is usually a container-internal address such as `http://navidrome:4533` that external browsers and phones cannot resolve directly.
 
 - **Zero-config built-in proxy (default):** Leave `NAVIDROME_PUBLIC_URL` unset. `/api/client/bootstrap` advertises `/api/navidrome-proxy`, and Soulbeet streams allowlisted OpenSubsonic `/rest/*` calls (browsing, cover art, scrobbles, and HTTP Range audio streams) to `NAVIDROME_URL` on the same origin. This requires no CORS headers, no mixed-content workarounds, and no extra exposed Navidrome port for Web, Desktop, or Android clients.
-- **Direct-to-Navidrome mode (optional):** Set `NAVIDROME_PUBLIC_URL` to a publicly reachable Navidrome URL (for example `http://192.168.1.50:4533` on a LAN or `https://navidrome.example.com` behind a reverse proxy) if you want clients to connect and stream directly from Navidrome instead of proxying through Soulbeet. When set, `/api/client/bootstrap` advertises `NAVIDROME_PUBLIC_URL`.
+- **Optional direct connections**. Set `NAVIDROME_PUBLIC_URL` to the final Navidrome address reachable from the devices you use. Accounts with Navidrome credentials can connect there directly. Accounts that rely on a trusted user header still use `/api/navidrome-proxy`, even on the same server. See [Navidrome authentication](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth).
 - **CORS note for direct mode:** If you set `NAVIDROME_PUBLIC_URL` on a different origin (different hostname, scheme, or port) from Soulbeet, ensure Navidrome or your reverse proxy allows cross-origin requests from your Soulbeet origin and avoids HTTPS-to-HTTP mixed content.
+
+For streams that use your Soulbeet session, the desktop and Android players check the session again when reopening the stream after a seek. They send the session only to the built-in proxy for these requests. If sign-in works but playback fails, check the configured server address, including any path prefix. Use the final HTTPS address so the client can reach it without a redirect.
 
 ### Keyboard shortcuts
 
@@ -94,20 +96,28 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 - **UI shell:** `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Midnight Studio components, URL-free instant navigation, and full keyboard shortcuts (`Ctrl+K`, `/`, `?`, `ArrowUp`/`ArrowDown` volume, `Space`, `Q`/`L`/`I`, curation keys) with the web client.
 - **Discover Studio & offline Track Sound Profile:** Includes all four Discover modes (**For You**, **Play a Mood**, **Living Mixes**, **Your Sound**) plus **Sound Profile & Similar** (`Sounds Like This` and `Drift From Here`), with automatic offline fallback powered by `client-core`'s synced neighbor graph and local SQLite metadata.
 - **In-process `client-core`:** Local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Endless playback and track similarity, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
-- **Audio engine (`libmpv`):** Runs `libmpv2` on a dedicated worker thread with gapless next-track preloading (`gapless-audio=yes`, `prefetch-playlist=yes`), ReplayGain loudness normalization (`Track`, `Album`, or `Off`), and live decoder telemetry (codec, sample rate, format, bitrate).
+- **Playback** runs on a dedicated libmpv thread with gapless preloading and ReplayGain. For authenticated audio, the desktop client handles requests and seeks and passes the audio to libmpv without setting a global session header.
 - **OS media controls (`souvlaki`):** Integrates with Linux MPRIS2 over D-Bus, macOS Now Playing (MediaPlayer framework), and Windows SMTC for hardware media keys, lock screen controls, and desktop notifications.
 - **Floating Mini-Player:** Frameless, always-on-top `360x110` secondary window with drag handle, artwork, mono codec badge, transport controls, star toggle, context-aware Discovery Keep / Drop buttons, and a seekable progress rail.
 - **macOS menu bar:** An app menu with Mini Player (`Shift+Cmd+M`), Edit (copy and paste), and Quit (`Cmd+Q`), plus a menu bar status item with Play/Pause, Next, Previous, Mini Player, Show Soulbeet, and Quit.
 
-### 3-way Setup & offline cache
+### Browsing albums and listening offline
 
-The Desktop Setup screen provides a clean 3-way front door:
+In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
+
+In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
+
+### Sign-in and offline storage
+
+You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. **Pairing Code:** Enter the short-lived pairing code generated from **Settings > Account & Apps > Link a Device** on any signed-in web session.
+2. **Pairing Code:** Open **Settings > Account & Apps > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
-Credentials are saved in the desktop app config directory with `0600` permissions on Unix. Tracks can be pinned explicitly for offline listening; unpinned cached tracks are evicted LRU when the configured cache budget is exceeded. Toggling Offline Only mode restricts playback and browsing to locally cached tracks.
+Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. When the cache fills, Soulbeet removes the least recently used unpinned tracks first.
+
+**Shared computers.** Use a separate operating system account for each listener. Desktop keeps pending offline changes in its local database after sign-out. Reconnect and let changes finish syncing before switching accounts.
 
 ### System dependencies (Linux development)
 
@@ -143,7 +153,7 @@ Package a self-contained single-file Linux Flatpak bundle (uses `org.gnome.Platf
 ./desktop/packaging/build-linux-flatpak.sh
 ```
 
-On macOS, build `Soulbeet.app` from source with `desktop/packaging/macos/build-app-bundle.sh` (it needs Homebrew `mpv`; see [development.md](development.md)). There is no prebuilt macOS release.
+On macOS, [build Soulbeet.app from source](development.md#building-the-macos-app) with Homebrew mpv. There is no prebuilt macOS release. After setup, use **Show Soulbeet** in the menu bar to bring back a hidden window.
 
 Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak bundle (`soulbeet-<tag>-linux-x86_64.flatpak`), Android APK, and Windows (`soulbeet-<tag>-windows-x86_64.zip`, bundled with `libmpv-2.dll`) binaries are attached to every GitHub Release alongside `SHA256SUMS.txt`.
 

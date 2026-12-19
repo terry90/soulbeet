@@ -79,20 +79,20 @@ When beets handled the import as one task (one track, or one album folder that b
 
 ## Existing library import
 
-If you already have music files on disk, you can import them into your personal library in one click. New users with an empty library can launch **Import from disk** directly from the **Home** onboarding workbench, where **Tag & Organize** is selected by default (you can scan either `/music/<username>` or an approved external folder on disk). Once your library has tracks, or anytime later, open **Settings > Library & Quality** and select **Import Existing Library**, which defaults to **Tag In-Place** so already-organized files and play counts stay intact unless you pick another mode.
+Choose **Import from disk** on Home or **Import Existing Library** under **Settings > Library & Quality**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
-Four import modes are available:
+For a personal folder, **Tag In-Place** is selected initially. The scan respects your choice of **Register As-Is** even if every track is already indexed. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 
--   **Tag & Organize** (recommended, default on the Home onboarding workbench): matches albums and tracks against MusicBrainz, writes clean metadata tags, and organizes files into your personal library folder.
--   **Tag In-Place** (default in **Settings > Library & Quality**): matches against MusicBrainz and updates file tags where they sit, without moving or renaming files.
--   **Register As-Is**: registers files directly into your folder's beets library database using their existing tags without looking up external metadata or modifying the audio files.
+-   **Tag & Organize** matches music with MusicBrainz and arranges it by artist and album. Moving files in your personal library can reset Navidrome play counts or ratings, even if beets has never indexed those files.
+-   **Tag In-Place** updates tags without moving or renaming files.
+-   **Register As-Is** records the current tags in the beets database without changing the audio files or looking up new metadata.
 -   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library & Quality** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
 
-How Soulbeet handles existing libraries safely:
+### Reviewing an import
 
 -   **Already-indexed files are skipped during initial imports**: for **Tag & Organize**, **Tag In-Place**, and **Register As-Is**, files already tracked in your folder's beets library database are detected and skipped automatically, so re-running an import only processes new or untracked files. (**Enrich In-Place** intentionally revisits already-indexed tracks to backfill missing metadata.)
 -   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz ID/URL), or import it as-is.
--   **Source files are never deleted on skip or cancel**: skipping an uncertain album, cancelling a running library import, or hitting a tagging error leaves your original files untouched on disk.
+-   **Skipping and cancelling** leave skipped source files on disk. Check Activity for work already completed before cancellation.
 
 ## Image tiers
 
