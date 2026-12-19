@@ -1459,6 +1459,9 @@
   .flex-1 {
     flex: 1;
   }
+  .flex-\[1_1_16rem\] {
+    flex: 1 1 16rem;
+  }
   .flex-auto {
     flex: auto;
   }

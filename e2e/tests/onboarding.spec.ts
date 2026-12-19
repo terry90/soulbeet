@@ -498,10 +498,13 @@ test('shows warming-up ribbon during active library import, toggles workbench, a
     route.fulfill({ json: { library_batch_id: 'batch-warming-1', playlist_job_ids: [] } }),
   );
 
+  await page.setViewportSize({ width: 390, height: 844 });
   await freshSession(context, page, 'onboarding-warming');
 
   const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  await expect(page.getByRole('heading', { name: 'Your studio is warming up' })).toBeVisible();
+  const heading = page.getByRole('heading', { name: 'Your studio is warming up' });
+  await expect(heading).toBeVisible();
+  await expect.poll(() => heading.evaluate((el) => el.clientWidth)).toBeGreaterThan(150);
   await expect(rail).toBeHidden();
 
   await page.getByRole('button', { name: 'Add another source', exact: true }).click();
@@ -546,6 +549,33 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
   await dialog.getByRole('radio', { name: /Tag & organize/i }).check();
   await expect(dialog.getByText(/may reset Navidrome play counts or ratings/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('Home notices the first scanned album when the tab becomes visible again', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  await freshSession(context, page, 'onboarding-late-scan');
+  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeVisible();
+  await page.route('**/rest/getAlbumList2*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('type') !== 'newest') {
+      return route.fallback();
+    }
+    return route.fulfill({
+      json: {
+        'subsonic-response': {
+          status: 'ok',
+          version: '1.16.1',
+          albumList2: {
+            album: [{ id: 'later', name: 'Late Arrival', artist: 'New Artist', songCount: 6 }],
+          },
+        },
+      },
+    });
+  });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
 });
 
 test('a missing album list offers a reload instead of declaring the library empty', async ({
@@ -616,7 +646,7 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
 }) => {
   await stageHostedAssistant(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await freshSession(context, page, 'onboarding-mobile');
+  const { folder } = await freshSession(context, page, 'onboarding-mobile');
 
   await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
 
@@ -633,12 +663,16 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
   await expect(page.getByRole('textbox', { name: 'Public playlist URL' })).toBeVisible();
   await assertNoHorizontalOverflow();
 
+  await page.setViewportSize({ width: 412, height: 844 });
   await rail.getByRole('tab', { name: 'Import from disk' }).click();
   await expect(
     page.getByRole('tabpanel').getByRole('heading', {
       name: 'Bring your existing music folder into Soulbeet',
     }),
   ).toBeVisible();
+  const folderPath = page.getByRole('tabpanel').getByText(folder.path, { exact: true });
+  await expect(folderPath).toBeVisible();
+  await expect.poll(() => folderPath.evaluate((el) => el.clientWidth)).toBeGreaterThan(150);
   await assertNoHorizontalOverflow();
 
   await rail.getByRole('tab', { name: 'Ask an AI assistant' }).click();

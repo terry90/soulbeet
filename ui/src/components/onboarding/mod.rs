@@ -388,7 +388,7 @@ pub fn EmptyLibraryWorkbench(
             // Welcome header (suppressed when expanded under OnboardingWarmingRibbon)
             if !compact_header {
                 div { class: "flex flex-wrap items-start justify-between gap-4 min-w-0",
-                    div { class: "flex items-start gap-4 min-w-0 flex-1",
+                    div { class: "flex items-start gap-4 min-w-0 flex-[1_1_16rem]",
                         div {
                             class: "w-10 h-10 sm:w-[52px] sm:h-[52px] rounded-full bg-beet-surface-low border flex items-center justify-center shrink-0 transition-colors duration-200 {emblem_tint}",
                             StudioVinylMark {
@@ -557,7 +557,7 @@ pub fn EmptyLibraryWorkbench(
 
                                 if navidrome_state != NavidromeOnboardingState::Connected {
                                     div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                        div { class: "flex items-start gap-2.5 min-w-0 flex-1",
+                                        div { class: "flex items-start gap-2.5 min-w-0 flex-[1_1_16rem]",
                                             IconAlertTriangle { size: 16, class: "text-beet-gold mt-0.5" }
                                             p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
                                                 if navidrome_state == NavidromeOnboardingState::Unconfigured {
@@ -696,7 +696,7 @@ pub fn EmptyLibraryWorkbench(
 
                                 // Bottom reassurance row
                                 div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2.5 min-w-0",
-                                    p { class: "text-[12px] leading-[1.45] text-beet-text-tertiary min-w-0 flex-1 break-words",
+                                    p { class: "text-[12px] leading-[1.45] text-beet-text-tertiary min-w-0 flex-[1_1_16rem] break-words",
                                         "{t.home_onboarding_playlist_reassure()}"
                                     }
                                     span { class: "inline-flex items-center px-2.5 py-1 rounded-full bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-secondary max-w-full break-words",
@@ -725,7 +725,7 @@ pub fn EmptyLibraryWorkbench(
                                 // Folder bar
                                 div { class: "bg-beet-sunken border border-beet-border-default rounded-[12px] px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
                                     if let Some(ref path) = user_folder {
-                                        div { class: "flex items-center gap-2.5 min-w-0 flex-1",
+                                        div { class: "flex items-center gap-2.5 min-w-0 flex-[1_1_16rem]",
                                             IconFolder { size: 17, class: "text-beet-gold" }
                                             span { class: "tabular-nums-mono text-[12.5px] text-beet-text-primary break-all min-w-0",
                                                 "{path}"
@@ -778,7 +778,7 @@ pub fn EmptyLibraryWorkbench(
                                             }
                                         }
                                     } else {
-                                        div { class: "flex items-center gap-2.5 min-w-0 flex-1",
+                                        div { class: "flex items-center gap-2.5 min-w-0 flex-[1_1_16rem]",
                                             IconFolder { size: 17, class: "text-beet-text-tertiary" }
                                             span { class: "text-[13px] text-beet-text-secondary min-w-0 break-words",
                                                 "{t.home_onboarding_disk_folder_unset()}"
@@ -924,7 +924,7 @@ pub fn EmptyLibraryWorkbench(
 
                                 // Header + client switcher pills
                                 div { class: "flex flex-wrap items-start justify-between gap-3 min-w-0",
-                                    div { class: "space-y-1.5 min-w-0 flex-1",
+                                    div { class: "space-y-1.5 min-w-0 flex-[1_1_16rem]",
                                         h2 { class: "font-display text-[19px] sm:text-[20px] font-semibold tracking-[-0.02em] leading-[1.25] text-beet-text-primary break-words",
                                             "{t.home_onboarding_mcp_heading()}"
                                         }
@@ -1043,7 +1043,7 @@ pub fn EmptyLibraryWorkbench(
                                         }
 
                                         div { class: "flex flex-wrap items-center justify-between gap-2.5 pt-1 min-w-0",
-                                            div { class: "flex items-center gap-2 min-w-0 flex-1",
+                                            div { class: "flex items-center gap-2 min-w-0 flex-[1_1_16rem]",
                                                 IconShieldCheck { size: 15, class: "text-beet-leaf-text shrink-0" }
                                                 span { class: "text-[12px] leading-[1.4] text-beet-text-tertiary break-words",
                                                     "{t.home_onboarding_mcp_safety_note()}"
@@ -1110,7 +1110,7 @@ pub fn EmptyLibraryWorkbench(
 
             // Quiet Escape Bar
             div { class: "rounded-[12px] bg-beet-surface-low/70 border border-beet-border-subtle px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary min-w-0 flex-1 break-words",
+                p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary min-w-0 flex-[1_1_16rem] break-words",
                     "{t.home_onboarding_escape_text()}"
                 }
                 div { class: "flex flex-wrap items-center gap-2 max-w-full",
@@ -1234,7 +1234,7 @@ pub fn OnboardingWarmingRibbon(
                 "aria-hidden": "true",
             }
             div { class: "flex flex-wrap items-center justify-between gap-4 min-w-0",
-                div { class: "flex items-center gap-3.5 min-w-0 flex-1",
+                div { class: "flex items-center gap-3.5 min-w-0 flex-[1_1_16rem]",
                     div { class: "w-10 h-10 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 flex items-center justify-center shrink-0 text-beet-leaf-text",
                         StudioVinylMark {
                             size: 26,
@@ -1297,7 +1297,7 @@ pub fn DismissedOnboardingStrip(
     rsx! {
         div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
             if navidrome_state == NavidromeOnboardingState::Connected {
-                div { class: "flex items-center gap-2.5 min-w-0 flex-1",
+                div { class: "flex items-center gap-2.5 min-w-0 flex-[1_1_16rem]",
                     IconDisc3 { size: 17, class: "text-beet-text-tertiary shrink-0" }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary min-w-0 break-words",
                         "{t.home_onboarding_dismissed_prompt()}"

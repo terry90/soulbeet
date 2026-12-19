@@ -99,7 +99,7 @@ pub(super) fn McpSetup(
             } else {
                 rsx! {
                     div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                        div { role: "alert", class: "flex items-start gap-2.5 min-w-0 flex-1",
+                        div { role: "alert", class: "flex items-start gap-2.5 min-w-0 flex-[1_1_16rem]",
                             IconShieldAlert { size: 16, class: "text-beet-gold mt-0.5" }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
                                 "{status.notice(t)}"
@@ -178,6 +178,11 @@ mod tests {
             "http://[::1]:9765/mcp",
             "https://192.168.10.90/mcp",
             "https://music.local/mcp",
+            "https://music.local./mcp",
+            "https://localhost./mcp",
+            "https://music.localhost/mcp",
+            "https://[::ffff:7f00:1]/mcp",
+            "https://100.64.0.1/mcp",
         ] {
             let local = Access::from_metadata(200, &json!({"resource": url}));
             assert_eq!(local.endpoint(McpClient::Claude), None);

@@ -41,15 +41,30 @@ impl Access {
         let Some(host) = url.host_str() else {
             return Self::Unavailable;
         };
-        let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+        let host = host.trim_end_matches('.');
+        let ip = host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            .map(|addr| addr.to_canonical());
         let loopback = host == "localhost" || ip.is_some_and(|addr| addr.is_loopback());
         if url.scheme() != "https" && !(loopback && url.scheme() == "http") {
             return Self::Insecure;
         }
         let local = match ip {
-            Some(IpAddr::V4(addr)) => addr.is_private() || addr.is_link_local(),
+            Some(IpAddr::V4(addr)) => {
+                // Shared address space (100.64.0.0/10) also covers private tailnets.
+                addr.is_private()
+                    || addr.is_link_local()
+                    || matches!(addr.octets(), [100, 64..=127, _, _])
+            }
             Some(IpAddr::V6(addr)) => addr.is_unique_local() || addr.is_unicast_link_local(),
-            None => !host.contains('.') || host.ends_with(".local") || host.ends_with(".home.arpa"),
+            None => {
+                !host.contains('.')
+                    || host.ends_with(".localhost")
+                    || host.ends_with(".local")
+                    || host.ends_with(".home.arpa")
+            }
         };
         if local || loopback {
             Self::Local(resource.to_owned())

@@ -1236,20 +1236,26 @@ fn SessionHome(user_id: String) -> Element {
         let _ = ((studio.library_rev)(), (studio.ws_connected)());
         Some(fetch_album_list(&info, AlbumListSort::Newest, 4, 0).await)
     }));
-    // A folder import invalidates the library before Navidrome starts its
-    // asynchronous scan. Give it two more chances to publish the first album.
+    // A scan can finish long after the library event, or start before Home mounts.
+    #[cfg(feature = "web")]
+    let waiting_for_album = use_memo(move || {
+        matches!(newest.read().as_ref(), Some(Some(Ok(page))) if page.is_empty())
+    });
     #[cfg(feature = "web")]
     let _scan_follow_up = use_resource(use_reactive(&check_albums, move |check| async move {
-        if !check || (studio.library_rev)() == 0 {
+        if !check || !waiting_for_album() {
             return;
         }
         let mut newest = newest;
-        for delay in [5_000, 20_000] {
-            ui::sleep_ms(delay).await;
-            if !matches!(newest.peek().as_ref(), Some(Some(Ok(page))) if page.is_empty()) {
-                return;
-            }
-            if !newest.pending() {
+        let mut delay = if (studio.library_rev)() > 0 { 5_000 } else { 60_000 };
+        loop {
+            crate::websocket::sleep_or_wake_on_foreground(delay).await;
+            delay = if delay == 5_000 { 20_000 } else { 60_000 };
+            if !newest.pending()
+                && web_sys::window()
+                    .and_then(|window| window.document())
+                    .is_some_and(|doc| !doc.hidden())
+            {
                 newest.restart();
             }
         }
