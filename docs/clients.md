@@ -174,6 +174,8 @@ The Android mini-player and the tabs share a panel that takes its color from the
 
 Tap the line below the title to jump within a song. Drag to see the elapsed time and song length, then lift your finger to seek. The progress bar in Now Playing works the same way.
 
+Now Playing keeps Previous, Play or Pause, and Next on screen. On square phones the cover sits beside the song title. In landscape the controls sit to the right of the cover. On short screens or with larger text, swipe up on the song details to reach anything below them, including the volume when controlling another player.
+
 Downloaded songs seek on the phone. For streamed songs, Android reuses buffered audio and can request missing ranges from a completed Navidrome conversion. The player shares 12 MiB of memory across recent streams, up to 6 MiB each, so seeking can also reuse the start of upcoming songs. This temporary buffer does not save songs for offline listening.
 
 On first play, Navidrome can send audio before it knows the byte length. Android can seek within retained Opus audio when it knows the song length. It can also seek locally after receiving a complete response that fits in memory. For positions it cannot reach locally, the player may ask Navidrome to start at the selected second (`timeOffset`). The progress bar keeps the full song length. A seekable response that starts partway through the song can handle later positions directly. Moving earlier than its start requires another source.
