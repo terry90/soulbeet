@@ -31,6 +31,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
 
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
@@ -50,6 +51,11 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Check migration history and upgrade populated server and client databases
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/master' && github.event.before) || '' }}
+        run: bash scripts/check-upgrades.sh "$BASE"
 
       - name: Test the workspace (headless server/shared/ui crates)
         run: cargo test --workspace --exclude desktop --features server,dioxus/server --lib --locked

@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -113,7 +114,7 @@ class SoulbeetApplication : Application() {
         )
 
         appScope.launch {
-            val client = SoulbeetCoreProvider.awaitOrNull() ?: return@launch
+            val client = SoulbeetCoreProvider.initializeOrNull() ?: return@launch
             runCatching {
                 if (ManualPinDownloads.restore(client) && !client.isOfflineOnly()) {
                     SoulbeetWorkScheduler.enqueueManualPins(this@SoulbeetApplication, onlyIfIdle = true)
@@ -210,6 +211,14 @@ class SoulbeetApplication : Application() {
             )
         }
         client
+    }.onFailure { error ->
+        if (error is CancellationException) throw error
+        // Avoid logging credentials or paths from native errors.
+        val reason = when (error) {
+            is org.soulbeet.core.FfiException.Migration -> error.detail
+            else -> error.javaClass.simpleName
+        }
+        android.util.Log.e("SoulbeetBoot", "Could not open the saved library ($reason)")
     }.getOrNull()
 
     companion object {

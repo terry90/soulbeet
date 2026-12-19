@@ -25,6 +25,14 @@ This page covers running Soulbeet (server/web, desktop app, and Android app) fro
    python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import lib/soulbeet/tests/sonic
    ```
 
+### Testing upgrades
+
+Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.
+
+Run `bash scripts/check-upgrades.sh` from a checkout with release tags. To check a specific earlier build as well, pass its commit or tag, for example `bash scripts/check-upgrades.sh v1.0.0-beta-1`. The script reads the earlier SQL from Git, creates populated temporary databases, runs the current server and client startup migrations, then reopens both databases and verifies the saved data. CI also checks the pull request base or previous main branch revision.
+
+For changes to stored data, add a test that writes the old format and reads it through the current application. Include settings and saved files when relevant. On Android, install the new APK over a populated earlier build and check Library and playback after a restart. Clearing app storage would skip the upgrade.
+
 ### Local Sonic analysis development overrides
 
 When running the server outside the `:full` container, point Soulbeet at a local Sonic checkout/venv and model using environment overrides:
