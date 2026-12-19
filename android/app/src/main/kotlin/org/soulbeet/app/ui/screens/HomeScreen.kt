@@ -59,6 +59,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -93,20 +94,17 @@ fun HomeScreen(
         partitionDiscoverMixes(state.contextualMixes)
     }
 
+    val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
+        errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-            ),
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // 1. Jump Back In 2x3 Compact Grid

@@ -170,7 +170,9 @@ Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak 
 
 The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-module Gradle project wrapping the same Rust `client-core` engine.
 
-Tap the progress bar in the mini-player or Now Playing to jump to a point in the song. Drag to preview a time and lift your finger to seek. Swipe across the mini-player's song title to change tracks, or tap the title to open Now Playing.
+The Android mini-player floats above the tabs and takes its color from the cover. Swipe across the song title to change tracks, or tap it to open Now Playing.
+
+Tap the line below the title to jump within a song. Drag to see the elapsed time and song length, then lift your finger to seek. The progress bar in Now Playing works the same way.
 
 Downloaded songs seek on the phone. For streamed songs, Android reuses buffered audio and can request missing ranges from a completed Navidrome conversion. The player shares 12 MiB of memory across recent streams, up to 6 MiB each, so seeking can also reuse the start of upcoming songs. This temporary buffer does not save songs for offline listening.
 

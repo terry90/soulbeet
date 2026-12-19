@@ -114,6 +114,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -197,21 +198,18 @@ fun LibraryScreen(
             }
     }
 
+    val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
+        errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-        ),
+        contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 1. Pinned Offline Only Switch + Cache Disk Budget Meter

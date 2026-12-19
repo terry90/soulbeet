@@ -130,6 +130,7 @@ import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedLabel
@@ -275,12 +276,7 @@ fun DiscoverScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-        ),
+        contentPadding = bottomContentPadding.tabListPadding(),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         // Consolidated Discover Header

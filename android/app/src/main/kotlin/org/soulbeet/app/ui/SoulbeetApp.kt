@@ -2,6 +2,8 @@ package org.soulbeet.app.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,17 +15,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
@@ -58,14 +68,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -93,6 +116,8 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
+import org.soulbeet.app.ui.components.MiniPlayerGap
+import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
@@ -246,6 +271,38 @@ fun SoulbeetApp(
 }
 
 @Composable
+internal fun StudioScaffold(
+    topBar: @Composable () -> Unit,
+    floatingBar: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val canvas = LocalSoulbeetColors.current.canvas
+    val direction = LocalLayoutDirection.current
+    Column(Modifier.fillMaxSize().background(canvas)) {
+        // Navigation stays outside the scrolling viewport. Only the end of each list clears the player.
+        Scaffold(
+            modifier = Modifier.weight(1f),
+            containerColor = canvas,
+            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+            topBar = topBar,
+            bottomBar = floatingBar,
+        ) { padding ->
+            Box(
+                Modifier.padding(
+                    start = padding.calculateStartPadding(direction),
+                    top = padding.calculateTopPadding(),
+                    end = padding.calculateEndPadding(direction),
+                ),
+            ) {
+                content(PaddingValues(bottom = padding.calculateBottomPadding()))
+            }
+        }
+        bottomBar()
+    }
+}
+
+@Composable
 private fun MainStudioShell(
     state: AppUiState,
     vibeStudioState: org.soulbeet.app.data.VibeStudioUiState,
@@ -307,8 +364,7 @@ private fun MainStudioShell(
         }
     }
 
-    Scaffold(
-        containerColor = colors.canvas,
+    StudioScaffold(
         topBar = {
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
@@ -327,11 +383,9 @@ private fun MainStudioShell(
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
             )
         },
-        bottomBar = {
+        floatingBar = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvas),
+                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
                 if (state.pendingDrop != null) {
                     UndoDropSnackbar(
@@ -343,7 +397,7 @@ private fun MainStudioShell(
                     val notice = state.notice
                     Surface(
                         onClick = viewModel::dismissNotice,
-                        color = if (notice.isError) colors.crimsonSurface else colors.surfaceHigh,
+                        color = if (notice.isError) colors.crimsonSurface.compositeOver(colors.canvas) else colors.surfaceHigh,
                         shape = SoulbeetShapes.md,
                         border = BorderStroke(
                             1.dp,
@@ -386,10 +440,12 @@ private fun MainStudioShell(
                                 viewModel.toggleStarTrack(id, pb.isStarred)
                             }
                         },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 }
-
+            }
+        },
+        bottomBar = {
+            Column {
                 HorizontalDivider(color = colors.borderSubtle)
 
                 SoulbeetBottomNavigationBar(
@@ -399,13 +455,8 @@ private fun MainStudioShell(
                 )
             }
         },
-    ) { innerPadding ->
-        val contentPadding = PaddingValues(0.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+    ) { contentPadding ->
+        Box(Modifier.fillMaxSize()) {
             when (state.selectedTab) {
                 AppTab.HOME -> {
                     val quickPlayLabel = stringResource(R.string.android_home_quick_play)
@@ -1400,6 +1451,19 @@ private fun SoulbeetTopAppBar(
     }
 }
 
+private val MiniPlayerSecondary = Color(0xFFEDE6F5)
+
+internal fun miniPlayerGradient(tint: Color, surface: Color): List<Color> {
+    var strength = 0.41f
+    var start = tint.copy(alpha = strength).compositeOver(surface)
+    val limit = (MiniPlayerSecondary.luminance() + 0.05f) / 4.65f - 0.05f
+    while (strength > 0.19f && start.luminance() > limit) {
+        strength -= 0.01f
+        start = tint.copy(alpha = strength).compositeOver(surface)
+    }
+    return listOf(start, tint.copy(alpha = 0.19f).compositeOver(surface))
+}
+
 @Composable
 internal fun FloatingMiniPlayer(
     state: AppUiState,
@@ -1423,22 +1487,47 @@ internal fun FloatingMiniPlayer(
     val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
     val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
-    Surface(
-        modifier = modifier
+    var swatch by remember(artAuthority, pb.coverArtId?.trim()) { mutableStateOf(Color.Unspecified) }
+    val tint = animateColorAsState(
+        targetValue = if (swatch == Color.Unspecified) colors.surface else swatch,
+        animationSpec = tween(360),
+        label = "mini-player artwork",
+    )
+    val borderColor = if (isRemote) colors.leafText.copy(alpha = 0.45f) else colors.borderDefault
+    val horizontalMargin = if (LocalConfiguration.current.screenWidthDp <= 375) 12.dp else 24.dp
+    var playerHeightPx by remember { mutableIntStateOf(0) }
+
+    Box(
+        modifier
             .fillMaxWidth()
-            .clip(SoulbeetShapes.md),
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(
-            1.dp,
-            if (isRemote) colors.leafText.copy(alpha = 0.45f) else colors.borderDefault,
-        ),
+            .padding(horizontal = horizontalMargin),
     ) {
-        Column {
+        Surface(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(bottom = MiniPlayerGap)
+                .testTag("MiniPlayerCard"),
+            shape = SoulbeetShapes.lg,
+            color = colors.surface,
+            shadowElevation = 5.dp,
+            border = BorderStroke(1.dp, borderColor),
+        ) {
+            Box(
+                Modifier.fillMaxSize().drawWithCache {
+                    val brush = Brush.linearGradient(
+                        colors = miniPlayerGradient(tint.value, colors.surface),
+                        end = Offset(size.width, size.width * 0.4f),
+                    )
+                    onDrawBehind { drawRect(brush) }
+                },
+            )
+        }
+        Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
             if (controlledDevice != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                         .background(colors.leafSurface)
                         .clickable(role = Role.Button, onClick = onOpenConnect)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1484,23 +1573,10 @@ internal fun FloatingMiniPlayer(
                 HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
             }
 
-            Box {
-                PlaybackSeekBar(
-                    trackId = pb.currentTrackId,
-                    deviceId = controlledDevice?.deviceId,
-                    playbackPositionMs = playbackPositionMs,
-                    durationMs = pb.durationMs,
-                    bufferedPositionMs = pb.bufferedPositionMs,
-                    onSeekTo = onSeekTo,
-                    compact = true,
-                )
-                SeamLightBar(active = pb.isBuffering || state.activeAcquisitionsCount > 0)
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
+                    .heightIn(min = 50.dp)
                     .pointerInput(pb.currentTrackId, controlledDevice?.deviceId) {
                         var drag = Offset.Zero
                         detectDragGestures(
@@ -1516,7 +1592,7 @@ internal fun FloatingMiniPlayer(
                         )
                     }
                     .clickable(onClick = onExpand)
-                    .padding(horizontal = 10.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrackArtwork(
@@ -1524,7 +1600,9 @@ internal fun FloatingMiniPlayer(
                     artAuthority = artAuthority,
                     fallbackTitle = pb.title.ifBlank { controlledDevice?.name ?: "Soulbeet" },
                     size = 44.dp,
+                    modifier = Modifier.testTag("MiniPlayerArtwork"),
                     shape = SoulbeetShapes.xs,
+                    onArtworkTint = { swatch = it },
                 )
 
                 Spacer(modifier = Modifier.width(10.dp))
@@ -1559,7 +1637,7 @@ internal fun FloatingMiniPlayer(
                                 }
                             },
                             style = type.bodySm,
-                            color = colors.textSecondary,
+                            color = MiniPlayerSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -1596,7 +1674,7 @@ internal fun FloatingMiniPlayer(
                 if (!state.config.offlineOnly) {
                     IconButton(
                         onClick = onOpenConnect,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
@@ -1604,7 +1682,7 @@ internal fun FloatingMiniPlayer(
                             tint = when {
                                 isRemote -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
-                                else -> colors.textMuted
+                                else -> MiniPlayerSecondary
                             },
                             modifier = Modifier.size(20.dp),
                         )
@@ -1634,7 +1712,7 @@ internal fun FloatingMiniPlayer(
                                 contentDescription = stringResource(
                                     if (pb.isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
                                 ),
-                                tint = if (pb.isStarred) colors.accentText else colors.textMuted,
+                                tint = if (pb.isStarred) colors.accentText else MiniPlayerSecondary,
                             )
                         }
                     }
@@ -1653,11 +1731,24 @@ internal fun FloatingMiniPlayer(
                         contentDescription = stringResource(
                             if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
                         ),
-                        tint = colors.leafText,
+                        tint = MiniPlayerMint,
                         modifier = Modifier.size(28.dp),
                     )
                 }
             }
+            PlaybackSeekBar(
+                trackId = pb.currentTrackId,
+                deviceId = controlledDevice?.deviceId,
+                playbackPositionMs = playbackPositionMs,
+                durationMs = pb.durationMs,
+                bufferedPositionMs = pb.bufferedPositionMs,
+                onSeekTo = onSeekTo,
+                miniPlayerHeightPx = playerHeightPx,
+            )
         }
+        SeamLightBar(
+            active = pb.isBuffering || state.activeAcquisitionsCount > 0,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 }

@@ -102,6 +102,7 @@ import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -263,12 +264,7 @@ fun SearchScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 8.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-            ),
+            contentPadding = bottomContentPadding.tabListPadding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (state.searchQuery.isBlank()) {

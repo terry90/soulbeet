@@ -7,15 +7,17 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,14 +28,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,10 +47,12 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
 private val ThumbSize = 14.dp
+internal val MiniPlayerMint = Color(0xFF65FFC5)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,7 +63,7 @@ internal fun PlaybackSeekBar(
     durationMs: Long,
     onSeekTo: (Long) -> Unit,
     bufferedPositionMs: Long = 0L,
-    compact: Boolean = false,
+    miniPlayerHeightPx: Int? = null,
     details: @Composable (Long) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
@@ -71,45 +79,84 @@ internal fun PlaybackSeekBar(
     val totalTime = remember(duration) { FormattingUtils.formatDurationMs(duration) }
     val elapsed = remember(positionMs / 1_000L) { FormattingUtils.formatDurationMs(positionMs) }
 
+    val compact = miniPlayerHeightPx != null
+    val thumbSize = if (compact) 10.dp else ThumbSize
+    val railColor = if (compact) MiniPlayerMint else colors.leafSolid
+    // Include the gap below the card in the hit area, but center the line inside the visible 30 dp.
+    val rail = if (compact) Modifier.offset(y = -MiniPlayerGap / 2) else Modifier
+    var focused by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 0.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (compact) 12.dp else 0.dp)
+                .height(if (compact) 44.dp else 48.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            if (compact) SeekTime(elapsed.padStart(totalTime.length))
-            Box(Modifier.weight(1f).height(48.dp), contentAlignment = Alignment.Center) {
-                Slider(
-                    value = positionMs.toFloat(),
-                    enabled = enabled,
-                    valueRange = 0f..range,
-                    onValueChange = { if (enabled) seek(it.roundToLong().coerceIn(0L, duration)) },
-                    thumb = { SoulbeetSliderThumb(if (enabled) colors.leafGlow else colors.textMuted) },
-                    track = {
-                        SoulbeetSliderTrack(
-                            fraction = positionMs / range,
-                            activeColor = colors.leafSolid,
-                            inactiveColor = colors.textMuted.copy(alpha = 0.65f),
-                            bufferedFraction = bufferedPositionMs / range,
-                            bufferedColor = colors.leafSolid.copy(alpha = 0.38f),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().semantics { stateDescription = "$elapsed / $totalTime" },
+            Slider(
+                value = positionMs.toFloat(),
+                enabled = enabled,
+                valueRange = 0f..range,
+                onValueChange = { if (enabled) seek(it.roundToLong().coerceIn(0L, duration)) },
+                thumb = {
+                    if (compact) {
+                        // Material places short thumbs at the top of its minimum-height slot.
+                        Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
+                            SoulbeetSliderThumb(
+                                color = if (enabled) MiniPlayerMint else colors.textMuted,
+                                modifier = rail.testTag("MiniPlayerThumb"),
+                                size = thumbSize,
+                            )
+                        }
+                    } else {
+                        SoulbeetSliderThumb(if (enabled) colors.leafGlow else colors.textMuted)
+                    }
+                },
+                track = {
+                    SoulbeetSliderTrack(
+                        fraction = positionMs / range,
+                        activeColor = railColor,
+                        inactiveColor = colors.textMuted.copy(alpha = 0.65f),
+                        bufferedFraction = bufferedPositionMs / range,
+                        bufferedColor = railColor.copy(alpha = 0.38f),
+                        modifier = if (compact) rail.testTag("MiniPlayerRail") else Modifier,
+                        thickness = if (compact) 3.dp else 4.dp,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { stateDescription = "$elapsed / $totalTime" },
+            )
+            // Leave accessibility to Slider and reserve only this row for touch seeking.
+            if (enabled) {
+                Box(
+                    Modifier.matchParentSize()
+                        .systemGestureExclusion()
+                        .pointerInput(trackId, deviceId, rtl, thumbSize) {
+                            detectSeekGestures(rtl, thumbSize, onPreview = { preview = it }) { fraction ->
+                                seek((fraction * latestDuration.toDouble()).roundToLong())
+                            }
+                        },
                 )
-                // Leave accessibility to Slider and reserve only this row for touch seeking.
-                if (enabled) {
-                    Box(
-                        Modifier.matchParentSize()
-                            .systemGestureExclusion()
-                            .pointerInput(trackId, deviceId, rtl) {
-                                detectSeekGestures(rtl, onPreview = { preview = it }) { fraction ->
-                                    seek((fraction * latestDuration.toDouble()).roundToLong())
-                                }
-                            },
+            }
+            if (miniPlayerHeightPx != null && enabled && (preview != null || focused)) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).offset {
+                        IntOffset(0, -miniPlayerHeightPx - 8.dp.roundToPx())
+                    },
+                    color = colors.surfaceHigh,
+                    shape = SoulbeetShapes.sm,
+                    shadowElevation = 4.dp,
+                ) {
+                    Text(
+                        text = "$elapsed / $totalTime",
+                        style = LocalSoulbeetTypography.current.monoXs,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     )
                 }
             }
-            if (compact) SeekTime(totalTime)
         }
         details(positionMs)
     }
@@ -117,10 +164,11 @@ internal fun PlaybackSeekBar(
 
 private suspend fun PointerInputScope.detectSeekGestures(
     rtl: Boolean,
+    thumbSize: Dp,
     onPreview: (Float?) -> Unit,
     onCommit: (Float) -> Unit,
 ) {
-    val radius = ThumbSize.toPx() / 2f
+    val radius = thumbSize.toPx() / 2f
     fun fraction(x: Float): Float {
         val span = (size.width - 2f * radius).coerceAtLeast(1f)
         val progress = ((x - radius) / span).coerceIn(0f, 1f)
@@ -154,21 +202,10 @@ private suspend fun PointerInputScope.detectSeekGestures(
 }
 
 @Composable
-private fun SeekTime(time: String) {
-    Text(
-        text = time,
-        style = LocalSoulbeetTypography.current.monoXs,
-        color = LocalSoulbeetColors.current.textSecondary,
-        maxLines = 1,
-        softWrap = false,
-    )
-}
-
-@Composable
-internal fun SoulbeetSliderThumb(color: Color) {
+internal fun SoulbeetSliderThumb(color: Color, modifier: Modifier = Modifier, size: Dp = ThumbSize) {
     Box(
-        modifier = Modifier
-            .size(ThumbSize)
+        modifier = modifier
+            .size(size)
             .clip(CircleShape)
             .background(color),
     )
@@ -181,13 +218,15 @@ internal fun SoulbeetSliderTrack(
     inactiveColor: Color,
     bufferedFraction: Float = 0f,
     bufferedColor: Color = Color.Unspecified,
+    modifier: Modifier = Modifier,
+    thickness: Dp = 4.dp,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val clampedBuffered = bufferedFraction.coerceIn(0f, 1f)
     Canvas(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(4.dp),
+            .height(thickness),
     ) {
         val isRtl = layoutDirection == LayoutDirection.Rtl
         val y = size.height / 2f

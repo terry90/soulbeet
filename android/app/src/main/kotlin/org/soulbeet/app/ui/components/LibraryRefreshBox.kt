@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -35,6 +36,7 @@ internal fun LibraryRefreshBox(
     libraryOpenFailed: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    errorBottomPadding: Dp = 24.dp,
     pullState: PullToRefreshState = rememberPullToRefreshState(),
     content: @Composable () -> Unit,
 ) {
@@ -56,7 +58,10 @@ internal fun LibraryRefreshBox(
             val colors = LocalSoulbeetColors.current
             val type = LocalSoulbeetTypography.current
             Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = errorBottomPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {

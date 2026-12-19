@@ -1,25 +1,39 @@
 package org.soulbeet.app.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +44,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.media.MediaPlaybackUiState
@@ -110,8 +126,7 @@ class PlaybackSeekBarTest {
         }
     }
 
-    @Test
-    fun miniPlayerSeeksOnItsBarAndKeepsTitleSwipeAndTapActions() {
+    private fun showMiniPlayer(width: Dp = 390.dp): List<String> {
         val actions = mutableListOf<String>()
         val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Test song", durationMs = 180_000L)
         compose.setContent {
@@ -121,15 +136,115 @@ class PlaybackSeekBarTest {
                     playbackPositionMs = position,
                     artAuthority = "test",
                     onExpand = { actions.add("expand") },
-                    onOpenConnect = {},
-                    onTogglePlayPause = {},
+                    onOpenConnect = { actions.add("connect") },
+                    onTogglePlayPause = { actions.add("play") },
                     onSkipNext = { actions.add("next") },
                     onSkipPrevious = { actions.add("previous") },
                     onSeekTo = { seeks.add(it) },
-                    onContextAction = {},
+                    onContextAction = { actions.add("favorite") },
+                    modifier = Modifier.width(width).padding(top = 96.dp),
                 )
             }
         }
+        return actions
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun miniPlayerCentersTheRailBetweenArtworkAndCardEdge() {
+        showMiniPlayer()
+        fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val card = bounds("MiniPlayerCard")
+        val art = bounds("MiniPlayerArtwork")
+        val rail = bounds("MiniPlayerRail")
+        val thumb = bounds("MiniPlayerThumb")
+        with(compose.density) {
+            assertEquals(rail.center.y, thumb.center.y, 1f)
+            assertEquals(80.dp.toPx(), card.height, 1f)
+            assertEquals(15.dp.toPx(), rail.center.y - art.bottom, 1f)
+            assertEquals(15.dp.toPx(), card.bottom - rail.center.y, 1f)
+            assertTrue(slider.fetchSemanticsNode().boundsInRoot.height >= 44.dp.roundToPx())
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun floatingCardBlocksTouchesOnItsEdgeButLeavesTheListGutterInteractive() {
+        var taps = 0
+        var inset = 0.dp
+        val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Test song", durationMs = 180_000L)
+        compose.setContent {
+            SoulbeetTheme {
+                StudioScaffold(
+                    topBar = {},
+                    floatingBar = {
+                        FloatingMiniPlayer(
+                            state = AppUiState(playback = playback),
+                            playbackPositionMs = position,
+                            artAuthority = "test",
+                            onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                            onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
+                        )
+                    },
+                    bottomBar = { Spacer(Modifier.fillMaxWidth().height(64.dp).testTag("navigation")) },
+                ) { padding ->
+                    inset = padding.calculateBottomPadding()
+                    LazyColumn(Modifier.fillMaxSize().testTag("songs"), contentPadding = padding) {
+                        item { Box(Modifier.fillMaxWidth().height(1_000.dp).clickable { taps++ }) }
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val card = bounds("MiniPlayerCard")
+        val songs = bounds("songs")
+        assertEquals(94.dp, inset)
+        assertEquals(bounds("navigation").top, songs.bottom, 1f)
+        assertTrue(songs.top < card.top && songs.bottom > card.bottom)
+        val y = card.top + with(compose.density) { 65.dp.toPx() }
+        compose.onRoot().performTouchInput { click(Offset(card.left + 6.dp.toPx(), y)) }
+        compose.runOnIdle { assertEquals(0, taps) }
+        compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), y)) }
+        compose.runOnIdle { assertEquals(1, taps) }
+    }
+
+    @Test
+    fun draggingTheVisibleRailShowsTimeUntilReleaseAndSeeksOnce() {
+        val actions = showMiniPlayer()
+        val rail = compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true)
+        val total = FormattingUtils.formatDurationMs(duration.value)
+        compose.onNodeWithText(total, substring = true).assertDoesNotExist()
+        rail.performTouchInput {
+            down(percentOffset(0.25f, 0.5f))
+            moveTo(center)
+        }
+        val preview = shownMs
+        assertTrue(preview in 88_000L..92_000L)
+        compose.onNodeWithText("${FormattingUtils.formatDurationMs(preview)} / $total").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(seeks.isEmpty()) }
+        rail.performTouchInput { up() }
+        compose.onNodeWithText(total, substring = true).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(preview), seeks)
+            assertTrue(actions.isEmpty())
+        }
+    }
+
+    @Test
+    fun narrowMiniPlayerControlsDoNotSeekOrExpand() {
+        val actions = showMiniPlayer(width = 320.dp)
+        for (description in listOf("Connect devices", "Favorite", "Play")) {
+            compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf("connect", "favorite", "play"), actions)
+            assertTrue(seeks.isEmpty())
+        }
+    }
+
+    @Test
+    fun miniPlayerSeeksOnItsBarAndKeepsTitleSwipeAndTapActions() {
+        val actions = showMiniPlayer()
         slider.performTouchInput { swipe(percentOffset(0.25f, 0.5f), percentOffset(0.75f, 0.5f)) }
         slider.performTouchInput { click(center) }
         compose.runOnIdle {
