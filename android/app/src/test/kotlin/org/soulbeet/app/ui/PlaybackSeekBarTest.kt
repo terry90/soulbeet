@@ -349,7 +349,12 @@ class PlaybackSeekBarTest {
             }
         }
         val before = compose.onNodeWithTag("lastItem").fetchSemanticsNode().positionInRoot.y
-        slider.performTouchInput { swipe(center, center - Offset(0f, 70.dp.toPx())) }
+        slider.performTouchInput {
+            down(center)
+            moveTo(center + Offset(10.dp.toPx(), -18.dp.toPx()))
+            moveTo(center + Offset(10.dp.toPx(), -70.dp.toPx()))
+            up()
+        }
         val after = compose.onNodeWithTag("lastItem").fetchSemanticsNode().positionInRoot.y
         assertTrue(after < before)
         compose.runOnIdle { assertTrue(seeks.isEmpty()) }

@@ -212,7 +212,7 @@ private suspend fun PointerInputScope.detectSeekGestures(
                         if (!change.pressed) break
                         continue
                     }
-                    seeking = abs(delta.x) > viewConfiguration.touchSlop
+                    seeking = abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) >= abs(delta.y)
                 }
                 val value = fraction(change.position.x)
                 if (!change.pressed) {
