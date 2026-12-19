@@ -161,7 +161,7 @@ Change tracks twice and return twice, then restart the app. Check the queue, pla
 
 Run `./gradlew :app:testDebugUnitTest --tests '*NowPlayingSmallScreenComposeTest' --tests '*PlaybackSeekBarTest' --tests '*LocalizationOverflowComposeTest'` in `android/`. Set `SOULBEET_SCREENSHOT_DIR` to an absolute directory to save the full player test windows.
 
-Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. The usable area can be noticeably smaller than the screen.
+Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. With three-button navigation on the side, tap the center of the gear and verify that Settings opens.
 
 Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no song, only the tabs should remain.
 
