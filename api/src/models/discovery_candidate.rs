@@ -4,7 +4,7 @@ use shared::recommendation::Candidate;
 #[cfg(feature = "server")]
 use crate::db::DB;
 #[cfg(feature = "server")]
-use shared::recommendation::{artist_drop_factor, KnownMusic};
+use shared::recommendation::{artist_drop_factor, DiscoveryProfile, KnownMusic};
 #[cfg(feature = "server")]
 use uuid::Uuid;
 
@@ -45,6 +45,18 @@ impl From<DiscoveryCandidateRow> for Candidate {
             culture_bucket: None,
         }
     }
+}
+
+/// Replace the multiplier applied at generation time, including after a keep or expiry.
+#[cfg(feature = "server")]
+fn current_score(
+    feedback: &KnownMusic,
+    artist: &str,
+    score: f64,
+    stored_factor: f64,
+) -> Option<f64> {
+    let factor = artist_drop_factor(feedback.artist_drops(artist))?;
+    Some(score * (factor / stored_factor))
 }
 
 #[cfg(feature = "server")]
@@ -117,14 +129,13 @@ impl DiscoveryCandidateRow {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        // A pool can outlive a drop, keep or expiry. Replace its old multiplier
-        // before selecting a page so suppressed rows never consume a slot.
+        // Suppressed artists must not consume a page slot.
         let feedback = super::discovery_history::artist_feedback_in(db, user_id).await?;
         let mut candidates: Vec<Candidate> = rows
             .into_iter()
             .filter_map(|mut row| {
-                let factor = artist_drop_factor(feedback.artist_drops(&row.artist))?;
-                row.score *= factor / row.artist_drop_factor;
+                row.score =
+                    current_score(&feedback, &row.artist, row.score, row.artist_drop_factor)?;
                 Some(row.into())
             })
             .collect();
@@ -220,24 +231,49 @@ pub fn score_lookup_key(artist: &str, title: &str, profile: &str) -> (String, St
 pub async fn scores_for_user_in(
     db: &sqlx::SqlitePool,
     user_id: &str,
-) -> Result<std::collections::HashMap<(String, String, String), f64>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, String, String, f64)>(
-        "SELECT artist, track, profile, score
+) -> Result<std::collections::HashMap<(String, String, String), f64>, String> {
+    let rows = sqlx::query_as::<_, (String, String, String, f64, f64)>(
+        "SELECT artist, track, profile, score, artist_drop_factor
          FROM discovery_candidates
          WHERE user_id = ?
-         ORDER BY created_at DESC, score DESC",
+         ORDER BY created_at DESC, score / artist_drop_factor DESC",
     )
     .bind(user_id)
     .fetch_all(db)
-    .await?;
+    .await
+    .map_err(|e| e.to_string())?;
 
+    let feedback = super::discovery_history::artist_feedback_in(db, user_id).await?;
     let mut scores = std::collections::HashMap::with_capacity(rows.len());
-    for (artist, track, profile, score) in rows {
+    for (artist, track, profile, score, stored_factor) in rows {
+        // Missing scores get the median in triage. Give suppressed tracks zero
+        // while leaving staged music available for the listener's decision.
+        let score = current_score(&feedback, &artist, score, stored_factor).unwrap_or(0.0);
         if !score.is_finite() {
             continue;
         }
         let key = score_lookup_key(&artist, &track, &profile);
         scores.entry(key).or_insert(score);
+    }
+    // A successful pool refresh can remove candidates that are still staged.
+    if feedback
+        .dropped_artists
+        .values()
+        .any(|&n| artist_drop_factor(n).is_none())
+    {
+        for track in
+            super::discovery_playlist::DiscoveryTrackRow::pending_for_user_in(db, user_id).await?
+        {
+            if !track.is_seasonal()
+                && DiscoveryProfile::NAMES.contains(&track.profile.trim())
+                && artist_drop_factor(feedback.artist_drops(&track.artist)).is_none()
+            {
+                scores.insert(
+                    score_lookup_key(&track.artist, &track.title, &track.profile),
+                    0.0,
+                );
+            }
+        }
     }
     Ok(scores)
 }

@@ -928,8 +928,10 @@ mod tests {
 
     #[tokio::test]
     async fn cached_candidates_follow_drops_and_keeps_without_applying_penalties_twice() {
+        use crate::models::discovery_candidate::{score_lookup_key, scores_for_user_in};
+
         let db = test_db::migrated().await;
-        crate::core::folder_of(&db, "alice").await;
+        let folder_id = crate::core::folder_of(&db, "alice").await;
         let record = |artist, title| {
             DiscoveryRejectionRow::record_in(
                 &db,
@@ -960,16 +962,38 @@ mod tests {
         .await
         .unwrap();
         let pool = |limit| DiscoveryCandidateRow::get_unused_in(&db, "alice", "Balanced", limit);
+        let scores = || scores_for_user_in(&db, "alice");
+        let fifth_key = score_lookup_key("Royksopp", "Fifth", "Balanced");
+        let other_key = score_lookup_key("Another Artist", "Other", "Balanced");
         assert_eq!(pool(1).await.unwrap()[0].score, 0.5);
+        assert_eq!(scores().await.unwrap()[&fifth_key], 0.5);
         record("Röyksopp", "Three").await.unwrap();
         assert_eq!(pool(1).await.unwrap()[0].track, "Other");
         assert_eq!(pool(2).await.unwrap()[1].score, 0.25);
+        assert_eq!(scores().await.unwrap()[&fifth_key], 0.25);
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, title, artist, album, path, folder_id, profile)
+             VALUES ('staged', 'Earlier', 'Röyksopp', 'Album', 'earlier.flac', ?, 'Balanced')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let staged_key = score_lookup_key("Röyksopp", "Earlier", "Balanced");
         record("Röyksopp", "Four").await.unwrap();
         let outage = report_of(&[], &[("ListenBrainz", "down")]);
         store_run_in(&db, "alice", "Balanced", &[], &outage)
             .await
             .unwrap();
         assert_eq!(tracks(pool(10).await.unwrap()), ["Other"]);
+        let suppressed = scores().await.unwrap();
+        assert_eq!(suppressed[&fifth_key], 0.0);
+        assert_eq!(suppressed[&staged_key], 0.0);
+        assert_eq!(suppressed[&other_key], 0.4);
+        let pending = DiscoveryTrackRow::pending_for_user_in(&db, "alice")
+            .await
+            .unwrap();
+        assert_eq!(pending[0].id, "staged");
         DiscoveryHistoryRow::update_outcome_in(
             &db,
             "alice",
@@ -983,6 +1007,10 @@ mod tests {
         let restored = pool(1).await.unwrap();
         assert_eq!(restored[0].track, "Fifth");
         assert_eq!(restored[0].score, 1.0);
+        let restored_scores = scores().await.unwrap();
+        assert_eq!(restored_scores[&fifth_key], 1.0);
+        assert!(!restored_scores.contains_key(&staged_key));
+        assert_eq!(restored_scores[&other_key], 0.4);
     }
 
     #[tokio::test]
