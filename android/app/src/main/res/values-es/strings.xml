@@ -270,6 +270,9 @@
     <string name="android_library_open_failed">No se pudo abrir tu biblioteca en este teléfono.</string>
     <string name="android_library_playing_cached_only">Solo audio guardado localmente</string>
     <string name="android_library_playlist_actions_cd">Acciones de la playlist</string>
+    <string name="android_library_refresh_done">Tu biblioteca está al día.</string>
+    <string name="android_library_refresh_failed">No se pudo actualizar tu biblioteca. Inténtalo de nuevo.</string>
+    <string name="android_library_refresh_offline">Desactiva el modo sin conexión para actualizar tu biblioteca.</string>
     <string name="android_library_remove_from_playlist">Quitar de la playlist</string>
     <string name="android_library_rename_edit">Renombrar / Editar</string>
     <string name="android_library_show_all_tracks">Mostrar las %1$d canciones</string>

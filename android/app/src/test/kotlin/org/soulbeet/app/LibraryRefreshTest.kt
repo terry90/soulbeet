@@ -108,6 +108,7 @@ class LibraryRefreshTest {
         assertEquals(1L, state.libraryTracksTotal)
         assertEquals(listOf(track), state.libraryTracks)
         assertTrue(state.notice?.isError == true)
+        assertEquals(vm.getApplication<Application>().getString(R.string.android_library_refresh_failed), state.notice?.message)
         assertFalse(state.isSyncing)
     }
 
@@ -133,5 +134,9 @@ class LibraryRefreshTest {
         runCurrent()
         assertFalse(vm.uiState.value.isSyncing)
         assertTrue(vm.uiState.value.hasLoadedLibrarySnapshot)
+        assertEquals(
+            vm.getApplication<Application>().getString(R.string.android_library_refresh_done),
+            vm.uiState.value.notice?.message,
+        )
     }
 }

@@ -4424,12 +4424,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshLibrarySnapshot()
                 }
                 if (core.isOfflineOnly()) {
-                    showNotice("Disable Offline Only to sync")
+                    showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_offline))
                     return@launch
                 }
                 pushWeatherCoordinatesToCore(core, _uiState.value.config)
                 val localeGenBefore = localeChangeGen.get()
-                val report = withContext(ioDispatcher) {
+                withContext(ioDispatcher) {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
                     SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
                 }
@@ -4438,12 +4438,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshLibrarySnapshot()
                 refreshRemoteDiscoveryData()
                 warmCoverArtInBackground(core)
-                showNotice("Synced ${report.tracksSynced} tracks · ${report.playlistsSynced} playlists")
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_done))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
                 if (sessionGen.get() == session) {
-                    showNotice("Sync error: ${err.localizedMessage ?: "unreachable"}", isError = true)
+                    android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
+                    showNotice(
+                        LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
+                        isError = true,
+                    )
                 }
             } finally {
                 if (sessionGen.get() == session) _uiState.update { it.copy(isSyncing = false) }

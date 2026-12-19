@@ -1822,6 +1822,24 @@
     "context": "Empty tracks state in Offline Only mode",
     "android": "app"
   },
+  "android_library_refresh_done": {
+    "slot": "android_status",
+    "max_chars": 90,
+    "context": "Library refresh completed, including when nothing changed",
+    "android": "app"
+  },
+  "android_library_refresh_failed": {
+    "slot": "android_status",
+    "max_chars": 90,
+    "context": "Library refresh failed",
+    "android": "app"
+  },
+  "android_library_refresh_offline": {
+    "slot": "android_status",
+    "max_chars": 90,
+    "context": "Manual refresh in offline only mode",
+    "android": "app"
+  },
   "android_library_open_failed": {
     "slot": "android_empty_state",
     "max_chars": 90,
