@@ -21,7 +21,9 @@ Discovery starts from the songs you played, starred, or rated 4 or 5 stars in Na
 
 Across Web, Desktop, and Android, Discover is organized into four modes: **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**.
 
-Mixes, radio and Endless share a copy of each listener's Navidrome library on the server. After 30 seconds, the next request starts a background update. At 45 seconds, requests wait for new results before using the song list. This keeps changes made directly in Navidrome, including library access and ratings, from going unnoticed during a long listening session.
+Mixes, radio and Endless share a copy of each listener's Navidrome library for 45 seconds. The first request after expiry reads the library again. Concurrent requests share a successful read. If the song list and metadata are unchanged, existing mix plans can still be reused. Library and rating changes reported to Soulbeet clear the cache immediately.
+
+When a linked library cannot be read, the server reports a failed refresh. Desktop and Android keep the previous mixes, pins and downloaded tracks until they receive a complete list.
 
 ### Play a Mood
 
