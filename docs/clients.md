@@ -1,6 +1,6 @@
 # Clients
 
-Soulbeet ships three client surfaces backed by your Soulbeet server and Navidrome library: the Web Studio Player, the native Desktop app (Linux and Windows), and the Android + Android Auto app.
+Soulbeet ships three client surfaces backed by your Soulbeet server and Navidrome library: the Web Studio Player, the native Desktop app (Linux, macOS, and Windows), and the Android + Android Auto app.
 
 The Desktop and Android apps both embed `lib/client-core`, an offline-first Rust engine that mirrors your library into local SQLite (WAL mode with FTS5 full-text search), manages an LRU audio and artwork cache (`Smart Auto`, `LosslessFlac`, `CellularOpus160`, or custom Navidrome transcode profiles), queues offline ratings and scrobbles in a mutation outbox, and connects to Soulbeet Connect.
 
@@ -85,7 +85,7 @@ From Studio Search, clicking play on a track you do not yet own runs the 1-tap A
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
 
-## Native Desktop App (Linux & Windows)
+## Native Desktop App (Linux, macOS & Windows)
 
 The desktop client (`desktop/`) is a native offline-first studio player built with `dioxus-desktop` and the shared UI components, with custom frameless Midnight Studio window chrome on Linux.
 
@@ -95,8 +95,9 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 - **Discover Studio & offline Track Sound Profile:** Includes all four Discover modes (**For You**, **Play a Mood**, **Living Mixes**, **Your Sound**) plus **Sound Profile & Similar** (`Sounds Like This` and `Drift From Here`), with automatic offline fallback powered by `client-core`'s synced neighbor graph and local SQLite metadata.
 - **In-process `client-core`:** Local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Endless playback and track similarity, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
 - **Audio engine (`libmpv`):** Runs `libmpv2` on a dedicated worker thread with gapless next-track preloading (`gapless-audio=yes`, `prefetch-playlist=yes`), ReplayGain loudness normalization (`Track`, `Album`, or `Off`), and live decoder telemetry (codec, sample rate, format, bitrate).
-- **OS media controls (`souvlaki`):** Integrates with Linux MPRIS2 over D-Bus and Windows SMTC for hardware media keys, lock screen controls, and desktop notifications.
+- **OS media controls (`souvlaki`):** Integrates with Linux MPRIS2 over D-Bus, macOS Now Playing (MediaPlayer framework), and Windows SMTC for hardware media keys, lock screen controls, and desktop notifications.
 - **Floating Mini-Player:** Frameless, always-on-top `360x110` secondary window with drag handle, artwork, mono codec badge, transport controls, star toggle, context-aware Discovery Keep / Drop buttons, and a seekable progress rail.
+- **macOS menu bar:** An app menu with Mini Player (`Shift+Cmd+M`), Edit (copy and paste), and Quit (`Cmd+Q`), plus a menu bar status item with Play/Pause, Next, Previous, Mini Player, Show Soulbeet, and Quit.
 
 ### 3-way Setup & offline cache
 
@@ -141,6 +142,8 @@ Package a self-contained single-file Linux Flatpak bundle (uses `org.gnome.Platf
 ```bash
 ./desktop/packaging/build-linux-flatpak.sh
 ```
+
+On macOS, build `Soulbeet.app` from source with `desktop/packaging/macos/build-app-bundle.sh` (it needs Homebrew `mpv`; see [development.md](development.md)). There is no prebuilt macOS release.
 
 Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak bundle (`soulbeet-<tag>-linux-x86_64.flatpak`), Android APK, and Windows (`soulbeet-<tag>-windows-x86_64.zip`, bundled with `libmpv-2.dll`) binaries are attached to every GitHub Release alongside `SHA256SUMS.txt`.
 

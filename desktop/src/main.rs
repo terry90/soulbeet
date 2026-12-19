@@ -1,9 +1,9 @@
-//! Soulbeet Desktop Studio: native offline-first Linux & Windows music player.
+//! Soulbeet Desktop Studio: native offline-first Linux, macOS & Windows music player.
 //!
 //! Combines `dioxus-desktop`, in-process `client-core` (local SQLite mirror + FTS5 + offline
 //! LRU cache + mutation outbox + Connect WS), native `libmpv` (gapless + ReplayGain + live
-//! audio telemetry), `souvlaki` (Linux MPRIS2 / Windows SMTC), and the floating `360×110px`
-//! always-on-top Mini-Player window.
+//! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaPlayer Now Playing / Windows SMTC),
+//! and the floating `360×110px` always-on-top Mini-Player window.
 
 mod assets;
 mod audio_mpv;
@@ -15,6 +15,9 @@ mod mini_player;
 mod vibe_api;
 mod views;
 mod window_chrome;
+
+#[cfg(any(target_os = "macos", test))]
+mod macos_menu_bar;
 
 use std::collections::HashSet;
 
@@ -48,6 +51,7 @@ fn main() {
         .unwrap_or_else(|_| EnvFilter::new("desktop=info,client_core=info,warn"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
+    // The macOS app menu is installed by `macos_menu_bar::use_macos_app_menu`.
     let cfg = Config::new()
         .with_menu(None)
         .with_window(
@@ -58,6 +62,12 @@ fn main() {
                 .with_decorations(false),
         )
         .with_background_color((15, 5, 24, 255));
+    // A left click on the menu bar status item opens its menu; it must not also raise the
+    // window ("Show Soulbeet" in that menu does that).
+    #[cfg(target_os = "macos")]
+    let cfg = cfg.with_tray_icon_show_window_on_click(false);
+    #[cfg(all(target_os = "macos", feature = "macos-smoke"))]
+    let cfg = macos_menu_bar::with_smoke_hide(cfg);
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
 }
@@ -105,6 +115,9 @@ fn DesktopLocaleEffects() -> Element {
 #[component]
 fn DesktopRoot() -> Element {
     let studio = use_desktop_studio();
+    // App menu with Quit (Cmd+Q), mounted here so it works on the setup screen too.
+    #[cfg(target_os = "macos")]
+    macos_menu_bar::use_macos_app_menu(studio);
     let cfg = studio.config.read();
     let is_configured = cfg.is_configured();
     let oled_mode = cfg.oled_mode;
@@ -126,6 +139,10 @@ fn DesktopShell() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
+    // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
+    // render: the cfg is compile time, so the hook order never changes.
+    #[cfg(target_os = "macos")]
+    macos_menu_bar::use_macos_menu_bar(studio, player);
     let cfg = studio.config.read().clone();
 
     let active_section = (studio.active_section)();

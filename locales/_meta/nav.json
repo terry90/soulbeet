@@ -146,6 +146,33 @@
     "max_chars": 18,
     "context": "Top bar pill label when no transfers are active"
   },
+  "window.menu_mini_player": {
+    "slot": "desktop_menu_item",
+    "max_chars": 24,
+    "context": "macOS app menu and menu bar item that opens or closes the floating Mini-Player"
+  },
+  "window.menu_show_app": {
+    "slot": "desktop_menu_item",
+    "max_chars": 24,
+    "context": "macOS menu bar item that brings the main window to the front",
+    "protected_terms": ["Soulbeet"]
+  },
+  "window.menu_quit": {
+    "slot": "desktop_menu_item",
+    "max_chars": 24,
+    "context": "macOS app menu and menu bar item that quits the app (Cmd+Q)",
+    "protected_terms": ["Soulbeet"]
+  },
+  "window.menu_edit": {
+    "slot": "desktop_menu_title",
+    "max_chars": 16,
+    "context": "macOS menu bar title of the Edit menu (Undo, Cut, Copy, Paste)"
+  },
+  "window.menu_window": {
+    "slot": "desktop_menu_title",
+    "max_chars": 16,
+    "context": "macOS menu bar title of the Window menu (Minimize)"
+  },
   "auth.boot_unreachable_title": {
     "slot": "page_title",
     "max_chars": 40,
