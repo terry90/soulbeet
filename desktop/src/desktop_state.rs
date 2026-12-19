@@ -7017,12 +7017,15 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
+            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
+                if let Some(nav) = &boot.navidrome {
+                    core.set_navidrome_credentials(bootstrap_credentials(nav)).await;
+                }
+                studio.bootstrap.set(Some(boot));
+            }
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {
                 tracing::warn!("outbox drain before sync failed: {err}");
-            }
-            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
-                studio.bootstrap.set(Some(boot));
             }
             let sync_result = core.sync_now(force_full).await;
             studio.sync_locale_from_core(&core, None);
@@ -7045,6 +7048,7 @@ impl DesktopStudio {
                     studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
+                    studio.refresh_outbox_counts().await;
                     let mut st = studio.sync_status.write();
                     st.syncing = false;
                     st.last_error = Some(err.to_string());
@@ -10133,6 +10137,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                                     let _ = c.enqueue_mutation(mutation).await;
                                     if !c.is_offline_only() {
                                         let _ = c.drain_outbox().await;
+                                    }
+                                    if st.is_current_core(&c) {
+                                        st.refresh_outbox_counts().await;
                                     }
                                 });
                             }

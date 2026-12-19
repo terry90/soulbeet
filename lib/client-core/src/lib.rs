@@ -135,6 +135,7 @@ impl SoulbeetCore {
             cache.clone(),
         )
         .with_locale_state(locale.clone());
+        let offline_only = Arc::new(AtomicBool::new(config.offline_only));
         let outbox = MutationOutbox::new(
             pool.clone(),
             http.clone(),
@@ -143,7 +144,8 @@ impl SoulbeetCore {
             soulbeet_auth.clone(),
             navidrome.clone(),
         )
-        .with_cache(cache.clone());
+        .with_cache(cache.clone())
+        .with_session(sync.clone(), offline_only.clone());
         let search = SearchEngine::new(
             pool.clone(),
             http.clone(),
@@ -183,7 +185,6 @@ impl SoulbeetCore {
             config.platform,
             soulbeet_auth.clone(),
         ));
-        let offline_only = Arc::new(AtomicBool::new(config.offline_only));
 
         Ok(Self {
             pool,
@@ -849,15 +850,6 @@ impl SoulbeetCore {
     }
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {
-        if self.is_offline_only() {
-            return Ok(DrainReport {
-                replayed: 0,
-                failed: 0,
-                remaining: self.outbox.pending_count().await?,
-                next_retry_at: None,
-            });
-        }
-        self.ensure_navidrome_credentials().await;
         self.outbox.drain().await
     }
 
@@ -865,28 +857,7 @@ impl SoulbeetCore {
         &self,
         cancelled: &AtomicBool,
     ) -> CoreResult<DrainReport> {
-        if self.is_offline_only() {
-            return Ok(DrainReport {
-                replayed: 0,
-                failed: 0,
-                remaining: self.outbox.pending_count().await?,
-                next_retry_at: None,
-            });
-        }
-        self.ensure_navidrome_credentials().await;
         self.outbox.drain_cancellable(cancelled).await
-    }
-
-    /// Loads the Navidrome credentials from the server bootstrap when the core has none yet.
-    /// A drain can run before the first sync of a session (for example at app start), and each
-    /// scrobble sent without credentials uses one of its retry attempts.
-    async fn ensure_navidrome_credentials(&self) {
-        if self.navidrome.read().await.is_some() {
-            return;
-        }
-        if let Err(err) = self.sync.fetch_bootstrap().await {
-            tracing::debug!("bootstrap before outbox drain failed: {err}");
-        }
     }
 
     // --- Unified Search & Android Auto ---

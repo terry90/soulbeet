@@ -50,6 +50,8 @@ struct StubState {
     fail_drop_409_permanent: AtomicBool,
     curation_log: Mutex<Vec<String>>,
     new_album_enabled: AtomicBool,
+    bootstrap_hits: AtomicUsize,
+    bootstrap_entered: Notify,
     bootstrap_returns_no_navidrome: AtomicBool,
     hide_extra_playlist: AtomicBool,
     download_returns_json_error: AtomicBool,
@@ -140,6 +142,8 @@ async fn handle_bootstrap(
     State(st): State<Arc<StubState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    st.bootstrap_hits.fetch_add(1, Ordering::SeqCst);
+    st.bootstrap_entered.notify_one();
     if !check_soulbeet_auth(&st, &headers).await {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" })));
     }
@@ -1766,35 +1770,196 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     assert!(core.list_pinned_targets().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn outbox_drain_loads_navidrome_credentials_when_the_session_has_none() {
+async fn restored_outbox(dir: &TempDir) -> (Arc<StubState>, SoulbeetCore) {
     let state = Arc::new(StubState::default());
     let base_url = start_stub_server(state.clone()).await;
-    *state.base_url.lock().await = base_url.clone();
-    let dir = TempDir::new().unwrap();
-    // A restored desktop session: the server address and the session are known, but the
-    // Navidrome credentials come only from the bootstrap.
-    let mut cfg = test_config(&dir, Some(base_url), 10_000_000);
+    let mut cfg = test_config(dir, Some(base_url), 10_000_000);
     cfg.navidrome = None;
-    let core = SoulbeetCore::init(cfg).await.unwrap();
-    core.enqueue_mutation(OutboxMutation::Scrobble {
-        song_id: "s1".into(),
+    (state, SoulbeetCore::init(cfg).await.unwrap())
+}
+
+fn queued_play(id: &str) -> OutboxMutation {
+    OutboxMutation::Scrobble {
+        song_id: id.into(),
         submission: true,
         played_at_unix: now_unix(),
-    })
-    .await
-    .unwrap();
+    }
+}
 
-    let report = core.drain_outbox().await.unwrap();
+fn queued_star(id: &str) -> OutboxMutation {
+    OutboxMutation::Star {
+        song_id: id.into(),
+        starred: true,
+        discovery_track_id: None,
+    }
+}
 
-    assert_eq!(report.replayed, 1);
-    assert_eq!(report.remaining, 0);
-    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1"]);
-    let attempts: Vec<i64> = sqlx::query_scalar("SELECT attempts FROM mutation_outbox")
-        .fetch_all(core.pool())
+#[tokio::test]
+async fn outbox_bootstrap_only_for_due_scrobbles() {
+    let dir = TempDir::new().unwrap();
+    let (state, core) = restored_outbox(&dir).await;
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 0);
+    core.enqueue_mutation(queued_star("s1")).await.unwrap();
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 1);
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+    core.enqueue_mutation(queued_play("s2")).await.unwrap();
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        core.drain_outbox_cancellable(&cancelled)
+            .await
+            .unwrap()
+            .remaining,
+        1
+    );
+    core.set_offline_only(true);
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1);
+    core.set_offline_only(false);
+    let deadline = now_unix() + 300;
+    sqlx::query("UPDATE mutation_outbox SET next_retry_at = ?")
+        .bind(deadline)
+        .execute(core.pool())
         .await
         .unwrap();
-    assert!(attempts.is_empty());
+    core.enqueue_mutation(queued_play("s2")).await.unwrap();
+    let delayed = core.drain_outbox().await.unwrap();
+    assert_eq!(delayed.remaining, 2);
+    assert_eq!(delayed.next_retry_at, Some(deadline));
+    assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn outbox_bootstrap_shared_by_concurrent_and_warm_drains() {
+    let dir = TempDir::new().unwrap();
+    let (state, core) = restored_outbox(&dir).await;
+    core.enqueue_mutation(queued_play("s1")).await.unwrap();
+    let cancel = AtomicBool::new(false);
+    let (a, b) = tokio::join!(core.drain_outbox(), core.drain_outbox_cancellable(&cancel));
+    assert_eq!(a.unwrap().replayed + b.unwrap().replayed, 1);
+    core.enqueue_mutation(queued_play("s2")).await.unwrap();
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 1);
+    assert!(core.pending_outbox().await.unwrap().is_empty());
+    assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *state.curation_log.lock().await,
+        ["scrobble:s1", "scrobble:s2"]
+    );
+}
+
+#[tokio::test]
+async fn outbox_bootstrap_interrupted_before_dispatch() {
+    for offline in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let (state, core) = restored_outbox(&dir).await;
+        core.enqueue_mutation(queued_play("s1")).await.unwrap();
+        core.enqueue_mutation(queued_star("s2")).await.unwrap();
+        let initial = core.pending_outbox().await.unwrap();
+        let cancelled = AtomicBool::new(false);
+        // The stub reads the address just before returning the credentials.
+        let hold_response = state.base_url.lock().await;
+        let (result, ()) = tokio::join!(core.drain_outbox_cancellable(&cancelled), async {
+            tokio::time::timeout(Duration::from_secs(5), state.bootstrap_entered.notified())
+                .await
+                .unwrap();
+            if offline {
+                core.set_offline_only(true);
+            } else {
+                cancelled.store(true, Ordering::SeqCst);
+            }
+            drop(hold_response);
+        });
+        assert_eq!(result.unwrap().remaining, 2);
+        assert_eq!(core.pending_outbox().await.unwrap(), initial);
+        assert!(state.curation_log.lock().await.is_empty());
+        core.set_offline_only(false);
+        assert_eq!(core.drain_outbox().await.unwrap().replayed, 2);
+        assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *state.curation_log.lock().await,
+            ["scrobble:s1", "star:s2:true"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn outbox_bootstrap_never_submits_a_discovery_preview() {
+    let dir = TempDir::new().unwrap();
+    let (state, core) = restored_outbox(&dir).await;
+    core.enqueue_mutation(queued_play("s1")).await.unwrap();
+    core.enqueue_mutation(queued_play("s2")).await.unwrap();
+    let mark_pending = |song: &'static str| {
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at)
+             VALUES (?1, ?1, 'Artist', 'Title', 'pending', 1)",
+        )
+        .bind(song)
+        .execute(core.pool())
+    };
+    mark_pending("s1").await.unwrap();
+    let hold_response = state.base_url.lock().await;
+    let (result, ()) = tokio::join!(core.drain_outbox(), async {
+        tokio::time::timeout(Duration::from_secs(5), state.bootstrap_entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(core.pending_outbox().await.unwrap().len(), 1);
+        mark_pending("s2").await.unwrap();
+        drop(hold_response);
+    });
+    assert_eq!(result.unwrap().replayed, 0);
+    assert!(core.pending_outbox().await.unwrap().is_empty());
+    assert!(state.curation_log.lock().await.is_empty());
+    assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
+    let dir = TempDir::new().unwrap();
+    let (state, mut core) = restored_outbox(&dir).await;
+    core.enqueue_mutation(queued_play("s1")).await.unwrap();
+    core.enqueue_mutation(queued_star("s1")).await.unwrap();
+    core.enqueue_mutation(queued_play("s2")).await.unwrap();
+    core.enqueue_mutation(queued_star("s3")).await.unwrap();
+    sqlx::query("UPDATE mutation_outbox SET attempts = 19 WHERE kind = 'scrobble'")
+        .execute(core.pool())
+        .await
+        .unwrap();
+    let pending = core.pending_outbox().await.unwrap()[..3].to_vec();
+    for missing in [true, false] {
+        state
+            .bootstrap_returns_no_navidrome
+            .store(missing, Ordering::SeqCst);
+        if !missing {
+            *state.accepted_auth_token.lock().await = "rotated".into();
+        }
+        let before = now_unix();
+        let report = core.drain_outbox().await.unwrap();
+        assert_eq!(report.remaining, 3);
+        assert_eq!(report.failed, 0);
+        assert!(report.next_retry_at.unwrap() > before);
+        assert_eq!(core.pending_outbox().await.unwrap(), pending);
+        assert!(core.dead_letter_outbox().await.unwrap().is_empty());
+        assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
+        let waiting = core.drain_outbox().await.unwrap();
+        assert_eq!(waiting.next_retry_at, report.next_retry_at);
+        assert_eq!(
+            state.bootstrap_hits.load(Ordering::SeqCst),
+            if missing { 1 } else { 2 }
+        );
+        if missing {
+            core.pool().close().await;
+            let mut cfg = test_config(&dir, Some(state.base_url.lock().await.clone()), 10_000_000);
+            cfg.navidrome = None;
+            core = SoulbeetCore::init(cfg).await.unwrap();
+        }
+    }
+    core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("rotated".into())))
+        .await;
+    core.fetch_bootstrap().await.unwrap();
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 3);
+    assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        *state.curation_log.lock().await,
+        ["star:s3:true", "scrobble:s1", "star:s1:true", "scrobble:s2"]
+    );
 }
 
 #[tokio::test]

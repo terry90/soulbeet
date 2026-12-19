@@ -19,16 +19,31 @@ use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
+use crate::sync::SyncEngine;
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
+const CREDENTIAL_RETRY_SECS: i64 = 300;
 
 enum DispatchError {
+    AwaitingCredentials,
     Retryable {
         err: CoreError,
         retry_after_secs: Option<i64>,
     },
     Permanent(CoreError),
+}
+
+#[derive(Clone)]
+struct ReplaySession {
+    sync: SyncEngine,
+    offline_only: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct DrainState {
+    // A session refresh can supply credentials earlier without changing a song's retry deadline.
+    credentials_retry_at: Option<i64>,
 }
 
 /// Atomic, chronological offline mutation outbox with immediate optimistic local SQLite updates
@@ -42,7 +57,8 @@ pub struct MutationOutbox {
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
     cache: Option<CacheManager>,
-    drain_lock: Arc<TokioMutex<()>>,
+    session: Option<ReplaySession>,
+    drain_lock: Arc<TokioMutex<DrainState>>,
 }
 
 impl MutationOutbox {
@@ -62,12 +78,18 @@ impl MutationOutbox {
             soulbeet_auth,
             navidrome,
             cache: None,
-            drain_lock: Arc::new(TokioMutex::new(())),
+            session: None,
+            drain_lock: Arc::new(TokioMutex::new(DrainState::default())),
         }
     }
 
     pub fn with_cache(mut self, cache: CacheManager) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    pub(crate) fn with_session(mut self, sync: SyncEngine, offline_only: Arc<AtomicBool>) -> Self {
+        self.session = Some(ReplaySession { sync, offline_only });
         self
     }
 
@@ -428,10 +450,25 @@ impl MutationOutbox {
     }
 
     /// Cooperatively cancellable variant of [`Self::drain`].
-    /// Checks `cancelled` strictly between items so an in-flight HTTP dispatch + SQLite DELETE
-    /// is never aborted mid-flight (preventing duplicate replays).
+    /// Stop before the next dispatch, never between an HTTP submission and its SQLite DELETE.
     pub async fn drain_cancellable(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
-        let _drain_guard = self.drain_lock.lock().await;
+        let stopped = || {
+            cancelled.load(Ordering::SeqCst)
+                || self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.offline_only.load(Ordering::SeqCst))
+        };
+        if stopped() {
+            return Ok(DrainReport {
+                remaining: self.pending_count().await?,
+                ..DrainReport::default()
+            });
+        }
+        let mut drain = self.drain_lock.lock().await;
+        if drain.credentials_retry_at.is_some_and(|at| at <= now_unix()) {
+            drain.credentials_retry_at = None;
+        }
         let rows = sqlx::query_as::<_, OutboxRow>(
             "SELECT * FROM mutation_outbox WHERE dead_letter = 0 ORDER BY seq ASC",
         )
@@ -449,7 +486,7 @@ impl MutationOutbox {
         let total = rows.len();
 
         for (idx, row) in rows.into_iter().enumerate() {
-            if cancelled.load(Ordering::Relaxed) {
+            if stopped() {
                 report.remaining += total - idx;
                 break;
             }
@@ -498,7 +535,20 @@ impl MutationOutbox {
                 ..
             } = &mutation
             {
-                if is_song_pending_discovery(&self.pool, song_id).await? {
+                let mut preview = is_song_pending_discovery(&self.pool, song_id).await?;
+                if !preview && self.navidrome.read().await.is_some() {
+                    drain.credentials_retry_at = None;
+                } else if !preview && drain.credentials_retry_at.is_none() && !stopped() {
+                    if let Some(session) = &self.session {
+                        if let Err(err) = session.sync.fetch_bootstrap().await {
+                            tracing::debug!("bootstrap for pending scrobbles failed: {err}");
+                        }
+                        // A sync may have identified this song as a preview during the request.
+                        preview =
+                            !stopped() && is_song_pending_discovery(&self.pool, song_id).await?;
+                    }
+                }
+                if preview {
                     tracing::debug!(
                         seq = row.seq,
                         song_id = %song_id,
@@ -513,6 +563,10 @@ impl MutationOutbox {
                 }
             }
 
+            if stopped() {
+                report.remaining += total - idx;
+                break;
+            }
             match self.dispatch(&row.idempotency_key, &mutation).await {
                 Ok(()) => {
                     sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
@@ -520,6 +574,15 @@ impl MutationOutbox {
                         .execute(&self.pool)
                         .await?;
                     report.replayed += 1;
+                }
+                Err(DispatchError::AwaitingCredentials) => {
+                    // No scrobble was sent. Keep its retry budget and defer later edits to this song.
+                    let deadline = drain
+                        .credentials_retry_at
+                        .get_or_insert_with(|| now_unix().saturating_add(CREDENTIAL_RETRY_SECS));
+                    schedule_retry(*deadline);
+                    blocked_songs.insert(row.song_id.clone());
+                    report.remaining += 1;
                 }
                 Err(DispatchError::Retryable {
                     err,
@@ -617,10 +680,7 @@ impl MutationOutbox {
                     .read()
                     .await
                     .clone()
-                    .ok_or_else(|| DispatchError::Retryable {
-                        err: CoreError::NotConfigured("navidrome credentials"),
-                        retry_after_secs: None,
-                    })?;
+                    .ok_or(DispatchError::AwaitingCredentials)?;
                 let subsonic = SubsonicClient::with_session_auth(
                     self.subsonic_http.clone(),
                     creds,
