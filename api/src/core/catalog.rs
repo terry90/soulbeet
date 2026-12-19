@@ -27,6 +27,9 @@ use tracing::warn;
 use crate::models::deletion_review::DeletionReviewRow;
 
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(45);
+/// A snapshot past `CATALOG_CACHE_TTL` is still served until it reaches this age, while one
+/// background fetch replaces it, so a request does not wait for the full `/api/song` scan.
+const CATALOG_STALE_TTL: Duration = Duration::from_secs(10 * 60);
 const RECENTLY_DELETED_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_CACHED_USERS: usize = 64;
 
@@ -129,7 +132,7 @@ impl UserCatalog {
 
 /// Normalized owned-library song carrying all native Navidrome metadata used across Endless,
 /// Start Radio, Contextual Mixes, and reconciliation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CatalogSong {
     pub id: String,
     pub title: String,
@@ -457,19 +460,15 @@ pub(crate) async fn fetch_all_songs_native(
         .map(|songs| songs.iter().map(CatalogSong::to_subsonic_song).collect())
 }
 
-fn fresh_cached_catalog(key: &CacheKey, now: Instant) -> Option<Arc<UserCatalog>> {
-    let mut state = CATALOG_CACHE
+/// The cached snapshot for `key` that is younger than `CATALOG_STALE_TTL`, and whether it is
+/// past the fresh window.
+fn cached_catalog(key: &CacheKey, now: Instant) -> Option<(Arc<UserCatalog>, bool)> {
+    let state = CATALOG_CACHE
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if let Some(entry) = state.entries.get(key) {
-        if now.saturating_duration_since(entry.fetched_at) < CATALOG_CACHE_TTL {
-            return Some(Arc::clone(entry));
-        }
-    }
-    state
-        .entries
-        .retain(|_, v| now.saturating_duration_since(v.fetched_at) < CATALOG_CACHE_TTL);
-    None
+    let entry = state.entries.get(key)?;
+    let age = now.saturating_duration_since(entry.fetched_at);
+    (age < CATALOG_STALE_TTL).then(|| (Arc::clone(entry), age >= CATALOG_CACHE_TTL))
 }
 
 fn in_flight_lock_for(key: &CacheKey) -> Arc<tokio::sync::Mutex<()>> {
@@ -485,40 +484,78 @@ fn in_flight_lock_for(key: &CacheKey) -> Arc<tokio::sync::Mutex<()>> {
     fresh
 }
 
-/// Fetches `user_id`'s native Navidrome library catalog using a 45-second per-user TTL cache
-/// with cancel-safe single-flight coalescing across concurrent requests.
+/// Fetches `user_id`'s native Navidrome library catalog using a per-user cache with cancel-safe
+/// single-flight coalescing across concurrent requests. A snapshot younger than 45 seconds is
+/// returned as it is. An older one, up to `CATALOG_STALE_TTL`, is returned at once while one
+/// background fetch replaces it. Without a snapshot the request waits for the fetch.
 pub(crate) async fn fetch_user_catalog_cached(
     user_id: &str,
-    navi: &NavidromeClient,
+    navi: &Arc<NavidromeClient>,
+) -> Result<Arc<UserCatalog>, NavidromeError> {
+    fetch_user_catalog_at(user_id, navi, Instant::now()).await
+}
+
+async fn fetch_user_catalog_at(
+    user_id: &str,
+    navi: &Arc<NavidromeClient>,
+    now: Instant,
 ) -> Result<Arc<UserCatalog>, NavidromeError> {
     let key = (user_id.to_string(), navi.base_url().as_str().to_string());
-    if let Some(hit) = fresh_cached_catalog(&key, Instant::now()) {
-        return Ok(hit);
+    match cached_catalog(&key, now) {
+        Some((hit, false)) => return Ok(hit),
+        Some((hit, true)) => {
+            // A held lock means that a fetch for this key is already in flight.
+            if let Ok(guard) = in_flight_lock_for(&key).try_lock_owned() {
+                let navi = Arc::clone(navi);
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    // The stale snapshot stays in the cache, so the next request retries.
+                    if let Err(e) = refresh_catalog(&key, &navi, now, CATALOG_CACHE_TTL).await {
+                        warn!("Catalog background refresh failed for {}: {e}", key.0);
+                    }
+                });
+            }
+            return Ok(hit);
+        }
+        None => {}
     }
 
     let flight_lock = in_flight_lock_for(&key);
     let _guard = flight_lock.lock().await;
+    refresh_catalog(&key, navi, now, CATALOG_STALE_TTL).await
+}
 
+/// Fetches and caches the catalog for `key`, unless a snapshot younger than `max_age` was
+/// stored while the caller waited for the single-flight lock, which the caller must hold.
+async fn refresh_catalog(
+    key: &CacheKey,
+    navi: &NavidromeClient,
+    now: Instant,
+    max_age: Duration,
+) -> Result<Arc<UserCatalog>, NavidromeError> {
+    let user_id = key.0.as_str();
     // Re-check after acquiring the single-flight lock and capture the invalidation token
     // atomically under the same state lock.
-    let token_before = {
-        let mut state = CATALOG_CACHE
+    let (token_before, previous) = {
+        let state = CATALOG_CACHE
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        if let Some(entry) = state.entries.get(&key) {
-            if now.saturating_duration_since(entry.fetched_at) < CATALOG_CACHE_TTL {
+        let previous = state.entries.get(key).cloned();
+        if let Some(entry) = &previous {
+            if now.saturating_duration_since(entry.fetched_at) < max_age {
                 return Ok(Arc::clone(entry));
             }
         }
-        state
-            .entries
-            .retain(|_, v| now.saturating_duration_since(v.fetched_at) < CATALOG_CACHE_TTL);
-        state.token_for(user_id)
+        (state.token_for(user_id), previous)
     };
 
     let songs = fetch_catalog_songs_native(navi).await?;
-    let generation = CATALOG_GENERATION.fetch_add(1, Ordering::Relaxed);
+    // Mix plans are cached by generation. An unchanged library keeps its generation, so a
+    // refetch does not make them useless.
+    let generation = match previous {
+        Some(old) if *old.songs == songs => old.generation,
+        _ => CATALOG_GENERATION.fetch_add(1, Ordering::Relaxed),
+    };
     let catalog = Arc::new(UserCatalog::from_songs(songs, generation, Instant::now()));
 
     // Atomically verify no invalidation raced with our in-flight fetch before inserting.
@@ -526,7 +563,11 @@ pub(crate) async fn fetch_user_catalog_cached(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if state.token_for(user_id) == token_before {
-        if state.entries.len() >= MAX_CACHED_USERS && !state.entries.contains_key(&key) {
+        let fetched_at = catalog.fetched_at;
+        state
+            .entries
+            .retain(|_, v| fetched_at.saturating_duration_since(v.fetched_at) < CATALOG_STALE_TTL);
+        if state.entries.len() >= MAX_CACHED_USERS && !state.entries.contains_key(key) {
             if let Some(oldest_key) = state
                 .entries
                 .iter()
@@ -536,7 +577,7 @@ pub(crate) async fn fetch_user_catalog_cached(
                 state.entries.remove(&oldest_key);
             }
         }
-        state.entries.insert(key, Arc::clone(&catalog));
+        state.entries.insert(key.clone(), Arc::clone(&catalog));
     }
 
     Ok(catalog)
@@ -782,51 +823,272 @@ mod tests {
         assert_eq!(artist_id(browse).as_deref(), Some("solo"));
     }
 
+    type Seen<T> = Result<T, NavidromeError>;
+
+    /// Runs `scenario` until one attempt ends with the cache undisturbed, and returns what that
+    /// attempt saw. Tests of other modules share the cache: a library scan or a provider reload
+    /// empties it at any moment, and the entry cap evicts the oldest entry. Each attempt puts a
+    /// canary entry in the cache before the scenario starts, so the canary is older than each
+    /// entry of the scenario. A canary that is still cached after the scenario proves that the
+    /// cache was not emptied and that the cap evicted no entry of the scenario. Each attempt
+    /// must use a user and a stand-in of its own.
+    async fn undisturbed<T, Fut>(scenario: impl Fn() -> Fut) -> T
+    where
+        Fut: std::future::Future<Output = Seen<T>>,
+    {
+        for _ in 0..100 {
+            let key = (format!("canary-{}", uuid::Uuid::new_v4()), String::new());
+            let canary = Arc::new(UserCatalog::from_songs(Vec::new(), 0, Instant::now()));
+            let cache = || CATALOG_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+            cache().entries.insert(key.clone(), Arc::clone(&canary));
+            let seen = scenario().await;
+            let kept = cache().entries.remove(&key);
+            if kept.is_some_and(|entry| Arc::ptr_eq(&entry, &canary)) {
+                return seen.expect("an undisturbed scenario gets its catalogs");
+            }
+        }
+        panic!("other tests disturbed the catalog cache in each of 100 attempts");
+    }
+
     #[tokio::test]
     async fn concurrent_fetches_coalesce_onto_single_navidrome_request() {
-        let uid = format!("sf-user-{}", uuid::Uuid::new_v4());
-        let stub = NavidromeStub::start();
-        let body = serde_json::json!([
-            {
-                "id": "sf-1",
-                "path": "sf/Artist/Album/01.flac",
-                "title": "Single Flight",
-                "size": 1000,
-                "libraryId": 1,
-                "libraryPath": "/music",
-                "missing": false,
-                "updatedAt": "2026-07-01T10:00:00Z",
-                "artist": "Artist",
-                "album": "Album",
-                "albumArtist": "Artist",
-                "rating": 5,
-                "duration": 180.0,
-                "starred": false,
-                "playCount": 1
-            }
-        ])
-        .to_string();
-        stub.answer("/api/song", &[&body]);
-        stub.header("/api/song", "X-Total-Count", "1");
+        async fn scenario() -> Seen<(Vec<Arc<UserCatalog>>, usize)> {
+            let uid = format!("sf-user-{}", uuid::Uuid::new_v4());
+            let stub = NavidromeStub::start();
+            let body = serde_json::json!([
+                {
+                    "id": "sf-1",
+                    "path": "sf/Artist/Album/01.flac",
+                    "title": "Single Flight",
+                    "size": 1000,
+                    "libraryId": 1,
+                    "libraryPath": "/music",
+                    "missing": false,
+                    "updatedAt": "2026-07-01T10:00:00Z",
+                    "artist": "Artist",
+                    "album": "Album",
+                    "albumArtist": "Artist",
+                    "rating": 5,
+                    "duration": 180.0,
+                    "starred": false,
+                    "playCount": 1
+                }
+            ])
+            .to_string();
+            stub.answer("/api/song", &[&body]);
+            stub.header("/api/song", "X-Total-Count", "1");
 
-        let client = stub.client();
-        let futs = (0..6).map(|_| fetch_user_catalog_cached(&uid, &client));
-        let results = futures::future::join_all(futs).await;
+            let client = stub.client();
+            let futs = (0..6).map(|_| fetch_user_catalog_cached(&uid, &client));
+            let results = futures::future::join_all(futs).await;
+            invalidate_user_catalog_cache(&uid);
+            Ok((results.into_iter().collect::<Seen<_>>()?, fetches(&stub)))
+        }
+        let (catalogs, asked) = undisturbed(scenario).await;
 
-        let first_gen = results[0].as_ref().unwrap().generation;
-        for res in &results {
-            let cat = res.as_ref().unwrap();
+        let first_gen = catalogs[0].generation;
+        for cat in &catalogs {
             assert_eq!(cat.songs.len(), 1);
             assert_eq!(cat.generation, first_gen);
             assert!(cat.get("sf-1").is_some());
         }
         assert_eq!(
-            stub.asked().iter().filter(|p| p.as_str() == "/api/song").count(),
-            1,
+            asked, 1,
             "concurrent callers must coalesce onto a single /api/song request"
         );
+    }
 
-        invalidate_user_catalog_cache(&uid);
+    /// A user of their own and a stand-in whose library is one song, played `play_counts[n]`
+    /// times at fetch `n`, the last one repeating.
+    fn one_song_library(play_counts: &[u32]) -> (String, NavidromeStub, Arc<NavidromeClient>) {
+        let stub = NavidromeStub::start();
+        let pages: Vec<String> = play_counts
+            .iter()
+            .map(|plays| {
+                serde_json::json!([{
+                    "id": "swr-1", "path": "swr/Artist/Album/01.flac", "title": "Stale",
+                    "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                    "updatedAt": "2026-07-01T10:00:00Z", "artist": "Artist", "album": "Album",
+                    "albumArtist": "Artist", "rating": 5, "duration": 180.0, "starred": false,
+                    "playCount": plays
+                }])
+                .to_string()
+            })
+            .collect();
+        let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+        stub.answer("/api/song", &pages);
+        stub.header("/api/song", "X-Total-Count", "1");
+        let client = stub.client();
+        (format!("swr-user-{}", uuid::Uuid::new_v4()), stub, client)
+    }
+
+    fn fetches(stub: &NavidromeStub) -> usize {
+        crate::test_navidrome::song_requests(stub).len()
+    }
+
+    fn plays(catalog: &UserCatalog) -> u64 {
+        catalog.get("swr-1").unwrap().play_count
+    }
+
+    /// Waits until no fetch for `uid` is in flight.
+    async fn fetch_settled(uid: &str, client: &NavidromeClient) {
+        let key = (uid.to_string(), client.base_url().as_str().to_string());
+        let lock = in_flight_lock_for(&key);
+        let _idle = lock.lock().await;
+    }
+
+    #[tokio::test]
+    async fn fresh_snapshot_is_served_without_a_navidrome_request() {
+        async fn scenario() -> Seen<([Arc<UserCatalog>; 3], usize)> {
+            let (uid, stub, client) = one_song_library(&[1, 2]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            let again = fetch_user_catalog_cached(&uid, &client).await?;
+            let last_fresh = first.fetched_at + CATALOG_CACHE_TTL - Duration::from_nanos(1);
+            let late = fetch_user_catalog_at(&uid, &client, last_fresh).await?;
+            fetch_settled(&uid, &client).await;
+            invalidate_user_catalog_cache(&uid);
+            Ok(([first, again, late], fetches(&stub)))
+        }
+        let ([first, again, late], asked) = undisturbed(scenario).await;
+
+        assert!(Arc::ptr_eq(&first, &again) && Arc::ptr_eq(&first, &late));
+        assert_eq!(asked, 1);
+    }
+
+    #[tokio::test]
+    async fn stale_snapshot_is_served_at_once_while_one_background_fetch_replaces_it() {
+        type Served = (Arc<UserCatalog>, Vec<Arc<UserCatalog>>, Arc<UserCatalog>);
+        async fn scenario() -> Seen<(Served, [usize; 3])> {
+            let (uid, stub, client) = one_song_library(&[1, 2, 3]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            let stale = first.fetched_at + CATALOG_CACHE_TTL;
+            let futs = (0..6).map(|_| fetch_user_catalog_at(&uid, &client, stale));
+            let results = futures::future::join_all(futs).await;
+            // The background fetch cannot run before this task yields, so no caller waited for it.
+            let at_once = fetches(&stub);
+            fetch_settled(&uid, &client).await;
+            let settled = fetches(&stub);
+            let refreshed = fetch_user_catalog_cached(&uid, &client).await?;
+            invalidate_user_catalog_cache(&uid);
+            let served = results.into_iter().collect::<Seen<_>>()?;
+            Ok((
+                (first, served, refreshed),
+                [at_once, settled, fetches(&stub)],
+            ))
+        }
+        let ((first, served, refreshed), asked) = undisturbed(scenario).await;
+
+        assert!(served.iter().all(|hit| Arc::ptr_eq(&first, hit)));
+        assert_eq!(
+            asked,
+            [1, 2, 2],
+            "concurrent callers must start a single background fetch"
+        );
+        assert_eq!(plays(&refreshed), 2);
+        assert_ne!(refreshed.generation, first.generation);
+    }
+
+    #[tokio::test]
+    async fn snapshot_past_the_stale_limit_waits_for_the_fetch() {
+        async fn scenario() -> Seen<(u64, u64, usize)> {
+            let (uid, stub, client) = one_song_library(&[1, 2]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            let expired = first.fetched_at + CATALOG_STALE_TTL;
+            let second = fetch_user_catalog_at(&uid, &client, expired).await?;
+            invalidate_user_catalog_cache(&uid);
+            Ok((plays(&first), plays(&second), fetches(&stub)))
+        }
+        assert_eq!(undisturbed(scenario).await, (1, 2, 2));
+    }
+
+    #[tokio::test]
+    async fn invalidated_snapshot_is_never_served_stale() {
+        async fn scenario() -> Seen<(u64, usize)> {
+            let (uid, stub, client) = one_song_library(&[1, 2]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            invalidate_user_catalog_cache(&uid);
+            let stale = first.fetched_at + CATALOG_CACHE_TTL;
+            let second = fetch_user_catalog_at(&uid, &client, stale).await?;
+            invalidate_user_catalog_cache(&uid);
+            Ok((plays(&second), fetches(&stub)))
+        }
+        assert_eq!(undisturbed(scenario).await, (2, 2));
+    }
+
+    #[tokio::test]
+    async fn background_fetch_that_an_invalidation_overtakes_is_not_cached() {
+        async fn scenario() -> Seen<(bool, u64, usize)> {
+            let (uid, stub, client) = one_song_library(&[1, 2, 3]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            let stale = first.fetched_at + CATALOG_CACHE_TTL;
+            fetch_user_catalog_at(&uid, &client, stale).await?;
+            let asked = tokio::time::timeout(Duration::from_secs(10), async {
+                while fetches(&stub) < 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .is_ok();
+            invalidate_user_catalog_cache(&uid);
+            fetch_settled(&uid, &client).await;
+
+            let third = fetch_user_catalog_cached(&uid, &client).await?;
+            invalidate_user_catalog_cache(&uid);
+            Ok((asked, plays(&third), fetches(&stub)))
+        }
+        let (asked, third_plays, total) = undisturbed(scenario).await;
+
+        assert!(asked, "the background fetch asks Navidrome");
+        assert_eq!((third_plays, total), (3, 3));
+    }
+
+    #[tokio::test]
+    async fn refetch_keeps_the_generation_only_when_the_songs_are_the_same() {
+        async fn scenario() -> Seen<([Arc<UserCatalog>; 3], usize)> {
+            let (uid, stub, client) = one_song_library(&[1, 1, 2]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+
+            let expired = first.fetched_at + CATALOG_STALE_TTL;
+            let same = fetch_user_catalog_at(&uid, &client, expired).await?;
+            let expired = same.fetched_at + CATALOG_STALE_TTL;
+            let changed = fetch_user_catalog_at(&uid, &client, expired).await?;
+            invalidate_user_catalog_cache(&uid);
+            Ok(([first, same, changed], fetches(&stub)))
+        }
+        let ([first, same, changed], asked) = undisturbed(scenario).await;
+
+        assert!(!Arc::ptr_eq(&first, &same));
+        assert_eq!(same.generation, first.generation);
+        assert_eq!(plays(&changed), 2);
+        assert_ne!(changed.generation, first.generation);
+        assert_eq!(asked, 3);
+    }
+
+    #[tokio::test]
+    async fn failed_background_fetch_keeps_the_stale_snapshot() {
+        async fn scenario() -> Seen<([Arc<UserCatalog>; 3], [usize; 2])> {
+            let (uid, stub, client) = one_song_library(&[1]);
+            let first = fetch_user_catalog_cached(&uid, &client).await?;
+            stub.answer_with_status("/api/song", &[(500, "down")]);
+
+            let last_stale = first.fetched_at + CATALOG_STALE_TTL - Duration::from_nanos(1);
+            let served = fetch_user_catalog_at(&uid, &client, last_stale).await?;
+            fetch_settled(&uid, &client).await;
+            let after_one = fetches(&stub);
+            let served_again = fetch_user_catalog_at(&uid, &client, last_stale).await?;
+            fetch_settled(&uid, &client).await;
+            invalidate_user_catalog_cache(&uid);
+            Ok(([first, served, served_again], [after_one, fetches(&stub)]))
+        }
+        let ([first, served, served_again], asked) = undisturbed(scenario).await;
+
+        assert!(Arc::ptr_eq(&first, &served) && Arc::ptr_eq(&first, &served_again));
+        assert_eq!(asked, [2, 3]);
     }
 
     #[test]
