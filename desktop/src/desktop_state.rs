@@ -1589,32 +1589,63 @@ pub async fn load_artist_detail(
 ) -> Option<(LocalArtist, Vec<(LocalAlbum, bool)>, Vec<PlayerTrack>)> {
     let artist = core.get_artist(artist_id).await.ok().flatten()?;
     let pins = load_pinned_targets(core).await;
-    let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
 
-    let album_rows = if offline_only {
-        sqlx::query_as::<_, LocalAlbum>(
-            r#"
-            SELECT DISTINCT a.*
-            FROM albums a
-            INNER JOIN tracks t ON t.album_id = a.id
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE a.artist_id = ?
-            ORDER BY COALESCE(a.year, 0) DESC, a.name COLLATE NOCASE ASC
-            "#,
+    let (album_rows, mut track_rows, cached_ids) = if offline_only {
+        // Album and track credits can differ. Check the union before paging the track list.
+        let candidates = sqlx::query_scalar::<_, String>(
+            "SELECT t.id FROM tracks t JOIN offline_downloads od ON od.track_id = t.id
+             WHERE t.artist_id = ? OR t.album_id IN (SELECT id FROM albums WHERE artist_id = ?)",
         )
+        .bind(artist_id)
         .bind(artist_id)
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
+        .ok()?;
+        let cached = core
+            .auto_browse()
+            .offline_track_set_for(candidates.iter().map(String::as_str))
+            .await
+            .ok()?;
+        let available = serde_json::to_string(&cached).ok()?;
+        let albums = sqlx::query_as::<_, LocalAlbum>(
+            "SELECT * FROM albums WHERE artist_id = ? AND id IN (
+                SELECT album_id FROM tracks WHERE id IN (SELECT value FROM json_each(?))
+             ) ORDER BY COALESCE(year, 0) DESC, name COLLATE NOCASE ASC",
+        )
+        .bind(artist_id)
+        .bind(&available)
+        .fetch_all(core.pool())
+        .await
+        .ok()?;
+        let tracks = sqlx::query_as::<_, LocalTrack>(
+            "SELECT * FROM tracks WHERE artist_id = ? AND id IN (SELECT value FROM json_each(?))
+             ORDER BY album_name COLLATE NOCASE ASC, COALESCE(disc_number, 1) ASC,
+                      COALESCE(track_number, 0) ASC LIMIT 250",
+        )
+        .bind(artist_id)
+        .bind(&available)
+        .fetch_all(core.pool())
+        .await
+        .ok()?;
+        (albums, tracks, cached)
     } else {
-        sqlx::query_as::<_, LocalAlbum>(
-            "SELECT * FROM albums WHERE artist_id = ? ORDER BY COALESCE(year, 0) DESC, name COLLATE NOCASE ASC",
+        let albums = core.list_albums(Some(artist_id)).await.ok()?;
+        let tracks = sqlx::query_as::<_, LocalTrack>(
+            "SELECT * FROM tracks WHERE artist_id = ?
+             ORDER BY album_name COLLATE NOCASE ASC, COALESCE(disc_number, 1) ASC,
+                      COALESCE(track_number, 0) ASC LIMIT 250",
         )
         .bind(artist_id)
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
+        .ok()?;
+        let cached = core
+            .auto_browse()
+            .offline_track_set_for(tracks.iter().map(|track| track.id.as_str()))
+            .await
+            .ok()?;
+        (albums, tracks, cached)
     };
     let albums = album_rows
         .into_iter()
@@ -1623,31 +1654,9 @@ pub async fn load_artist_detail(
             (a, pinned)
         })
         .collect();
-
-    let mut track_rows = if offline_only {
-        sqlx::query_as::<_, LocalTrack>(
-            r#"
-            SELECT t.* FROM tracks t
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE t.artist_id = ?
-            ORDER BY t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 0) ASC
-            LIMIT 250
-            "#,
-        )
-        .bind(artist_id)
-        .fetch_all(core.pool())
+    client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut track_rows)
         .await
-        .unwrap_or_default()
-    } else {
-        sqlx::query_as::<_, LocalTrack>(
-            "SELECT * FROM tracks WHERE artist_id = ? ORDER BY album_name COLLATE NOCASE ASC, COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC LIMIT 250",
-        )
-        .bind(artist_id)
-        .fetch_all(core.pool())
-        .await
-        .unwrap_or_default()
-    };
-    let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut track_rows).await;
+        .ok()?;
     let tracks = track_rows
         .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
@@ -2362,14 +2371,6 @@ struct PinDownloads {
     cancelled: AtomicBool,
 }
 
-// Pin work belongs to the studio provider and survives leaving an album or search.
-fn spawn_pin_task(
-    downloads: Signal<Arc<PinDownloads>>,
-    task: impl std::future::Future<Output = ()> + 'static,
-) {
-    dioxus::core::Runtime::current().in_scope(downloads.origin_scope(), || spawn(task));
-}
-
 impl PinDownloads {
     // The serial lock spans network I/O. Cancellation must never wait for it.
     fn cancel(&self, target: Option<&PinTarget>) {
@@ -2635,6 +2636,30 @@ fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
         keys.push(song_id.to_string());
     }
     keys
+}
+
+// Navigation may unmount the caller while the studio still owns a pin or outbox write.
+fn spawn_studio_task<T: 'static>(
+    owner: Signal<T>,
+    task: impl std::future::Future<Output = ()> + 'static,
+) {
+    dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
+}
+
+fn clear_triage_keys(
+    keys: &[String],
+    mut kept: Signal<HashSet<String>>,
+    mut in_flight: Signal<HashSet<String>>,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut kept = kept.write();
+    let mut in_flight = in_flight.write();
+    for key in keys {
+        kept.remove(key);
+        in_flight.remove(key);
+    }
 }
 
 /// Computes a human-readable status label and completion percentage for `DiscoveryProgress`.
@@ -5476,6 +5501,21 @@ impl DesktopStudio {
         }
     }
 
+    async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>, guard_keys: &[String]) {
+        self.bump_library();
+        self.refresh_outbox_counts().await;
+        if !self.is_current_core(core) {
+            return;
+        }
+        clear_triage_keys(guard_keys, self.optimistic_kept, self.in_flight_triage);
+        if !core.is_offline_only() {
+            let _ = core.drain_outbox().await;
+            if self.is_current_core(core) {
+                self.refresh_outbox_counts().await;
+            }
+        }
+    }
+
     pub fn keep_track(&mut self, player: PlayerContext, track: PlayerTrack) {
         let disc_id = track.discovery_track_id.clone();
         let song_id = track.id.clone();
@@ -5533,18 +5573,7 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
 
         let Some(core) = self.core.peek().clone() else {
-            {
-                let mut kept = self.optimistic_kept.write();
-                for key in &guard_keys {
-                    kept.remove(key);
-                }
-            }
-            if !guard_keys.is_empty() {
-                let mut in_flight = self.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.remove(key);
-                }
-            }
+            clear_triage_keys(&guard_keys, self.optimistic_kept, self.in_flight_triage);
             if prev_is_discovery {
                 player.state_signal().write().restore_discovery_state(
                     &song_id,
@@ -5566,7 +5595,10 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.core, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let res = core
                 .enqueue_mutation(OutboxMutation::Keep {
                     song_id: song_id.clone(),
@@ -5574,19 +5606,11 @@ impl DesktopStudio {
                     target_folder_id: None,
                 })
                 .await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
             if let Err(err) = res {
-                {
-                    let mut kept = studio.optimistic_kept.write();
-                    for key in &guard_keys {
-                        kept.remove(key);
-                    }
-                }
-                if !guard_keys.is_empty() {
-                    let mut in_flight = studio.in_flight_triage.write();
-                    for key in &guard_keys {
-                        in_flight.remove(key);
-                    }
-                }
+                clear_triage_keys(&guard_keys, studio.optimistic_kept, studio.in_flight_triage);
                 if prev_is_discovery {
                     player.state_signal().write().restore_discovery_state(
                         &song_id,
@@ -5618,24 +5642,7 @@ impl DesktopStudio {
                 "Kept \"{}\" in permanent library",
                 track.title
             )));
-            studio.bump_library();
-            studio.refresh_outbox_counts().await;
-            {
-                let mut kept = studio.optimistic_kept.write();
-                for key in &guard_keys {
-                    kept.remove(key);
-                }
-            }
-            if !guard_keys.is_empty() {
-                let mut in_flight = studio.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.remove(key);
-                }
-            }
-            if !core.is_offline_only() {
-                let _ = core.drain_outbox().await;
-                studio.refresh_outbox_counts().await;
-            }
+            studio.finish_curation(&core, &guard_keys).await;
         });
     }
 
@@ -5721,18 +5728,7 @@ impl DesktopStudio {
                 }
             }
             if promoted {
-                {
-                    let mut kept = self.optimistic_kept.write();
-                    for key in &guard_keys {
-                        kept.remove(key);
-                    }
-                }
-                if !guard_keys.is_empty() {
-                    let mut in_flight = self.in_flight_triage.write();
-                    for key in &guard_keys {
-                        in_flight.remove(key);
-                    }
-                }
+                clear_triage_keys(&guard_keys, self.optimistic_kept, self.in_flight_triage);
                 player.state_signal().write().restore_discovery_state(
                     &song_id,
                     disc_id.as_deref(),
@@ -5758,7 +5754,10 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.core, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let res = core
                 .enqueue_mutation(OutboxMutation::Star {
                     song_id: song_id.clone(),
@@ -5766,6 +5765,9 @@ impl DesktopStudio {
                     discovery_track_id: disc_id.clone(),
                 })
                 .await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
             if let Err(err) = res {
                 if !song_id.is_empty() {
                     player.state_signal().write().apply_curation_update(
@@ -5785,18 +5787,7 @@ impl DesktopStudio {
                     }
                 }
                 if promoted {
-                    {
-                        let mut kept = studio.optimistic_kept.write();
-                        for key in &guard_keys {
-                            kept.remove(key);
-                        }
-                    }
-                    if !guard_keys.is_empty() {
-                        let mut in_flight = studio.in_flight_triage.write();
-                        for key in &guard_keys {
-                            in_flight.remove(key);
-                        }
-                    }
+                    clear_triage_keys(&guard_keys, studio.optimistic_kept, studio.in_flight_triage);
                     player.state_signal().write().restore_discovery_state(
                         &song_id,
                         disc_id.as_deref(),
@@ -5832,26 +5823,9 @@ impl DesktopStudio {
                 studio.finalize_inspected_promoted_discovery(&song_id, disc_id.as_deref());
                 studio.push_mini_snapshot(player);
             }
-            studio.bump_library();
-            studio.refresh_outbox_counts().await;
-            if promoted {
-                {
-                    let mut kept = studio.optimistic_kept.write();
-                    for key in &guard_keys {
-                        kept.remove(key);
-                    }
-                }
-                if !guard_keys.is_empty() {
-                    let mut in_flight = studio.in_flight_triage.write();
-                    for key in &guard_keys {
-                        in_flight.remove(key);
-                    }
-                }
-            }
-            if !core.is_offline_only() {
-                let _ = core.drain_outbox().await;
-                studio.refresh_outbox_counts().await;
-            }
+            studio
+                .finish_curation(&core, if promoted { &guard_keys } else { &[] })
+                .await;
         });
     }
 
@@ -5901,7 +5875,10 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.core, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let res = core
                 .enqueue_mutation(OutboxMutation::Rate {
                     song_id: song_id.clone(),
@@ -5909,6 +5886,9 @@ impl DesktopStudio {
                     discovery_track_id: disc_id.clone(),
                 })
                 .await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
             if let Err(err) = res {
                 player.state_signal().write().apply_curation_update(
                     &song_id,
@@ -5932,12 +5912,7 @@ impl DesktopStudio {
                     .set(Some(format!("Rating update failed: {err}")));
                 return;
             }
-            studio.bump_library();
-            studio.refresh_outbox_counts().await;
-            if !core.is_offline_only() {
-                let _ = core.drain_outbox().await;
-                studio.refresh_outbox_counts().await;
-            }
+            studio.finish_curation(&core, &[]).await;
         });
     }
 
@@ -5987,7 +5962,10 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.core, async move {
+            if !studio.is_current_core(&core) {
+                return;
+            }
             let res = core
                 .enqueue_mutation(OutboxMutation::Drop {
                     song_id: item.song_id.clone(),
@@ -5995,15 +5973,13 @@ impl DesktopStudio {
                     confirm_delete: true,
                 })
                 .await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
             match res {
                 Ok(_) => {
                     studio.pending_drops.write().finish_committed(&item);
-                    studio.bump_library();
-                    studio.refresh_outbox_counts().await;
-                    if !core.is_offline_only() {
-                        let _ = core.drain_outbox().await;
-                        studio.refresh_outbox_counts().await;
-                    }
+                    studio.finish_curation(&core, &[]).await;
                 }
                 Err(err) => {
                     studio.pending_drops.write().restore_failed(&item);
@@ -6889,7 +6865,7 @@ impl DesktopStudio {
     ) {
         let mut studio = *self;
         let downloads = self.pin_downloads.peek().clone();
-        spawn_pin_task(self.pin_downloads, async move {
+        spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) || core.is_offline_only() {
                 return;
             }
@@ -6941,7 +6917,7 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
-        spawn_pin_task(self.pin_downloads, async move {
+        spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) {
                 return;
             }
@@ -6980,7 +6956,7 @@ impl DesktopStudio {
         };
         self.pin_downloads.peek().cancel(Some(&target));
         let mut studio = *self;
-        spawn_pin_task(self.pin_downloads, async move {
+        spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) {
                 return;
             }
@@ -7921,6 +7897,9 @@ impl DesktopStudio {
                 Ok(core) => {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
+                    studio.in_flight_triage.write().clear();
+                    studio.optimistic_kept.write().clear();
+                    studio.pending_drops.set(PendingDropQueue::new());
                     studio.core.set(Some(core.clone()));
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
                     // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
@@ -11926,6 +11905,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offline_artist_detail_checks_files_before_limiting_tracks_and_albums() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(test_client_config(tmp.path()))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, name, updated_at) VALUES ('a','Alpha',1);
+             INSERT INTO albums (id, name, artist_id, artist_name, updated_at) VALUES
+                ('lost','A','a','Alpha',1), ('short','B','a','Alpha',1),
+                ('guest','C','a','Alpha',1), ('solo','D','a','Alpha',1),
+                ('other','E','b','Beta',1);
+             WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 250)
+             INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at)
+                SELECT 'missing-' || n, 'Gone', 'a', 'Alpha', 'lost', 'A', 1 FROM seq;
+             INSERT INTO tracks (id, title, artist_id, artist_name, album_id, album_name, updated_at) VALUES
+                ('cut','Cut','a','Alpha','short','B',1),
+                ('guest','Guest','b','Beta','guest','C',1),
+                ('solo','Solo','a','Alpha','solo','D',1),
+                ('duet','Duet','a','Alpha & Beta','other','E',1);",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        for id in ["guest", "solo", "duet"] {
+            std::fs::write(tmp.path().join(id), b"fLaC").unwrap();
+        }
+        std::fs::write(tmp.path().join("cut"), b"fL").unwrap();
+        sqlx::query(
+            "INSERT INTO offline_downloads (track_id, local_path, format, size_bytes, downloaded_at, last_accessed_at)
+             SELECT id, ? || id, 'flac', 4, 1, 1 FROM tracks",
+        )
+        .bind(format!("{}/", tmp.path().display()))
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+        let (_, albums, tracks) = load_artist_detail(&core, "a", true).await.unwrap();
+        let album_ids: Vec<_> = albums.iter().map(|(a, _)| a.id.as_str()).collect();
+        let track_ids: Vec<_> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(album_ids, ["guest", "solo"]);
+        assert_eq!(track_ids, ["solo", "duet"]);
+        assert!(tracks.iter().all(|t| t.is_offline_cached));
+
+        let (_, albums, tracks) = load_artist_detail(&core, "a", false).await.unwrap();
+        assert_eq!(albums.len(), 4);
+        assert_eq!(tracks.len(), 250);
+        assert!(tracks.iter().all(|t| !t.is_offline_cached));
+    }
+
+    #[tokio::test]
     async fn album_artist_detail_tracks_the_primary_id_and_library_edits() {
         let tmp = tempfile::tempdir().unwrap();
         let core = SoulbeetCore::init(test_client_config(tmp.path()))
@@ -11964,10 +11993,8 @@ mod tests {
         assert!(tracks[1].starred);
     }
 
-    #[test]
-    fn album_pin_and_download_survive_back() {
+    fn mounted_album_detail() -> (VirtualDom, ScopeId, Signal<bool>) {
         use std::{cell::Cell, rc::Rc};
-        use tokio::sync::oneshot;
 
         #[component]
         fn Detail() -> Element {
@@ -11981,20 +12008,69 @@ mod tests {
             let showing = use_context::<Signal<bool>>();
             rsx! { if showing() { Detail {} } }
         });
-        let mut showing = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
+        let showing = dom.in_scope(ScopeId::ROOT, || Signal::new(true));
         dom.provide_root_context(showing);
         dom.provide_root_context(detail.clone());
         dom.rebuild_in_place();
-        let page = detail.get().unwrap();
+        (dom, detail.get().unwrap(), showing)
+    }
+
+    #[test]
+    fn album_curation_releases_guards_and_displaced_drops_after_back() {
+        let (mut dom, page, mut showing) = mounted_album_detail();
+        let keys = triage_guard_keys(Some("discovery"), "song");
+        let (kept, in_flight, mut drops, displaced) = dom.in_scope(ScopeId::APP, || {
+            let guards: HashSet<_> = keys.iter().cloned().collect();
+            let mut queue = PendingDropQueue::new();
+            assert!(queue
+                .stage_drop("first".into(), None, "One".into(), "Artist".into())
+                .is_none());
+            let first = queue
+                .stage_drop("second".into(), None, "Two".into(), "Artist".into())
+                .unwrap();
+            (
+                Signal::new(guards.clone()),
+                Signal::new(guards),
+                Signal::new(queue),
+                first,
+            )
+        });
+        let (release, wait) = tokio::sync::oneshot::channel();
+        dom.in_scope(page, || {
+            spawn_studio_task(kept, async move {
+                wait.await.unwrap();
+                clear_triage_keys(&keys, kept, in_flight);
+                drops.write().finish_committed(&displaced);
+            });
+        });
+        dom.process_events();
+        dom.in_scope(ScopeId::ROOT, || showing.set(false));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        assert!(dom.get_scope(page).is_none());
+        release.send(()).unwrap();
+        dom.process_events();
+        dom.in_scope(ScopeId::APP, || {
+            assert!(kept.peek().is_empty());
+            assert!(in_flight.peek().is_empty());
+            assert!(!drops.peek().is_hidden("first"));
+            assert!(drops.peek().is_hidden("second"));
+        });
+    }
+
+    #[test]
+    fn album_pin_and_download_survive_back() {
+        use tokio::sync::oneshot;
+
+        let (mut dom, page, mut showing) = mounted_album_detail();
         let downloads = dom.in_scope(ScopeId::APP, || {
             Signal::new(Arc::new(PinDownloads::default()))
         });
         let (release, wait) = oneshot::channel();
         let (complete, mut done) = oneshot::channel();
         dom.in_scope(page, || {
-            spawn_pin_task(downloads, async move {
+            spawn_studio_task(downloads, async move {
                 assert_eq!(dioxus::core::current_scope_id(), downloads.origin_scope());
-                spawn_pin_task(downloads, async move {
+                spawn_studio_task(downloads, async move {
                     wait.await.unwrap();
                     complete.send(dioxus::core::current_scope_id()).unwrap();
                 });
