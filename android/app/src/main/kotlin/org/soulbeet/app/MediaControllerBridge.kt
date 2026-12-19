@@ -891,6 +891,15 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
+            if (active.playbackState == Player.STATE_IDLE && active.currentMediaItem != null) {
+                // A restored queue stays unprepared until Play. The service applies this start time then.
+                clearPendingSeek(updateRepo = false)
+                active.seekTo(active.currentMediaItemIndex, clamped)
+                _playbackPositionMs.value = clamped
+                publishBufferedAndStatus(active, clamped)
+                _snapshotTriggerFlow.tryEmit(Unit)
+                return@withControllerOrQueue
+            }
             val currentTrackId = currentTrackIdOf(active)
             val now = SystemClock.elapsedRealtime()
             _playbackPositionMs.value = clamped

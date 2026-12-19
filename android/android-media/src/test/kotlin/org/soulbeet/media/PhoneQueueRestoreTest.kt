@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
@@ -14,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -99,6 +101,34 @@ class PhoneQueueRestoreTest {
         }
         assertFalse(prefetch.isCompleted)
         assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun coldStreamRestoresTheLastChosenTimeOnlyOnceAfterTheSeekMapArrives() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            val window = Timeline.Window().apply { isPlaceholder = true }
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            window.isPlaceholder = false
+            assertEquals(42_000L, service.takeStreamResumePosition(window, streaming = true))
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+
+            player.seekTo(player.currentMediaItemIndex, 76_000L)
+            assertEquals(76_000L, service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 37_000L)
+            window.isSeekable = true
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            window.isSeekable = false
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 21_000L)
+            assertNull(service.takeStreamResumePosition(window, streaming = false))
+            player.seekTo(player.currentMediaItemIndex, 30_000L)
+            player.seekTo(player.currentMediaItemIndex, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+        }
     }
 
     @Test
