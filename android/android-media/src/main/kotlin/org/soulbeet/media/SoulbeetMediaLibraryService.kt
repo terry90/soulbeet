@@ -66,6 +66,7 @@ import org.soulbeet.core.FfiEndlessRequest
 import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.corebindings.CoreClient
@@ -1531,9 +1532,25 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val extractorsFactory = BufferedOggExtractors(
             DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true),
         ) { trackId ->
-            // A cold resume needs the server offset before the first samples are available.
-            if (restoredStreamPositionMs != null) null
-            else dsFactory.enableBufferedSeeks(trackId, repository.streamDurationMs(trackId))
+            val resume = restoredStreamPositionMs
+            if (resume == null) {
+                dsFactory.enableBufferedSeeks(trackId, repository.streamDurationMs(trackId))
+            } else {
+                // The extractor already knows this Opus response cannot seek. Waiting
+                // for the timeline lets Media3 issue another request at byte zero.
+                val pin = dsFactory.getPinnedSource(trackId)
+                if (pin?.source is FfiPlaybackSource.StreamUrl) {
+                    serviceScope.launch {
+                        val active = player ?: return@launch
+                        if (restoredStreamPositionMs == resume && active.playbackState == Player.STATE_BUFFERING &&
+                            dsFactory.getPinnedSource(trackId) === pin
+                        ) {
+                            seekStreamAt(active, resume, trackId, fromRestore = true)
+                        }
+                    }
+                }
+                null
+            }
         }
 
         val loadControl = DefaultLoadControl.Builder()
