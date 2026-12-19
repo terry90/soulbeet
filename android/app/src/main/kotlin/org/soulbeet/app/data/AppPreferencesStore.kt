@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiClientConfig
 import org.soulbeet.core.FfiDevicePlatform
@@ -220,7 +222,7 @@ class AppPreferencesStore(private val context: Context) {
     suspend fun getSnapshot(): PersistedAppConfig {
         val current = configFlow.first()
         writeOledModeSync(current.oledMode)
-        LocalizedContext.writeSavedLocaleTag(context, current.localePreference)
+        syncLocaleMirror()
         if (current.deviceId.isNotBlank()) return current
         val newId = "android-${UUID.randomUUID()}"
         val name = defaultDeviceName()
@@ -305,7 +307,7 @@ class AppPreferencesStore(private val context: Context) {
             prefs.remove(KEY_NAVI_CLIENT_NAME)
             prefs.remove(KEY_UI_LOCALE)
         }
-        LocalizedContext.writeSavedLocaleTag(context, null)
+        syncLocaleMirror()
         audioStorage.forgetFolders()
     }
 
@@ -330,7 +332,12 @@ class AppPreferencesStore(private val context: Context) {
                 prefs[KEY_UI_LOCALE] = cleanTag
             }
         }
-        LocalizedContext.writeSavedLocaleTag(context, cleanTag)
+        syncLocaleMirror()
+    }
+
+    // A background snapshot may have read an older locale before a settings change.
+    private suspend fun syncLocaleMirror() = localeMirrorMutex.withLock {
+        LocalizedContext.writeSavedLocaleTag(context, localePreference.first())
     }
 
     private fun writeOledModeSync(enabled: Boolean) {
@@ -509,6 +516,7 @@ class AppPreferencesStore(private val context: Context) {
     }
 
     companion object {
+        private val localeMirrorMutex = Mutex()
         private const val MAX_RECENT_SEARCHES = 8
         private const val MAX_DEVICE_NAME_CHARS = 128
         private const val UI_SYNC_PREFS_NAME = "soulbeet_ui_sync"
