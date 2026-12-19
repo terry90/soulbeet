@@ -99,7 +99,7 @@ checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 
 [[package]]
 name = "api"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -839,7 +839,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client-core"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "axum",
  "chrono",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "i18n-sync"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "serde",
  "serde_json",
@@ -6473,7 +6473,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -6640,7 +6640,7 @@ dependencies = [
 
 [[package]]
 name = "soulbeet"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6672,7 +6672,7 @@ dependencies = [
 
 [[package]]
 name = "soulbeet-i18n"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "dioxus",
  "serde",
@@ -7950,7 +7950,7 @@ checksum = "1dccffe3ce07af9386bfd29e80c0ab1a8205a2fc34e4bcd40364df902cfa8f3f"
 
 [[package]]
 name = "ui"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "api",
  "chrono",
@@ -8392,7 +8392,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 dependencies = [
  "api",
  "axum",

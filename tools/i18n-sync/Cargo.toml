@@ -1,6 +1,6 @@
 [package]
 name = "i18n-sync"
-version = "1.0.0-beta-1"
+version = "1.0.0-beta-2"
 edition = "2021"
 description = "Generates and verifies Android localization XML resources from locales/."
 
