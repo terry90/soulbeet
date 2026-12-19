@@ -2241,6 +2241,10 @@ impl SessionWrites {
     }
 }
 
+fn needs_exit_checkpoint(status: &PlaybackStatus) -> bool {
+    matches!(status, PlaybackStatus::Playing | PlaybackStatus::Buffering)
+}
+
 fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlaybackSession {
     PersistedPlaybackSession {
         queue_track_ids: state.queue.iter().map(|t| t.id.clone()).collect(),
@@ -3889,7 +3893,7 @@ impl DesktopStudio {
     fn finish_session(mut self, player: PlayerContext) {
         let writes = self.session_writes.peek().clone();
         writes.finish(|| {
-            if player.state_signal().peek().status.is_playing() {
+            if needs_exit_checkpoint(&player.state_signal().peek().status) {
                 self.checkpoint_session(player, false);
             }
             self.pending_session.take()
@@ -11741,6 +11745,21 @@ mod tests {
         assert!(empty.queue_track_ids.is_empty());
         assert_eq!(empty.position_ms, 0);
         assert!(!empty.is_playing);
+    }
+
+    #[test]
+    fn desktop_session_keeps_progress_if_playback_stalls_before_quit() {
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![song("a")], 0, PlaybackStatus::Playing);
+        assert!(needs_exit_checkpoint(&state.status));
+        state.status = PlaybackStatus::Buffering;
+        assert!(needs_exit_checkpoint(&state.status));
+        let saved = desktop_session(&state, 18.5);
+        assert_eq!(saved.position_ms, 18_500);
+        assert!(saved.is_playing);
+        assert!(!needs_exit_checkpoint(&PlaybackStatus::Loading));
+        assert!(!needs_exit_checkpoint(&PlaybackStatus::Paused));
+        assert!(!needs_exit_checkpoint(&PlaybackStatus::Idle));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

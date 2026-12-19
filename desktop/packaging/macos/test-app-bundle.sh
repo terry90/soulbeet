@@ -51,27 +51,66 @@ codesign --verify --deep --strict "$APP"
 # Launch through Launch Services and request native termination of only this instance.
 swift - "$APP" <<'SWIFT'
 import AppKit
+import CoreGraphics
 
-func waitFor(_ condition: () -> Bool) {
-    let deadline = Date().addingTimeInterval(30)
+func waitUntil(_ condition: () -> Bool) -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + 30
     while !condition() {
-        guard Date() < deadline else { fatalError("Timed out waiting for Soulbeet") }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+    return true
+}
+
+func hasWindow(_ app: NSRunningApplication) -> Bool? {
+    guard let windows = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+    ) as? [[String: Any]] else { return nil }
+    return windows.contains { window in
+        (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier &&
+        (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
     }
 }
 
+func fail(_ reason: String, _ app: NSRunningApplication? = nil) -> Never {
+    print("Soulbeet smoke failed: \(reason)")
+    if let app = app {
+        print("pid=\(app.processIdentifier) policy=\(app.activationPolicy.rawValue) " +
+              "launched=\(app.isFinishedLaunching) terminated=\(app.isTerminated) " +
+              "active=\(app.isActive) hidden=\(app.isHidden) window=\(String(describing: hasWindow(app)))")
+        if !app.isTerminated && app.terminate() {
+            _ = waitUntil { app.isTerminated }
+        }
+    }
+    exit(1)
+}
+
+_ = NSApplication.shared
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let config = NSWorkspace.OpenConfiguration()
 config.createsNewApplicationInstance = true
 var launched: NSRunningApplication?
 NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
-    guard let app = app else { fatalError("Launch failed: \(String(describing: error))") }
-    DispatchQueue.main.async { launched = app }
+    DispatchQueue.main.async {
+        guard let app = app else { fail("Launch failed: \(String(describing: error))") }
+        launched = app
+    }
 }
-waitFor { launched?.isFinishedLaunching == true }
-let app = launched!
-guard app.hide() else { fatalError("Could not hide Soulbeet") }
-waitFor { app.isHidden }
-guard app.terminate() else { fatalError("Native Quit failed") }
-waitFor { app.isTerminated }
+guard waitUntil({ launched != nil }), let app = launched else { fail("Launch timed out") }
+guard app.bundleURL?.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
+    fail("Launch Services opened a different bundle")
+}
+
+// Dioxus keeps the window off screen until WebKit has initialized the app.
+guard waitUntil({
+    app.isTerminated || (app.isFinishedLaunching && app.activationPolicy == .regular &&
+                         !app.isHidden && hasWindow(app) == true)
+}), !app.isTerminated else { fail("No visible application window", app) }
+guard app.hide() else { fail("AppKit refused Hide", app) }
+guard waitUntil({
+    app.isTerminated || (app.isHidden && hasWindow(app) == false)
+}), !app.isTerminated else { fail("Hide did not hide the running app", app) }
+guard app.terminate() else { fail("AppKit refused Quit", app) }
+guard waitUntil({ app.isTerminated }) else { fail("Quit timed out", app) }
+print("Soulbeet launched, displayed its window, hid, and quit.")
 SWIFT
