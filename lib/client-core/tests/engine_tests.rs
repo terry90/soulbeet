@@ -99,8 +99,15 @@ async fn check_soulbeet_auth(st: &StubState, headers: &HeaderMap) -> bool {
 }
 
 async fn start_stub_server(state: Arc<StubState>) -> String {
+    start_stub_server_with_routes(state, Router::new()).await
+}
+
+async fn start_stub_server_with_routes(
+    state: Arc<StubState>,
+    routes: Router<Arc<StubState>>,
+) -> String {
     *state.accepted_auth_token.lock().await = "test-token".to_string();
-    let app = Router::new()
+    let app = routes
         .route("/api/client/bootstrap", get(handle_bootstrap))
         .route("/api/discovery/triage", get(handle_triage))
         .route("/api/metadata/search/unified", post(handle_remote_search))
@@ -11365,6 +11372,95 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     }
 
     server.abort();
+}
+
+#[tokio::test]
+async fn failed_mix_listing_keeps_pins_and_downloads_across_full_and_delta_sync() {
+    let failed = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let fail = Arc::clone(&failed);
+    let count = Arc::clone(&requests);
+    let routes = Router::new().route(
+        "/api/discovery/contextual-mixes",
+        get(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let unavailable = fail.load(Ordering::SeqCst);
+            async move {
+                if unavailable {
+                    return StatusCode::CONFLICT.into_response();
+                }
+                Json(json!([])).into_response()
+            }
+        }),
+    );
+    let base = start_stub_server_with_routes(Arc::new(StubState::default()), routes).await;
+    let dir = TempDir::new().unwrap();
+    let config = || test_config(&dir, Some(base.clone()), 10_000_000);
+    let core = SoulbeetCore::init(config()).await.unwrap();
+    core.sync_now(true).await.unwrap();
+
+    // The local mix includes a song absent from both Navidrome's albums and search3.
+    let mix = "mix:decade_80s";
+    let mut track = get_track(core.pool(), "s1").await.unwrap().unwrap();
+    track.album_id = None;
+    track.artist_id = None;
+    track.id = "mix-only".into();
+    upsert_track(core.pool(), &track, false).await.unwrap();
+    let mut playlist = core.list_playlists().await.unwrap().remove(0);
+    playlist.id = mix.into();
+    playlist.kind = "moment".into();
+    playlist.slug = Some("decade_80s".into());
+    upsert_playlist(core.pool(), &playlist).await.unwrap();
+    replace_playlist_tracks(core.pool(), mix, std::slice::from_ref(&track.id))
+        .await
+        .unwrap();
+    let pin = PinTarget::Playlist(mix.into());
+    assert_eq!(core.pin(&pin).await.unwrap(), ["mix-only"]);
+    let entry = core
+        .download_track("mix-only", &AudioQualityProfile::LosslessFlac, false, None)
+        .await
+        .unwrap();
+    assert!(entry.pinned);
+    core.pool().close().await;
+    drop(core);
+
+    failed.store(true, Ordering::SeqCst);
+    for full in [false, true] {
+        let core = SoulbeetCore::init(config()).await.unwrap();
+        track.id = "unrelated".into();
+        upsert_track(core.pool(), &track, false).await.unwrap();
+        let report = core.sync_now(full).await.unwrap();
+        assert_eq!(report.full_sync, full);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("contextual mixes sync failed")));
+        assert!(get_track(core.pool(), "unrelated").await.unwrap().is_none());
+        let tracks = core.list_tracks_by_playlist(mix).await.unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "mix-only");
+        let pins = core.list_pinned_targets().await.unwrap();
+        assert!(pins.iter().any(|p| p.target == pin));
+        let downloads = core.list_offline_tracks().await.unwrap();
+        assert!(downloads.iter().any(|e| e.track_id == "mix-only" && e.pinned));
+        assert_eq!(
+            tokio::fs::read(&entry.local_path).await.unwrap(),
+            vec![0x42; 4096]
+        );
+        core.pool().close().await;
+    }
+
+    // A successful empty listing is authoritative again.
+    failed.store(false, Ordering::SeqCst);
+    let core = SoulbeetCore::init(config()).await.unwrap();
+    core.sync_now(true).await.unwrap();
+    let playlists = core.list_playlists().await.unwrap();
+    assert!(!playlists.iter().any(|p| p.id == mix));
+    let pins = core.list_pinned_targets().await.unwrap();
+    assert!(!pins.iter().any(|p| p.target == pin));
+    assert!(get_track(core.pool(), "mix-only").await.unwrap().is_none());
+    assert!(!std::path::Path::new(&entry.local_path).exists());
+    assert_eq!(requests.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]

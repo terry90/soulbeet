@@ -1136,16 +1136,22 @@ impl SyncEngine {
         let mut ctx_track_ids: HashSet<String> = HashSet::new();
         if !cancelled.load(Ordering::Relaxed) {
             if let Some(base) = self.soulbeet_base_url.as_deref() {
-                match self.sync_contextual_mixes(base, now, cancelled).await {
-                    Ok((ids, _)) => {
-                        if full_sync {
-                            synced_track_ids.extend(ids.iter().cloned());
-                        }
-                        ctx_track_ids = ids;
-                    }
-                    Err(err) => report
+                if let Err(err) = self.sync_contextual_mixes(base, now, cancelled).await {
+                    report
                         .warnings
-                        .push(format!("contextual mixes sync failed: {err}")),
+                        .push(format!("contextual mixes sync failed: {err}"));
+                }
+                // Protect every mix still stored, including the last successful listing
+                // when the server could not refresh it this time.
+                let preserved_tracks: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT track_id FROM playlist_tracks WHERE playlist_id LIKE 'mix:%'",
+                )
+                .fetch_all(&self.pool)
+                .await?;
+                if full_sync {
+                    synced_track_ids.extend(preserved_tracks);
+                } else {
+                    ctx_track_ids.extend(preserved_tracks);
                 }
             }
         }
@@ -2881,10 +2887,7 @@ impl SyncEngine {
         if !force && self.contextual_mixes_are_fresh().await? {
             return Ok(false);
         }
-        let (_, changed) = self
-            .sync_contextual_mixes(base, now_unix(), cancelled)
-            .await?;
-        Ok(changed)
+        self.sync_contextual_mixes(base, now_unix(), cancelled).await
     }
 
     async fn contextual_mixes_are_fresh(&self) -> CoreResult<bool> {
@@ -2940,17 +2943,15 @@ impl SyncEngine {
     /// Syncs Soulbeet's active contextual mixes (including Drive Mix, seasonal packs, and moment
     /// mixes) into the local `playlists` mirror so Android Auto's "For You" tab has instant,
     /// zero-network access to Drive Mix and every active mix even when not materialized in Navidrome.
-    /// Returns `(protected_track_ids, changed)` where `protected_track_ids` are referenced by active
-    /// synthetic `mix:*` playlists so full-sync pruning preserves their cached rows and offline files,
-    /// and `changed` is `true` only when local playlists, tracklists, or tracks actually changed.
+    /// Returns whether local playlists, tracklists, or tracks changed.
     async fn sync_contextual_mixes(
         &self,
         base: &str,
         now: i64,
         cancelled: &AtomicBool,
-    ) -> CoreResult<(HashSet<String>, bool)> {
+    ) -> CoreResult<bool> {
         let Some(mixes) = self.fetch_contextual_mixes_from(base).await? else {
-            return Ok((HashSet::new(), false));
+            return Ok(false);
         };
         if let Some(valid_until) = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min() {
             let _ = set_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS, &valid_until.to_string()).await;
@@ -2972,7 +2973,6 @@ impl SyncEngine {
             .filter(|m| m.offline_priority)
             .filter_map(|m| m.navidrome_playlist_id.clone())
             .collect();
-        let mut protected_track_ids: HashSet<String> = HashSet::new();
 
         for mix in mixes.into_iter().take(48) {
             if cancelled.load(Ordering::Relaxed) {
@@ -3168,7 +3168,6 @@ impl SyncEngine {
                         }
                     }
                 }
-                protected_track_ids.insert(mt.song_id.clone());
                 track_ids.push(mt.song_id);
             }
 
@@ -3276,18 +3275,8 @@ impl SyncEngine {
             }
         }
 
-        // Also protect tracks of any preserved (not-pruned) synthetic `mix:*` playlists.
-        let preserved_tracks: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT track_id FROM playlist_tracks WHERE playlist_id LIKE 'mix:%'",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        protected_track_ids.extend(preserved_tracks);
-
         let after_fingerprint = contextual_playlists_fingerprint(&self.pool).await?;
-        let changed = tracks_changed || before_fingerprint != after_fingerprint;
-
-        Ok((protected_track_ids, changed))
+        Ok(tracks_changed || before_fingerprint != after_fingerprint)
     }
 }
 
