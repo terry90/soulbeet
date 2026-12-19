@@ -34,7 +34,7 @@ class SoulbeetProxyUrlTest {
 
     // Gradle runs unit tests from the module directory, so look upward for the repository file.
     private fun sharedCasesFile(): File {
-        val start = File(System.getProperty("user.dir")).absoluteFile
+        val start = File("").absoluteFile
         return generateSequence(start) { it.parentFile }
             .map { File(it, CASES_PATH) }
             .firstOrNull { it.isFile }

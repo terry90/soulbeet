@@ -69,7 +69,7 @@ internal class SameOriginHttpDataSource(
 
         val initialUrl = dataSpec.uri.toString().toHttpUrlOrNull()
             ?: throw HttpDataSource.HttpDataSourceException(
-                "Invalid stream URL: ${dataSpec.uri}",
+                "Invalid stream URL",
                 dataSpec,
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN,
@@ -166,44 +166,22 @@ internal class SameOriginHttpDataSource(
                 val location = resp.header("Location")
                 resp.close()
                 if (location.isNullOrBlank()) {
-                    throw HttpDataSource.HttpDataSourceException(
-                        "Redirect missing Location header",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    throw StreamPolicyException("Redirect missing Location header", dataSpec)
                 }
                 if (++redirects > MAX_REDIRECTS) {
-                    throw HttpDataSource.HttpDataSourceException(
-                        "Too many redirects ($redirects)",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    throw StreamPolicyException("Too many redirects ($redirects)", dataSpec)
                 }
                 val resolved = currentUrl.resolve(location)
-                    ?: throw HttpDataSource.HttpDataSourceException(
-                        "Invalid redirect Location: $location",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    ?: throw StreamPolicyException("Invalid redirect Location", dataSpec)
                 if (!isSameOrigin(initialUrl, resolved)) {
-                    throw HttpDataSource.HttpDataSourceException(
+                    throw StreamPolicyException(
                         "Blocked cross-origin redirect from ${originLabel(initialUrl)} to ${originLabel(resolved)}",
                         dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
                     )
                 }
                 val proxyBase = proxyServerBase(initialUrl)
                 if (proxyBase == null || !isSoulbeetProxyUrl(resolved.toString(), proxyBase)) {
-                    throw HttpDataSource.HttpDataSourceException(
-                        "Blocked redirect outside the Soulbeet proxy from ${initialUrl.encodedPath} to ${resolved.encodedPath}",
-                        dataSpec,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-                    )
+                    throw StreamPolicyException("Blocked redirect outside the Soulbeet proxy", dataSpec)
                 }
                 currentUrl = resolved
                 continue

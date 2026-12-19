@@ -20,6 +20,7 @@ import org.soulbeet.core.FfiEndlessResponse
 import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
@@ -227,6 +228,9 @@ open class FakeCoreClient : CoreClient {
         trackId: String,
         profile: FfiAudioQualityProfile,
     ): FfiPlaybackSource = playbackSourceHandler(trackId, profile)
+
+    var playbackSessionHeadersHandler: (String) -> List<FfiHttpHeader> = { error("Unexpected session lookup") }
+    override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = playbackSessionHeadersHandler(url)
 
     val playbackSourceCalls = mutableListOf<Pair<String, Boolean>>()
     override suspend fun resolvePlaybackSourceWithOffline(
