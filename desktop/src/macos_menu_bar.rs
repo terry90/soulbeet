@@ -62,8 +62,7 @@ mod appkit {
                 Code::KeyM,
             )),
         );
-        // Not the predefined Quit: its `terminate:` exits without the session save that a window
-        // close runs.
+        // Both menu Quit actions close the mini player and the main window together.
         let quit = MenuItem::with_id(
             MENU_QUIT,
             t.window_menu_quit(),

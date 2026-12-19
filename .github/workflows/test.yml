@@ -115,6 +115,8 @@ jobs:
   # The macOS-only code (app menu, menu bar status item) does not build on Linux.
   desktop-macos:
     runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -129,11 +131,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check desktop crate
-        run: cargo check -p desktop --all-targets --locked
+      - name: Install Homebrew libmpv
+        run: |
+          brew install mpv
+          echo "LIBRARY_PATH=$(brew --prefix mpv)/lib" >> "$GITHUB_ENV"
 
       - name: Lint desktop crate
         run: cargo clippy -p desktop --all-targets --locked -- -D warnings
+
+      - name: Test playback session shutdown
+        run: cargo test -p desktop --locked desktop_session_
+
+      - name: Link the release player
+        run: cargo build -p desktop --release --locked
+
+      - name: Build, verify and launch the signed app
+        run: bash desktop/packaging/macos/test-app-bundle.sh
 
   probe:
     runs-on: ubuntu-latest

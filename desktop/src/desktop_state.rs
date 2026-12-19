@@ -2206,6 +2206,7 @@ pub enum RemoteAlbumDownloadState {
 struct SessionWrites {
     revision: AtomicU64,
     writer: tokio::sync::Mutex<()>,
+    shutdown: std::sync::OnceLock<()>,
 }
 
 impl SessionWrites {
@@ -2224,6 +2225,19 @@ impl SessionWrites {
                 }
             }
         })
+    }
+
+    fn finish(&self, final_write: impl FnOnce() -> Option<tokio::task::JoinHandle<()>>) {
+        self.shutdown.get_or_init(|| {
+            if let Some(save) = final_write() {
+                let result = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(save)
+                });
+                if let Err(err) = result {
+                    tracing::warn!("Failed to finish desktop playback session save: {err}");
+                }
+            }
+        });
     }
 }
 
@@ -3870,6 +3884,16 @@ impl DesktopStudio {
         let session = desktop_session(&state, *player.position_signal().peek());
         let task = self.session_writes.peek().submit(core, session);
         self.pending_session.set(Some(task));
+    }
+
+    fn finish_session(mut self, player: PlayerContext) {
+        let writes = self.session_writes.peek().clone();
+        writes.finish(|| {
+            if player.state_signal().peek().status.is_playing() {
+                self.checkpoint_session(player, false);
+            }
+            self.pending_session.take()
+        });
     }
 
     /// Applies a `PlayerCommand` strictly to Desktop's local `libmpv` audio engine and local
@@ -9870,16 +9894,14 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_drop(move || {
         let mut st = studio;
         st.close_mini_player();
-        if player_state.peek().status.is_playing() {
-            st.checkpoint_session(player_ctx, false);
-        }
-        let pending = st.pending_session.write().take();
-        if let Some(save) = pending {
-            let result =
-                tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(save));
-            if let Err(err) = result {
-                tracing::warn!("Failed to finish desktop playback session save: {err}");
-            }
+        st.finish_session(player_ctx);
+    });
+
+    // AppKit termination via the Dock or logout emits LoopDestroyed without dropping the window.
+    #[cfg(target_os = "macos")]
+    dioxus_desktop::use_wry_event_handler(move |event, _| {
+        if matches!(event, dioxus_desktop::tao::event::Event::LoopDestroyed) {
+            studio.finish_session(player_ctx);
         }
     });
 
@@ -11668,7 +11690,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn desktop_session_preserves_paused_edits_and_clears_after_pending_saves() {
         let tmp = tempfile::tempdir().unwrap();
         let core = Arc::new(
@@ -11708,7 +11730,8 @@ mod tests {
         state.apply_local_command(&PlayerCommand::ClearQueue, &mut pos, &mut dur);
         let clear = writes.submit(core.clone(), desktop_session(&state, pos));
         drop(guard);
-        clear.await.unwrap();
+        writes.finish(|| Some(clear));
+        writes.finish(|| panic!("termination and window close must drain the session only once"));
         previous.await.unwrap();
         core.pool().close().await;
         let reopened = SoulbeetCore::init(test_client_config(tmp.path()))
@@ -11718,6 +11741,31 @@ mod tests {
         assert!(empty.queue_track_ids.is_empty());
         assert_eq!(empty.position_ms, 0);
         assert!(!empty.is_playing);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_session_shutdown_persists_the_last_playing_position_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            SoulbeetCore::init(test_client_config(tmp.path()))
+                .await
+                .unwrap(),
+        );
+        let writes = Arc::new(SessionWrites::default());
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![song("a"), song("b")], 1, PlaybackStatus::Playing);
+        let previous = writes.submit(core.clone(), desktop_session(&state, 10.0));
+        for position in [18.5, 0.0] {
+            writes.finish(|| Some(writes.submit(core.clone(), desktop_session(&state, position))));
+        }
+        previous.await.unwrap();
+        assert_eq!(writes.revision.load(Ordering::SeqCst), 2);
+        let saved = core.load_playback_session().await.unwrap().unwrap();
+        assert_eq!(saved.queue_track_ids, ["a", "b"]);
+        assert_eq!(saved.current_index, 1);
+        assert_eq!(saved.position_ms, 18_500);
+        assert!(saved.is_playing);
+        core.pool().close().await;
     }
 
     #[test]

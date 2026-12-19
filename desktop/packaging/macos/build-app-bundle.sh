@@ -13,12 +13,15 @@ fi
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-APP="${OUTPUT_PATH:-$TARGET_DIR/Soulbeet.app}"
+OUTPUT="${OUTPUT_PATH:-$TARGET_DIR/Soulbeet.app}"
 BIN="$TARGET_DIR/release/desktop"
+BUNDLE_ID=org.soulbeet.Soulbeet
 
-# The bundle path is deleted and rebuilt below, so never accept a plain directory.
-if [[ "$APP" != *.app ]]; then
-  echo "Error: OUTPUT_PATH must end in .app (got $APP)" >&2
+if [[ "$OUTPUT" != /* ]]; then
+  OUTPUT="$PWD/$OUTPUT"
+fi
+if [[ "${OUTPUT##*/}" != ?*.app ]]; then
+  echo "Error: OUTPUT_PATH must name a .app bundle (got $OUTPUT)" >&2
   exit 1
 fi
 
@@ -34,17 +37,19 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-# Apple CFBundleVersion must be 1 to 3 dot-separated integers (strip pre-release/build metadata).
+# Keep prerelease/build metadata in SoulbeetVersion, outside Apple's numeric version fields.
 BUNDLE_VERSION="${VERSION%%[-+]*}"
-if [[ ! "$BUNDLE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
-  echo "Error: derived CFBundleVersion '$BUNDLE_VERSION' from '$VERSION' is not a valid Apple numeric version" >&2
+if [[ ! "$BUNDLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Error: invalid bundle version '$BUNDLE_VERSION' from '$VERSION'" >&2
   exit 1
 fi
 
-WORK="$(mktemp -d)"
+# Keep staging and output on the same filesystem for atomic replacement.
+mkdir -p "$(dirname "$OUTPUT")"
+WORK="$(mktemp -d "$(dirname "$OUTPUT")/.soulbeet.XXXXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-rm -rf "$APP"
+APP="$WORK/Soulbeet.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Soulbeet"
 
@@ -67,12 +72,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Soulbeet</string>
   <key>CFBundleDisplayName</key><string>Soulbeet</string>
-  <key>CFBundleIdentifier</key><string>org.soulbeet.Soulbeet</string>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
   <key>CFBundleExecutable</key><string>Soulbeet</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleShortVersionString</key><string>${BUNDLE_VERSION}</string>
   <key>CFBundleVersion</key><string>${BUNDLE_VERSION}</string>
+  <key>SoulbeetVersion</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -82,8 +88,35 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign the whole bundle ad hoc (no Apple account needed). A binary signed on its own and
-# copied into the bundle does not match it, and macOS 26 then shows no menu bar status item.
+plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
-echo "Built $APP ($VERSION, build $BUNDLE_VERSION)"
+# Darwin renamex_np swaps directories atomically or refuses a competing first install.
+python3 -I - "$APP" "$OUTPUT" "$BUNDLE_ID" <<'PY'
+import ctypes
+import os
+import plistlib
+from pathlib import Path
+import sys
+
+source, dest = map(Path, sys.argv[1:3])
+RENAME_SWAP, RENAME_EXCL = 0x02, 0x04
+mode = RENAME_EXCL
+if os.path.lexists(dest):
+    info = dest / "Contents" / "Info.plist"
+    if any(p.is_symlink() for p in (dest, info.parent, info)) or not info.is_file():
+        sys.exit(f"Refusing to replace unrecognized bundle or symlink: {dest}")
+    with info.open("rb") as f:
+        if plistlib.load(f).get("CFBundleIdentifier") != sys.argv[3]:
+            sys.exit(f"Refusing to replace another application: {dest}")
+    mode = RENAME_SWAP
+
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+rename.restype = ctypes.c_int
+if rename(os.fsencode(source), os.fsencode(dest), mode) != 0:
+    sys.exit(f"Could not install {dest}: {os.strerror(ctypes.get_errno())}")
+PY
+
+echo "Built $OUTPUT ($VERSION, build $BUNDLE_VERSION)"
