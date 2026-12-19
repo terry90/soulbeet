@@ -814,6 +814,18 @@ mod tests {
         assert_eq!(active(&state, 5_000), Some(1));
         assert!(!fired.still_playing(&LyricPlayback::from_state(&state), 4_899));
 
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let remote = Signal::new(state.clone());
+            let position = Signal::new(4.9);
+            let duration = Signal::new(30.0);
+            assert_eq!(
+                crate::apply_remote_seek(remote, position, duration, 5.0),
+                Some(5_000)
+            );
+            assert_eq!(active(&remote.peek(), 5_000), Some(0));
+        });
+
         let mut paused = state.clone();
         paused.status = PlaybackStatus::Paused;
         assert_eq!(active(&paused, 5_500), Some(1));

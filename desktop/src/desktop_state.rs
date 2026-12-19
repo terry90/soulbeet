@@ -3456,7 +3456,7 @@ impl DesktopStudio {
     /// lightweight optimistic UI updates so transport toggles, scrubbing, and volume feel instant.
     fn handle_remote_player_command(
         &mut self,
-        mut player: PlayerContext,
+        player: PlayerContext,
         target_id: String,
         cmd: PlayerCommand,
     ) {
@@ -3631,17 +3631,14 @@ impl DesktopStudio {
                 // Local mpv track-end events never drive a controlled remote device.
             }
             PlayerCommand::Seek(secs) => {
-                if !secs.is_finite() {
+                let Some(position_ms) = ui::apply_remote_seek(
+                    player.state_signal(),
+                    player.position_signal(),
+                    player.duration_signal(),
+                    secs,
+                ) else {
                     return;
-                }
-                let dur = *player.duration_signal().peek();
-                let clamped = if dur.is_finite() && dur > 0.0 {
-                    secs.clamp(0.0, dur)
-                } else {
-                    secs.max(0.0)
                 };
-                let position_ms = (clamped * 1000.0).round() as u64;
-                player.set_progress(clamped, dur);
                 self.update_cached_remote_snapshot(&target_id, |snap| {
                     snap.position_ms = position_ms;
                     snap.updated_at_ms = now_ms;
