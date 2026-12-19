@@ -568,6 +568,29 @@ class SameOriginHttpDataSourceTest {
     }
 
     @Test
+    fun retryingAnOffsetStreamKeepsTheOriginalPrefixAndOnlyRequestsMissingBytes() {
+        rangeServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.setTimeOffsetOverride("song-1", 136)
+            val first = factory.createDataSource()
+            try {
+                assertEquals(6L, first.open(spec))
+                assertArrayEquals("abcd".toByteArray(), DataSourceUtil.readExactly(first, 4))
+            } finally {
+                first.close()
+            }
+            assertFalse(factory.reopenBufferedStream("song-1", 136_000L))
+            assertTrue(factory.reopenBufferedStream("song-1", 136_000L, allowPartial = true))
+            core.playbackSourceHandler = { _, _ -> error("The active source must stay pinned") }
+            factory.createDataSource().assertRead(spec, "abcdef")
+            assertEquals(listOf(null, "bytes=4-"), server.requests.map { it.headers["range"] })
+            assertTrue(server.requests.all { it.path.endsWith("&timeOffset=136") })
+        }
+    }
+
+    @Test
     fun reextractingACompletedOffsetStreamUsesTheOriginalBytesAndQuality() {
         chunkedServer().use { server ->
             val core = server.streamCore()
@@ -575,8 +598,8 @@ class SameOriginHttpDataSourceTest {
             val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
             factory.setTimeOffsetOverride("song-1", 31)
             factory.createDataSource().assertRead(spec, "abcdef", C.LENGTH_UNSET.toLong())
-            assertFalse(factory.reopenCompletedStream("song-1", 0L))
-            assertTrue(factory.reopenCompletedStream("song-1", 31_000L))
+            assertFalse(factory.reopenBufferedStream("song-1", 0L))
+            assertTrue(factory.reopenBufferedStream("song-1", 31_000L))
             core.playbackSourceHandler = { _, _ -> error("The active source must stay pinned") }
             val replay = factory.createDataSource()
             replay.assertRead(spec, "abcdef")
@@ -598,7 +621,8 @@ class SameOriginHttpDataSourceTest {
             } finally {
                 partial.close()
             }
-            assertFalse(factory.reopenCompletedStream("song-1", 0L))
+            assertFalse(factory.reopenBufferedStream("song-1", 0L))
+            assertFalse(factory.reopenBufferedStream("song-1", 0L, allowPartial = true))
             factory.createDataSource().assertRead(spec, "abcdef", C.LENGTH_UNSET.toLong())
             assertEquals(2, server.requests.size)
         }

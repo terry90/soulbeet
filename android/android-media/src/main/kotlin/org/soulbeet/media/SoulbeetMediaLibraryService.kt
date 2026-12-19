@@ -1625,6 +1625,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             exoPlayer,
             currentController = { mediaLibrarySession?.controllerForCurrentRequest },
             onIdlePause = { supersedePlayback() },
+            onIdleSeek = { targetMs -> stageIdleStreamPosition(exoPlayer, targetMs) },
             onQueueCleared = {
                 dataSourceFactory?.clearAllPinnedSources()
                 supersedePlayback(queueReplaced = true)
@@ -2640,7 +2641,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val currentPlayer = player ?: return
             if (playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset) {
-                clearStreamBaseOffset()
+                if (!stageIdleStreamPosition(currentPlayer, effectivePositionMs(currentPlayer))) {
+                    clearStreamBaseOffset()
+                }
             }
             val currentState = repository.playbackState.value
             val durMs = repository.effectiveDurationMs(currentPlayer.duration)
@@ -2976,6 +2979,25 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         setStreamBaseOffset(0L)
     }
 
+    // Stop and fatal errors release the period but keep its relative playhead. Stage the
+    // absolute time for the next prepare without starting playback or losing a later seek.
+    private fun stageIdleStreamPosition(active: ExoPlayer, targetMs: Long): Boolean {
+        if (streamBaseOffsetMs <= 0L || isReloadingForTimeOffset) return false
+        val trackId = active.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) } ?: return false
+        val factory = dataSourceFactory ?: return false
+        val position = targetMs.coerceAtLeast(0L)
+        val relativeMs = position - streamBaseOffsetMs
+        if (relativeMs >= 0L && factory.reopenBufferedStream(trackId, streamBaseOffsetMs, allowPartial = true)) {
+            if (relativeMs != active.currentPosition) active.seekTo(active.currentMediaItemIndex, relativeMs)
+            return true
+        }
+        val startSecs = (position / 1_000L).toInt()
+        factory.setTimeOffsetOverride(trackId, startSecs)
+        setStreamBaseOffset(startSecs * 1_000L)
+        active.seekTo(active.currentMediaItemIndex, position % 1_000L)
+        return true
+    }
+
     // A cached server response can be seekable but still start at the requested offset.
     // Only a switch to the full local file needs an additional absolute seek.
     private fun seekPromotedLocalFile(trackId: String) {
@@ -2984,7 +3006,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val item = currentPlayer.currentMediaItem ?: return
         if (AutoBrowseTree.resolveTrackId(item) != trackId) return
 
-        val targetMs = streamBaseOffsetMs
+        val targetMs = effectivePositionMs(currentPlayer)
         clearStreamBaseOffset(trackId)
         val curIdx = currentPlayer.currentMediaItemIndex
         if (curIdx != C.INDEX_UNSET) {
@@ -3061,7 +3083,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         val reuse = relativeMs >= 0L &&
-            dataSourceFactory?.reopenCompletedStream(trackId, streamBaseOffsetMs) == true
+            dataSourceFactory?.reopenBufferedStream(trackId, streamBaseOffsetMs) == true
         val targetSecs = (clampedMs / 1_000L).toInt()
         val newBaseMs = if (reuse) streamBaseOffsetMs else targetSecs * 1_000L
         val startMs = if (reuse) relativeMs else 0L

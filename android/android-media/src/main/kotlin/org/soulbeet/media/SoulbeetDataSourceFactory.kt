@@ -159,15 +159,16 @@ class SoulbeetDataSourceFactory(
         return StreamBuffer(bufferPool).also { buffers.put(key, it) }
     }
 
-    // Let Media3 re-extract a completed chunked response with its real length. Keep the
-    // original URL (including its offset and quality) even if preferences changed meanwhile.
+    // A retry can fill missing ranges. A chunked response only has a known size after
+    // the whole stream is in memory. Keep the pinned URL, offset and quality on reopen.
     @Synchronized
-    internal fun reopenCompletedStream(trackId: String, baseMs: Long): Boolean {
+    internal fun reopenBufferedStream(trackId: String, baseMs: Long, allowPartial: Boolean = false): Boolean {
         val period = periods[trackId] ?: return false
         if (period.offsetSecs * 1_000L != baseMs) return false
         val pin = period.pin ?: return false
         val source = pin.source as? FfiPlaybackSource.StreamUrl ?: return false
-        if (buffers.get(BufferKey(source.url, pin.requiresSession))?.hasCompleteStream() != true) return false
+        val buffer = buffers.get(BufferKey(source.url, pin.requiresSession)) ?: return false
+        if (buffer.size <= 0L || (!allowPartial && !buffer.hasCompleteStream())) return false
         pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, period.offsetSecs).also { it.pin = pin }
         return true
     }

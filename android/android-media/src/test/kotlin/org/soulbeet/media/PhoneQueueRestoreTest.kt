@@ -274,4 +274,53 @@ class PhoneQueueRestoreTest {
             }
         }
     }
+
+    @Test
+    fun interruptedOffsetPlaybackRetainsTheAbsolutePositionForRetryAndRestart() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            assertEquals(SessionResult.RESULT_SUCCESS, service.seekStreamAt(player, 136_000L, "a").resultCode)
+            player.seekTo(player.currentMediaItemIndex, 7_000L)
+            val repository = SoulbeetMediaRepository.shared
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+
+            // Stop releases the period just as a fatal loader failure does.
+            player.stop()
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+            assertEquals(143_000L, repository.streamBaseOffsetMs.value)
+            assertEquals(200_000L, repository.playbackState.value.durationMs)
+            player.prepare()
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+            assertFalse(player.playWhenReady)
+        }
+        assertEquals(143_000uL, core.persistedSession?.positionMs)
+    }
+
+    @Test
+    fun newerIdleSeekOverridesInterruptedOffsetAndTrackChangeClearsIt() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            service.seekStreamAt(player, 136_000L, "a")
+            player.stop()
+            val repository = SoulbeetMediaRepository.shared
+            player.seekTo(86_000L)
+            assertEquals(86_000L, repository.playbackState.value.positionMs)
+            player.seekTo(player.currentMediaItemIndex, 21_500L)
+            assertEquals(21_500L, repository.playbackState.value.positionMs)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            player.prepare()
+            assertEquals(21_500L, repository.playbackState.value.positionMs)
+            player.stop()
+            player.seekTo(1, 0L)
+            assertEquals(0L, repository.streamBaseOffsetMs.value)
+            assertEquals(0L, repository.playbackState.value.positionMs)
+        }
+    }
 }
