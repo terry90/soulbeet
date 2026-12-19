@@ -524,7 +524,7 @@ pub fn LyricsPanel(
             }
 
             // Reserve room for both the active line's scale and its 4px focus ring.
-            div { class: "space-y-1.5 pt-1 pb-12 pl-[5px] pr-[calc(4%+4px)] motion-reduce:pr-1 overflow-x-clip",
+            div { class: "space-y-1.5 pt-[5px] pb-12 pl-[5px] pr-[calc(4%+4px)] motion-reduce:pr-[5px] overflow-x-clip",
                 for (idx, line) in lines.iter().enumerate() {
                     {
                         let is_active = active_idx == Some(idx);
@@ -891,10 +891,10 @@ mod tests {
         let overflow_hidden = ["overflow-x", "hidden"].join("-");
         assert!(html.contains("overflow-x-clip"), "{html}");
         assert!(!html.contains(&overflow_hidden), "{html}");
-        assert!(html.contains("pt-1"), "{html}");
+        assert!(html.contains("pt-[5px]"), "{html}");
         assert!(html.contains("pl-[5px]"), "{html}");
         assert!(html.contains("pr-[calc(4%+4px)]"), "{html}");
-        assert!(html.contains("motion-reduce:pr-1"), "{html}");
+        assert!(html.contains("motion-reduce:pr-[5px]"), "{html}");
         assert!(html.contains("pr-2"), "{html}");
         assert!(html.contains("motion-reduce:transition-none"), "{html}");
         assert!(html.contains("motion-reduce:scale-100"), "{html}");

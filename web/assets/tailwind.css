@@ -2812,6 +2812,9 @@
   .pt-4 {
     padding-top: calc(var(--spacing) * 4);
   }
+  .pt-\[5px\] {
+    padding-top: 5px;
+  }
   .pt-\[calc\(1rem\+env\(safe-area-inset-top\,0px\)\)\] {
     padding-top: calc(1rem + env(safe-area-inset-top,0px));
   }
@@ -4480,8 +4483,8 @@
     .motion-reduce\:animate-none {
       animation: none;
     }
-    .motion-reduce\:pr-1 {
-      padding-right: var(--spacing);
+    .motion-reduce\:pr-\[5px\] {
+      padding-right: 5px;
     }
     .motion-reduce\:transition-none {
       transition-property: none;
