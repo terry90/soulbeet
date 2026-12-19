@@ -11,7 +11,7 @@ use crate::i18n::{
     format_rolling_profile_label_localized,
 };
 use crate::{
-    friendly_error, use_auth, ConfirmModal, Disclosure, IconCheck, IconSparkles, IconStar,
+    friendly_error, use_auth, ConfirmModal, Disclosure, IconCheck, IconDiscover, IconStar,
     IconThumbsDown,
 };
 
@@ -109,7 +109,7 @@ pub fn DiscoveryOverview() -> Element {
     rsx! {
         div { class: "space-y-4",
             div { class: "flex items-center gap-2",
-                IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
+                IconDiscover { size: 16, class: "text-beet-accent-text".to_string() }
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary", "{t.discover_overview_heading()}" }
             }
 

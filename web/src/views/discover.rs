@@ -14,8 +14,8 @@ use ui::i18n::{
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
     friendly_error, normalize_mix_slug, partition_discover_mixes, use_i18n, use_player,
-    ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight, IconLoader,
-    IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal, IconSparkles,
+    ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight, IconDiscover,
+    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal,
     IconThumbsDown, Locale, Modal, TasteDnaBar, Translator,
 };
 
@@ -876,7 +876,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             } else if visible_triage.is_empty() {
                                 div { class: "rounded-[15px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3.5 flex items-center gap-3 min-w-0",
                                     span { class: "w-9 h-9 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary flex items-center justify-center shrink-0",
-                                        IconSparkles { size: 16 }
+                                        IconDiscover { size: 16 }
                                     }
                                     div { class: "min-w-0 flex-1",
                                         p { class: "text-[13.5px] font-semibold text-beet-text-primary truncate",

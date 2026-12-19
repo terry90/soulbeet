@@ -785,7 +785,8 @@ data class AppUiState(
                 isPlaying = snap?.isPlaying ?: false,
                 isBuffering = false,
                 positionMs = snap?.positionMs?.toLong() ?: 0L,
-                durationMs = snap?.durationMs?.toLong() ?: ((details?.durationSecs ?: 0L) * 1_000L),
+                durationMs = snap?.durationMs?.toLong()?.takeIf { it > 0L }
+                    ?: ((details?.durationSecs ?: 0L) * 1_000L),
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
@@ -10085,7 +10086,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 dropped = patch.dropped == true,
             )
         }
-        // Keep FloatingMiniPlayer and NowPlayingSheet in sync immediately for the active local track.
+        // Keep MiniPlayer and NowPlayingSheet in sync immediately for the active local track.
         val after = _uiState.value
         if (!after.isRemoteControlling && after.playback.currentTrackId == songId) {
             after.playback.toTrackActionContext()?.let { ctx ->
@@ -10701,7 +10702,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // Push fresh active track context to SoulbeetMediaRepository so FloatingMiniPlayer and
+            // Push fresh active track context to SoulbeetMediaRepository so MiniPlayer and
             // NowPlayingSheet reflect cross-device star/rating/keep/cache changes immediately.
             val latestState = _uiState.value
             if (!latestState.isRemoteControlling &&

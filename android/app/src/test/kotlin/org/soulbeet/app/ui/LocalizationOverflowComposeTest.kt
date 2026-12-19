@@ -33,6 +33,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -245,6 +247,32 @@ class LocalizationOverflowComposeTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun narrowPlayerKeepsAllThreeActionsAtDoubleFontSize() {
+        val clicks = mutableListOf<String>()
+        composeRule.setContent {
+            LocalizedViewport(localeTag = "de", fontScale = 2f) {
+                NowPlayingUtilityStrip(
+                    deviceLabel = null,
+                    isRemote = false,
+                    isConnectConnected = true,
+                    showLyricsPanel = false,
+                    queueCount = 1234,
+                    showQueueCount = true,
+                    onOpenConnect = { clicks += "devices" },
+                    onToggleLyrics = { clicks += "lyrics" },
+                    onOpenQueue = { clicks += "queue" },
+                    modifier = Modifier.width(275.dp),
+                )
+            }
+        }
+        listOf("Geräte", "Songtexte", "Liste (1234)").forEach { label ->
+            composeRule.onNodeWithContentDescription(label)
+                .assertIsDisplayed().assertWidthIsAtLeast(48.dp).performClick()
+        }
+        composeRule.runOnIdle { assertTrue(clicks == listOf("devices", "lyrics", "queue")) }
     }
 
     @Test

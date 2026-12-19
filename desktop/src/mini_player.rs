@@ -12,9 +12,8 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ArtFallbackKind, CoverImage, IconCheck, IconHeart, IconLoader, IconPause,
-    IconPictureInPicture2, IconPlay, IconSkipBack, IconSkipForward, IconSparkles, IconThumbsDown,
-    IconX,
+    ArtFallbackKind, CoverImage, IconCheck, IconDiscover, IconHeart, IconLoader, IconPause,
+    IconPictureInPicture2, IconPlay, IconSkipBack, IconSkipForward, IconThumbsDown, IconX,
 };
 
 use crate::assets::StudioAssets;
@@ -186,7 +185,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                         span {
                                             title: "{t.player_preview_mini_tooltip()}",
                                             class: "inline-flex items-center gap-0.5 max-w-[96px] px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            IconSparkles { size: 10 }
+                                            IconDiscover { size: 10 }
                                             span { class: "truncate", "{t.player_preview_badge()}" }
                                         }
                                     }

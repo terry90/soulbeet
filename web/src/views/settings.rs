@@ -16,8 +16,9 @@ use ui::settings::{
     SettingsSection, Toggle, UserManager,
 };
 use ui::{
-    friendly_error, use_player, use_settings, use_system_health, IconBell, IconLibrary, IconLoader,
-    IconLogOut, IconRefreshCw, IconSlidersHorizontal, IconSparkles, SystemReadinessPanel,
+    friendly_error, use_player, use_settings, use_system_health, IconBell, IconDiscover,
+    IconLibrary, IconLoader, IconLogOut, IconRefreshCw, IconSlidersHorizontal, IconSparkles,
+    SystemReadinessPanel,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
@@ -424,7 +425,7 @@ fn RailTabButton(
             onkeydown: move |e| onkeydown.call(e),
             onmounted: move |e| onmounted.call(e),
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
-                TabIcon { tab }
+                TabIcon { tab, active }
             }
             span { class: "min-w-0 truncate", "{tab.label(t)}" }
         }
@@ -432,16 +433,11 @@ fn RailTabButton(
 }
 
 #[component]
-fn TabIcon(tab: SettingsTab) -> Element {
+fn TabIcon(tab: SettingsTab, active: bool) -> Element {
     match tab {
         SettingsTab::General => rsx! { IconSlidersHorizontal { size: 15 } },
-        SettingsTab::Library => rsx! { IconLibrary { size: 15 } },
-        SettingsTab::Discovery => rsx! {
-            svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                circle { cx: "12", cy: "12", r: "10" }
-                polygon { points: "16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" }
-            }
-        },
+        SettingsTab::Library => rsx! { IconLibrary { size: 15, active } },
+        SettingsTab::Discovery => rsx! { IconDiscover { size: 15, active } },
         SettingsTab::Account => rsx! {
             svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
                 path { d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::download_icon::{DownloadIcon, DownloadRowState};
 use super::inline_track_panel::InlineTrackPanel;
-use crate::{ArtFallbackKind, CoverImage};
+use crate::{ArtFallbackKind, CoverImage, IconSearch};
 
 /// The year the album first came out and its release types, as
 /// "2003 · Album · Live"; None when it has neither.
@@ -108,18 +108,7 @@ pub fn AlbumResult(props: Props) -> Element {
                             evt.stop_propagation();
                             props.on_search_sources.call(());
                         },
-                        svg {
-                            class: "w-4 h-4 text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors",
-                            fill: "none",
-                            stroke: "currentColor",
-                            stroke_width: "1.75",
-                            view_box: "0 0 24 24",
-                            path {
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                d: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z",
-                            }
-                        }
+                        IconSearch { size: 16, class: "w-4 h-4 text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string() }
                     }
 
                     // Auto-download button

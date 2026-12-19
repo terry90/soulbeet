@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -106,8 +107,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.media.PinDownloadPhase
@@ -460,6 +464,7 @@ fun TrackArtwork(
     shape: Shape = SoulbeetShapes.xs,
     showBorder: Boolean = true,
     fallbackKind: ArtworkFallbackKind = ArtworkFallbackKind.TRACK,
+    onArtworkTint: ((Color) -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -541,13 +546,24 @@ fun TrackArtwork(
         Box(modifier = modifier) { placeholder(showBorder) }
     } else {
         SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(uri)
-                .crossfade(true)
-                .build(),
+            model = remember(context, uri) {
+                ImageRequest.Builder(context).data(uri).crossfade(true).build()
+            },
             contentDescription = fallbackTitle,
             contentScale = ContentScale.Crop,
             loading = { placeholder(false) },
+            success = { state ->
+                SubcomposeAsyncImageContent()
+                if (onArtworkTint != null && state.result.request.data == uri) {
+                    val bitmap = (state.result.drawable as? BitmapDrawable)?.bitmap
+                    val publish by rememberUpdatedState(onArtworkTint)
+                    LaunchedEffect(uri, bitmap) {
+                        if (bitmap != null) {
+                            withContext(Dispatchers.Default) { bitmap.artworkTint() }?.let(publish)
+                        }
+                    }
+                }
+            },
             error = { placeholder(false) },
             modifier = modifier
                 .size(size)

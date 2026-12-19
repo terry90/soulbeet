@@ -22,7 +22,7 @@ use super::save_setting::{typed_number, SettingSaver};
 use super::toggle::{save_switch, Toggle};
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
-use crate::{friendly_error, use_i18n, IconLibrary, IconSparkles};
+use crate::{friendly_error, use_i18n, IconCompass, IconLibrary, IconSparkles};
 
 fn save_toggle_with_feedback<F>(
     on: Signal<bool>,
@@ -1163,12 +1163,7 @@ fn DiscoverySettingsForm(
                                                                 path { d: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" }
                                                             }
                                                         },
-                                                        "mix" => rsx! {
-                                                            svg { width: "17", height: "17", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round",
-                                                                circle { cx: "12", cy: "12", r: "10" }
-                                                                polygon { points: "16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" }
-                                                            }
-                                                        },
+                                                        "mix" => rsx! { IconCompass { size: 17 } },
                                                         _ => rsx! { IconSparkles { size: 17 } },
                                                     }
                                                 }

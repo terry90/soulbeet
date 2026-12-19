@@ -8,10 +8,10 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
-    GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2,
-    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
-    RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
+    GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconDiscover, IconInfo,
+    IconListMusic, IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio,
+    IconRefreshCw, IconShare2, IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown,
+    IconTrash2, IconX, PlayerTrack, RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -997,7 +997,7 @@ fn InspectorTabBody(
                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 p-3.5 space-y-2",
                     div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
                         span { class: "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-beet-accent-text",
-                            IconSparkles { size: 14 }
+                            IconDiscover { size: 14 }
                             "{t.player_why_this_song()}"
                         }
                         if track.is_discovery {

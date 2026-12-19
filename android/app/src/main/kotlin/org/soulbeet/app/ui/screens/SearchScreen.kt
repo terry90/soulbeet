@@ -1,11 +1,13 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,9 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -39,7 +43,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,13 +60,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -77,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.soulbeet.app.AlbumDownloadState
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ManualSourcePickerUiState
 import org.soulbeet.app.R
@@ -102,6 +113,8 @@ import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.tabIcon
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -120,7 +133,7 @@ private val QUICK_MOOD_PILLS = listOf(
     "Indie Chill",
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     state: AppUiState,
@@ -162,12 +175,17 @@ fun SearchScreen(
             )
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Sticky Search Input & Filter Pills (All | Tracks | Albums | Artists)
-        Column(
+    var queryFocused by remember { mutableStateOf(false) }
+    val controls: @Composable (Boolean) -> Unit = { inline ->
+        val controlWidth = Modifier.fillMaxWidth(if (inline) 0.49f else 1f)
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .background(colors.canvas)
+                .pointerInput(Unit) {} // Block taps on hidden results between the pinned controls.
+                .padding(vertical = if (inline) 4.dp else 8.dp),
+            maxItemsInEachRow = if (inline) 2 else 1,
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedTextField(
@@ -184,11 +202,13 @@ fun SearchScreen(
                         ),
                         style = type.body,
                         color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Filled.Search,
+                        imageVector = AppTab.SEARCH.tabIcon(),
                         contentDescription = null,
                         tint = colors.textMuted,
                     )
@@ -225,10 +245,13 @@ fun SearchScreen(
                         onSubmitQuery(state.searchQuery)
                     },
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = controlWidth.onFocusChanged { queryFocused = it.isFocused },
             )
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                modifier = controlWidth.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 items(SearchFilter.entries) { filter ->
                     val selected = state.searchFilter == filter
                     Surface(
@@ -260,17 +283,29 @@ fun SearchScreen(
         }
 
         SeamLightBar(active = state.isSearching)
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val listState = rememberLazyListState()
+        // Keep room for the controls and a complete result above the player.
+        val pinControls = maxHeight - bottomContentPadding.calculateBottomPadding() >= 240.dp
+        val inline = !pinControls && maxWidth >= 640.dp
+        val header: @Composable LazyItemScope.() -> Unit = { controls(inline) }
+        LaunchedEffect(pinControls) {
+            if (!pinControls && queryFocused) listState.scrollToItem(0)
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 8.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            state = listState,
+            contentPadding = bottomContentPadding.tabListPadding(top = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(if (inline) 8.dp else 14.dp),
         ) {
+            if (pinControls) {
+                stickyHeader(key = "search_controls", content = header)
+            } else {
+                item(key = "search_controls", content = header)
+            }
             if (state.searchQuery.isBlank()) {
                 if (state.config.recentSearches.isNotEmpty()) {
                     item(key = "recent_searches") {
@@ -905,7 +940,7 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Search,
+                                        imageVector = AppTab.SEARCH.tabIcon(),
                                         contentDescription = null,
                                         tint = colors.leafText,
                                         modifier = Modifier.size(16.dp),

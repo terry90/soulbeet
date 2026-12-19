@@ -1156,6 +1156,22 @@ class ConnectRemoteControlTest {
     }
 
     @Test
+    fun remoteSeekRangeUsesMatchingTrackLengthWhenThePlayerReportsZero() {
+        val snap = sampleSnapshot(songId = "current", durationMs = 0uL)
+        val dev = FfiConnectDevice("desk", "Desk", FfiDevicePlatform.DESKTOP, true, 100L, snap)
+        val details = sampleTrack("current", "Track", "Artist")
+        val state = AppUiState(
+            connectState = FfiConnectState(true, listOf(dev), "desk", emptyMap()),
+            controlledDeviceId = "desk",
+            remoteTrackDetails = details,
+        )
+        assertEquals(180_000L, state.effectivePlayback.durationMs)
+        assertEquals(0L, state.copy(remoteTrackDetails = details.copy(id = "previous")).effectivePlayback.durationMs)
+        val updated = state.connectState!!.copy(snapshots = mapOf("desk" to snap.copy(durationMs = 179_500uL)))
+        assertEquals(179_500L, state.copy(connectState = updated).effectivePlayback.durationMs)
+    }
+
+    @Test
     fun remoteControlCurationUpdatesOptimisticStateAndResolvesWindowedQueueIndex() {
         val snap = sampleSnapshot(
             songId = "song-550",

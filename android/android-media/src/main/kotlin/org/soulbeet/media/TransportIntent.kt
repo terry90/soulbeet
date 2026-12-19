@@ -115,6 +115,7 @@ internal class SessionTransportPlayer(
     private val currentController: () -> MediaSession.ControllerInfo?,
     private val onIdlePause: () -> Unit,
     private val onQueueCleared: () -> Unit = {},
+    private val onIdleSeek: (Long) -> Boolean = { false },
 ) : ForwardingPlayer(player) {
     private val rejected = mutableSetOf<MediaSession.ControllerInfo>()
     private var handlingFailedResumption = false
@@ -137,6 +138,16 @@ internal class SessionTransportPlayer(
 
     override fun prepare() {
         if (!blocked()) super.prepare()
+    }
+
+    override fun seekTo(positionMs: Long) {
+        if (playbackState == Player.STATE_IDLE && onIdleSeek(positionMs)) return
+        super.seekTo(positionMs)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (playbackState == Player.STATE_IDLE && mediaItemIndex == currentMediaItemIndex && onIdleSeek(positionMs)) return
+        super.seekTo(mediaItemIndex, positionMs)
     }
 
     override fun seekToDefaultPosition() {

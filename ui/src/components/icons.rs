@@ -1,6 +1,6 @@
 //! Crisp Lucide-geometry inline SVG icon set for Soulbeet's Refined Midnight Studio UI.
 //!
-//! All icons use a 24x24 viewBox, uniform `1.75` stroke width, rounded caps/joins,
+//! All icons use a 24x24 viewBox. Outlines default to a `1.75` stroke with round caps and joins,
 //! `stroke="currentColor"`, and `aria-hidden="true"` by default (parent buttons supply
 //! accessible labels).
 
@@ -10,8 +10,13 @@ use dioxus::prelude::*;
 // Navigation Icons
 // ============================================================================
 
-#[component]
-pub fn IconHome(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+const HOME_PATH: &str = "M3.3 10.1L10.1 4c1.3 -1.1 2.5 -1.1 3.8 0l6.8 6.1c0.6 0.6 0.9 1.4 0.8 2.3l-1 6.6c-0.2 1.2 -1.2 2 -2.5 2h-2.3c-0.9 0 -1.7 -0.7 -1.7 -1.6v-2.8a2 2 0 0 0 -4 0v2.8c0 0.9 -0.8 1.6 -1.7 1.6H6c-1.3 0 -2.3 -0.8 -2.5 -2l-1 -6.6c-0.1 -0.9 0.2 -1.7 0.8 -2.3Z";
+const DISCOVER_PATH: &str = "M10 3c1.1 7 2 8 8.5 9.5C12 14 11.1 15 10 22c-1.1 -7 -2 -8 -8.5 -9.5C8 11 8.9 10 10 3Z M19 1v6M16 4h6M20 17v4M18 19h4";
+const SEARCH_PATH: &str =
+    "M2.7 10.6a7.9 7.9 0 1 1 15.8 0a7.9 7.9 0 1 1 -15.8 0Z M16.4 16.4L21.3 21.3";
+const LIBRARY_PATH: &str = "M3.4 3.3h1.5a1.1 1.1 0 0 1 1.1 1.1v15.2a1.1 1.1 0 0 1 -1.1 1.1H3.4a1.1 1.1 0 0 1 -1.1 -1.1V4.4a1.1 1.1 0 0 1 1.1 -1.1Z M10 3.3v17.4 M14.2 5.2L17.7 4L22 19.8l-3.5 1Z";
+
+fn navigation_icon(size: u32, class: String, path: &'static str, active: bool) -> Element {
     rsx! {
         svg {
             width: "{size}",
@@ -19,15 +24,50 @@ pub fn IconHome(#[props(default = 18)] size: u32, #[props(default)] class: Strin
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.75",
+            stroke_width: if active { "2.15" } else { "1.75" },
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            path { d: "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" }
-            path { d: "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }
+            path { d: path }
         }
     }
+}
+
+#[component]
+pub fn IconHome(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+    #[props(default)] active: bool,
+) -> Element {
+    navigation_icon(size, class, HOME_PATH, active)
+}
+
+#[component]
+pub fn IconDiscover(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+    #[props(default)] active: bool,
+) -> Element {
+    navigation_icon(size, class, DISCOVER_PATH, active)
+}
+
+#[component]
+pub fn IconSearch(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+    #[props(default)] active: bool,
+) -> Element {
+    navigation_icon(size, class, SEARCH_PATH, active)
+}
+
+#[component]
+pub fn IconLibrary(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+    #[props(default)] active: bool,
+) -> Element {
+    navigation_icon(size, class, LIBRARY_PATH, active)
 }
 
 #[component]
@@ -46,48 +86,6 @@ pub fn IconCompass(#[props(default = 18)] size: u32, #[props(default)] class: St
             class: "shrink-0 {class}",
             circle { cx: "12", cy: "12", r: "10" }
             polygon { points: "16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" }
-        }
-    }
-}
-
-#[component]
-pub fn IconSearch(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
-    rsx! {
-        svg {
-            width: "{size}",
-            height: "{size}",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.75",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            "aria-hidden": "true",
-            class: "shrink-0 {class}",
-            circle { cx: "11", cy: "11", r: "8" }
-            path { d: "m21 21-4.3-4.3" }
-        }
-    }
-}
-
-#[component]
-pub fn IconLibrary(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
-    rsx! {
-        svg {
-            width: "{size}",
-            height: "{size}",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.75",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            "aria-hidden": "true",
-            class: "shrink-0 {class}",
-            path { d: "m16 6 4 14" }
-            path { d: "M12 6v14" }
-            path { d: "M8 8v12" }
-            path { d: "M4 4v16" }
         }
     }
 }
@@ -1611,6 +1609,84 @@ pub fn IconFolderInput(
             path { d: "M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1" }
             path { d: "M2 13h10" }
             path { d: "m9 16 3-3-3-3" }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_navigation_bars_keep_the_same_outline_when_selected() {
+        use crate::{StudioMobileNav, StudioNavSection, StudioSidebar};
+
+        let tabs = [
+            (StudioNavSection::Home, HOME_PATH),
+            (StudioNavSection::Discover, DISCOVER_PATH),
+            (StudioNavSection::Search, SEARCH_PATH),
+            (StudioNavSection::Library, LIBRARY_PATH),
+        ];
+        for (active, _) in tabs {
+            let mut dom = VirtualDom::new_with_props(
+                |active: StudioNavSection| rsx! {
+                    StudioSidebar {
+                        active,
+                        on_navigate: |_| {},
+                        offline_only: false,
+                        on_toggle_offline: |_| {},
+                        on_logout: |_| {},
+                    }
+                    StudioMobileNav { active, on_navigate: |_| {} }
+                },
+                active,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            for (section, path) in tabs {
+                let width = if section == active { "2.15" } else { "1.75" };
+                let expected = format!(r#"href="{}""#, section.href());
+                let links: Vec<_> = html
+                    .split("</a>")
+                    .filter(|a| a.contains(&expected))
+                    .collect();
+                assert_eq!(links.len(), 2);
+                for link in links {
+                    let icon = link.rsplit_once("<svg").unwrap().1;
+                    assert!(icon.contains(path));
+                    assert!(icon.contains(r#"fill="none""#));
+                    assert!(icon.contains(&format!(r#"stroke-width="{width}""#)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn navigation_paths_match_android_and_auto() {
+        let android = include_str!(
+            "../../../android/app/src/main/kotlin/org/soulbeet/app/ui/components/TabIcons.kt"
+        );
+        for (name, path) in [
+            ("HOME_PATH", HOME_PATH),
+            ("DISCOVER_PATH", DISCOVER_PATH),
+            ("SEARCH_PATH", SEARCH_PATH),
+            ("LIBRARY_PATH", LIBRARY_PATH),
+        ] {
+            assert!(
+                android.contains(&format!(r#"val {name} = "{path}""#)),
+                "Android {name} differs"
+            );
+        }
+        let library = include_str!(
+            "../../../android/android-media/src/main/res/drawable/ic_auto_tab_library.xml"
+        );
+        let for_you = include_str!(
+            "../../../android/android-media/src/main/res/drawable/ic_auto_tab_for_you.xml"
+        );
+        for (auto, path) in [(library, LIBRARY_PATH), (for_you, DISCOVER_PATH)] {
+            assert!(auto.contains(&format!(r#"android:pathData="{path}""#)));
+            assert!(auto.contains(r#"android:fillColor="@android:color/transparent""#));
+            assert!(auto.contains(r#"android:strokeWidth="1.75""#));
         }
     }
 }

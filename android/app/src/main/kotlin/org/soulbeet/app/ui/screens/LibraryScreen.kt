@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.OfflinePin
@@ -88,6 +87,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
@@ -114,6 +114,8 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.tabIcon
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -197,21 +199,18 @@ fun LibraryScreen(
             }
     }
 
+    val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
+        errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-        ),
+        contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 1. Pinned Offline Only Switch + Cache Disk Budget Meter
@@ -417,7 +416,7 @@ fun LibraryScreen(
                 if (totalDiscoveryAndMixCount > 0) {
                     item(key = "section_discovery_mixes") {
                         PlaylistSectionHeader(
-                            icon = Icons.Filled.AutoAwesome,
+                            icon = AppTab.DISCOVER.tabIcon(),
                             iconTint = colors.accentText,
                             title = stringResource(R.string.android_home_discovery_mixes),
                             count = totalDiscoveryAndMixCount,
@@ -453,7 +452,7 @@ fun LibraryScreen(
                                 )
                                 "discovery" -> Quad(
                                     stringResource(R.string.android_mix_badge_rolling),
-                                    Icons.Filled.AutoAwesome,
+                                    AppTab.DISCOVER.tabIcon(),
                                     colors.accentText,
                                     colors.accentSurface,
                                 )
@@ -529,7 +528,7 @@ fun LibraryScreen(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Filled.Search,
+                                imageVector = AppTab.SEARCH.tabIcon(),
                                 contentDescription = null,
                                 tint = colors.textMuted,
                             )
@@ -1301,7 +1300,7 @@ private fun PreparingMixPlaylistRow(
         )
         "discovery", "rolling" -> Quad(
             stringResource(R.string.android_mix_badge_rolling),
-            Icons.Filled.AutoAwesome,
+            AppTab.DISCOVER.tabIcon(),
             colors.accentText,
             colors.accentSurface,
         )

@@ -3,7 +3,7 @@ use shared::metadata::asks_no_title;
 use soulbeet_i18n::use_i18n;
 
 use super::search_type_toggle::{SearchType, SearchTypeToggle};
-use crate::{submitted_text, Button, FieldKind, FieldLook, TextInput, FOCUS_RING};
+use crate::{submitted_text, Button, FieldKind, FieldLook, IconSearch, TextInput, FOCUS_RING};
 
 /// The keys the search form submits its fields under.
 const QUERY: &str = "query";
@@ -105,19 +105,7 @@ pub fn SearchBar(props: SearchBarProps) -> Element {
 
           div { class: "{ROW_CLASS} group/row relative min-h-[54px] pr-[6px] rounded-t-[11px]",
             label { class: LEAD_CLASS, r#for: QUERY_ID,
-              svg {
-                class: "size-[18px]",
-                fill: "none",
-                stroke: "currentColor",
-                stroke_width: "1.75",
-                view_box: "0 0 24 24",
-                "aria-hidden": "true",
-                path {
-                  stroke_linecap: "round",
-                  stroke_linejoin: "round",
-                  d: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z",
-                }
-              }
+              IconSearch { size: 18, class: "size-[18px]".to_string() }
               span { class: "sr-only", "{placeholder}" }
             }
             TextInput {

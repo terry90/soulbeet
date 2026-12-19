@@ -3,8 +3,10 @@ package org.soulbeet.media
 import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
@@ -14,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +80,7 @@ class PhoneQueueRestoreTest {
         }
         core.persistedSession = saved
         saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        core.tracksById["b"] = FakeCoreClient.sampleTrack("b", durationSecs = 315L)
         withService(core) { service, player ->
             assertEquals(0, player.mediaItemCount)
             assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
@@ -90,6 +94,9 @@ class PhoneQueueRestoreTest {
             assertEquals(2, phone.currentIndex)
             assertEquals(42_000L, phone.positionMs)
             assertEquals("Road trip", phone.sourceLabel)
+            assertEquals(200_000L, SoulbeetMediaRepository.shared.streamDurationMs("a"))
+            assertEquals(315_000L, SoulbeetMediaRepository.shared.streamDurationMs("b"))
+            assertEquals(0L, SoulbeetMediaRepository.shared.streamDurationMs("unknown"))
             assertTrue(phone.queueTrackMetas[2].isEndless)
             assertFalse(phone.queueTrackMetas[0].isEndless)
             assertEquals(SessionResult.RESULT_INFO_SKIPPED, service.restorePhoneQueue().resultCode)
@@ -99,6 +106,80 @@ class PhoneQueueRestoreTest {
         }
         assertFalse(prefetch.isCompleted)
         assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun repeatedSeeksWithinACachedOffsetDoNotRestartPlayback() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            val seeks = mutableListOf<Long>()
+            var stops = 0
+            var prepares = 0
+            val active = object : ForwardingPlayer(player) {
+                var seekable = false
+                override fun isCurrentMediaItemSeekable() = seekable
+                override fun getPlaybackState() = Player.STATE_READY
+                override fun stop() { stops++ }
+                override fun prepare() { prepares++ }
+                override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                    assertEquals(2, mediaItemIndex)
+                    seeks.add(positionMs)
+                }
+            }
+            fun seek(targetMs: Long) {
+                assertEquals(SessionResult.RESULT_SUCCESS, service.seekStreamAt(active, targetMs, "a").resultCode)
+            }
+            seek(136_000L)
+            active.seekable = true
+            seek(136_000L)
+            seek(143_774L)
+            seek(146_271L)
+            seek(138_781L)
+            assertEquals(listOf(0L, 0L, 7_774L, 10_271L, 2_781L), seeks)
+            assertEquals(1, stops)
+            assertEquals(1, prepares)
+            assertEquals(136_000L, SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+
+            seek(14_000L)
+            assertEquals(2, stops)
+            assertEquals(2, prepares)
+            assertEquals(14_000L, SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+            assertFalse(active.playWhenReady)
+        }
+    }
+
+    @Test
+    fun coldStreamRestoresTheLastChosenTimeOnlyOnceAfterTheSeekMapArrives() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            val window = Timeline.Window().apply { isPlaceholder = true }
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            window.isPlaceholder = false
+            assertEquals(42_000L, service.takeStreamResumePosition(window, streaming = true))
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+
+            player.seekTo(player.currentMediaItemIndex, 76_000L)
+            assertEquals(76_000L, service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 37_000L)
+            window.isSeekable = true
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            window.isSeekable = false
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 21_000L)
+            assertNull(service.takeStreamResumePosition(window, streaming = false))
+            player.seekTo(player.currentMediaItemIndex, 30_000L)
+            player.seekTo(player.currentMediaItemIndex, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+            player.seekTo(player.currentMediaItemIndex, 31_000L)
+            player.seekTo(0, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
+        }
     }
 
     @Test
@@ -191,6 +272,82 @@ class PhoneQueueRestoreTest {
                 assertEquals(SessionResult.RESULT_INFO_SKIPPED, result.await().resultCode)
                 assertEquals(if (switchAccount) null else "new", player.currentMediaItem?.mediaId)
             }
+        }
+    }
+
+    @Test
+    fun interruptedOffsetPlaybackRetainsTheAbsolutePositionForRetryAndRestart() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            assertEquals(SessionResult.RESULT_SUCCESS, service.seekStreamAt(player, 136_000L, "a").resultCode)
+            player.seekTo(player.currentMediaItemIndex, 7_000L)
+            val repository = SoulbeetMediaRepository.shared
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+
+            // Stop releases the period just as a fatal loader failure does.
+            player.stop()
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+            assertEquals(143_000L, repository.streamBaseOffsetMs.value)
+            assertEquals(200_000L, repository.playbackState.value.durationMs)
+            player.prepare()
+            assertEquals(143_000L, repository.playbackState.value.positionMs)
+            assertFalse(player.playWhenReady)
+        }
+        assertEquals(143_000uL, core.persistedSession?.positionMs)
+    }
+
+    @Test
+    fun newerIdleSeekOverridesInterruptedOffsetAndTrackChangeClearsIt() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            service.seekStreamAt(player, 136_000L, "a")
+            player.stop()
+            val repository = SoulbeetMediaRepository.shared
+            player.seekTo(200_000L)
+            assertEquals(199_000L, repository.playbackState.value.positionMs)
+            player.seekTo(0L)
+            assertEquals(0L, repository.playbackState.value.positionMs)
+            assertEquals(200_000L, repository.effectiveDurationMs(64_000L))
+            player.seekTo(86_000L)
+            assertEquals(86_000L, repository.playbackState.value.positionMs)
+            player.seekTo(player.currentMediaItemIndex, 21_500L)
+            assertEquals(21_500L, repository.playbackState.value.positionMs)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            player.prepare()
+            assertEquals(21_500L, repository.playbackState.value.positionMs)
+            player.stop()
+            player.seekTo(0L)
+            player.seekTo(1, 0L)
+            assertEquals(64_000L, repository.effectiveDurationMs(64_000L))
+            assertEquals(0L, repository.streamBaseOffsetMs.value)
+            assertEquals(0L, repository.playbackState.value.positionMs)
+        }
+    }
+
+    @Test
+    fun idleSeekIntoRetainedOffsetKeepsAbsoluteTargetForAnUnseekableRetry() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            service.restorePhoneQueue()
+            service.seekStreamAt(player, 136_000L, "a")
+            player.stop()
+            // A retained response gets the seek relative to the beginning of that response.
+            val media3 = (player as ForwardingPlayer).wrappedPlayer
+            media3.seekTo(media3.currentMediaItemIndex, 7_000L)
+            val window = Timeline.Window().apply { isPlaceholder = false }
+            assertEquals(143_000L, SoulbeetMediaRepository.shared.playbackState.value.positionMs)
+            assertEquals(143_000L, service.takeStreamResumePosition(window, streaming = true))
+            media3.seekTo(media3.currentMediaItemIndex, 0L)
+            assertNull(service.takeStreamResumePosition(window, streaming = true))
         }
     }
 }

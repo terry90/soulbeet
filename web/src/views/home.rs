@@ -11,8 +11,8 @@ use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::{
     normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
     use_player, use_system_health, ArtFallbackKind, CoverImage, DiskImportRequest,
-    DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconLibrary,
-    IconPlay, IconShieldAlert, IconSparkles, IconX, LibraryImportModal, Locale,
+    DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
+    IconLibrary, IconPlay, IconShieldAlert, IconX, LibraryImportModal, Locale,
     NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon, PlaylistArtwork,
     PlaylistImportModal, TrackRow, TrackRowState, Translator,
 };
@@ -1470,7 +1470,7 @@ fn SessionHome(user_id: String) -> Element {
                             class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-3 min-w-0",
                             div { class: "flex items-center gap-2.5 min-w-0 flex-1",
                                 span { class: "w-7 h-7 rounded-full bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
-                                    IconSparkles { size: 14 }
+                                    IconDiscover { size: 14 }
                                 }
                                 p { class: "text-[13px] font-medium text-beet-text-primary leading-snug",
                                     for seg in segments {

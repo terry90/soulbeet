@@ -39,6 +39,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.QuickResumeItem
 import org.soulbeet.app.R
@@ -59,6 +60,8 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.tabIcon
+import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -93,20 +96,17 @@ fun HomeScreen(
         partitionDiscoverMixes(state.contextualMixes)
     }
 
+    val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
+        errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-            ),
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // 1. Jump Back In 2x3 Compact Grid
@@ -192,7 +192,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = AppTab.DISCOVER.tabIcon(),
                                 contentDescription = null,
                                 tint = colors.accentText,
                                 modifier = Modifier.size(18.dp),
@@ -400,7 +400,7 @@ fun HomeScreen(
                                                     val (tagLabel, tagIcon, tagColor) = when (pl.kind) {
                                                         "seasonal" -> Triple(stringResource(R.string.android_mix_badge_seasonal), Icons.Filled.CalendarMonth, colors.gold)
                                                         "moment" -> Triple(stringResource(R.string.android_mix_badge_moment), Icons.Filled.Schedule, colors.leafText)
-                                                        "discovery" -> Triple(stringResource(R.string.android_mix_badge_rolling), Icons.Filled.AutoAwesome, colors.accentText)
+                                                        "discovery" -> Triple(stringResource(R.string.android_mix_badge_rolling), AppTab.DISCOVER.tabIcon(), colors.accentText)
                                                         else -> Triple(stringResource(R.string.android_mix_badge_smart), Icons.Filled.AutoAwesome, colors.accentText)
                                                     }
                                                     Row(

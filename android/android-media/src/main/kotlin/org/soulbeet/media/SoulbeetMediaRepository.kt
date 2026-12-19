@@ -46,6 +46,7 @@ data class QueueTrackMeta(
     val trackId: String,
     val isEndless: Boolean = false,
     val reasonLabel: String? = null,
+    val durationMs: Long = 0L,
 )
 
 /**
@@ -123,9 +124,29 @@ class SoulbeetMediaRepository {
 
     private val _streamBaseOffsetMs = MutableStateFlow(0L)
     val streamBaseOffsetMs: StateFlow<Long> = _streamBaseOffsetMs.asStateFlow()
+    // After an idle seek to zero Media3 keeps the old segment length until it prepares again.
+    @Volatile internal var awaitingFullStream = false
+    @Volatile var sequentialTrackId: String? = null
+        internal set
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
         _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
+    }
+
+    // Media3 can start extracting an upcoming track before it becomes the current one.
+    internal fun streamDurationMs(trackId: String): Long {
+        val state = playbackState.value
+        if (state.currentTrackId == trackId && state.durationMs > 0L) return state.durationMs
+        return state.queueTrackMetas.firstOrNull { it.trackId == trackId }?.durationMs ?: 0L
+    }
+
+    // After a timeOffset request Media3 measures only the remaining audio.
+    fun effectiveDurationMs(playerDurationMs: Long?): Long {
+        val known = playbackState.value.durationMs
+        val offset = streamBaseOffsetMs.value
+        if ((offset > 0L || awaitingFullStream) && known > 0L) return known
+        val measured = playerDurationMs?.takeIf { it > 0L } ?: return known
+        return offset + measured
     }
 
     fun notifyMixesSynced() {
@@ -355,6 +376,8 @@ class SoulbeetMediaRepository {
      * while preserving user preferences (`offlineOnly`, `librarySecondaryAction`, `audioQualityProfile`).
      */
     fun clearActiveTrack() {
+        sequentialTrackId = null
+        awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.update { prev ->
             prev.copy(
@@ -387,6 +410,8 @@ class SoulbeetMediaRepository {
     }
 
     fun reset() {
+        sequentialTrackId = null
+        awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()

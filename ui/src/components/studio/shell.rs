@@ -6,7 +6,7 @@ use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    IconActivity, IconBell, IconCommand, IconCompass, IconHome, IconLibrary, IconListMusic,
+    IconActivity, IconBell, IconCommand, IconDiscover, IconHome, IconLibrary, IconListMusic,
     IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
     OfflineTogglePill,
 };
@@ -33,6 +33,17 @@ impl StudioNavSection {
             Self::Library => t.nav_library(),
             Self::Activity => t.nav_activity(),
             Self::Settings => t.nav_settings(),
+        }
+    }
+
+    fn icon(self, active: bool, size: u32, class: String) -> Element {
+        match self {
+            Self::Home => rsx! { IconHome { size, class, active } },
+            Self::Discover => rsx! { IconDiscover { size, class, active } },
+            Self::Search => rsx! { IconSearch { size, class, active } },
+            Self::Library => rsx! { IconLibrary { size, class, active } },
+            Self::Activity => rsx! { IconActivity { size, class } },
+            Self::Settings => rsx! { IconSettings { size, class } },
         }
     }
 
@@ -339,14 +350,7 @@ pub fn StudioSidebar(
                                     on_navigate.call(section);
                                 },
                                 span { class: "flex items-center gap-2.5 min-w-0",
-                                    match section {
-                                        StudioNavSection::Home => rsx! { IconHome { size: 17, class: icon_cls } },
-                                        StudioNavSection::Discover => rsx! { IconCompass { size: 17, class: icon_cls } },
-                                        StudioNavSection::Search => rsx! { IconSearch { size: 17, class: icon_cls } },
-                                        StudioNavSection::Library => rsx! { IconLibrary { size: 17, class: icon_cls } },
-                                        StudioNavSection::Activity => rsx! { IconActivity { size: 17, class: icon_cls } },
-                                        StudioNavSection::Settings => rsx! { IconSettings { size: 17, class: icon_cls } },
-                                    }
+                                    {section.icon(is_active, 17, icon_cls)}
                                     span { class: "truncate", "{section.label(t)}" }
                                 }
                                 if section == StudioNavSection::Activity
@@ -536,7 +540,7 @@ pub fn StudioSidebar(
                                                             IconSparkles { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
                                                         },
                                                         PlaylistCategory::Discovery => rsx! {
-                                                            IconCompass { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
+                                                            IconDiscover { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
                                                         },
                                                         PlaylistCategory::MomentMix => rsx! {
                                                             IconRadio { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
@@ -948,14 +952,7 @@ pub fn StudioMobileNav(
                                 on_navigate.call(section);
                             },
                             span { class: "relative inline-flex items-center justify-center",
-                                match section {
-                                    StudioNavSection::Home => rsx! { IconHome { size: 19 } },
-                                    StudioNavSection::Discover => rsx! { IconCompass { size: 19 } },
-                                    StudioNavSection::Search => rsx! { IconSearch { size: 19 } },
-                                    StudioNavSection::Library => rsx! { IconLibrary { size: 19 } },
-                                    StudioNavSection::Activity => rsx! { IconActivity { size: 19 } },
-                                    StudioNavSection::Settings => rsx! { IconSettings { size: 19 } },
-                                }
+                                {section.icon(is_active, 19, String::new())}
                                 if section == StudioNavSection::Activity && needs_attention_count > 0 {
                                     span {
                                         title: "{t.nav_transfers_attention_title(needs_attention_count as u64)}",
