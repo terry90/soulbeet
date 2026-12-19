@@ -91,8 +91,8 @@ ENV VIRTUAL_ENV=/opt/venv
 RUN python3 -m venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-# Pull the tier manifest. It exports BEETS_EXTRAS, BEETS_PLUGINS, APT_EXTRAS,
-# FFMPEG. The first two are consumed below; APT_EXTRAS and FFMPEG are reserved
+# Pull the tier manifest. It exports BEETS_EXTRAS, BEETS_PLUGINS, FPCALC,
+# FFMPEG. The first two are consumed below; FPCALC and FFMPEG are reserved
 # for plans 16-02 (chroma-native stage) and 16-03 (static ffmpeg COPY).
 COPY build/tiers/${TIER}.env /tmp/tier.env
 
@@ -209,36 +209,37 @@ RUN . /tmp/tier.env \
 # Declared before chroma-native so the bind-mount forward-reference resolves.
 FROM docker.io/mwader/static-ffmpeg:8.1.2 AS ffmpeg-stage
 
-# --- Chroma native deps (libchromaprint + libav* shared libs) ---
-# Empty for TIER=light (APT_EXTRAS=""); populated for medium/full.
-# Triplet derived from TARGETARCH (avoids needing dpkg-dev in the slim base).
+# fpcalc from the AcoustID release: one static binary of a few MB with its own
+# audio decoders. Debian's fpcalc needed libchromaprint and the libav* stack
+# (about 170 MB). That libchromaprint also made pyacoustid fingerprint through
+# audioread, which has no decoder in the medium image, so every fingerprint
+# failed. With fpcalc alone, pyacoustid runs fpcalc. The x86_64 binary is
+# fully static; the arm64 one needs only glibc and libstdc++, which the
+# runtime image has. To update: change the version and both sha256 values.
+FROM scratch AS fpcalc-release
+ADD --checksum=sha256:c968ad4a0821592a79b158fb2e1f46cbe0a22a0a1dbc0743c67d68e75d15d2bb \
+    https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-fpcalc-1.6.2-linux-x86_64.tar.gz /amd64.tar.gz
+ADD --checksum=sha256:3aa1498126ed272d805bc9d081c77965c9e1e1a0891bb112c13b56ef2ad47bad \
+    https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-fpcalc-1.6.2-linux-arm64.tar.gz /arm64.tar.gz
+
+# --- Chroma native binaries (fpcalc, and static ffmpeg + ffprobe) ---
+# Empty for TIER=light (FPCALC=false, FFMPEG=false).
 FROM --platform=$TARGETPLATFORM debian:bookworm-slim AS chroma-native
 ARG TIER
 ARG TARGETARCH
 COPY build/tiers/${TIER}.env /tmp/tier.env
 RUN --mount=type=bind,from=ffmpeg-stage,target=/ffmpeg-src \
+    --mount=type=bind,from=fpcalc-release,target=/fpcalc-src \
     . /tmp/tier.env \
   && case "${TARGETARCH}" in \
-       amd64) TRIPLET="x86_64-linux-gnu" ;; \
-       arm64) TRIPLET="aarch64-linux-gnu" ;; \
+       amd64|arm64) ;; \
        *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
      esac \
-  && mkdir -p /out/usr/bin /out/usr/lib/${TRIPLET} /out/usr/local/bin \
-  && if [ -n "${APT_EXTRAS}" ]; then \
-       apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update \
-       && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ${APT_EXTRAS} \
-       && rm -rf /var/lib/apt/lists/* \
-       && cp /usr/bin/fpcalc /out/usr/bin/ \
-       && ldd /usr/bin/fpcalc | awk '/=>/ {print $3}' | grep -v '^$' | sort -u | while read lib; do \
-            real=$(readlink -f "$lib"); \
-            [ -f "$real" ] || continue; \
-            dest_dir="/out$(dirname "$real")"; \
-            mkdir -p "$dest_dir"; \
-            cp "$real" "$dest_dir/"; \
-            soname=$(basename "$lib"); \
-            realname=$(basename "$real"); \
-            [ "$soname" = "$realname" ] || ln -sf "$realname" "$dest_dir/$soname"; \
-          done ; \
+  && mkdir -p /out/usr/bin /out/usr/local/bin \
+  && if [ "${FPCALC}" = "true" ]; then \
+       tar -xzf "/fpcalc-src/${TARGETARCH}.tar.gz" -C /out/usr/bin --strip-components=1 \
+            --no-same-owner --wildcards '*/fpcalc' \
+       && chmod 0755 /out/usr/bin/fpcalc ; \
      fi \
   && if [ "${FFMPEG}" = "true" ]; then \
        cp /ffmpeg-src/ffmpeg /out/usr/local/bin/ffmpeg \
@@ -257,8 +258,8 @@ FROM gcr.io/distroless/python3-debian12
 
 COPY --from=tini /usr/bin/tini-static /tini
 
-# Native binaries for chroma (fpcalc + libchromaprint + libav* shared libs)
-# plus static ffmpeg + ffprobe at /usr/local/bin/ when TIER=full.
+# fpcalc at /usr/bin/ for chroma (medium/full), plus static ffmpeg + ffprobe
+# at /usr/local/bin/ when TIER=full.
 # Empty when TIER=light; populated for medium/full.
 COPY --from=chroma-native /out/ /
 
