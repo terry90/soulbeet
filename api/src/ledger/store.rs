@@ -225,6 +225,32 @@ pub async fn jobs_of(
     query.fetch_all(db).await?.into_iter().map(job_of).collect()
 }
 
+/// A playlist can reuse another batch's job. Count it once, but only direct
+/// jobs appear on Activity's Imports tab (see visible_import_jobs).
+pub(crate) async fn active_playlist_import_ids(
+    db: &SqlitePool,
+    user: &UserId,
+) -> Result<(Vec<String>, bool), sqlx::Error> {
+    let jobs: Vec<(String, String, bool)> = sqlx::query_as(&format!(
+        "SELECT j.id, j.state, MAX(j.batch_id = selected.id) \
+         FROM batches selected JOIN jobs j ON {BATCH_JOBS} \
+         WHERE selected.user_id = ? AND selected.origin = 'import' \
+           AND j.state NOT IN {TERMINAL_SQL} GROUP BY j.id ORDER BY j.id"
+    ))
+    .bind(user.as_str())
+    .fetch_all(db)
+    .await?;
+    let mut ids = Vec::new();
+    let mut has_direct = false;
+    for (id, state, direct) in jobs {
+        if state_named(&state)?.moves_on_its_own() {
+            ids.push(id);
+            has_direct |= direct;
+        }
+    }
+    Ok((ids, has_direct))
+}
+
 /// Import activity: source choices first, then other active jobs, then recent results
 /// the user has not cleared. Retrying a job advances user_seq and shows its new result.
 pub(crate) async fn visible_import_jobs(
@@ -1170,6 +1196,55 @@ mod tests {
         });
         ledger.settled().await;
         assert!(unfinished(&db).await.unwrap().jobs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn active_playlist_imports_include_searches_and_deduplicate_owned_links() {
+        use crate::core::jobs::test_support::{batch_of_searches, choosing_track_job};
+
+        let (acq, _) = Acquire::for_alice().await;
+        let batch = batch_of_searches(&acq, 55).await;
+        let waiting = choosing_track_job(&acq).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE user_id = 'alice'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        let linked = track_job_of(&acq, "alice").await;
+        crate::core::folder_of(&acq.db, "bob").await;
+        let foreign = track_job_of(&acq, "bob").await;
+        let order = [&linked, &linked, &foreign]
+            .into_iter()
+            .map(|job| OrderEntry {
+                job_id: Some(job.clone()),
+                song_ids: vec![],
+                settled: false,
+            })
+            .collect();
+        acq.ledger.set_playlist(&batch, "pl", order).await.unwrap();
+
+        let (ids, direct) = active_playlist_import_ids(&acq.db, &UserId::new("alice"))
+            .await
+            .unwrap();
+        assert!(direct);
+        assert_eq!(ids.len(), 56);
+        assert!(ids.contains(&linked));
+        assert!(!ids.contains(&waiting));
+        assert!(!ids.contains(&foreign));
+        let bob = active_playlist_import_ids(&acq.db, &UserId::new("bob"))
+            .await
+            .unwrap();
+        assert_eq!(bob, (Vec::<String>::new(), false));
+
+        sqlx::query("UPDATE jobs SET state = ? WHERE batch_id = ?")
+            .bind(JobState::Done.as_str())
+            .bind(&batch)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        let linked_only = active_playlist_import_ids(&acq.db, &UserId::new("alice"))
+            .await
+            .unwrap();
+        assert_eq!(linked_only, (vec![linked], false));
     }
 
     #[tokio::test]

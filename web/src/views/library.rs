@@ -2662,7 +2662,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
             LibraryImportModal {
                 open: library_import_modal_open,
-                prefer_organize_default: true,
                 on_started: move |_| {
                     navigator.push(Route::ActivityPage {
                         tab: Some("imports".to_string()),

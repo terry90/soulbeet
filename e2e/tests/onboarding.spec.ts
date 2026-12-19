@@ -3,12 +3,110 @@
 // URL/prompt studio, escape bar navigation, warming-up ribbon, Library
 // connected empty actions, persistent skip/restore, and mobile overflow guard.
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
 import { navidromeEnabled } from '../helpers/env.js';
 
-const WORKBENCH_HEADING = 'Your studio is ready for its first record.';
+const WORKBENCH_HEADING = 'Welcome to Soulbeet Studio';
+const EMPTY_HEADING = 'Your studio is ready for its first record.';
+const MCP_HEADING = 'Let your AI assistant pick your first songs';
+const MCP_METADATA = '**/.well-known/oauth-protected-resource/mcp';
+const HOSTED_MCP = 'https://music.example.com/mcp';
 const RAIL_LABEL = 'Choose how to start your library';
+
+async function stageConnectedLibrary(page: Page, unplayed?: string) {
+  await page.route('**/api/system/health', (route) =>
+    route.fulfill({ json: { downloader_online: true, navidrome_online: true } }),
+  );
+  await page.route('**/api/auth/me', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const me = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: { ...me, navidrome_status: 'Connected' },
+    });
+  });
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const boot = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...boot,
+        navidrome: {
+          base_url: '/api/navidrome-proxy',
+          username: typeof boot.username === 'string' ? boot.username : 'listener',
+          subsonic_salt: 'empty-salt',
+          subsonic_token: 'empty-token',
+          api_version: '1.16.1',
+          client_name: 'Soulbeet',
+          server_version: '0.55.0',
+        },
+      },
+    });
+  });
+  await page.route('**/rest/getPlaylists*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', playlists: {} } },
+    }),
+  );
+  await page.route('**/rest/getAlbumList2*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const albumList2 = params.get('type') === 'newest' && unplayed
+      ? { album: [{ id: 'unplayed-album', name: unplayed, artist: 'New Artist', songCount: 6 }] }
+      : {};
+    return route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2 } },
+    });
+  });
+  await page.route('**/rest/getStarred2*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', starred2: {} } },
+    }),
+  );
+  await page.route('**/rest/getArtists*', (route) =>
+    route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', artists: {} } },
+    }),
+  );
+  await page.route('**/api/navidrome/library-songs*', (route) =>
+    route.fulfill({
+      json: { songs: [], total: 0 },
+    }),
+  );
+}
+
+async function stageHostedAssistant(page: Page) {
+  await page.route(MCP_METADATA, (route) => route.fulfill({ json: { resource: HOSTED_MCP } }));
+}
+
+function scanPreview(source: string | null, indexed = false) {
+  const personal = '/music/library';
+  const inPlace = !source || source === personal || source.startsWith(personal + '/');
+  return {
+    source_path: source ?? personal,
+    target_path: personal,
+    in_place: inPlace,
+    total_units: indexed ? 0 : 2,
+    album_units: indexed ? 0 : 2,
+    singleton_units: 0,
+    total_files: indexed ? 0 : 18,
+    already_indexed_files: indexed ? 18 : 0,
+    sample_units: [],
+    enrich_total_units: inPlace ? 2 : 0,
+    enrich_album_units: inPlace ? 2 : 0,
+    enrich_singleton_units: 0,
+    enrich_total_files: inPlace ? 18 : 0,
+  };
+}
 
 test('renders onboarding workbench with 3 paths and supports keyboard tab navigation', async ({
   context,
@@ -36,6 +134,9 @@ test('renders onboarding workbench with 3 paths and supports keyboard tab naviga
     await expect(mcpTab).toHaveAttribute('aria-selected', 'false');
     await playlistTab.click();
     await expect(playlistTab).toHaveAttribute('aria-selected', 'true');
+    const panel = page.getByRole('tabpanel');
+    await expect(panel.getByText(/Your server needs Navidrome to save playlists/)).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Open Settings' })).toBeHidden();
   }
 
   await playlistTab.focus();
@@ -53,7 +154,7 @@ test('renders onboarding workbench with 3 paths and supports keyboard tab naviga
   await expect(mcpTab).toBeFocused();
   await expect(
     page.getByRole('tabpanel').getByRole('heading', {
-      name: 'Let your AI assistant build your first playlist',
+      name: MCP_HEADING,
     }),
   ).toBeVisible();
 });
@@ -101,39 +202,95 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   await expect(dialog.getByLabel('Playlist URL')).toHaveValue(playlistUrl);
   await expect.poll(() => previewRequestedUrl).toBe(playlistUrl);
 
-  // Wait for auto-preview to settle so Escape is not blocked by the modal busy guard.
   await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 });
 
-test('defaults disk import to Tag & organize, enforces external folder constraints, and hands off to LibraryImportModal', async ({
+test('a late automatic preview cannot replace the edited playlist or its queued tracks', async ({
   context,
   page,
 }) => {
-  await page.route('**/api/library-import/scan', async (route) => {
-    const body = route.request().postDataJSON() as { source_path?: string | null } | null;
-    if (body?.source_path === '/music/my-rips') {
-      await route.fulfill({
-        json: {
-          source_path: '/music/my-rips',
-          target_path: '/music/library',
-          in_place: false,
-          total_units: 2,
-          album_units: 2,
-          singleton_units: 0,
-          total_files: 18,
-          already_indexed_files: 0,
-          sample_units: [],
-          enrich_total_units: 0,
-          enrich_album_units: 0,
-          enrich_singleton_units: 0,
-          enrich_total_files: 0,
-        },
-      });
-      return;
-    }
-    await route.fallback();
+  await stageConnectedLibrary(page);
+  const firstUrl = 'https://open.spotify.com/playlist/first';
+  const secondUrl = 'https://open.spotify.com/playlist/second';
+  let releaseFirst!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let committed = false;
+  await page.route('**/api/playlists/import/preview', async (route) => {
+    const { url } = route.request().postDataJSON() as { url: string };
+    if (url === firstUrl) await gate;
+    const name = url === secondUrl ? 'Replacement' : 'Original';
+    await route.fulfill({
+      json: {
+        platform: 'spotify',
+        source_url: url,
+        title: name,
+        library_checked: true,
+        tracks: [{ index: 0, artist: 'Example', title: name + ' track', match_status: 'missing' }],
+      },
+    });
+  });
+  await page.route('**/api/playlists/import/commit', async (route) => {
+    committed = true;
+    await route.fulfill({
+      json: {
+        batch_id: 'import-2',
+        playlist_id: 'pl-2',
+        playlist_name: 'Replacement',
+        already_in_library: 0,
+        queued_for_download: 1,
+        already_running: 0,
+        refused: 0,
+      },
+    });
+  });
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({
+      json: {
+        library_batch_id: null,
+        playlist_job_ids: committed ? ['job-2'] : [],
+        has_direct_playlist_jobs: committed,
+      },
+    }),
+  );
+  await freshSession(context, page, 'onboarding-preview');
+  await expect(page.getByRole('heading', { name: EMPTY_HEADING })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Public playlist URL' }).fill(firstUrl);
+  const started = page.waitForRequest('**/api/playlists/import/preview');
+  await page.getByRole('button', { name: 'Preview tracks' }).click();
+  const dialog = page.getByRole('dialog');
+  try {
+    expect((await started).postDataJSON()).toMatchObject({ url: firstUrl });
+    await dialog.getByLabel('Playlist URL').fill(secondUrl);
+    await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+    await expect(dialog.getByLabel('Playlist Name')).toHaveValue('Replacement');
+    const original = page.waitForResponse('**/api/playlists/import/preview');
+    releaseFirst();
+    await (await original).finished();
+    await expect(dialog.getByRole('checkbox', { name: /Replacement track/ })).toBeChecked();
+    const commit = page.waitForRequest('**/api/playlists/import/commit');
+    await dialog.getByRole('button', { name: 'Import Playlist (1)' }).click();
+    expect((await commit).postDataJSON()).toMatchObject({
+      req: { target: { name: 'Replacement' }, tracks: [{ title: 'Replacement track' }] },
+    });
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    // The playlist search is already active before the first transfer appears.
+    await expect(page.getByRole('heading', { name: 'Your studio is warming up' })).toBeVisible();
+    await page.getByRole('button', { name: 'View Activity', exact: true }).click();
+    await expect(page).toHaveURL(/\/activity\?tab=imports/);
+  } finally {
+    releaseFirst();
+  }
+});
+
+test('keeps personal files in place and only forces a copy for a confirmed external folder', async ({
+  context,
+  page,
+}) => {
+  await page.route('**/api/library-import/scan', (route) => {
+    const { source_path } = route.request().postDataJSON() as { source_path: string | null };
+    return route.fulfill({ json: scanPreview(source_path) });
   });
 
   await freshSession(context, page, 'onboarding-disk');
@@ -148,7 +305,8 @@ test('defaults disk import to Tag & organize, enforces external folder constrain
   const asIsRadio = panel.getByRole('radio', { name: /Register as-is/i });
   const scanBtn = panel.getByRole('button', { name: 'Scan & review files', exact: true });
 
-  await expect(organizeRadio).toHaveAttribute('aria-checked', 'true');
+  await expect(inPlaceRadio).toBeChecked();
+  await expect(organizeRadio).not.toBeChecked();
   await expect(inPlaceRadio).toBeEnabled();
   await expect(asIsRadio).toBeEnabled();
 
@@ -175,7 +333,17 @@ test('defaults disk import to Tag & organize, enforces external folder constrain
   ).toBeVisible();
   await expect(dialog.getByLabel('Source folder path')).toHaveValue('/music/my-rips');
   await expect(dialog.getByRole('radio', { name: /Tag & organize/i })).toBeChecked();
+  await expect(dialog.getByText(/External folders always copy/)).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeDisabled();
 
+  await dialog.getByLabel('Source folder path').fill('/music/library/rips');
+  await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeDisabled();
+  await expect(dialog.getByText(/External folders always copy/)).toBeHidden();
+  await dialog.getByRole('button', { name: 'Rescan', exact: true }).click();
+  await expect(dialog.getByText('Source: /music/library/rips')).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
+  await dialog.getByRole('radio', { name: /Tag & organize/i }).check();
+  await expect(dialog.getByText(/may reset Navidrome play counts or ratings/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 
@@ -189,25 +357,49 @@ test('defaults disk import to Tag & organize, enforces external folder constrain
   await expect(
     dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
   ).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /Tag & organize/i })).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
+  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+});
+
+test('Register as-is on a fully indexed folder never selects a tag rewrite', async ({
+  context,
+  page,
+}) => {
+  await page.route('**/api/library-import/scan', (route) =>
+    route.fulfill({ json: scanPreview(null, true) }),
+  );
+  await freshSession(context, page, 'onboarding-register');
+  await page.getByRole('tab', { name: 'Import from disk' }).click();
+  const panel = page.getByRole('tabpanel');
+  await panel.getByRole('radio', { name: /Register as-is/i }).click();
+  await panel.getByRole('button', { name: 'Scan & review files' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Everything is already indexed')).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: /Register as-is/i })).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Start Enrich' })).toBeHidden();
+  await dialog.getByRole('radio', { name: /Re-tag & Enrich Existing Library/i }).check();
+  await expect(dialog.getByRole('button', { name: 'Start Enrich' })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
 });
 
 test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Connected Apps', async ({
   context,
   page,
 }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await stageHostedAssistant(page);
   await freshSession(context, page, 'onboarding-mcp');
   await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
 
   const rail = page.getByRole('tablist', { name: RAIL_LABEL });
   await rail.getByRole('tab', { name: 'Ask an AI assistant' }).click();
 
-  const panel = page.getByRole('tabpanel');
-  await expect(panel.getByText(/^https?:\/\/.+\/mcp$/)).toBeVisible();
+  const panel = page.getByRole('tabpanel', { name: 'Ask an AI assistant' });
+  await expect(panel.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
 
   await panel.getByRole('button', { name: 'Copy', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
@@ -220,10 +412,10 @@ test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Conn
   await expect(panel.getByText(/Add custom connector/)).toBeVisible();
 
   await clientList.getByRole('tab', { name: 'ChatGPT', exact: true }).click();
-  await expect(panel.getByText(/Apps & Connectors/)).toBeVisible();
+  await expect(panel.getByText(/Add custom MCP server/)).toBeVisible();
 
   await clientList.getByRole('tab', { name: 'Cursor', exact: true }).click();
-  await expect(panel.getByText(/Add remote server/)).toBeVisible();
+  await expect(panel.getByText(/mcp\.json/)).toBeVisible();
 
   await clientList.getByRole('tab', { name: 'Claude', exact: true }).click();
   await expect(panel.getByText(/Add custom connector/)).toBeVisible();
@@ -232,6 +424,7 @@ test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Conn
     name: 'Editable starter prompt for your AI assistant',
   });
   await expect(promptBox).toHaveValue(/Midnight Studio/);
+  await expect(promptBox).not.toHaveValue(/playlist/i);
 
   await panel.getByRole('button', { name: '90s Trip-Hop', exact: true }).click();
   await expect(promptBox).toHaveValue(/90s Bristol Rain/);
@@ -252,6 +445,31 @@ test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Conn
 
   await panel.getByRole('button', { name: 'Connected Apps', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\?tab=account/);
+});
+
+test('unavailable and loopback addresses stay hidden from hosted assistants', async ({
+  context,
+  page,
+}) => {
+  const local = 'http://127.0.0.1:9765/mcp';
+  let ready = false;
+  await page.route(MCP_METADATA, (route) => ready
+    ? route.fulfill({ json: { resource: local } })
+    : route.fulfill({ status: 503, json: { error: 'mcp_unavailable' } }),
+  );
+  await freshSession(context, page, 'onboarding-local-assistant');
+  await page.getByRole('tab', { name: 'Ask an AI assistant' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Ask an AI assistant' });
+  await expect(panel.getByRole('alert')).toContainText('Sign-in for assistants is paused');
+  await expect(panel.getByRole('button', { name: 'Copy', exact: true })).toBeHidden();
+  ready = true;
+  await panel.getByRole('button', { name: 'Retry' }).click();
+  await expect(panel.getByRole('alert')).toContainText('need a public, secure address');
+  await expect(panel.getByText(local, { exact: true })).toBeHidden();
+  await panel.getByRole('tab', { name: 'Cursor' }).click();
+  await expect(panel.getByText(local, { exact: true })).toBeVisible();
+  await panel.getByRole('tab', { name: 'ChatGPT' }).click();
+  await expect(panel.getByText(local, { exact: true })).toBeHidden();
 });
 
 test('navigates from onboarding escape bar to Search and Taste & Weather', async ({
@@ -275,33 +493,8 @@ test('shows warming-up ribbon during active library import, toggles workbench, a
   context,
   page,
 }) => {
-  await page.route('**/api/library-import/batches*', (route) =>
-    route.fulfill({
-      json: [
-        {
-          id: 'batch-warming-1',
-          user_id: '00000000-0000-0000-0000-000000000000',
-          target_folder_id: 'folder-1',
-          target_path: '/music/library',
-          source_path: '/music/library',
-          mode: 'tag_and_organize',
-          status: 'running',
-          total_units: 12,
-          total_files: 110,
-          completed_units: 3,
-          imported_units: 3,
-          needs_decision_units: 0,
-          skipped_units: 0,
-          failed_units: 0,
-          already_indexed_files: 0,
-          origin: 'ui',
-          error: null,
-          created_at: '2026-12-18T20:00:00Z',
-          updated_at: '2026-12-18T20:01:00Z',
-          finished_at: null,
-        },
-      ],
-    }),
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: 'batch-warming-1', playlist_job_ids: [] } }),
   );
 
   await freshSession(context, page, 'onboarding-warming');
@@ -315,80 +508,67 @@ test('shows warming-up ribbon during active library import, toggles workbench, a
   // Expanded workbench omits its hero h1 beneath the warming ribbon h2.
   await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeHidden();
 
+  await rail.getByRole('tab', { name: 'Import a playlist' }).click();
+  const draft = page.getByRole('textbox', { name: 'Public playlist URL' });
+  await draft.fill('https://open.spotify.com/playlist/draft');
   await page.getByRole('button', { name: 'Hide options', exact: true }).click();
   await expect(rail).toBeHidden();
+  await page.getByRole('button', { name: 'Add another source', exact: true }).click();
+  await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
 
   await page.getByRole('button', { name: 'View Activity', exact: true }).click();
   await expect(page).toHaveURL(/\/activity\?tab=imports/);
+});
+
+test('an unplayed album appears on Home and empty Playlists keeps disk imports in place', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page, 'Unplayed Record');
+  await page.route('**/api/library-import/scan', (route) =>
+    route.fulfill({ json: scanPreview(null) }),
+  );
+  const newest = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname.endsWith('/rest/getAlbumList2') && url.searchParams.get('type') === 'newest';
+  });
+  await freshSession(context, page, 'onboarding-unplayed');
+  await expect(page.getByRole('heading', { name: 'Recently added' })).toBeVisible();
+  expect(new URL((await newest).url()).searchParams.get('size')).toBe('4');
+  await expect(page.getByRole('link', { name: 'Unplayed Record' })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeHidden();
+  await page.getByRole('link', { name: 'Library', exact: true }).click();
+  await page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
+  await dialog.getByRole('radio', { name: /Tag & organize/i }).check();
+  await expect(dialog.getByText(/may reset Navidrome play counts or ratings/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('a missing album list offers a reload instead of declaring the library empty', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  await page.route('**/rest/getAlbumList2*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('type') !== 'newest') return route.fallback();
+    return route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1' } } });
+  });
+  await freshSession(context, page, 'onboarding-incomplete');
+  await expect(page.getByRole('button', { name: 'Reload', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeHidden();
 });
 
 test('renders LibraryEmptyActions when Navidrome is connected with an empty library', async ({
   context,
   page,
 }) => {
-  await page.route('**/api/auth/me', async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) {
-      await route.fulfill({ response });
-      return;
-    }
-    const me = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
-      response,
-      json: { ...me, navidrome_status: 'Connected' },
-    });
-  });
-  await page.route('**/api/client/bootstrap', async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) {
-      await route.fulfill({ response });
-      return;
-    }
-    const boot = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
-      response,
-      json: {
-        ...boot,
-        navidrome: boot.navidrome ?? {
-          base_url: '/api/navidrome-proxy',
-          username: typeof boot.username === 'string' ? boot.username : 'listener',
-          subsonic_salt: 'empty-salt',
-          subsonic_token: 'empty-token',
-          api_version: '1.16.1',
-          client_name: 'Soulbeet',
-          server_version: '0.55.0',
-        },
-      },
-    });
-  });
-  await page.route('**/rest/getPlaylists*', (route) =>
-    route.fulfill({
-      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', playlists: {} } },
-    }),
-  );
-  await page.route('**/rest/getAlbumList2*', (route) =>
-    route.fulfill({
-      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: {} } },
-    }),
-  );
-  await page.route('**/rest/getStarred2*', (route) =>
-    route.fulfill({
-      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', starred2: {} } },
-    }),
-  );
-  await page.route('**/rest/getArtists*', (route) =>
-    route.fulfill({
-      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', artists: {} } },
-    }),
-  );
-  await page.route('**/api/navidrome/library-songs*', (route) =>
-    route.fulfill({
-      json: { songs: [], total: 0 },
-    }),
-  );
-
+  await stageConnectedLibrary(page);
   await freshSession(context, page, 'onboarding-library-empty');
-  await page.goto('/library');
+  await expect(page.getByRole('heading', { name: EMPTY_HEADING })).toBeVisible();
+  await page.getByRole('link', { name: 'Library', exact: true }).click();
 
   const panel = page.getByRole('tabpanel');
   await expect(
@@ -417,11 +597,11 @@ test('persists Skip for now dismissal across reload and restores workbench on de
 
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
   await expect(heading).toBeHidden();
-  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Show getting started', exact: true })).toBeVisible();
 
   await page.reload();
-  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Show getting started', exact: true })).toBeVisible();
   await expect(heading).toBeHidden();
 
@@ -433,6 +613,7 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
   context,
   page,
 }) => {
+  await stageHostedAssistant(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await freshSession(context, page, 'onboarding-mobile');
 
@@ -446,9 +627,11 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
   };
 
+  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
+  await rail.getByRole('tab', { name: 'Import a playlist' }).click();
+  await expect(page.getByRole('textbox', { name: 'Public playlist URL' })).toBeVisible();
   await assertNoHorizontalOverflow();
 
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
   await rail.getByRole('tab', { name: 'Import from disk' }).click();
   await expect(
     page.getByRole('tabpanel').getByRole('heading', {
@@ -460,8 +643,9 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
   await rail.getByRole('tab', { name: 'Ask an AI assistant' }).click();
   await expect(
     page.getByRole('tabpanel').getByRole('heading', {
-      name: 'Let your AI assistant build your first playlist',
+      name: MCP_HEADING,
     }),
   ).toBeVisible();
+  await expect(page.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
   await assertNoHorizontalOverflow();
 });

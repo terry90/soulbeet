@@ -3,12 +3,14 @@
 use dioxus::prelude::*;
 use shared::library_import::LibraryImportMode;
 
-use crate::auth::Auth;
+mod mcp;
+
 use crate::{
     use_i18n, IconActivity, IconAlertTriangle, IconArrowRight, IconCheck, IconCopy, IconDisc3,
-    IconFolder, IconFolderInput, IconListMusic, IconSearch, IconShieldAlert, IconShieldCheck,
-    IconSlidersHorizontal, IconSparkles, Translator,
+    IconFolder, IconFolderInput, IconListMusic, IconSearch, IconShieldCheck, IconSlidersHorizontal,
+    IconSparkles, Translator,
 };
+use mcp::McpSetup;
 
 const PRIMARY_BTN_CLASS: &str = "inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] max-w-full px-4 py-2 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 active:scale-[0.98] motion-reduce:active:scale-100 transition-[filter,transform] duration-150 cursor-pointer shrink-0";
 const SECONDARY_BTN_CLASS: &str = "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] max-w-full px-3.5 py-1.5 rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[12.5px] font-medium hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer shrink-0";
@@ -170,7 +172,15 @@ impl McpVibe {
         }
     }
 
-    fn prompt(self, t: Translator) -> &'static str {
+    fn prompt(self, t: Translator, state: NavidromeOnboardingState) -> &'static str {
+        if state != NavidromeOnboardingState::Connected {
+            return match self {
+                Self::Midnight => t.home_onboarding_mcp_list_midnight(),
+                Self::TripHop => t.home_onboarding_mcp_list_triphop(),
+                Self::Folk => t.home_onboarding_mcp_list_folk(),
+                Self::Personal => t.home_onboarding_mcp_list_personal(),
+            };
+        }
         match self {
             Self::Midnight => t.home_onboarding_mcp_prompt_midnight(),
             Self::TripHop => t.home_onboarding_mcp_prompt_triphop(),
@@ -185,25 +195,6 @@ impl McpVibe {
 pub struct DiskImportRequest {
     pub mode: LibraryImportMode,
     pub source_path: Option<String>,
-}
-
-/// Builds the full `/mcp` endpoint URL from the detected origin, or falls back when empty.
-pub fn format_mcp_url(origin: &str, fallback: &str) -> String {
-    let trimmed = origin.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        fallback.to_string()
-    } else {
-        format!("{trimmed}/mcp")
-    }
-}
-
-/// Returns true when the page origin uses plain `http://` (empty origin returns false for SSR).
-pub fn is_non_https_origin(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    trimmed.to_ascii_lowercase().starts_with("http://")
 }
 
 /// Normalizes a pasted playlist URL; whitespace-only input returns `None`.
@@ -270,19 +261,6 @@ pub fn step_disk_mode(
     ORDER[next_idx]
 }
 
-/// Reads `window.location.origin` client-side only so SSR and hydration stay identical.
-fn use_browser_origin() -> Signal<String> {
-    let origin = use_signal(String::new);
-    use_effect(move || {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(found) = web_sys::window().and_then(|w| w.location().origin().ok()) {
-            let mut origin = origin;
-            origin.set(found);
-        }
-    });
-    origin
-}
-
 /// Copies text using the async Clipboard API on secure origins and a synchronous
 /// hidden-textarea `execCommand('copy')` fallback on plain `http://` LAN homelabs.
 async fn copy_text_to_clipboard(text: &str) -> bool {
@@ -291,7 +269,7 @@ async fn copy_text_to_clipboard(text: &str) -> bool {
     };
     let script = format!(
         r#"
-        (async () => {{
+        return (async () => {{
             let ok = false;
             try {{
                 const val = {js_val};
@@ -329,14 +307,15 @@ async fn copy_text_to_clipboard(text: &str) -> bool {
                 }}
             }} catch (_err) {{
                 ok = false;
-            }} finally {{
-                dioxus.send(ok);
             }}
+            return ok;
         }})();
         "#
     );
-    let mut eval = dioxus::document::eval(&script);
-    eval.recv::<bool>().await.unwrap_or(false)
+    dioxus::document::eval(&script)
+        .join::<bool>()
+        .await
+        .unwrap_or(false)
 }
 
 fn focus_element_by_id(id: &str) {
@@ -348,10 +327,7 @@ fn focus_element_by_id(id: &str) {
 }
 
 #[component]
-fn StudioVinylMark(
-    #[props(default = 30)] size: u32,
-    #[props(default)] class: String,
-) -> Element {
+fn StudioVinylMark(#[props(default = 30)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {
             width: "{size}",
@@ -380,13 +356,13 @@ pub fn EmptyLibraryWorkbench(
     #[props(default)] user_folder: Option<String>,
     #[props(default)] navidrome_state: NavidromeOnboardingState,
     #[props(default)] compact_header: bool,
+    #[props(default)] has_music: bool,
     #[props(default)] is_admin: bool,
     #[props(default)] show_dismiss: bool,
     #[props(default)] initial_tab: Option<OnboardingTab>,
     on_open_playlist_import: EventHandler<Option<String>>,
     on_open_disk_import: EventHandler<DiskImportRequest>,
     on_open_settings_account: EventHandler<()>,
-    #[props(default)] on_open_settings_connections: Option<EventHandler<()>>,
     on_open_settings_library: EventHandler<()>,
     on_open_settings_system: EventHandler<()>,
     on_search: EventHandler<()>,
@@ -394,14 +370,19 @@ pub fn EmptyLibraryWorkbench(
     #[props(default)] on_dismiss: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
-    let auth_ctx = try_use_context::<Auth>();
-    let origin = use_browser_origin();
-
-    let mut active_tab = use_signal(|| initial_tab.unwrap_or(OnboardingTab::Playlist));
+    let heading = if has_music || navidrome_state != NavidromeOnboardingState::Connected {
+        t.home_onboarding_title()
+    } else {
+        t.home_onboarding_heading()
+    };
+    let mut chosen_tab = use_signal(|| None::<OnboardingTab>);
+    let current_tab = chosen_tab()
+        .or(initial_tab)
+        .unwrap_or(OnboardingTab::Playlist);
     let mut playlist_url = use_signal(String::new);
     let mut playlist_hint = use_signal(|| false);
 
-    let mut disk_mode = use_signal(|| LibraryImportMode::TagAndOrganize);
+    let mut disk_mode = use_signal(|| LibraryImportMode::TagInPlace);
     let mut use_external_folder = use_signal(|| false);
     let mut external_folder_path = use_signal(String::new);
     let mut disk_external_hint = use_signal(|| false);
@@ -411,73 +392,37 @@ pub fn EmptyLibraryWorkbench(
     // `None` means the user has not hand-edited the prompt, so locale changes sync automatically.
     let mut custom_prompt = use_signal(|| None::<String>);
 
-    let mut url_copied = use_signal(|| false);
-    let mut url_copy_gen = use_signal(|| 0u64);
-    let mut url_copy_failed = use_signal(|| false);
     let mut prompt_copied = use_signal(|| false);
     let mut prompt_copy_gen = use_signal(|| 0u64);
     let mut prompt_copy_failed = use_signal(|| false);
     let mut copy_announcement = use_signal(String::new);
+    let mut invalidate_prompt_copy = move || {
+        let next = prompt_copy_gen.peek().wrapping_add(1);
+        prompt_copy_gen.set(next);
+        prompt_copied.set(false);
+        prompt_copy_failed.set(false);
+        copy_announcement.set(String::new());
+    };
 
-    let mut security_checked = use_signal(|| false);
-    let mut security_in_flight = use_signal(|| false);
-    let mut security_user_key = use_signal(|| (None::<String>, false));
-    let mut mcp_security_blocked = use_signal(|| false);
-    let mut mcp_off = use_signal(|| false);
-
-    use_effect(use_reactive(&is_admin, move |admin| {
-        let current_uid = auth_ctx.and_then(|a| a.user_id());
-        let current_key = (current_uid.clone(), admin);
-        if *security_user_key.peek() != current_key {
-            security_user_key.set(current_key);
-            security_checked.set(false);
-            security_in_flight.set(false);
-            mcp_security_blocked.set(false);
-            mcp_off.set(false);
-        }
-
-        let tab = active_tab();
-        if admin
-            && tab == OnboardingTab::Mcp
-            && !*security_checked.peek()
-            && !*security_in_flight.peek()
-        {
-            if let Some(auth) = auth_ctx {
-                let expected_uid = current_uid;
-                security_in_flight.set(true);
-                spawn(async move {
-                    let res = auth.call(api::get_security_status()).await;
-                    if auth.peek_user_id() == expected_uid {
-                        security_in_flight.set(false);
-                        if let Ok(status) = res {
-                            security_checked.set(true);
-                            mcp_off.set(status.mcp_off.is_some());
-                            mcp_security_blocked.set(!status.mcp_blocked_by.is_empty());
-                        }
-                    }
-                });
-            }
-        }
-    }));
-
-    let current_tab = active_tab();
     let emblem_tint = match current_tab {
         OnboardingTab::Playlist => "border-beet-leaf-solid/50 text-beet-leaf-text",
         OnboardingTab::Disk => "border-beet-gold/50 text-beet-gold",
         OnboardingTab::Mcp => "border-beet-accent-text/50 text-beet-accent-text",
     };
 
-    let origin_val = origin();
-    let mcp_url = format_mcp_url(&origin_val, t.home_onboarding_mcp_url_fallback());
     let current_vibe = mcp_vibe();
     let current_prompt = custom_prompt
         .read()
         .clone()
-        .unwrap_or_else(|| current_vibe.prompt(t).to_string());
+        .unwrap_or_else(|| current_vibe.prompt(t, navidrome_state).to_string());
     let ext_folder_active = use_external_folder();
     let active_disk_mode = effective_disk_mode(disk_mode(), ext_folder_active);
 
-    let tabs = [OnboardingTab::Playlist, OnboardingTab::Disk, OnboardingTab::Mcp];
+    let tabs = [
+        OnboardingTab::Playlist,
+        OnboardingTab::Disk,
+        OnboardingTab::Mcp,
+    ];
     let clients = [McpClient::Claude, McpClient::ChatGpt, McpClient::Cursor];
     let vibes = [
         McpVibe::Midnight,
@@ -492,7 +437,7 @@ pub fn EmptyLibraryWorkbench(
             aria_label: if compact_header {
                 t.home_onboarding_rail_aria()
             } else {
-                t.home_onboarding_heading()
+                heading
             },
             class: "space-y-5 min-w-0",
 
@@ -509,7 +454,7 @@ pub fn EmptyLibraryWorkbench(
                         }
                         div { class: "min-w-0 flex-1 space-y-1.5",
                             h1 { class: "font-display text-[22px] sm:text-[26px] font-bold tracking-[-0.025em] leading-[1.2] text-beet-text-primary break-words",
-                                "{t.home_onboarding_heading()}"
+                                "{heading}"
                             }
                             p { class: "text-[13.5px] sm:text-[14px] leading-[1.55] text-beet-text-secondary max-w-[66ch] break-words",
                                 "{t.home_onboarding_subtitle()}"
@@ -596,7 +541,7 @@ pub fn EmptyLibraryWorkbench(
                                         aria_describedby: "{tab.desc_id()}",
                                         tabindex: if is_active { "0" } else { "-1" },
                                         class: "flex items-start gap-3 text-left w-full min-w-0 rounded-[12px] border px-3.5 py-3 transition-colors duration-150 cursor-pointer {row_cls}",
-                                        onclick: move |_| active_tab.set(tab),
+                                        onclick: move |_| chosen_tab.set(Some(tab)),
                                         onkeydown: move |evt: KeyboardEvent| {
                                             let next = match evt.key() {
                                                 Key::ArrowDown | Key::ArrowRight => Some(tab.next()),
@@ -607,7 +552,7 @@ pub fn EmptyLibraryWorkbench(
                                             };
                                             if let Some(target) = next {
                                                 evt.prevent_default();
-                                                active_tab.set(target);
+                                                chosen_tab.set(Some(target));
                                                 focus_element_by_id(target.tab_id());
                                             }
                                         },
@@ -666,37 +611,25 @@ pub fn EmptyLibraryWorkbench(
                                     }
                                 }
 
-                                match navidrome_state {
-                                    NavidromeOnboardingState::Unconfigured => rsx! {
-                                        div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                            div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                                                IconAlertTriangle { size: 16, class: "text-beet-gold mt-0.5" }
-                                                p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
-                                                    "{t.home_onboarding_playlist_unconfigured_notice()}"
-                                                }
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: SECONDARY_BTN_CLASS,
-                                                onclick: move |_| {
-                                                    if let Some(cb) = on_open_settings_connections {
-                                                        cb.call(());
+                                if navidrome_state != NavidromeOnboardingState::Connected {
+                                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
+                                        div { class: "flex items-start gap-2.5 min-w-0 flex-1",
+                                            IconAlertTriangle { size: 16, class: "text-beet-gold mt-0.5" }
+                                            p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
+                                                if navidrome_state == NavidromeOnboardingState::Unconfigured {
+                                                    if is_admin {
+                                                        "{t.home_onboarding_playlist_admin_notice()}"
                                                     } else {
-                                                        on_open_settings_account.call(());
+                                                        "{t.home_onboarding_playlist_unconfigured_notice()}"
                                                     }
-                                                },
-                                                "{t.home_onboarding_open_settings()}"
-                                            }
-                                        }
-                                    },
-                                    NavidromeOnboardingState::NotLinked | NavidromeOnboardingState::Offline => rsx! {
-                                        div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                            div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                                                IconAlertTriangle { size: 16, class: "text-beet-gold mt-0.5" }
-                                                p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
+                                                } else if navidrome_state == NavidromeOnboardingState::Offline {
+                                                    "{t.home_onboarding_playlist_offline_notice()}"
+                                                } else {
                                                     "{t.home_onboarding_playlist_navidrome_notice()}"
                                                 }
                                             }
+                                        }
+                                        if navidrome_state == NavidromeOnboardingState::NotLinked {
                                             button {
                                                 r#type: "button",
                                                 class: SECONDARY_BTN_CLASS,
@@ -704,8 +637,7 @@ pub fn EmptyLibraryWorkbench(
                                                 "{t.home_onboarding_open_settings()}"
                                             }
                                         }
-                                    },
-                                    NavidromeOnboardingState::Connected => rsx! {},
+                                    }
                                 }
 
                                 // Provider chips + limit
@@ -748,6 +680,7 @@ pub fn EmptyLibraryWorkbench(
                                             aria_describedby: if playlist_hint() { Some("onboarding-playlist-url-hint") } else { None },
                                             class: "flex-1 min-w-0 h-11 min-h-[44px] px-3.5 rounded-[10px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid focus:bg-beet-surface text-[13.5px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
                                             oninput: move |evt| {
+                                                chosen_tab.set(Some(OnboardingTab::Playlist));
                                                 playlist_url.set(evt.value());
                                                 if *playlist_hint.peek() {
                                                     playlist_hint.set(false);
@@ -876,7 +809,8 @@ pub fn EmptyLibraryWorkbench(
                                                 class: PRIMARY_BTN_CLASS,
                                                 onclick: move |_| {
                                                     let ext = *use_external_folder.peek();
-                                                    let mode = effective_disk_mode(*disk_mode.peek(), ext);
+                                                    // The scan determines whether the typed path is outside this library.
+                                                    let mode = *disk_mode.peek();
                                                     if ext {
                                                         let raw = external_folder_path.read().clone();
                                                         let Some(clean) = normalize_external_folder_path(&raw) else {
@@ -947,7 +881,6 @@ pub fn EmptyLibraryWorkbench(
                                     }
                                 }
 
-                                // 3-option mode radiogroup (Tag & organize first and default)
                                 div {
                                     role: "radiogroup",
                                     aria_label: "{t.home_onboarding_disk_mode_aria()}",
@@ -958,14 +891,24 @@ pub fn EmptyLibraryWorkbench(
                                         selected: active_disk_mode == LibraryImportMode::TagAndOrganize,
                                         disabled: false,
                                         title: t.home_onboarding_disk_mode_organize_title().to_string(),
-                                        description: t.home_onboarding_disk_mode_organize_desc().to_string(),
-                                        badge: Some(t.home_onboarding_disk_default_badge().to_string()),
-                                        on_select: move |_| disk_mode.set(LibraryImportMode::TagAndOrganize),
+                                        description: if ext_folder_active {
+                                            t.home_onboarding_disk_external_mode().to_string()
+                                        } else {
+                                            t.home_onboarding_disk_mode_organize_desc().to_string()
+                                        },
+                                        on_select: move |_| {
+                                            if !*use_external_folder.peek() {
+                                                disk_mode.set(LibraryImportMode::TagAndOrganize);
+                                            }
+                                        },
                                         on_step: move |forward| {
+                                            if *use_external_folder.peek() {
+                                                return;
+                                            }
                                             let next = step_disk_mode(
                                                 LibraryImportMode::TagAndOrganize,
                                                 forward,
-                                                *use_external_folder.peek(),
+                                                false,
                                             );
                                             disk_mode.set(next);
                                             focus_element_by_id(disk_mode_radio_id(next));
@@ -977,6 +920,7 @@ pub fn EmptyLibraryWorkbench(
                                         disabled: ext_folder_active,
                                         title: t.home_onboarding_disk_mode_inplace_title().to_string(),
                                         description: t.home_onboarding_disk_mode_inplace_desc().to_string(),
+                                        badge: (!ext_folder_active).then(|| t.home_onboarding_disk_default_badge().to_string()),
                                         on_select: move |_| disk_mode.set(LibraryImportMode::TagInPlace),
                                         on_step: move |forward| {
                                             let next = step_disk_mode(
@@ -1041,7 +985,11 @@ pub fn EmptyLibraryWorkbench(
                                             "{t.home_onboarding_mcp_heading()}"
                                         }
                                         p { class: "text-[13.5px] leading-[1.5] text-beet-text-secondary max-w-[58ch] break-words",
-                                            "{t.home_onboarding_mcp_lead()}"
+                                            if navidrome_state == NavidromeOnboardingState::Connected {
+                                                "{t.home_onboarding_mcp_lead()}"
+                                            } else {
+                                                "{t.home_onboarding_mcp_list_lead()}"
+                                            }
                                         }
                                     }
                                     div {
@@ -1089,273 +1037,122 @@ pub fn EmptyLibraryWorkbench(
                                     }
                                 }
 
-                                // Optional plain-HTTP warning
-                                if is_non_https_origin(&origin_val) {
-                                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                        div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                                            IconAlertTriangle { size: 16, class: "text-beet-gold mt-0.5" }
-                                            p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
-                                                "{t.home_onboarding_mcp_http_warning()}"
+                                McpSetup {
+                                    client: mcp_client(),
+                                    is_admin,
+                                    on_open_settings_system,
+                                    on_announce: move |msg| copy_announcement.set(msg),
+                                    div { class: "rounded-[12px] bg-beet-sunken border border-beet-accent-text/25 p-3.5 space-y-2.5 min-w-0",
+                                        div { class: "flex flex-wrap items-center justify-between gap-2 min-w-0",
+                                            label {
+                                                r#for: "onboarding-mcp-prompt",
+                                                class: "font-display text-[12.5px] font-semibold text-beet-text-primary",
+                                                "{t.home_onboarding_mcp_prompt_heading()}"
                                             }
-                                        }
-                                        if is_admin {
-                                            button {
-                                                r#type: "button",
-                                                class: SECONDARY_BTN_CLASS,
-                                                onclick: move |_| on_open_settings_system.call(()),
-                                                "{t.home_onboarding_open_settings()}"
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Optional admin-only MCP disabled warning
-                                if is_admin && mcp_off() {
-                                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                        div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                                            IconShieldAlert { size: 16, class: "text-beet-gold mt-0.5" }
-                                            p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
-                                                "{t.home_onboarding_mcp_off_warning()}"
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: SECONDARY_BTN_CLASS,
-                                            onclick: move |_| on_open_settings_system.call(()),
-                                            "{t.home_onboarding_open_settings()}"
-                                        }
-                                    }
-                                }
-
-                                // Optional admin-only security gate warning
-                                if is_admin && mcp_security_blocked() {
-                                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                                        div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                                            IconShieldAlert { size: 16, class: "text-beet-gold mt-0.5" }
-                                            p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
-                                                "{t.home_onboarding_mcp_security_warning()}"
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: SECONDARY_BTN_CLASS,
-                                            onclick: move |_| on_open_settings_system.call(()),
-                                            "{t.home_onboarding_open_settings()}"
-                                        }
-                                    }
-                                }
-
-                                // 3-step sequential grid
-                                div { class: "grid grid-cols-1 md:grid-cols-3 gap-2.5 min-w-0",
-                                    // Step 1: Copy MCP URL
-                                    div { class: "rounded-[12px] bg-beet-sunken/70 border border-beet-border-subtle p-3.5 flex flex-col justify-between gap-2.5 min-w-0",
-                                        div { class: "space-y-1.5 min-w-0",
-                                            div { class: "flex items-center gap-2 min-w-0",
-                                                span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-accent-text shrink-0", "01" }
-                                                h3 { class: "font-display text-[13px] font-semibold leading-[1.3] text-beet-text-primary min-w-0 break-words",
-                                                    "{t.home_onboarding_mcp_step1_title()}"
-                                                }
-                                            }
-                                            p { class: "text-[12px] leading-[1.45] text-beet-text-secondary break-words",
-                                                "{t.home_onboarding_mcp_step1_desc()}"
-                                            }
-                                        }
-                                        div { class: "flex flex-col gap-1.5 min-w-0",
-                                            code {
-                                                title: "{mcp_url}",
-                                                class: "block w-full min-w-0 truncate px-2.5 py-1.5 rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[11.5px] text-beet-text-primary",
-                                                "{mcp_url}"
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: if url_copied() {
-                                                    "inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] sm:min-h-[32px] max-w-full px-3 py-1 rounded-[8px] border border-beet-leaf-solid/40 bg-beet-leaf-surface text-beet-leaf-text text-[11.5px] font-medium cursor-pointer transition-colors"
-                                                } else {
-                                                    "inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] sm:min-h-[32px] max-w-full px-3 py-1 rounded-[8px] border border-beet-border-default bg-beet-surface text-beet-text-primary hover:bg-beet-surface-high text-[11.5px] font-medium cursor-pointer transition-colors"
-                                                },
-                                                onclick: {
-                                                    let url_to_copy = mcp_url.clone();
-                                                    let copied_label = t.home_onboarding_mcp_copied().to_string();
-                                                    let failed_label = t.home_onboarding_mcp_copy_failed().to_string();
-                                                    move |_| {
-                                                        let text = url_to_copy.clone();
-                                                        let copied_msg = copied_label.clone();
-                                                        let failed_msg = failed_label.clone();
-                                                        let gen = url_copy_gen.peek().wrapping_add(1);
-                                                        url_copy_gen.set(gen);
-                                                        spawn(async move {
-                                                            if copy_text_to_clipboard(&text).await {
-                                                                url_copy_failed.set(false);
-                                                                url_copied.set(true);
-                                                                copy_announcement.set(copied_msg);
-                                                                crate::sleep_ms(COPY_FEEDBACK_MS).await;
-                                                                if *url_copy_gen.peek() == gen {
-                                                                    url_copied.set(false);
-                                                                }
-                                                            } else {
-                                                                url_copied.set(false);
-                                                                url_copy_failed.set(true);
-                                                                copy_announcement.set(failed_msg);
+                                            div {
+                                                role: "group",
+                                                aria_label: "{t.home_onboarding_mcp_vibe_aria()}",
+                                                class: "flex flex-wrap items-center gap-1.5 min-w-0 max-w-full",
+                                                for vibe in vibes {
+                                                    {
+                                                        let active = current_vibe == vibe;
+                                                        let cls = if active {
+                                                            "bg-beet-accent-surface border-beet-accent-text/45 text-beet-accent-text"
+                                                        } else {
+                                                            "bg-beet-surface border-beet-border-subtle text-beet-text-secondary hover:border-beet-border-default hover:text-beet-text-primary"
+                                                        };
+                                                        rsx! {
+                                                            button {
+                                                                key: "{vibe.as_key()}",
+                                                                r#type: "button",
+                                                                aria_pressed: "{active}",
+                                                                class: "min-h-[40px] sm:min-h-[30px] px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer {cls}",
+                                                                onclick: move |_| {
+                                                                    mcp_vibe.set(vibe);
+                                                                    custom_prompt.set(None);
+                                                                    invalidate_prompt_copy();
+                                                                },
+                                                                "{vibe.chip_label(t)}"
                                                             }
-                                                        });
-                                                    }
-                                                },
-                                                if url_copied() {
-                                                    IconCheck { size: 13 }
-                                                    "{t.home_onboarding_mcp_copied()}"
-                                                } else {
-                                                    IconCopy { size: 13 }
-                                                    "{t.home_onboarding_mcp_copy_url()}"
-                                                }
-                                            }
-                                            if url_copy_failed() {
-                                                p { class: "text-[11.5px] leading-[1.4] text-beet-gold break-words",
-                                                    "{t.home_onboarding_mcp_copy_failed()}"
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Step 2: Client-specific connection step
-                                    div {
-                                        id: "onboarding-mcp-step2-panel",
-                                        role: "tabpanel",
-                                        aria_labelledby: "{mcp_client().tab_id()}",
-                                        class: "rounded-[12px] bg-beet-sunken/70 border border-beet-border-subtle p-3.5 space-y-1.5 min-w-0",
-                                        div { class: "flex items-center gap-2 min-w-0",
-                                            span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-accent-text shrink-0", "02" }
-                                            h3 { class: "font-display text-[13px] font-semibold leading-[1.3] text-beet-text-primary min-w-0 break-words",
-                                                "{t.home_onboarding_mcp_step2_title()}"
-                                            }
-                                        }
-                                        p { class: "text-[12px] leading-[1.45] text-beet-text-secondary break-words",
-                                            "{mcp_client().instruction(t)}"
-                                        }
-                                    }
-
-                                    // Step 3: Paste the prompt
-                                    div { class: "rounded-[12px] bg-beet-sunken/70 border border-beet-border-subtle p-3.5 space-y-1.5 min-w-0",
-                                        div { class: "flex items-center gap-2 min-w-0",
-                                            span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-accent-text shrink-0", "03" }
-                                            h3 { class: "font-display text-[13px] font-semibold leading-[1.3] text-beet-text-primary min-w-0 break-words",
-                                                "{t.home_onboarding_mcp_step3_title()}"
-                                            }
-                                        }
-                                        p { class: "text-[12px] leading-[1.45] text-beet-text-secondary break-words",
-                                            "{t.home_onboarding_mcp_step3_desc()}"
-                                        }
-                                    }
-                                }
-
-                                // Starter Prompt Studio
-                                div { class: "rounded-[12px] bg-beet-sunken border border-beet-accent-text/25 p-3.5 space-y-2.5 min-w-0",
-                                    div { class: "flex flex-wrap items-center justify-between gap-2 min-w-0",
-                                        label {
-                                            r#for: "onboarding-mcp-prompt",
-                                            class: "font-display text-[12.5px] font-semibold text-beet-text-primary",
-                                            "{t.home_onboarding_mcp_prompt_heading()}"
-                                        }
-                                        div {
-                                            role: "group",
-                                            aria_label: "{t.home_onboarding_mcp_vibe_aria()}",
-                                            class: "flex flex-wrap items-center gap-1.5 min-w-0 max-w-full",
-                                            for vibe in vibes {
-                                                {
-                                                    let active = current_vibe == vibe;
-                                                    let cls = if active {
-                                                        "bg-beet-accent-surface border-beet-accent-text/45 text-beet-accent-text"
-                                                    } else {
-                                                        "bg-beet-surface border-beet-border-subtle text-beet-text-secondary hover:border-beet-border-default hover:text-beet-text-primary"
-                                                    };
-                                                    rsx! {
-                                                        button {
-                                                            key: "{vibe.as_key()}",
-                                                            r#type: "button",
-                                                            aria_pressed: "{active}",
-                                                            class: "min-h-[40px] sm:min-h-[30px] px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer {cls}",
-                                                            onclick: move |_| {
-                                                                mcp_vibe.set(vibe);
-                                                                custom_prompt.set(None);
-                                                                prompt_copy_failed.set(false);
-                                                            },
-                                                            "{vibe.chip_label(t)}"
                                                         }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
 
-                                    textarea {
-                                        id: "onboarding-mcp-prompt",
-                                        rows: "4",
-                                        aria_label: "{t.home_onboarding_mcp_prompt_aria()}",
-                                        value: "{current_prompt}",
-                                        class: "w-full min-w-0 rounded-[10px] bg-beet-surface-low border border-beet-border-default focus:border-beet-accent-text/60 px-3 py-2.5 text-[12.5px] leading-[1.55] text-beet-text-primary studio-scrollbar resize-y transition-colors",
-                                        oninput: move |evt| {
-                                            custom_prompt.set(Some(evt.value()));
-                                            if *prompt_copy_failed.peek() {
-                                                prompt_copy_failed.set(false);
-                                            }
-                                        },
-                                    }
-
-                                    if prompt_copy_failed() {
-                                        p { class: "text-[11.5px] leading-[1.4] text-beet-gold break-words",
-                                            "{t.home_onboarding_mcp_copy_failed()}"
+                                        textarea {
+                                            id: "onboarding-mcp-prompt",
+                                            rows: "4",
+                                            aria_label: "{t.home_onboarding_mcp_prompt_aria()}",
+                                            value: "{current_prompt}",
+                                            class: "w-full min-w-0 rounded-[10px] bg-beet-surface-low border border-beet-border-default focus:border-beet-accent-text/60 px-3 py-2.5 text-[12.5px] leading-[1.55] text-beet-text-primary studio-scrollbar resize-y transition-colors",
+                                            oninput: move |evt| {
+                                                custom_prompt.set(Some(evt.value()));
+                                                invalidate_prompt_copy();
+                                            },
                                         }
-                                    }
 
-                                    div { class: "flex flex-wrap items-center justify-between gap-2.5 pt-1 min-w-0",
-                                        div { class: "flex items-center gap-2 min-w-0 flex-1",
-                                            IconShieldCheck { size: 15, class: "text-beet-leaf-text shrink-0" }
-                                            span { class: "text-[12px] leading-[1.4] text-beet-text-tertiary break-words",
-                                                "{t.home_onboarding_mcp_safety_note()}"
+                                        if prompt_copy_failed() {
+                                            p { class: "text-[11.5px] leading-[1.4] text-beet-gold break-words",
+                                                "{t.home_onboarding_mcp_copy_failed()}"
                                             }
                                         }
-                                        div { class: "flex flex-wrap items-center gap-2 max-w-full",
-                                            button {
-                                                r#type: "button",
-                                                class: SECONDARY_BTN_CLASS,
-                                                onclick: move |_| on_open_settings_account.call(()),
-                                                "{t.home_onboarding_mcp_connected_apps_btn()}"
+
+                                        div { class: "flex flex-wrap items-center justify-between gap-2.5 pt-1 min-w-0",
+                                            div { class: "flex items-center gap-2 min-w-0 flex-1",
+                                                IconShieldCheck { size: 15, class: "text-beet-leaf-text shrink-0" }
+                                                span { class: "text-[12px] leading-[1.4] text-beet-text-tertiary break-words",
+                                                    "{t.home_onboarding_mcp_safety_note()}"
+                                                }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: PRIMARY_BTN_CLASS,
-                                                onclick: {
-                                                    let prompt_to_copy = current_prompt.clone();
-                                                    let copied_label = t.home_onboarding_mcp_prompt_copied().to_string();
-                                                    let failed_label = t.home_onboarding_mcp_copy_failed().to_string();
-                                                    move |_| {
-                                                        let text = prompt_to_copy.clone();
-                                                        let copied_msg = copied_label.clone();
-                                                        let failed_msg = failed_label.clone();
-                                                        let gen = prompt_copy_gen.peek().wrapping_add(1);
-                                                        prompt_copy_gen.set(gen);
-                                                        spawn(async move {
-                                                            if copy_text_to_clipboard(&text).await {
-                                                                prompt_copy_failed.set(false);
-                                                                prompt_copied.set(true);
-                                                                copy_announcement.set(copied_msg);
-                                                                crate::sleep_ms(COPY_FEEDBACK_MS).await;
-                                                                if *prompt_copy_gen.peek() == gen {
-                                                                    prompt_copied.set(false);
+                                            div { class: "flex flex-wrap items-center gap-2 max-w-full",
+                                                button {
+                                                    r#type: "button",
+                                                    class: SECONDARY_BTN_CLASS,
+                                                    onclick: move |_| on_open_settings_account.call(()),
+                                                    "{t.home_onboarding_mcp_connected_apps_btn()}"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: PRIMARY_BTN_CLASS,
+                                                    onclick: {
+                                                        let prompt_to_copy = current_prompt.clone();
+                                                        let copied_label = t.home_onboarding_mcp_prompt_copied().to_string();
+                                                        let failed_label = t.home_onboarding_mcp_copy_failed().to_string();
+                                                        move |_| {
+                                                            let text = prompt_to_copy.clone();
+                                                            let copied_msg = copied_label.clone();
+                                                            let failed_msg = failed_label.clone();
+                                                            let gen = prompt_copy_gen.peek().wrapping_add(1);
+                                                            prompt_copy_gen.set(gen);
+                                                            spawn(async move {
+                                                                let copied = copy_text_to_clipboard(&text).await;
+                                                                if *prompt_copy_gen.peek() != gen {
+                                                                    return;
                                                                 }
-                                                            } else {
-                                                                prompt_copied.set(false);
-                                                                prompt_copy_failed.set(true);
-                                                                copy_announcement.set(failed_msg);
-                                                            }
-                                                        });
+                                                                if copied {
+                                                                    prompt_copy_failed.set(false);
+                                                                    prompt_copied.set(true);
+                                                                    copy_announcement.set(copied_msg);
+                                                                    crate::sleep_ms(COPY_FEEDBACK_MS).await;
+                                                                    if *prompt_copy_gen.peek() == gen {
+                                                                        prompt_copied.set(false);
+                                                                    }
+                                                                } else {
+                                                                    prompt_copied.set(false);
+                                                                    prompt_copy_failed.set(true);
+                                                                    copy_announcement.set(failed_msg);
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    if prompt_copied() {
+                                                        IconCheck { size: 15 }
+                                                        "{t.home_onboarding_mcp_prompt_copied()}"
+                                                    } else {
+                                                        IconCopy { size: 15 }
+                                                        "{t.home_onboarding_mcp_copy_prompt()}"
                                                     }
-                                                },
-                                                if prompt_copied() {
-                                                    IconCheck { size: 15 }
-                                                    "{t.home_onboarding_mcp_prompt_copied()}"
-                                                } else {
-                                                    IconCopy { size: 15 }
-                                                    "{t.home_onboarding_mcp_copy_prompt()}"
                                                 }
                                             }
                                         }
@@ -1547,6 +1344,7 @@ pub fn OnboardingWarmingRibbon(
 /// Compact strip shown after the user chooses "Skip for now" while the library is still empty.
 #[component]
 pub fn DismissedOnboardingStrip(
+    #[props(default)] navidrome_state: NavidromeOnboardingState,
     on_restore: EventHandler<()>,
     on_search: EventHandler<()>,
 ) -> Element {
@@ -1554,10 +1352,12 @@ pub fn DismissedOnboardingStrip(
 
     rsx! {
         div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-            div { class: "flex items-center gap-2.5 min-w-0 flex-1",
-                IconDisc3 { size: 17, class: "text-beet-text-tertiary shrink-0" }
-                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary min-w-0 break-words",
-                    "{t.home_onboarding_dismissed_prompt()}"
+            if navidrome_state == NavidromeOnboardingState::Connected {
+                div { class: "flex items-center gap-2.5 min-w-0 flex-1",
+                    IconDisc3 { size: 17, class: "text-beet-text-tertiary shrink-0" }
+                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary min-w-0 break-words",
+                        "{t.home_onboarding_dismissed_prompt()}"
+                    }
                 }
             }
             div { class: "flex flex-wrap items-center gap-2 max-w-full",
@@ -1582,34 +1382,6 @@ pub fn DismissedOnboardingStrip(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn format_mcp_url_handles_empty_and_trailing_slashes() {
-        let fallback = "https://your-server-address/mcp";
-        assert_eq!(format_mcp_url("", fallback), fallback);
-        assert_eq!(format_mcp_url("   ", fallback), fallback);
-        assert_eq!(
-            format_mcp_url("https://music.example.com", fallback),
-            "https://music.example.com/mcp"
-        );
-        assert_eq!(
-            format_mcp_url("https://music.example.com///", fallback),
-            "https://music.example.com/mcp"
-        );
-        assert_eq!(
-            format_mcp_url("  http://10.0.0.67:9765/  ", fallback),
-            "http://10.0.0.67:9765/mcp"
-        );
-    }
-
-    #[test]
-    fn is_non_https_origin_distinguishes_http_and_https() {
-        assert!(!is_non_https_origin(""));
-        assert!(!is_non_https_origin("   "));
-        assert!(!is_non_https_origin("https://music.example.com"));
-        assert!(is_non_https_origin("http://10.0.0.67:9765"));
-        assert!(is_non_https_origin("http://localhost:9765"));
-    }
 
     #[test]
     fn normalize_playlist_url_trims_and_rejects_blank() {
@@ -1709,7 +1481,7 @@ mod tests {
         }
         let html = dioxus_ssr::render_element(rsx! { Harness {} });
 
-        assert!(html.contains("Your studio is ready for its first record."));
+        assert!(html.contains("Welcome to Soulbeet Studio"));
         assert!(html.contains("Paste a playlist link to bring it home"));
         assert!(html.contains("Preview tracks"));
         assert!(html.contains("Skip for now"));
@@ -1730,14 +1502,14 @@ mod tests {
     #[test]
     fn ssr_playlist_banner_reflects_navidrome_onboarding_state() {
         #[component]
-        fn Harness(state: NavidromeOnboardingState) -> Element {
+        fn Harness(state: NavidromeOnboardingState, #[props(default)] admin: bool) -> Element {
             rsx! {
                 EmptyLibraryWorkbench {
                     navidrome_state: state,
+                    is_admin: admin,
                     on_open_playlist_import: |_| {},
                     on_open_disk_import: |_| {},
                     on_open_settings_account: |_| {},
-                    on_open_settings_connections: Some(EventHandler::new(|_| {})),
                     on_open_settings_library: |_| {},
                     on_open_settings_system: |_| {},
                     on_search: |_| {},
@@ -1750,19 +1522,25 @@ mod tests {
             Harness { state: NavidromeOnboardingState::Connected }
         });
         assert!(!connected.contains("Open Settings"));
-        assert!(!connected.contains("Configure Navidrome in Settings"));
+        assert!(connected.contains("Your studio is ready for its first record."));
 
         let unconfigured = dioxus_ssr::render_element(rsx! {
             Harness { state: NavidromeOnboardingState::Unconfigured }
         });
-        assert!(unconfigured.contains("Configure Navidrome in Settings before saving imported playlists."));
-        assert!(unconfigured.contains("Open Settings"));
+        assert!(unconfigured.contains("Ask the person who runs it"));
+        assert!(!unconfigured.contains("Open Settings"));
+
+        let admin = dioxus_ssr::render_element(rsx! {
+            Harness { state: NavidromeOnboardingState::Unconfigured, admin: true }
+        });
+        assert!(admin.contains("set the Navidrome address in the server configuration"));
+        assert!(!admin.contains("Open Settings"));
 
         let offline = dioxus_ssr::render_element(rsx! {
             Harness { state: NavidromeOnboardingState::Offline }
         });
-        assert!(offline.contains("Open Settings"));
-        assert!(!offline.contains("Configure Navidrome in Settings before saving imported playlists."));
+        assert!(!offline.contains("Open Settings"));
+        assert!(offline.contains("Navidrome is offline"));
     }
 
     #[test]
@@ -1790,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn ssr_renders_disk_tab_with_tag_and_organize_checked_and_roving_tabindex() {
+    fn ssr_renders_disk_tab_with_tag_in_place_checked_and_roving_tabindex() {
         #[component]
         fn Harness() -> Element {
             rsx! {
@@ -1818,33 +1596,50 @@ mod tests {
         assert!(html.contains("id=\"onboarding-disk-mode-inplace\""));
         assert!(html.contains("id=\"onboarding-disk-mode-asis\""));
 
-        let organize_idx = html.find("Tag &#38; organize").expect("Tag & organize rendered");
+        let organize_idx = html
+            .find("Tag &#38; organize")
+            .expect("Tag & organize rendered");
         let before_organize = &html[..organize_idx];
         let radio_start = before_organize
             .rfind("<button")
             .expect("radio button precedes Tag & organize");
         let organize_tag = &before_organize[radio_start..];
-        assert!(
-            organize_tag.contains("aria-checked=\"true\""),
-            "Tag & organize radio must be checked by default"
-        );
-        assert!(
-            organize_tag.contains("tabindex=\"0\""),
-            "Selected radio must have roving tabindex=0"
-        );
+        assert!(organize_tag.contains("aria-checked=\"false\""));
+        assert!(organize_tag.contains("tabindex=\"-1\""));
 
         let inplace_idx = html
             .find("id=\"onboarding-disk-mode-inplace\"")
             .expect("Tag in place radio id");
         let inplace_end = html[inplace_idx..].find('>').expect("closing >") + inplace_idx;
-        assert!(
-            html[inplace_idx..inplace_end].contains("tabindex=\"-1\""),
-            "Unselected radio must have roving tabindex=-1"
-        );
+        assert!(html[inplace_idx..inplace_end].contains("tabindex=\"0\""));
+        assert!(html[inplace_idx..inplace_end].contains("aria-checked=\"true\""));
     }
 
     #[test]
-    fn ssr_renders_mcp_tab_with_fallback_url_tablist_and_prompt_studio() {
+    fn only_a_connected_library_gets_playlist_requests() {
+        let t = Translator(crate::Locale::En);
+        for vibe in [
+            McpVibe::Midnight,
+            McpVibe::TripHop,
+            McpVibe::Folk,
+            McpVibe::Personal,
+        ] {
+            let connected = vibe.prompt(t, NavidromeOnboardingState::Connected);
+            assert!(connected.contains("playlist"));
+            for state in [
+                NavidromeOnboardingState::Unconfigured,
+                NavidromeOnboardingState::NotLinked,
+                NavidromeOnboardingState::Offline,
+            ] {
+                let request = vibe.prompt(t, state);
+                assert!(request.contains("Soulbeet"));
+                assert!(!request.contains("playlist"));
+            }
+        }
+    }
+
+    #[test]
+    fn ssr_renders_mcp_tab_without_a_guessed_endpoint() {
         #[component]
         fn Harness() -> Element {
             rsx! {
@@ -1862,18 +1657,13 @@ mod tests {
         }
         let html = dioxus_ssr::render_element(rsx! { Harness {} });
 
-        assert!(html.contains("Let your AI assistant build your first playlist"));
-        assert!(html.contains("https://your-server-address/mcp"));
-        assert!(html.contains("Ready-to-paste starter prompt"));
-        assert!(html.contains("Midnight Studio"));
-        assert!(html.contains("Copy prompt"));
-        assert!(html.contains("Connected Apps"));
+        assert!(html.contains("Let your AI assistant pick your first songs"));
+        assert!(!html.contains("your-server-address"));
+        assert!(!html.contains("Copy prompt"));
         assert!(html.contains("id=\"onboarding-mcp-client-claude\""));
         assert!(html.contains("aria-controls=\"onboarding-mcp-step2-panel\""));
         assert!(html.contains("id=\"onboarding-mcp-step2-panel\""));
         assert!(html.contains("aria-labelledby=\"onboarding-mcp-client-claude\""));
-        assert!(html.contains("for=\"onboarding-mcp-prompt\""));
-        assert!(html.contains("id=\"onboarding-mcp-prompt\""));
         assert!(html.contains("role=\"status\""));
         assert!(html.contains("aria-live=\"polite\""));
     }
@@ -1932,6 +1722,15 @@ mod tests {
         }
         let html = dioxus_ssr::render_element(rsx! { Harness {} });
 
+        let standalone = dioxus_ssr::render_element(rsx! {
+            DismissedOnboardingStrip {
+                navidrome_state: NavidromeOnboardingState::Unconfigured,
+                on_restore: |_| {},
+                on_search: |_| {},
+            }
+        });
+        assert!(standalone.contains("Show getting started"));
+        assert!(!standalone.contains("Your library is still empty."));
         assert!(html.contains("Your library is still empty."));
         assert!(html.contains("Show getting started"));
         assert!(html.contains("Search &#38; Acquire"));

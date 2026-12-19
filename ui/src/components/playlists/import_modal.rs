@@ -2,15 +2,16 @@ use std::collections::HashSet;
 
 use api::models::folder::Folder;
 use dioxus::prelude::*;
+use shared::failure::UserActionCode;
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, CommitPlaylistImportTrack,
     ImportMatchStatus, ImportPreviewTrack, PlaylistImportPreview, PlaylistImportTarget,
 };
-use soulbeet_i18n::use_i18n;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    friendly_error, use_auth, IconActivity, IconCheck, IconChevronRight, IconInfo, IconListPlus,
-    IconLoader, Modal, TextInput,
+    friendly_error, use_auth, use_system_health, IconActivity, IconCheck, IconChevronRight,
+    IconInfo, IconListPlus, IconLoader, Modal, TextInput,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +19,49 @@ enum ImportStep {
     UrlInput,
     Preview(PlaylistImportPreview),
     Done(CommitPlaylistImportResponse),
+}
+
+#[derive(Default)]
+struct PreviewRequest {
+    generation: u64,
+    pending: bool,
+}
+
+impl PreviewRequest {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.generation
+    }
+
+    fn cancel(&mut self) {
+        self.pending = false;
+    }
+
+    fn finish(&mut self, generation: u64) -> bool {
+        if !self.pending || self.generation != generation {
+            return false;
+        }
+        self.pending = false;
+        true
+    }
+}
+
+fn connection_notice(
+    t: Translator,
+    action: Option<UserActionCode>,
+    is_admin: bool,
+) -> &'static str {
+    match action {
+        Some(UserActionCode::ConfigureNavidrome) if is_admin => {
+            t.home_onboarding_playlist_admin_notice()
+        }
+        Some(UserActionCode::ConfigureNavidrome) => {
+            t.home_onboarding_playlist_unconfigured_notice()
+        }
+        Some(UserActionCode::RelinkNavidrome) => t.home_onboarding_playlist_navidrome_notice(),
+        _ => t.home_onboarding_playlist_unavailable_notice(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,10 +96,6 @@ fn compute_preview_counts(
         to_download,
         fuzzy_included,
     }
-}
-
-fn can_close_modal(_previewing: bool, committing: bool) -> bool {
-    !committing
 }
 
 fn can_commit_preview(
@@ -103,13 +143,21 @@ pub struct PlaylistImportModalProps {
 pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
     let auth = use_auth();
     let t = use_i18n();
+    let health = use_system_health();
+    let unchecked_notice = move || {
+        let action = health
+            .get()
+            .navidrome_failure
+            .and_then(|failure| failure.user_action)
+            .map(|action| action.code);
+        connection_notice(t, action, auth.is_admin())
+    };
 
     let mut step = use_signal(|| ImportStep::UrlInput);
     let mut url_input = use_signal(|| normalize_initial_url(props.initial_url.as_deref()));
     let mut did_auto_preview = use_signal(|| false);
-    let mut previewing = use_signal(|| false);
+    let mut preview_request = use_signal(PreviewRequest::default);
     let mut committing = use_signal(|| false);
-    let mut preview_req_id = use_signal(|| 0u64);
     let mut error = use_signal(|| None::<String>);
 
     // Step 2 state
@@ -134,26 +182,22 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     let on_close = props.on_close;
     let mut close_modal = move || {
-        if can_close_modal(*previewing.peek(), *committing.peek()) {
-            let next_req = preview_req_id.peek().wrapping_add(1);
-            preview_req_id.set(next_req);
-            previewing.set(false);
+        if !*committing.peek() {
+            preview_request.write().cancel();
             on_close.call(());
         }
     };
 
     let run_preview = use_callback(move |()| {
         let raw = url_input.peek().trim().to_string();
-        if raw.is_empty() || *previewing.peek() || *committing.peek() {
+        if raw.is_empty() || preview_request.peek().pending || *committing.peek() {
             return;
         }
-        let req_id = preview_req_id.peek().wrapping_add(1);
-        preview_req_id.set(req_id);
-        previewing.set(true);
+        let req_id = preview_request.write().begin();
         error.set(None);
         spawn(async move {
             let res = auth.call(api::preview_playlist_import(raw)).await;
-            if *preview_req_id.peek() != req_id {
+            if !preview_request.write().finish(req_id) {
                 return;
             }
             match res {
@@ -167,7 +211,6 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                     error.set(Some(friendly_error(&e)));
                 }
             }
-            previewing.set(false);
         });
     });
 
@@ -182,14 +225,14 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     let on_imported = props.on_imported;
     let run_commit = use_callback(move |()| {
-        if *committing.peek() || *previewing.peek() {
+        if *committing.peek() || preview_request.peek().pending {
             return;
         }
         let ImportStep::Preview(preview) = step.peek().clone() else {
             return;
         };
         if !preview.library_checked {
-            error.set(Some(t.status_not_linked_hint().to_string()));
+            error.set(Some(unchecked_notice().to_string()));
             return;
         }
         let name = playlist_name.peek().trim().to_string();
@@ -255,6 +298,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
     });
 
     let current = step.read().clone();
+    let previewing = preview_request.read().pending;
     let header_subtitle = match &current {
         ImportStep::UrlInput => t.playlists_import_subtitle_url().to_string(),
         ImportStep::Preview(p) => {
@@ -268,7 +312,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     let footer = match &current {
         ImportStep::UrlInput => {
-            let can_preview = !url_input.read().trim().is_empty() && !previewing() && !committing();
+            let can_preview = !url_input.read().trim().is_empty() && !previewing && !committing();
             rsx! {
                 div { class: "flex items-center justify-end gap-2",
                     button {
@@ -283,7 +327,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         disabled: !can_preview,
                         class: "{primary_btn_cls}",
                         onclick: move |_| run_preview.call(()),
-                        if previewing() {
+                        if previewing {
                             IconLoader { size: 14 }
                             span { "{t.playlists_checking_library()}" }
                         } else {
@@ -300,7 +344,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 selected_count,
                 &playlist_name.read(),
                 user_folder.read().is_some(),
-                previewing(),
+                previewing,
                 committing(),
             );
             rsx! {
@@ -310,10 +354,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         disabled: committing(),
                         class: "{secondary_btn_cls}",
                         onclick: move |_| {
-                            if can_close_modal(*previewing.peek(), *committing.peek()) {
-                                let next_req = preview_req_id.peek().wrapping_add(1);
-                                preview_req_id.set(next_req);
-                                previewing.set(false);
+                            if !*committing.peek() {
                                 error.set(None);
                                 step.set(ImportStep::UrlInput);
                             }
@@ -438,6 +479,9 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 no_autocorrect: true,
                                 value: url_input(),
                                 oninput: move |val: String| {
+                                    if preview_request.peek().pending {
+                                        preview_request.write().cancel();
+                                    }
                                     url_input.set(val);
                                     if error.peek().is_some() {
                                         error.set(None);
@@ -502,7 +546,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                         role: "alert",
                                         class: "flex items-start gap-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-3 py-2 text-[12px] text-beet-gold",
                                         IconInfo { size: 15, class: "shrink-0 mt-0.5".to_string() }
-                                        span { "{t.status_not_linked_hint()}" }
+                                        span { "{unchecked_notice()}" }
                                     }
                                 }
 
@@ -733,13 +777,47 @@ mod tests {
     }
 
     #[test]
-    fn busy_guard_blocks_closing_until_idle() {
-        assert!(can_close_modal(false, false));
-        // Closing during preview is allowed; stale preview responses are ignored via request ID.
-        assert!(can_close_modal(true, false));
-        // Closing during commit is blocked until the commit settles.
-        assert!(!can_close_modal(false, true));
-        assert!(!can_close_modal(true, true));
+    fn editing_the_url_invalidates_the_pending_preview_even_before_resubmission() {
+        let mut request = PreviewRequest::default();
+        let old = request.begin();
+        request.cancel();
+        assert!(!request.pending);
+        assert!(!request.finish(old));
+    }
+
+    #[test]
+    fn an_older_response_does_not_finish_the_replacement_preview() {
+        let mut request = PreviewRequest::default();
+        let old = request.begin();
+        request.cancel();
+        let current = request.begin();
+        assert!(!request.finish(old));
+        assert!(request.pending);
+        assert!(request.finish(current));
+        assert!(!request.pending);
+        assert!(!request.finish(old));
+    }
+
+    #[test]
+    fn unchecked_previews_distinguish_server_setup_from_account_linking() {
+        let t = Translator(crate::Locale::En);
+        let setup = Some(UserActionCode::ConfigureNavidrome);
+        assert_eq!(
+            connection_notice(t, setup, true),
+            t.home_onboarding_playlist_admin_notice()
+        );
+        assert_eq!(
+            connection_notice(t, setup, false),
+            t.home_onboarding_playlist_unconfigured_notice()
+        );
+        assert_eq!(
+            connection_notice(t, Some(UserActionCode::RelinkNavidrome), false),
+            t.home_onboarding_playlist_navidrome_notice()
+        );
+        assert_eq!(
+            connection_notice(t, None, false),
+            t.home_onboarding_playlist_unavailable_notice()
+        );
     }
 
     #[test]

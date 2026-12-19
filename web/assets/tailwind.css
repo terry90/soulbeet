@@ -937,6 +937,9 @@
   .max-h-80 {
     max-height: calc(var(--spacing) * 80);
   }
+  .max-h-\[20dvh\] {
+    max-height: 20dvh;
+  }
   .max-h-\[52dvh\] {
     max-height: 52dvh;
   }

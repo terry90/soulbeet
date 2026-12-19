@@ -750,10 +750,12 @@ pub async fn fetch_album_list(
         ],
     )
     .await?;
+    // Navidrome returns an albumList2 object even for an empty page. An
+    // incomplete response must not be taken as evidence of an empty library.
     Ok(data
         .album_list2
-        .map(|a| a.album)
-        .unwrap_or_default()
+        .ok_or_else(|| "Missing album list in the music server response.".to_string())?
+        .album
         .into_iter()
         .map(|a| a.into_summary(info))
         .collect())

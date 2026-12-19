@@ -202,7 +202,9 @@ test('desktop empty-library onboarding showcase screenshot', async ({ page }) =>
   });
   await page.route('**/api/discovery/contextual-mixes*', (route) => route.fulfill({ json: [] }));
   await page.route('**/api/discovery/pending*', (route) => route.fulfill({ json: [] }));
-  await page.route('**/api/library-import/batches*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: null, playlist_job_ids: [] } }),
+  );
   await page.route('**/api/navidrome/library-stats', (route) =>
     route.fulfill({
       json: {

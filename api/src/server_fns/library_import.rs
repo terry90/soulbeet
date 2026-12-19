@@ -5,11 +5,37 @@ use shared::library_import::{
 };
 
 #[cfg(feature = "server")]
-use super::failure_error;
+use super::{failure_error, server_error};
 #[cfg(feature = "server")]
 use crate::AuthSession;
 #[cfg(feature = "server")]
 use shared::library_import::LibraryImportOrigin;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActiveImports {
+    pub library_batch_id: Option<String>,
+    pub playlist_job_ids: Vec<String>,
+    #[serde(default)]
+    pub has_direct_playlist_jobs: bool,
+}
+
+/// The caller's running imports without history, file paths or source candidates.
+#[get("/api/library-import/active", auth: AuthSession)]
+pub async fn get_active_imports() -> Result<ActiveImports, ServerFnError> {
+    let db = &*crate::db::DB;
+    let batch = crate::models::library_import::get_active_batch_for_user_in(db, &auth.0.user_id)
+        .await
+        .map_err(server_error)?;
+    let (playlist_job_ids, has_direct_playlist_jobs) =
+        crate::ledger::store::active_playlist_import_ids(db, &auth.0.id())
+            .await
+            .map_err(server_error)?;
+    Ok(ActiveImports {
+        library_batch_id: batch.map(|b| b.id),
+        playlist_job_ids,
+        has_direct_playlist_jobs,
+    })
+}
 
 /// Scans the caller's personal library folder (or a validated external source folder)
 /// against the folder's beets database and returns a read-only preview of unimported units.

@@ -363,7 +363,7 @@
   },
   "home.onboarding.playlist_unconfigured_notice": {
     "slot": "banner",
-    "context": "Notice prompting admin or user to configure Navidrome in Settings before saving imported playlists",
+    "context": "Listener guidance for a server without Navidrome",
     "protected_terms": [
       "Navidrome"
     ]
@@ -404,26 +404,14 @@
   },
   "home.onboarding.mcp_lead": {
     "slot": "body",
-    "context": "Lead copy explaining Soulbeet built-in MCP server with OAuth 2.1",
+    "context": "Introduction for a connected music library",
     "protected_terms": [
-      "Soulbeet",
-      "MCP",
-      "OAuth 2.1"
+      "Soulbeet"
     ]
   },
   "home.onboarding.mcp_step1_title": {
     "slot": "label",
-    "context": "Step 1 heading for MCP onboarding setup",
-    "protected_terms": [
-      "MCP"
-    ]
-  },
-  "home.onboarding.mcp_url_fallback": {
-    "slot": "label",
-    "context": "Fallback MCP endpoint URL shown before browser origin is detected",
-    "protected_terms": [
-      "/mcp"
-    ]
+    "context": "Copy the server address"
   },
   "home.onboarding.mcp_client_claude": {
     "slot": "body",
@@ -441,41 +429,29 @@
   },
   "home.onboarding.mcp_client_cursor": {
     "slot": "body",
-    "context": "Setup steps for connecting Cursor to Soulbeet MCP",
+    "context": "Cursor setup with a custom server",
     "protected_terms": [
       "Cursor",
-      "MCP"
+      "mcpServers",
+      "~/.cursor/mcp.json",
+      "url"
     ]
   },
   "home.onboarding.mcp_step3_desc": {
     "slot": "body",
-    "context": "Step 3 description in MCP onboarding panel",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "context": "Review the request before using it"
   },
   "home.onboarding.mcp_http_warning": {
     "slot": "banner",
-    "context": "Warning when server is not served over HTTPS for hosted AI assistants",
-    "protected_terms": [
-      "Claude",
-      "ChatGPT",
-      "HTTPS"
-    ]
+    "context": "Remote access requires a secure connection"
   },
   "home.onboarding.mcp_security_warning": {
     "slot": "banner",
-    "context": "Warning when MCP sign-in is paused due to server security checks",
-    "protected_terms": [
-      "MCP"
-    ]
+    "context": "Connection refused until the server passes its security checks"
   },
   "home.onboarding.mcp_off_warning": {
     "slot": "banner",
-    "context": "Warning when MCP is turned off in server configuration",
-    "protected_terms": [
-      "MCP"
-    ]
+    "context": "Remote assistant connections are disabled"
   },
   "home.onboarding.mcp_copy_failed": {
     "slot": "status",
@@ -522,5 +498,58 @@
   "home.onboarding.warming_tracks_in_progress": {
     "slot": "status",
     "context": "Pluralized count of tracks acquiring and tagging in background during onboarding"
+  },
+  "home.onboarding.playlist_admin_notice": {
+    "slot": "body",
+    "context": "Administrator setup for a server without Navidrome",
+    "protected_terms": [
+      "Navidrome",
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.playlist_unavailable_notice": {
+    "slot": "body",
+    "context": "Playlist preview could not check the library",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.playlist_offline_notice": {
+    "slot": "body",
+    "context": "Navidrome temporarily unavailable",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.playlist_limit": {
+    "slot": "body",
+    "context": "Spotify has a shorter public preview than other providers",
+    "protected_terms": [
+      "Spotify",
+      "100",
+      "500"
+    ]
+  },
+  "home.onboarding.mcp_list_lead": {
+    "slot": "body",
+    "context": "Song suggestions without playlist creation",
+    "protected_terms": [
+      "Soulbeet",
+      "Navidrome"
+    ]
+  },
+  "home.onboarding.mcp_local_warning": {
+    "slot": "body",
+    "context": "Local address unavailable to hosted assistants",
+    "protected_terms": [
+      "Claude",
+      "ChatGPT",
+      "Cursor",
+      "Soulbeet"
+    ]
+  },
+  "home.onboarding.mcp_unavailable": {
+    "slot": "body",
+    "context": "Server address unavailable"
   }
 }
