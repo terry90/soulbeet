@@ -229,6 +229,8 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
+    /// Distinguish intentional seeks from jitter in the playback clock.
+    pub(crate) seek_revision: u64,
     pub recent_played_ids: Vec<String>,
     pub recent_skipped_ids: Vec<String>,
     pub session_history_ids: Vec<String>,
@@ -273,6 +275,7 @@ impl Default for PlayerState {
             endless_feel: EndlessFeel::Balanced,
             endless_loading: false,
             queue_generation: 0,
+            seek_revision: 0,
             recent_played_ids: Vec::new(),
             recent_skipped_ids: Vec::new(),
             session_history_ids: Vec::new(),
@@ -1078,6 +1081,7 @@ impl PlayerState {
                 if !secs.is_finite() {
                     return;
                 }
+                self.seek_revision = self.seek_revision.wrapping_add(1);
                 *position_secs = if *duration_secs > 0.0 {
                     secs.clamp(0.0, *duration_secs)
                 } else {
@@ -2085,6 +2089,28 @@ fn shuffle_entropy_u64() -> u64 {
     }
 }
 
+/// Apply a Connect seek to the mirrored clock and return the same target in milliseconds.
+/// Run the local state transition so a seek also invalidates pending lyric highlights.
+pub fn apply_remote_seek(
+    mut state: Signal<PlayerState>,
+    mut position_secs: Signal<f64>,
+    duration_secs: Signal<f64>,
+    requested_secs: f64,
+) -> Option<u64> {
+    if !requested_secs.is_finite() {
+        return None;
+    }
+    let mut position = *position_secs.peek();
+    let mut duration = *duration_secs.peek();
+    state.write().apply_local_command(
+        &PlayerCommand::Seek(requested_secs),
+        &mut position,
+        &mut duration,
+    );
+    position_secs.set(position);
+    Some((position * 1000.0).round() as u64)
+}
+
 /// Shared Dioxus context exposing reactive playback state, isolated high-frequency clock
 /// signals (`position_secs` / `duration_secs`), and command dispatch.
 #[derive(Clone, Copy)]
@@ -2840,6 +2866,32 @@ mod tests {
         pos = 0.0;
         state.apply_local_command(&PlayerCommand::Previous, &mut pos, &mut dur);
         assert_eq!(state.current_track.as_ref().unwrap().id, visited[3]);
+    }
+
+    #[test]
+    fn remote_seek_matches_the_mirrored_clock_and_ignores_invalid_targets() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let state = Signal::new(PlayerState::default());
+            let position = Signal::new(4.9);
+            let mut duration = Signal::new(30.0);
+            let seek = move |secs| apply_remote_seek(state, position, duration, secs);
+            assert_eq!(seek(f64::NAN), None);
+            assert_eq!(seek(f64::INFINITY), None);
+            assert_eq!(*position.peek(), 4.9);
+            assert_eq!(state.peek().seek_revision, 0);
+
+            assert_eq!(seek(5.1237), Some(5_124));
+            assert_eq!(*position.peek(), 5.1237);
+            assert_eq!(seek(99.0), Some(30_000));
+            assert_eq!(*position.peek(), 30.0);
+            assert_eq!(seek(-1.0), Some(0));
+            assert_eq!(*position.peek(), 0.0);
+            duration.set(0.0);
+            assert_eq!(seek(8.0), Some(8_000));
+            assert_eq!(*position.peek(), 8.0);
+            assert_eq!(state.peek().seek_revision, 4);
+        });
     }
 
     #[test]

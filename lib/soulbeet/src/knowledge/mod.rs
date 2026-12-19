@@ -11,6 +11,16 @@ use crate::MetadataError;
 
 pub mod metabrainz;
 
+pub(crate) fn normalize_mbid(mbid: &str) -> Option<String> {
+    let id = mbid.trim();
+    (!id.is_empty()).then(|| id.to_ascii_lowercase())
+}
+
+pub(crate) fn distinct_mbids(ids: &[String]) -> impl Iterator<Item = String> + '_ {
+    use itertools::Itertools;
+    ids.iter().filter_map(|id| normalize_mbid(id)).unique()
+}
+
 pub const DAY: Duration = Duration::from_secs(86_400);
 pub const TTL_SIMILAR_ARTISTS: Duration = Duration::from_secs(30 * 86_400);
 pub const TTL_TOP_TRACKS: Duration = Duration::from_secs(14 * 86_400);

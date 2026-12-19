@@ -607,6 +607,7 @@ pub struct DiscoveryRejectionRow {
     pub track: String,
     pub recording_mbid: Option<String>,
     pub reason: String,
+    pub profile: Option<String>,
     pub created_at: String,
 }
 
@@ -619,16 +620,18 @@ impl DiscoveryRejectionRow {
         track: &str,
         recording_mbid: Option<&str>,
         reason: &str,
+        profile: &str,
     ) -> Result<(), String> {
         let id = Uuid::new_v4().to_string();
         let (artist_key, track_key) = canonical_track_parts(artist, track);
         sqlx::query(
             "INSERT INTO discovery_rejections \
-                (id, user_id, artist_key, track_key, artist, track, recording_mbid, reason) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                (id, user_id, artist_key, track_key, artist, track, recording_mbid, reason, profile) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(user_id, artist_key, track_key) DO UPDATE SET \
                 recording_mbid = COALESCE(excluded.recording_mbid, discovery_rejections.recording_mbid), \
                 reason = excluded.reason, \
+                profile = excluded.profile, \
                 created_at = CURRENT_TIMESTAMP",
         )
         .bind(&id)
@@ -639,6 +642,7 @@ impl DiscoveryRejectionRow {
         .bind(track)
         .bind(recording_mbid)
         .bind(reason)
+        .bind(profile)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
@@ -683,6 +687,7 @@ mod tests {
             "Sweet Child o' Mine",
             None,
             "removed",
+            "Balanced",
         )
         .await
         .unwrap();
@@ -695,6 +700,7 @@ mod tests {
             "Sweet Child O Mine (2011 Remaster)",
             None,
             "disliked",
+            "Conservative",
         )
         .await
         .unwrap();

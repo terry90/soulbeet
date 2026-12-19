@@ -146,9 +146,7 @@ fn DesktopShell() -> Element {
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
     let inspected_track = studio.inspected_track.read().clone();
-    let lyrics = studio.lyrics.read().clone();
-    let lyrics_loading = (studio.lyrics_loading)();
-    let lyrics_error = studio.lyrics_error.read().clone();
+    let lyrics = desktop_state::lyrics::use_desktop_lyrics(studio, player);
     let sound_profile = studio.inspector_sound_profile.read().clone();
     let sound_profile_loading = (studio.inspector_sound_profile_loading)();
     let sound_profile_error = studio.inspector_sound_profile_error.read().clone();
@@ -490,14 +488,11 @@ fn DesktopShell() -> Element {
                     on_select_tab: move |tab| studio.active_drawer.set(Some(tab)),
                     on_close: move |_| studio.active_drawer.set(None),
                     inspected_track,
-                    lyrics,
-                    lyrics_loading,
-                    lyrics_error,
-                    on_fetch_lyrics: move |_| {
-                        if let Some(track) = player.current_track() {
-                            studio.fetch_lyrics(track.id, Some(track.artist), Some(track.title));
-                        }
-                    },
+                    lyrics: lyrics.lines,
+                    lyrics_loading: lyrics.loading,
+                    lyrics_fetched: lyrics.fetched,
+                    lyrics_error: lyrics.error,
+                    on_fetch_lyrics: lyrics.refresh,
                     guard_preview: guard_preview.clone(),
                     guard_loading,
                     on_refresh_guard: move |song_id| studio.audit_delete_guard(song_id),

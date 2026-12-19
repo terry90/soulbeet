@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crate::backend_error::BackendResult;
 use crate::history::HistoryError;
-use crate::knowledge::{CacheError, KnowledgeError};
+use crate::knowledge::{distinct_mbids, CacheError, KnowledgeError};
 use crate::listenbrainz::models::LabsRecordingNeighbour;
 use crate::musicbrainz::ArtistMatch;
 use crate::MetadataError;
@@ -729,6 +729,13 @@ impl TagOp {
     }
 }
 
+/// A failed artist lookup or metadata request leaves other artists' tracks usable.
+#[derive(Default)]
+pub struct ArtistTrackBatch {
+    pub by_artist: HashMap<String, Vec<TrackRef>>,
+    pub errors: Vec<KnowledgeError>,
+}
+
 #[async_trait]
 pub trait MusicKnowledge: Send + Sync {
     fn name(&self) -> &'static str;
@@ -748,6 +755,23 @@ pub trait MusicKnowledge: Send + Sync {
         artist_mbid: &str,
         limit: usize,
     ) -> std::result::Result<Vec<TrackRef>, KnowledgeError>;
+    /// Fetch each distinct artist once, keyed by trimmed lowercase MBID.
+    async fn artist_top_tracks_batch(
+        &self,
+        artist_mbids: &[String],
+        limit: usize,
+    ) -> ArtistTrackBatch {
+        let mut batch = ArtistTrackBatch::default();
+        for id in distinct_mbids(artist_mbids) {
+            match self.artist_top_tracks(&id, limit).await {
+                Ok(tracks) => {
+                    batch.by_artist.insert(id, tracks);
+                }
+                Err(e) => batch.errors.push(e),
+            }
+        }
+        batch
+    }
     async fn artist_tags(
         &self,
         artist_mbids: &[String],

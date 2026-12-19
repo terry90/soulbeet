@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{Datelike, NaiveDate};
 use tracing::info;
 
+use super::moment_mix::{fnv_mix, splitmix64, FNV_OFFSET_BASIS};
 use super::Resolver;
 use crate::history::HistoryError;
 use crate::{ListeningHistory, MusicKnowledge};
@@ -25,6 +27,8 @@ const SEED_ARTISTS: usize = 10;
 const FAVOURITE_ARTISTS: usize = 20;
 const MOMENTUM_ARTISTS: usize = 10;
 const MERGED_MOMENTUM_ARTISTS: usize = 15;
+/// Played artists below the seeds kept for rotation (the resolved top ones only).
+const ROTATION_ARTISTS: usize = RESOLVED_TOP_ARTISTS - SEED_ARTISTS;
 const RELATED_TAG_SEEDS: usize = 5;
 const COMFORT_TAGS: usize = 15;
 const EXPLORATION_TAGS: usize = 10;
@@ -85,6 +89,19 @@ pub async fn build_profile(
     }
     build.profile.known = known;
     build
+}
+
+/// The rotation seed of `user_id` for the ISO week holding `day`: the rotation artists a
+/// run follows change weekly, and the runs of one week reuse them and their cached lookups.
+pub fn weekly_rotation_seed(user_id: &str, day: NaiveDate) -> u64 {
+    let week = day.iso_week();
+    let mut hash = FNV_OFFSET_BASIS;
+    fnv_mix(&mut hash, user_id.as_bytes());
+    fnv_mix(
+        &mut hash,
+        format!("{}-W{:02}", week.year(), week.week()).as_bytes(),
+    );
+    splitmix64(hash)
 }
 
 /// None when the history cannot give its top artists or its library.
@@ -159,6 +176,19 @@ async fn profile_of(
         known.add_artist(artist);
     }
 
+    let rotation_artists = top
+        .iter()
+        .skip(SEED_ARTISTS)
+        .take(ROTATION_ARTISTS)
+        .filter(|p| {
+            p.artist
+                .mbid
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty())
+        })
+        .map(|p| p.artist.clone())
+        .collect();
+
     Some(UserMusicProfile {
         obscurity_score: obscurity_score(knowledge, &top, errors).await,
         repeat_ratio: repeat_ratio(&top_tracks),
@@ -168,6 +198,8 @@ async fn profile_of(
         momentum_artists,
         seed_artists: top.into_iter().take(SEED_ARTISTS).collect(),
         favourite_artists,
+        rotation_artists,
+        rotation_seed: 0,
         known,
     })
 }
@@ -475,6 +507,12 @@ fn merge(base: &mut UserMusicProfile, other: UserMusicProfile) {
         &mut base.favourite_artists,
         other.favourite_artists,
         FAVOURITE_ARTISTS,
+        |a| (&a.name, a.mbid.as_deref()),
+    );
+    interleave(
+        &mut base.rotation_artists,
+        other.rotation_artists,
+        ROTATION_ARTISTS,
         |a| (&a.name, a.mbid.as_deref()),
     );
 }
@@ -878,5 +916,88 @@ mod tests {
         assert_eq!(b.profile.genre_distribution.len(), 2);
         assert_eq!(b.profile.genre_distribution[0].name, "ambient");
         assert_eq!(b.profile.tag_comfort_zone, vec!["ambient"]);
+    }
+
+    #[tokio::test]
+    async fn rotation_artists_slice_ranks_11_to_50_and_require_mbids() {
+        let top_artists: Vec<PlayedArtist> = (0..60)
+            .map(|i| {
+                // Omit or leave blank MBIDs for even-indexed rotation artists to verify filtering.
+                let mbid = if i < SEED_ARTISTS || i % 2 == 1 {
+                    Some(format!("mbid-{i}"))
+                } else if i % 4 == 0 {
+                    Some("   ".to_string())
+                } else {
+                    None
+                };
+                played(&format!("Artist {i}"), mbid.as_deref(), 1000 - i as u64)
+            })
+            .collect();
+        let history = FakeHistory {
+            name: "Navidrome",
+            top_artists,
+            ..Default::default()
+        };
+        let b = build_profile(
+            &[Arc::new(history) as Arc<dyn ListeningHistory>],
+            &FakeKnowledge::default(),
+        )
+        .await;
+
+        assert_eq!(b.profile.seed_artists.len(), SEED_ARTISTS);
+        let expected: Vec<ArtistRef> = (SEED_ARTISTS..RESOLVED_TOP_ARTISTS)
+            .filter(|i| i % 2 == 1)
+            .map(|i| artist(&format!("Artist {i}"), Some(&format!("mbid-{i}"))))
+            .collect();
+        assert_eq!(b.profile.rotation_artists, expected);
+    }
+
+    #[test]
+    fn merge_interleaves_and_deduplicates_rotation_artists_up_to_cap() {
+        let mut base = UserMusicProfile {
+            rotation_artists: (0..ROTATION_ARTISTS)
+                .map(|i| artist(&format!("LB {i}"), Some(&format!("lb-{i}"))))
+                .collect(),
+            ..Default::default()
+        };
+        let other = UserMusicProfile {
+            rotation_artists: vec![
+                artist("lb 0", Some("lb-0")),
+                artist("Duplicate MBID", Some("LB-1")),
+                artist("ND 0", Some("nd-0")),
+                artist("ND 1", Some("nd-1")),
+            ],
+            ..Default::default()
+        };
+
+        merge(&mut base, other);
+
+        assert_eq!(base.rotation_artists.len(), ROTATION_ARTISTS);
+        let first_six: Vec<&str> = base
+            .rotation_artists
+            .iter()
+            .take(6)
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(first_six, ["LB 0", "LB 1", "LB 2", "ND 0", "LB 3", "ND 1"]);
+        assert!(!base
+            .rotation_artists
+            .iter()
+            .any(|a| a.name == "Duplicate MBID"));
+    }
+
+    #[test]
+    fn the_rotation_seed_holds_for_an_iso_week_and_differs_per_user() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Monday 2026-12-14 to Sunday 2026-12-20 is one ISO week.
+        let week_51 = weekly_rotation_seed("alice", day(2026, 12, 14));
+        assert_eq!(weekly_rotation_seed("alice", day(2026, 12, 20)), week_51);
+        assert_ne!(weekly_rotation_seed("alice", day(2026, 12, 21)), week_51);
+        assert_ne!(weekly_rotation_seed("bob", day(2026, 12, 14)), week_51);
+        // Friday 2027-01-01 still belongs to 2026-W53.
+        assert_eq!(
+            weekly_rotation_seed("alice", day(2027, 1, 1)),
+            weekly_rotation_seed("alice", day(2026, 12, 28))
+        );
     }
 }

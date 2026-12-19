@@ -41,9 +41,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check release versions and image promotion
-        run: python3 scripts/test_release.py
-
       # Same version as the Dockerfile builder image.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -69,13 +66,8 @@ jobs:
       - name: Test client-core
         run: cargo test -p client-core --locked
 
-      # Validate localization catalogs, plural rules, and formatting helpers.
-      - name: Test soulbeet-i18n
-        run: cargo test -p soulbeet-i18n --locked
-
-      # Verify Android localization XMLs match locales/.
-      - name: Verify Android localization XMLs
-        run: cargo run -p i18n-sync --locked -- --check
+      - name: Check localization, Android resources, release notes and image promotion
+        run: bash scripts/check-i18n-hygiene.sh
 
       # Ensure the browser WASM frontend compiles cleanly without server features.
       - name: Check web WASM target

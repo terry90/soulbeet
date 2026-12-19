@@ -18,22 +18,49 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+use crate::knowledge::normalize_mbid;
 use crate::traits::CandidateGenerator;
 use crate::MusicKnowledge;
 use shared::recommendation::{
-    canonical_album_name, fold_name, Candidate, CandidateSet, CandidateSnapshot, EngineReport,
-    EngineState, PipelineReport, ProfileConfig, ProfileSummary, RecordingFacts, SignalReport,
-    SourceErrors, TrackRef, UserMusicProfile,
+    artist_drop_factor, canonical_album_name, fold_name, Candidate, CandidateSet,
+    CandidateSnapshot, EngineReport, EngineState, KnownMusic, PipelineReport, ProfileConfig,
+    ProfileSummary, RecordingFacts, SignalReport, SourceErrors, TrackRef, UserMusicProfile,
 };
 
-pub use taste::{build_profile, ProfileBuild};
+pub use taste::{build_profile, weekly_rotation_seed, ProfileBuild};
 
 /// Keeps one signal from crowding out the others in the blend.
 pub const MAX_CANDIDATES_PER_SIGNAL: usize = 500;
 /// 15 minutes: a generator still running then is given up on for this run.
-const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
+pub(crate) const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
 /// Facts are read for this many candidates per one wanted, the best scored first.
 const ENRICHED_PER_WANTED: usize = 3;
+
+/// Lowers the candidates of artists the user keeps dropping and removes those of
+/// artists dropped four times or more. Returns (lowered, removed).
+pub(crate) fn apply_artist_drops(
+    candidates: &mut CandidateSet,
+    known: &KnownMusic,
+) -> (usize, usize) {
+    if known.dropped_artists.is_empty() {
+        return (0, 0);
+    }
+    let mut lowered = 0usize;
+    let before = candidates.len();
+    candidates.candidates.retain(
+        |_, c| match artist_drop_factor(known.artist_drops(&c.artist)) {
+            None => false,
+            Some(factor) => {
+                if factor < 1.0 {
+                    c.score *= factor;
+                    lowered += 1;
+                }
+                true
+            }
+        },
+    );
+    (lowered, before - candidates.len())
+}
 
 /// Keeps the best-scored `MAX_CANDIDATES_PER_SIGNAL` candidates of a signal.
 pub(crate) fn cap_signal(set: &mut CandidateSet) {
@@ -203,7 +230,12 @@ pub async fn recommend(
     } else {
         None
     };
-    let (mut blended, blend_summary) = blender::blend(sets, config);
+    let (mut blended, mut blend_summary) = blender::blend(sets, config);
+    let (lowered, removed) = apply_artist_drops(&mut blended, &profile.known);
+    if lowered + removed > 0 {
+        info!("Dropped-artist feedback: {lowered} candidates lowered, {removed} removed");
+        blender::refresh_summary(&mut blend_summary, &blended);
+    }
     report.blend_summary = blend_summary;
 
     enrich(
@@ -384,6 +416,7 @@ impl<'a> Resolver<'a> {
         name: &str,
         errors: &mut SourceErrors,
     ) {
+        *mbid = mbid.as_deref().and_then(normalize_mbid);
         if mbid.is_some() {
             return;
         }
@@ -397,6 +430,7 @@ impl<'a> Resolver<'a> {
         }
         match self.knowledge.resolve_artist(name).await {
             Ok(answer) => {
+                let answer = answer.as_deref().and_then(normalize_mbid);
                 mbid.clone_from(&answer);
                 self.answers.insert(key, answer);
             }
@@ -413,6 +447,53 @@ impl<'a> Resolver<'a> {
 fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values.filter(|v| seen.insert(v.clone())).collect()
+}
+
+#[cfg(test)]
+mod artist_drop_tests {
+    use super::*;
+    use crate::engine::test_support::candidate;
+
+    fn pool() -> CandidateSet {
+        let mut set = CandidateSet::new();
+        for artist in ["Once", "Twice", "Thrice", "Often", "Never"] {
+            set.insert(candidate("catalog", artist, "t", 1.0));
+        }
+        set
+    }
+
+    fn score(set: &CandidateSet, artist: &str) -> Option<f64> {
+        set.candidates
+            .get(&CandidateSet::key(artist, "t"))
+            .map(|c| c.score)
+    }
+
+    #[test]
+    fn repeated_drops_lower_then_remove_an_artist() {
+        let mut known = KnownMusic::default();
+        known.add_artist_drops("Once", 1);
+        known.add_artist_drops("Twice", 2);
+        known.add_artist_drops("Thrice", 3);
+        known.add_artist_drops("Often", 5);
+        let mut set = pool();
+        assert_eq!(apply_artist_drops(&mut set, &known), (2, 1));
+        assert_eq!(score(&set, "Once"), Some(1.0));
+        assert_eq!(score(&set, "Twice"), Some(0.5));
+        assert_eq!(score(&set, "Thrice"), Some(0.25));
+        assert_eq!(score(&set, "Often"), None);
+        assert_eq!(score(&set, "Never"), Some(1.0));
+    }
+
+    #[test]
+    fn drops_match_artist_names_loosely_and_merge_by_the_higher_count() {
+        let mut known = KnownMusic::default();
+        known.add_artist_drops("Beyoncé", 2);
+        let mut other = KnownMusic::default();
+        other.add_artist_drops("BEYONCE", 4);
+        known.extend(&other);
+        assert_eq!(known.artist_drops("beyonce"), 4);
+        assert_eq!(known.artist_drops("Someone else"), 0);
+    }
 }
 
 #[cfg(test)]
@@ -785,5 +866,42 @@ mod tests {
         let (got, report) = recommend(&seeded(), &[catalog], &knowledge, &balanced(), 50).await;
         assert_eq!((got.len(), got[0].artist_listener_count), (1, None));
         assert_eq!(report.source_errors[0].source, "ListenBrainz Labs");
+    }
+
+    #[tokio::test]
+    async fn blend_summary_reflects_dropped_artist_penalties_and_removals() {
+        let mut build = seeded();
+        build.profile.known.add_artist_drops("Suppressed", 4);
+        build.profile.known.add_artist_drops("Lowered", 2);
+
+        let catalog = fixed(
+            "catalog",
+            "Similar artists",
+            0.4,
+            &[
+                ("Suppressed", "s1", 1.0),
+                ("Lowered", "l1", 0.9),
+                ("Fresh", "f1", 0.8),
+            ],
+        );
+        let (got, report) = recommend(
+            &build,
+            &[catalog],
+            &FakeKnowledge::default(),
+            &balanced(),
+            10,
+        )
+        .await;
+
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|c| c.artist != "Suppressed"));
+        assert_eq!(report.blend_summary.total_after_blend, 2);
+        let top_artists: Vec<&str> = report
+            .blend_summary
+            .top_blended
+            .iter()
+            .map(|c| c.artist.as_str())
+            .collect();
+        assert_eq!(top_artists, ["Fresh", "Lowered"]);
     }
 }

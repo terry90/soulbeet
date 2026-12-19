@@ -5951,6 +5951,7 @@ mod tests {
             "Sweet Child o' Mine",
             None,
             "removed",
+            "Balanced",
         )
         .await
         .unwrap();

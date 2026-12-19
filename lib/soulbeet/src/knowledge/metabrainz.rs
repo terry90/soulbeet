@@ -13,15 +13,16 @@ use shared::recommendation::{
 };
 
 use super::{
-    cached, read, store, KnowledgeError, TTL_ARTIST_TAGS, TTL_GENRES, TTL_MBID, TTL_POPULARITY,
-    TTL_RECORDINGS, TTL_SIMILAR_ARTISTS, TTL_TAG_SIMILARITY, TTL_TAG_TRACKS, TTL_TOP_TRACKS,
+    cached, distinct_mbids, normalize_mbid, read, store, KnowledgeError, TTL_ARTIST_TAGS,
+    TTL_GENRES, TTL_MBID, TTL_POPULARITY, TTL_RECORDINGS, TTL_SIMILAR_ARTISTS, TTL_TAG_SIMILARITY,
+    TTL_TAG_TRACKS, TTL_TOP_TRACKS,
 };
 use crate::listenbrainz::client::ListenBrainzClient;
 use crate::listenbrainz::labs::LabsClient;
 use crate::listenbrainz::models::{ArtistTags, LabsRecordingNeighbour, RecordingMetadata};
 use crate::musicbrainz::exact_artist;
 use crate::polite::RemoteError;
-use crate::traits::{KnowledgeCache, MusicBrainzLookup, MusicKnowledge, TagOp};
+use crate::traits::{ArtistTrackBatch, KnowledgeCache, MusicBrainzLookup, MusicKnowledge, TagOp};
 
 pub const SIMILAR_ARTISTS_ALGORITHM: &str =
     "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30";
@@ -34,6 +35,7 @@ const TOP_TRACKS_KEPT: usize = 10;
 /// The artist metadata MBIDs ride in the query string, so fewer per request.
 const ARTIST_METADATA_BATCH: usize = 25;
 const POSTED_BATCH: usize = 100;
+const RADIO_ARTIST_BATCH: usize = POSTED_BATCH / TOP_TRACKS_KEPT;
 const SITEWIDE_ARTISTS: usize = 200;
 const ARTIST_SEARCH_LIMIT: u8 = 10;
 
@@ -42,6 +44,12 @@ pub struct MetaBrainzKnowledge {
     labs: LabsClient,
     musicbrainz: Arc<dyn MusicBrainzLookup>,
     cache: Arc<dyn KnowledgeCache>,
+}
+
+struct RadioSelection {
+    artist: String,
+    key: String,
+    ids: Vec<String>,
 }
 
 impl MetaBrainzKnowledge {
@@ -84,7 +92,7 @@ impl MetaBrainzKnowledge {
     }
 
     /// The artist radio ranked by listens, for installs without a token.
-    async fn radio_top_tracks(&self, artist_mbid: &str) -> Result<Vec<TrackRef>, KnowledgeError> {
+    async fn radio_recording_ids(&self, artist_mbid: &str) -> Result<Vec<String>, KnowledgeError> {
         let mut radio = self
             .listenbrainz
             .artist_radio(artist_mbid)
@@ -96,28 +104,49 @@ impl MetaBrainzKnowledge {
                 .cmp(&a.total_listen_count)
                 .then_with(|| a.recording_mbid.cmp(&b.recording_mbid))
         });
-        let ids: Vec<String> = recordings
+        Ok(recordings
             .into_iter()
             .take(TOP_TRACKS_KEPT)
             .map(|r| r.recording_mbid)
-            .collect();
-        let facts = self.recordings(&ids).await?;
-        Ok(ids
-            .into_iter()
-            .filter_map(|id| {
-                let f = facts.get(&id)?;
-                Some(TrackRef {
-                    artist: ArtistRef {
-                        name: f.artist.name.clone(),
-                        mbid: Some(artist_mbid.to_string()),
-                    },
-                    title: f.title.clone(),
-                    album: f.album.clone(),
-                    is_live: f.is_live,
-                    mbid: Some(id),
-                })
-            })
             .collect())
+    }
+
+    /// Fetch one batch of recording metadata, preserving each radio's ranking and cache key.
+    async fn resolve_radios(&self, radios: &mut Vec<RadioSelection>, batch: &mut ArtistTrackBatch) {
+        let ids: Vec<_> = radios.iter().flat_map(|r| r.ids.iter().cloned()).collect();
+        let facts = match self.recordings(&ids).await {
+            Ok(facts) => facts,
+            Err(error) => {
+                batch.errors.push(error);
+                radios.clear();
+                return;
+            }
+        };
+        for radio in radios.drain(..) {
+            let tracks: Vec<_> = radio
+                .ids
+                .into_iter()
+                .filter_map(|id| {
+                    let f = facts.get(&id)?;
+                    Some(TrackRef {
+                        artist: ArtistRef {
+                            name: f.artist.name.clone(),
+                            mbid: Some(radio.artist.clone()),
+                        },
+                        title: f.title.clone(),
+                        album: f.album.clone(),
+                        is_live: f.is_live,
+                        mbid: Some(id),
+                    })
+                })
+                .collect();
+            match store(self.cache.as_ref(), &radio.key, &tracks, TTL_TOP_TRACKS).await {
+                Ok(()) => {
+                    batch.by_artist.insert(radio.artist, tracks);
+                }
+                Err(error) => batch.errors.push(error),
+            }
+        }
     }
 
     /// Fetches `/1/metadata/artist/` in batches for `misses` and populates BOTH
@@ -191,6 +220,10 @@ impl MusicKnowledge for MetaBrainzKnowledge {
         seed_mbid: &str,
         limit: usize,
     ) -> Result<Vec<Neighbour>, KnowledgeError> {
+        let Some(seed) = normalize_mbid(seed_mbid) else {
+            return Ok(Vec::new());
+        };
+        let seed_mbid = seed.as_str();
         let key = format!("kc1:labs:similar-artists:{seed_mbid}");
         // Stored with Labs' raw scores; scaled once the seed's other credits are out.
         let stored: Vec<Neighbour> =
@@ -243,27 +276,63 @@ impl MusicKnowledge for MetaBrainzKnowledge {
         artist_mbid: &str,
         limit: usize,
     ) -> Result<Vec<TrackRef>, KnowledgeError> {
-        let cache = self.cache.as_ref();
-        let tracks = if self.listenbrainz.has_token() {
-            let key = format!("kc1:lb:top-tracks:token:{artist_mbid}");
-            cached(
-                cache,
-                &key,
-                TTL_TOP_TRACKS,
-                self.ranked_top_tracks(artist_mbid),
-            )
-            .await?
-        } else {
-            let key = format!("kc3:lb:top-tracks:radio:{artist_mbid}");
-            cached(
-                cache,
-                &key,
-                TTL_TOP_TRACKS,
-                self.radio_top_tracks(artist_mbid),
-            )
-            .await?
+        let Some(id) = normalize_mbid(artist_mbid) else {
+            return Ok(Vec::new());
         };
-        Ok(tracks.into_iter().take(limit).collect())
+        let mut batch = self
+            .artist_top_tracks_batch(std::slice::from_ref(&id), limit)
+            .await;
+        if let Some(error) = batch.errors.pop() {
+            return Err(error);
+        }
+        Ok(batch.by_artist.remove(&id).unwrap_or_default())
+    }
+
+    async fn artist_top_tracks_batch(
+        &self,
+        artist_mbids: &[String],
+        limit: usize,
+    ) -> ArtistTrackBatch {
+        let cache = self.cache.as_ref();
+        let mut batch = ArtistTrackBatch::default();
+        let mut pending = Vec::new();
+        for id in distinct_mbids(artist_mbids) {
+            if self.listenbrainz.has_token() {
+                let key = format!("kc1:lb:top-tracks:token:{id}");
+                match cached(cache, &key, TTL_TOP_TRACKS, self.ranked_top_tracks(&id)).await {
+                    Ok(tracks) => {
+                        batch.by_artist.insert(id, tracks);
+                    }
+                    Err(error) => batch.errors.push(error),
+                }
+                continue;
+            }
+            let key = format!("kc3:lb:top-tracks:radio:{id}");
+            match read(cache, &key).await {
+                Ok(Some(tracks)) => {
+                    batch.by_artist.insert(id, tracks);
+                }
+                Ok(None) => match self.radio_recording_ids(&id).await {
+                    Ok(ids) => pending.push(RadioSelection {
+                        artist: id,
+                        key,
+                        ids,
+                    }),
+                    Err(error) => batch.errors.push(error),
+                },
+                Err(error) => batch.errors.push(error),
+            }
+            if pending.len() == RADIO_ARTIST_BATCH {
+                self.resolve_radios(&mut pending, &mut batch).await;
+            }
+        }
+        if !pending.is_empty() {
+            self.resolve_radios(&mut pending, &mut batch).await;
+        }
+        for tracks in batch.by_artist.values_mut() {
+            tracks.truncate(limit);
+        }
+        batch
     }
 
     async fn artist_tags(
@@ -902,10 +971,14 @@ mod tests {
             "../listenbrainz/fixtures/similar_artists_fishmans.json"
         ))]);
         let (k, cache) = knowledge(UNUSED, &labs, FakeMusicBrainz::default(), None);
-        let first = k.similar_artists("Seed", seed, 10).await.unwrap();
+        let padded = format!(" {} ", seed.to_ascii_uppercase());
+        let first = k.similar_artists("Seed", &padded, 10).await.unwrap();
         let second = k.similar_artists("Seed", seed, 10).await.unwrap();
         assert_eq!(first, second);
         assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[0]
+            .target
+            .contains(&format!("artist_mbids={seed}&")));
         assert!(cache.ttls().contains(&(
             format!("kc1:labs:similar-artists:{seed}"),
             Duration::from_secs(30 * 86_400)
@@ -969,6 +1042,138 @@ mod tests {
             format!("kc3:lb:top-tracks:radio:{WONDER_WHO}"),
             Duration::from_secs(14 * 86_400)
         )));
+    }
+
+    #[tokio::test]
+    async fn radio_batch_shares_recordings_and_keeps_each_ranking_in_the_cache() {
+        let (api, seen) = serve(vec![
+            ok(
+                r#"{"a":[{"recording_mbid":"r","total_listen_count":1},{"recording_mbid":"s","total_listen_count":2}]}"#,
+            ),
+            Reply {
+                status: 401,
+                body: "{}".into(),
+            },
+            ok(
+                r#"{"b":[{"recording_mbid":"r","total_listen_count":3},{"recording_mbid":"t","total_listen_count":2}]}"#,
+            ),
+            ok(r#"{
+                "r":{"recording":{"name":"Shared"},"artist":{"name":"A with B","artists":[]}},
+                "s":{"recording":{"name":"Solo"},"artist":{"name":"A","artists":[]}},
+                "t":{"recording":{"name":"Other"},"artist":{"name":"B","artists":[]}}
+            }"#),
+        ]);
+        let (k, cache) = knowledge(&api, UNUSED, FakeMusicBrainz::default(), None);
+        let ids = [" A ", "missing", "b", "a"].map(String::from);
+        let batch = k.artist_top_tracks_batch(&ids, 1).await;
+        assert!(matches!(
+            batch.errors.as_slice(),
+            [KnowledgeError::TokenRequired]
+        ));
+        assert_eq!(titles(&batch.by_artist["a"]), ["Solo"]);
+        assert_eq!(titles(&batch.by_artist["b"]), ["Shared"]);
+        assert_eq!(batch.by_artist["b"][0].artist.mbid.as_deref(), Some("b"));
+        let all = k.artist_top_tracks(" A ", 10).await.unwrap();
+        assert_eq!(titles(&all), ["Solo", "Shared"]);
+        assert_eq!(all[1].artist.mbid.as_deref(), Some("a"));
+        let warm = k.artist_top_tracks_batch(&["b".into()], 10).await;
+        assert_eq!(titles(&warm.by_artist["b"]), ["Shared", "Other"]);
+        assert!(!cache
+            .ttls()
+            .iter()
+            .any(|(key, _)| key.ends_with(":missing")));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[3].target, "/1/metadata/recording/");
+        let body: serde_json::Value = serde_json::from_str(&seen[3].body).unwrap();
+        assert_eq!(body["recording_mbids"], serde_json::json!(["s", "r", "t"]));
+    }
+
+    #[tokio::test]
+    async fn cold_radio_batches_fit_the_catalog_deadline() {
+        // Distinct neighbours per signal for 24 seeds and 15 momentum artists.
+        let groups = [24 * 5, 24 * 3 * 3, 15 * 10];
+        let mut replies = Vec::new();
+        let mut signals = Vec::new();
+        for (signal, size) in groups.into_iter().enumerate() {
+            let artists: Vec<_> = (0..size).map(|i| format!("artist-{signal}-{i}")).collect();
+            for chunk in artists.chunks(RADIO_ARTIST_BATCH) {
+                let mut facts = serde_json::Map::new();
+                for artist in chunk {
+                    let id = format!("track-{artist}");
+                    replies.push(ok(&serde_json::json!({
+                        artist: [{"recording_mbid":id, "total_listen_count":1}]
+                    })
+                    .to_string()));
+                    facts.insert(
+                        id,
+                        serde_json::json!({
+                            "recording":{"name":"Track"},"artist":{"name":artist,"artists":[]}
+                        }),
+                    );
+                }
+                replies.push(ok(&serde_json::Value::Object(facts).to_string()));
+            }
+            signals.push(artists);
+        }
+        let (api, seen) = serve(replies);
+        let (k, _) = knowledge(&api, UNUSED, FakeMusicBrainz::default(), None);
+        for artists in signals {
+            let batch = k.artist_top_tracks_batch(&artists, TOP_TRACKS_KEPT).await;
+            assert!(batch.errors.is_empty(), "{:?}", batch.errors);
+            assert_eq!(batch.by_artist.len(), artists.len());
+            assert!(batch.by_artist.values().all(|tracks| tracks.len() == 1));
+        }
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.iter().filter(|r| r.method == "GET").count(), 486);
+        assert_eq!(requests.iter().filter(|r| r.method == "POST").count(), 49);
+        // Charge every call a full turn, including Labs and tag lookups on a single clock.
+        let turns = requests.len() as u32 + 24 * 4 + 15 + 5 * 2;
+        let elapsed = Pace::METABRAINZ.min_interval * turns;
+        assert!(elapsed < crate::engine::GENERATOR_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn failed_metadata_does_not_cache_empty_radios_or_discard_the_next_batch() {
+        let ids: Vec<_> = (0..=RADIO_ARTIST_BATCH).map(|i| format!("a{i}")).collect();
+        let radio = |id: &str| {
+            ok(&serde_json::json!({
+                id: [{"recording_mbid":id, "total_listen_count":1}]
+            })
+            .to_string())
+        };
+        let metadata = |id: &str| {
+            ok(&serde_json::json!({
+                id: {"recording":{"name":"Track"},"artist":{"name":id,"artists":[]}}
+            })
+            .to_string())
+        };
+        let mut replies: Vec<_> = ids
+            .iter()
+            .take(RADIO_ARTIST_BATCH)
+            .map(|id| radio(id))
+            .collect();
+        let last = ids.last().unwrap();
+        replies.extend([
+            Reply {
+                status: 400,
+                body: "{}".into(),
+            },
+            radio(last),
+            metadata(last),
+            radio("a0"),
+            metadata("a0"),
+        ]);
+        let (api, _) = serve(replies);
+        let (k, _) = knowledge(&api, UNUSED, FakeMusicBrainz::default(), None);
+        let batch = k.artist_top_tracks_batch(&ids, 10).await;
+        assert_eq!(batch.errors.len(), 1);
+        assert_eq!(batch.by_artist.len(), 1);
+        assert_eq!(titles(&batch.by_artist[last]), ["Track"]);
+        assert_eq!(
+            titles(&k.artist_top_tracks("a0", 10).await.unwrap()),
+            ["Track"]
+        );
     }
 
     #[tokio::test]

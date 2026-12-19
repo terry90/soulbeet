@@ -31,9 +31,7 @@ use super::session::{
     build_persisted_web_session, is_remote_connect_device_active, save_web_replay_gain_prefs,
     save_web_session,
 };
-use super::session::{
-    now_epoch_ms, persist_web_session_paused, sanitize_position, sanitize_volume,
-};
+use super::session::{now_epoch_ms, persist_web_session_paused, sanitize_volume};
 use super::studio_context::WebStudioContext;
 use super::types::{ConnectUiAction, LocalPlaybackBackup};
 use super::{ConnectSignals, PlaybackSignals};
@@ -1004,7 +1002,7 @@ pub(super) fn dispatch_remote_player_command(
     cmd: PlayerCommand,
 ) {
     let mut player_state = playback.player_state;
-    let mut position_secs = playback.position_secs;
+    let position_secs = playback.position_secs;
     let duration_secs = playback.duration_secs;
     #[cfg_attr(not(feature = "web"), allow(unused_variables))]
     let controlled_device_id = connect.controlled_device_id;
@@ -1064,14 +1062,12 @@ pub(super) fn dispatch_remote_player_command(
             });
         }
         PlayerCommand::Seek(secs) => {
-            if !secs.is_finite() {
+            let Some(pos_ms) =
+                ui::apply_remote_seek(player_state, position_secs, duration_secs, secs)
+            else {
                 return;
-            }
-            let dur = *duration_secs.peek();
-            let clamped = sanitize_position(secs, dur);
-            let pos_ms = (clamped * 1000.0).round() as u64;
+            };
             let now_ms = now_epoch_ms();
-            position_secs.set(clamped);
             {
                 let mut list = studio.connect_devices.write();
                 if let Some(dev) = list.iter_mut().find(|d| d.device_id == target_id) {

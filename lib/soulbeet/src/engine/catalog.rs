@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{merge_signals, track_candidate};
+use super::{merge_signals, normalize_mbid, track_candidate};
 use crate::knowledge::KnowledgeError;
 use crate::traits::{CandidateGenerator, GeneratorOutput};
 use crate::MusicKnowledge;
@@ -26,6 +26,12 @@ const HOP2_FROM: usize = 3;
 const HOP2_NEIGHBOURS: usize = 3;
 const MOMENTUM_NEIGHBOURS: usize = 10;
 const TRACKS_PER_ARTIST: usize = 3;
+/// Top tracks read per artist before the known and already suggested ones are left
+/// out. Reading only three meant an artist whose three hits were all suggested once
+/// gave nothing for 90 days, and the pool shrank run after run.
+const TOP_TRACK_POOL: usize = 10;
+/// Rotation artists followed as extra seeds each run, picked by the profile's rotation seed.
+const ROTATION_SEEDS: usize = 4;
 const EXPLORATION_TAGS: usize = 5;
 const TRACKS_PER_TAG: usize = 20;
 const WEIGHT_HOP1: f64 = 0.7;
@@ -101,15 +107,13 @@ impl Run<'_> {
     /// Hop 1 follows each seed to its neighbours, hop 2 the closest of those
     /// to theirs, never back to the seed.
     async fn artist_hops(&mut self, profile: &UserMusicProfile) -> (CandidateSet, CandidateSet) {
-        let mut hop1 = CandidateSet::new();
-        let mut hop2 = CandidateSet::new();
+        let mut hop1 = Vec::new();
+        let mut hop2 = Vec::new();
         for seed in seeds(profile) {
             let neighbours = self.similar(&seed, HOP1_NEIGHBOURS).await;
             for n in &neighbours {
                 if !self.known.knows_artist(&n.artist) {
-                    let score = n.score * WEIGHT_HOP1;
-                    self.add_top_tracks(&mut hop1, &n.artist, score, "artist_hop1")
-                        .await;
+                    hop1.push((n.artist.clone(), n.score * WEIGHT_HOP1));
                 }
             }
             for n in neighbours.iter().take(HOP2_FROM) {
@@ -118,16 +122,17 @@ impl Run<'_> {
                         continue;
                     }
                     let score = n.score * second.score * self.config.hop2_weight;
-                    self.add_top_tracks(&mut hop2, &second.artist, score, "artist_hop2")
-                        .await;
+                    hop2.push((second.artist, score));
                 }
             }
         }
+        let hop1 = self.top_tracks(hop1, "artist_hop1").await;
+        let hop2 = self.top_tracks(hop2, "artist_hop2").await;
         (hop1, hop2)
     }
 
     async fn momentum(&mut self, profile: &UserMusicProfile) -> CandidateSet {
-        let mut set = CandidateSet::new();
+        let mut artists = Vec::new();
         for m in &profile.momentum_artists {
             let Some(mbid) = &m.mbid else { continue };
             let artist = ArtistRef {
@@ -139,11 +144,10 @@ impl Run<'_> {
                     continue;
                 }
                 let score = m.momentum_score * n.score * self.config.momentum_weight;
-                self.add_top_tracks(&mut set, &n.artist, score, "momentum")
-                    .await;
+                artists.push((n.artist, score));
             }
         }
-        set
+        self.top_tracks(artists, "momentum").await
     }
 
     async fn tag_explore(&mut self, profile: &UserMusicProfile) -> CandidateSet {
@@ -181,15 +185,20 @@ impl Run<'_> {
 
     /// Empty for an artist without an MBID, which the knowledge cannot look up.
     async fn similar(&mut self, artist: &ArtistRef, limit: usize) -> Vec<Neighbour> {
-        let Some(mbid) = &artist.mbid else {
+        let Some(mbid) = artist.mbid.as_deref().and_then(normalize_mbid) else {
             return Vec::new();
         };
         match self
             .knowledge
-            .similar_artists(&artist.name, mbid, limit)
+            .similar_artists(&artist.name, &mbid, limit)
             .await
         {
-            Ok(neighbours) => neighbours,
+            Ok(mut neighbours) => {
+                for n in &mut neighbours {
+                    n.artist.mbid = n.artist.mbid.as_deref().and_then(normalize_mbid);
+                }
+                neighbours
+            }
             Err(e) => {
                 self.failed(&e);
                 Vec::new()
@@ -197,28 +206,35 @@ impl Run<'_> {
         }
     }
 
-    async fn add_top_tracks(
-        &mut self,
-        set: &mut CandidateSet,
-        artist: &ArtistRef,
-        score: f64,
-        signal: &str,
-    ) {
-        let Some(mbid) = &artist.mbid else { return };
-        match self
+    async fn top_tracks(&mut self, artists: Vec<(ArtistRef, f64)>, signal: &str) -> CandidateSet {
+        let mut set = CandidateSet::new();
+        let ids: Vec<_> = artists.iter().filter_map(|(a, _)| a.mbid.clone()).collect();
+        let batch = self
             .knowledge
-            .artist_top_tracks(mbid, TRACKS_PER_ARTIST)
-            .await
-        {
-            Ok(tracks) => {
-                for track in tracks {
-                    if self.config.allows_track(&track) && !self.known.knows_track(&track) {
-                        set.insert(track_candidate(track, score, signal, NAME));
-                    }
-                }
-            }
-            Err(e) => self.failed(&e),
+            .artist_top_tracks_batch(&ids, TOP_TRACK_POOL)
+            .await;
+        for error in batch.errors {
+            self.failed(&error);
         }
+        // Every path to an artist contributes its score, even when they share one lookup.
+        for (artist, score) in artists {
+            let Some(tracks) = artist.mbid.as_ref().and_then(|id| batch.by_artist.get(id)) else {
+                continue;
+            };
+            let mut seen_tracks = HashSet::new();
+            let fresh = tracks
+                .iter()
+                .filter(|t| {
+                    self.config.allows_track(t)
+                        && !self.known.knows_track(t)
+                        && seen_tracks.insert(CandidateSet::key(&t.artist.name, &t.title))
+                })
+                .take(TRACKS_PER_ARTIST);
+            for track in fresh {
+                set.insert(track_candidate(track.clone(), score, signal, NAME));
+            }
+        }
+        set
     }
 
     fn failed(&mut self, e: &KnowledgeError) {
@@ -226,22 +242,42 @@ impl Run<'_> {
     }
 }
 
-/// The top artists, then the first favourite artists, once per MBID; an
+/// The top artists, the first favourite artists, then a few rotation artists
+/// selected deterministically from `profile.rotation_seed`, once per MBID; an
 /// artist without one has no neighbours to ask for.
 fn seeds(profile: &UserMusicProfile) -> Vec<ArtistRef> {
+    use rand::rngs::StdRng;
+    use rand::seq::IndexedRandom;
+    use rand::SeedableRng;
+
     let mut seen = HashSet::new();
-    profile
+    let mut unique = |artist: &ArtistRef| {
+        let id = normalize_mbid(artist.mbid.as_deref()?)?;
+        seen.insert(id.clone()).then(|| ArtistRef {
+            name: artist.name.clone(),
+            mbid: Some(id),
+        })
+    };
+    let mut selected: Vec<ArtistRef> = profile
         .seed_artists
         .iter()
         .map(|p| &p.artist)
         .chain(profile.favourite_artists.iter().take(FAVOURITE_SEEDS))
-        .filter(|a| {
-            a.mbid
-                .as_ref()
-                .is_some_and(|m| seen.insert(m.to_lowercase()))
-        })
-        .cloned()
-        .collect()
+        .filter_map(&mut unique)
+        .collect();
+
+    // Filter out already-seen and duplicate rotation MBIDs before sampling so
+    // overlaps with base seeds or favourites cannot consume rotation slots.
+    let eligible_rotation: Vec<ArtistRef> =
+        profile.rotation_artists.iter().filter_map(unique).collect();
+
+    let mut rng = StdRng::seed_from_u64(profile.rotation_seed);
+    selected.extend(
+        eligible_rotation
+            .choose_multiple(&mut rng, ROTATION_SEEDS)
+            .cloned(),
+    );
+    selected
 }
 
 fn same_mbid(a: &ArtistRef, b: &ArtistRef) -> bool {
@@ -479,6 +515,117 @@ mod tests {
         assert_eq!(
             (errors[0].source.as_str(), errors[0].failures),
             ("ListenBrainz Labs", 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn normalized_seeds_and_neighbours_keep_the_scores_of_every_path() {
+        let mut profile = seeded(&[("A", " A "), ("A again", "a")]);
+        profile.rotation_artists = vec![artist("R", Some(" R "))];
+        let k = FakeKnowledge {
+            neighbours: [
+                ("a", vec![neighbour("B", " B ", 1.0)]),
+                ("r", vec![neighbour("B", "b", 0.5)]),
+            ]
+            .into(),
+            top_tracks: [("b", vec![track("B", Some("b"), "One", None)])].into(),
+            ..Default::default()
+        };
+        let out = run(k, &profile).await;
+        assert_eq!(found(&out), [one("B", "One", 1.05, "artist_hop1")]);
+    }
+
+    #[tokio::test]
+    async fn an_artist_whose_hits_were_suggested_still_gives_its_next_tracks() {
+        let mut profile = seeded(&[("A", "a")]);
+        for title in ["b1", "b2", "b3"] {
+            profile
+                .known
+                .track_keys
+                .insert(CandidateSet::key("B", title));
+        }
+        let k = FakeKnowledge {
+            neighbours: [("a", vec![neighbour("B", "b", 1.0)])].into(),
+            top_tracks: [(
+                "b",
+                (1..=8)
+                    .map(|i| track("B", Some("b"), &format!("b{i}"), None))
+                    .collect(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let out = run(k, &profile).await;
+        let titles: Vec<String> = found(&out).into_iter().map(|f| f.1).collect();
+        assert_eq!(titles, ["b4", "b5", "b6"]);
+    }
+
+    #[tokio::test]
+    async fn duplicate_editions_in_top_tracks_do_not_consume_multiple_slots() {
+        let profile = seeded(&[("A", "a")]);
+        let k = FakeKnowledge {
+            neighbours: [("a", vec![neighbour("B", "b", 1.0)])].into(),
+            top_tracks: [(
+                "b",
+                vec![
+                    track("B", Some("b"), "Time", Some("r1")),
+                    track("B", Some("b"), "Time (2011 Remaster)", Some("r2")),
+                    track("B", Some("b"), "Money", Some("r3")),
+                    track("B", Some("b"), "Money (Deluxe Edition)", Some("r4")),
+                    track("B", Some("b"), "Echoes", Some("r5")),
+                    track("B", Some("b"), "Breathe", Some("r6")),
+                ],
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let out = run(k, &profile).await;
+        let titles: Vec<String> = found(&out).into_iter().map(|f| f.1).collect();
+        assert_eq!(titles, ["Echoes", "Money", "Time"]);
+    }
+
+    #[test]
+    fn seeds_add_a_few_rotation_artists_without_repeating_any() {
+        let mut profile = seeded(&[("A", "a")]);
+        profile.favourite_artists = vec![artist("Fav1", Some("f1")), artist("Fav2", Some("f2"))];
+        profile.rotation_artists = (0..10)
+            .map(|i| artist(&format!("R{i}"), Some(&format!("r{i}"))))
+            .chain([
+                artist("A again", Some(" A ")),
+                artist("Fav1 overlap", Some("F1")),
+                artist("Dup R0", Some("  R0  ")),
+                artist("Blank MBID", Some("   ")),
+                artist("No MBID", None),
+            ])
+            .collect();
+        let base = 1 + profile.favourite_artists.len();
+
+        let mut distinct_sets = HashSet::new();
+        for seed in 0..20u64 {
+            profile.rotation_seed = seed;
+            let got = seeds(&profile);
+            let again = seeds(&profile);
+            assert_eq!(
+                got, again,
+                "selection must be deterministic for a fixed seed"
+            );
+            assert_eq!(got[0].name, "A");
+            assert_eq!(got[1].name, "Fav1");
+            assert_eq!(got[2].name, "Fav2");
+            assert_eq!(got.len(), base + ROTATION_SEEDS);
+            let mut mbids: Vec<_> = got
+                .iter()
+                .filter_map(|a| a.mbid.as_ref().map(|m| m.to_lowercase()))
+                .collect();
+            let chosen: Vec<_> = mbids.iter().skip(base).cloned().collect();
+            distinct_sets.insert(chosen);
+            mbids.sort();
+            mbids.dedup();
+            assert_eq!(mbids.len(), got.len());
+        }
+        assert!(
+            distinct_sets.len() > 1,
+            "different rotation seeds should vary the chosen rotation artists"
         );
     }
 }

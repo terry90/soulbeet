@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use shared::client::{
     ClientBootstrap, ConnectDevice, ConnectQueueItem as SharedConnectQueueItem,
     ConnectRepeatMode as SharedConnectRepeatMode, DeleteGuardPreview,
-    DevicePlatform as SharedDevicePlatform, PlaybackSnapshot, TrackLyrics,
+    DevicePlatform as SharedDevicePlatform, PlaybackSnapshot,
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
@@ -60,6 +60,8 @@ use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
 use crate::mini_player::open_mini_player_window;
+
+pub(crate) mod lyrics;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2655,9 +2657,6 @@ pub struct DesktopStudio {
     pub remote_queue_offset: Signal<usize>,
     pub auto_control_dismissed_for: Signal<Option<String>>,
     pub last_seen_active_device_id: Signal<Option<String>>,
-    pub lyrics: Signal<Vec<TrackLyrics>>,
-    pub lyrics_loading: Signal<bool>,
-    pub lyrics_error: Signal<Option<String>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
@@ -3708,7 +3707,7 @@ impl DesktopStudio {
     /// lightweight optimistic UI updates so transport toggles, scrubbing, and volume feel instant.
     fn handle_remote_player_command(
         &mut self,
-        mut player: PlayerContext,
+        player: PlayerContext,
         target_id: String,
         cmd: PlayerCommand,
     ) {
@@ -3883,17 +3882,14 @@ impl DesktopStudio {
                 // Local mpv track-end events never drive a controlled remote device.
             }
             PlayerCommand::Seek(secs) => {
-                if !secs.is_finite() {
+                let Some(position_ms) = ui::apply_remote_seek(
+                    player.state_signal(),
+                    player.position_signal(),
+                    player.duration_signal(),
+                    secs,
+                ) else {
                     return;
-                }
-                let dur = *player.duration_signal().peek();
-                let clamped = if dur.is_finite() && dur > 0.0 {
-                    secs.clamp(0.0, dur)
-                } else {
-                    secs.max(0.0)
                 };
-                let position_ms = (clamped * 1000.0).round() as u64;
-                player.set_progress(clamped, dur);
                 self.update_cached_remote_snapshot(&target_id, |snap| {
                     snap.position_ms = position_ms;
                     snap.updated_at_ms = now_ms;
@@ -7175,82 +7171,6 @@ impl DesktopStudio {
         });
     }
 
-    /// Calls the real Soulbeet lyrics endpoint: `GET {base}/api/client/lyrics?song_id=...&artist=...&title=...`.
-    pub fn fetch_lyrics(&mut self, song_id: String, artist: Option<String>, title: Option<String>) {
-        let cfg = self.config.peek().clone();
-        if cfg.offline_only {
-            self.lyrics_error
-                .set(Some("Offline Only mode is active; cannot fetch remote lyrics.".into()));
-            return;
-        }
-        let Some(base) = cfg.soulbeet_base_url.clone() else {
-            self.lyrics_error
-                .set(Some("Connect a Soulbeet server in Settings to fetch synced lyrics.".into()));
-            return;
-        };
-        let auth = cfg.soulbeet_auth();
-        let client = self.http_client();
-        self.lyrics_loading.set(true);
-        self.lyrics_error.set(None);
-        let mut studio = *self;
-        spawn(async move {
-            let mut url = match url::Url::parse(&format!(
-                "{}/api/client/lyrics",
-                base.trim_end_matches('/')
-            )) {
-                Ok(u) => u,
-                Err(err) => {
-                    studio
-                        .lyrics_error
-                        .set(Some(format!("Invalid Soulbeet URL: {err}")));
-                    studio.lyrics_loading.set(false);
-                    return;
-                }
-            };
-            {
-                let mut qp = url.query_pairs_mut();
-                qp.append_pair("song_id", &song_id);
-                if let Some(a) = artist.as_deref().filter(|s| !s.trim().is_empty()) {
-                    qp.append_pair("artist", a);
-                }
-                if let Some(t) = title.as_deref().filter(|s| !s.trim().is_empty()) {
-                    qp.append_pair("title", t);
-                }
-            }
-            let mut req = client.get(url);
-            if let Some(a) = auth {
-                let (k, v) = a.header_name_and_value();
-                req = req.header(k, v);
-            }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => match resp.json::<Vec<TrackLyrics>>().await
-                {
-                    Ok(items) => {
-                        studio.lyrics.set(items);
-                        studio.lyrics_error.set(None);
-                    }
-                    Err(err) => {
-                        studio
-                            .lyrics_error
-                            .set(Some(format!("Could not parse lyrics: {err}")));
-                    }
-                },
-                Ok(resp) => {
-                    studio.lyrics_error.set(Some(format!(
-                        "Server returned HTTP {} for lyrics",
-                        resp.status().as_u16()
-                    )));
-                }
-                Err(err) => {
-                    studio
-                        .lyrics_error
-                        .set(Some(format!("Lyrics fetch failed: {err}")));
-                }
-            }
-            studio.lyrics_loading.set(false);
-        });
-    }
-
     /// Calls the real Soulbeet delete-guard endpoint: `GET {base}/api/curation/guard-preview/{song_id}`.
     /// Strictly fails CLOSED on offline mode, missing server URL, or any HTTP/network error.
     pub fn audit_delete_guard(&mut self, song_id: String) {
@@ -9854,9 +9774,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let remote_queue_offset = use_signal(|| 0usize);
     let auto_control_dismissed_for = use_signal(|| None::<String>);
     let last_seen_active_device_id = use_signal(|| None::<String>);
-    let lyrics = use_signal(Vec::<TrackLyrics>::new);
-    let lyrics_loading = use_signal(|| false);
-    let lyrics_error = use_signal(|| None::<String>);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
@@ -10027,9 +9944,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         remote_queue_offset,
         auto_control_dismissed_for,
         last_seen_active_device_id,
-        lyrics,
-        lyrics_loading,
-        lyrics_error,
         guard_modal_track,
         guard_preview,
         guard_loading,
