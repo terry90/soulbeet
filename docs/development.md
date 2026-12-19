@@ -59,6 +59,14 @@ The root `compose.yaml` runs prebuilt images for production. To build and run So
 docker compose -f docker-compose.dev.yml up --build
 ```
 
+### Published image builds
+
+The image workflow builds the server once per architecture. The tier builds use the same commit, build ID and `SOURCE_DATE_EPOCH=0` so they can reuse the server cache. The end-to-end build shares the epoch because Docker includes it in the cache key for `WORKDIR`.
+
+The published images use the Unix epoch for the image creation time and rewritten file timestamps. Docker may show a creation date in 1970. Check the `org.opencontainers.image.created` and `org.opencontainers.image.revision` labels for the build time and source commit. The Dockerfile keeps the epoch out of the installation commands and precompiles Python bytecode with hashes so it remains valid after export.
+
+A release can reuse successful tests from the master push for the exact commit. Both server builds and all six image smoke tests must still pass before promotion. The medium and full images fingerprint a silent FLAC through pyacoustid on both architectures.
+
 ## Seeded local dev build
 
 To review UI and UX changes interactively in desktop and mobile browsers without touching real data or external services, run the one-command seeded dev stack (debug binary on port `9766` with passwordless `admin` auto-login, mock Navidrome with SVG covers and playable demo audio, local service stubs, and an isolated SQLite DB under `.runtime-dev/`):

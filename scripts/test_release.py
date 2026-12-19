@@ -100,6 +100,39 @@ class ReleaseVersionTest(unittest.TestCase):
                 next_code(tag, previous)
 
 
+class ImageWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        images = (workflows / "image-build-push.yml").read_text()
+        self.e2e = (workflows / "e2e.yml").read_text()
+        self.checks, builds = images.split("\n  server:\n", 1)
+        self.server, tiers = builds.split("\n  build:\n", 1)
+        self.tiers, self.promotion = tiers.split("\n  merge:\n", 1)
+
+    def test_builds_share_workdir_and_server_cache_keys(self):
+        for job in (self.server, self.tiers, self.e2e):
+            args = job.split("build-args: |", 1)[1].split("cache-from:", 1)[0]
+            self.assertIn("SOURCE_DATE_EPOCH=0", args.split())
+            if job != self.e2e:
+                self.assertIn("BUILD_ID=${{ needs.metadata.outputs.build_id }}", args)
+        scope = "scope=image-${{ matrix.platform }}-rust"
+        self.assertIn(scope, self.server.split("cache-to:", 1)[1])
+        self.assertIn(scope, self.tiers.split("cache-from:", 1)[1].split("cache-to:", 1)[0])
+
+    def test_promotion_requires_server_success_even_when_tests_are_reused(self):
+        self.assertEqual(self.checks.count("if: needs.metadata.outputs.master_tested != 'true'"), 2)
+        self.assertIn("needs: [metadata, tests, e2e, server]", self.tiers)
+        gate = self.tiers.split("if: >-", 1)[1].split("steps:", 1)[0]
+        self.assertEqual(
+            " ".join(gate.split()),
+            "!cancelled() && needs.metadata.result == 'success' && needs.server.result == 'success' && "
+            "((needs.tests.result == 'success' && needs.e2e.result == 'success') || "
+            "(needs.metadata.outputs.master_tested == 'true' && "
+            "needs.tests.result == 'skipped' && needs.e2e.result == 'skipped'))",
+        )
+        self.assertIn("needs.build.result == 'success'", self.promotion.split("steps:", 1)[0])
+
+
 class ImagePromotionTest(unittest.TestCase):
     def setUp(self):
         # Even a failed expectation must never contact the registry.
