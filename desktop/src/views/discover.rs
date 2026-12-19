@@ -675,29 +675,24 @@ fn DesktopPlayAMoodView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only() || studio.config.read().offline_only;
+    let server = studio.server;
+    let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut caps_tick = use_signal(|| 0u64);
     let caps_res = use_resource(move || {
         let _ = caps_tick();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
-        let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let server = server();
+        let offline = player.offline_only() || server.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
                 return Err(t.discover_offline_only_active().to_string());
             }
-            let Some(base) = cfg
-                .soulbeet_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(base) = server.base_url else {
                 return Err(t.discover_connect_server_mood().to_string());
             };
-            let auth = cfg.soulbeet_auth();
-            crate::vibe_api::fetch_vibe_capabilities(&client, base, auth.as_ref()).await
+            crate::vibe_api::fetch_vibe_capabilities(&client, &base, server.auth.as_ref()).await
         }
     });
 
@@ -726,23 +721,17 @@ fn DesktopPlayAMoodView() -> Element {
 
     use_effect(move || {
         let current_filter = filter();
-        let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let server = server();
+        let offline = player.offline_only() || server.offline_only;
         if offline {
             preview_loading.set(false);
             return;
         }
-        let Some(base) = cfg
-            .soulbeet_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-        else {
+        let Some(base) = server.base_url else {
             preview_loading.set(false);
             return;
         };
-        let auth = cfg.soulbeet_auth();
+        let auth = server.auth;
         let client = studio.http_client();
         let next_req = preview_req_id.peek().wrapping_add(1);
         preview_req_id.set(next_req);
@@ -960,7 +949,8 @@ fn DesktopLivingMixesView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only() || studio.config.read().offline_only;
+    let server = studio.server;
+    let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut refresh_tick = use_signal(|| 0u64);
     let mut local_defs = use_signal(|| None::<Vec<ContextualMixDefinition>>);
@@ -973,23 +963,17 @@ fn DesktopLivingMixesView() -> Element {
         let _ = refresh_tick();
         let _ = (studio.library_revision)();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
-        let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let server = server();
+        let offline = player.offline_only() || server.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
                 return Err(t.discover_offline_only_active().to_string());
             }
-            let Some(base) = cfg
-                .soulbeet_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(base) = server.base_url else {
                 return Err(t.discover_connect_server_mixes().to_string());
             };
-            let auth = cfg.soulbeet_auth();
-            crate::vibe_api::fetch_mix_definitions(&client, base, auth.as_ref()).await
+            crate::vibe_api::fetch_mix_definitions(&client, &base, server.auth.as_ref()).await
         }
     });
 
@@ -1183,29 +1167,24 @@ fn DesktopYourSoundView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only() || studio.config.read().offline_only;
+    let server = studio.server;
+    let offline_only = player.offline_only() || server.read().offline_only;
 
     let mut refresh_tick = use_signal(|| 0u64);
     let portrait_res = use_resource(move || {
         let _ = refresh_tick();
         let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
-        let cfg = studio.config.read().clone();
-        let offline = player.offline_only() || cfg.offline_only;
+        let server = server();
+        let offline = player.offline_only() || server.offline_only;
         let client = studio.http_client();
         async move {
             if offline {
                 return Err(t.discover_offline_only_active().to_string());
             }
-            let Some(base) = cfg
-                .soulbeet_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(base) = server.base_url else {
                 return Err(t.discover_connect_server_sound().to_string());
             };
-            let auth = cfg.soulbeet_auth();
-            crate::vibe_api::fetch_your_sound_portrait(&client, base, auth.as_ref()).await
+            crate::vibe_api::fetch_your_sound_portrait(&client, &base, server.auth.as_ref()).await
         }
     });
 

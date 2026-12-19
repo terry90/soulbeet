@@ -2092,20 +2092,24 @@ pub struct PlayerContext {
     state: Signal<PlayerState>,
     position_secs: Signal<f64>,
     duration_secs: Signal<f64>,
+    offline_only: Memo<bool>,
     dispatcher: Callback<PlayerCommand>,
 }
 
 impl PlayerContext {
+    /// `offline_only` is the [`use_offline_only_memo`] memo over the same `state`.
     pub fn new(
         state: Signal<PlayerState>,
         position_secs: Signal<f64>,
         duration_secs: Signal<f64>,
+        offline_only: Memo<bool>,
         dispatcher: Callback<PlayerCommand>,
     ) -> Self {
         Self {
             state,
             position_secs,
             duration_secs,
+            offline_only,
             dispatcher,
         }
     }
@@ -2206,7 +2210,7 @@ impl PlayerContext {
     }
 
     pub fn offline_only(&self) -> bool {
-        self.state.read().offline_only
+        *self.offline_only.read()
     }
 
     pub fn active_device_name(&self) -> Option<String> {
@@ -2442,7 +2446,7 @@ impl PlayerContext {
     }
 
     pub fn toggle_offline_only(&self) {
-        let next = !self.offline_only();
+        let next = !self.state.peek().offline_only;
         self.set_offline_only(next);
     }
 
@@ -2512,6 +2516,12 @@ pub fn try_use_player() -> Option<PlayerContext> {
     try_use_context::<PlayerContext>()
 }
 
+/// Offline-only flag derived from `PlayerState`. The memo only notifies readers when the
+/// flag itself flips, so `offline_only()` readers ignore other playback state writes.
+pub fn use_offline_only_memo(state: Signal<PlayerState>) -> Memo<bool> {
+    use_memo(move || state.read().offline_only)
+}
+
 /// Provider component wired by a platform backend (`web` HTML5 Audio or `desktop` `libmpv`).
 #[component]
 pub fn PlayerProvider(
@@ -2521,7 +2531,16 @@ pub fn PlayerProvider(
     on_command: Callback<PlayerCommand>,
     children: Element,
 ) -> Element {
-    use_context_provider(|| PlayerContext::new(state, position_secs, duration_secs, on_command));
+    let offline_only = use_offline_only_memo(state);
+    use_context_provider(|| {
+        PlayerContext::new(
+            state,
+            position_secs,
+            duration_secs,
+            offline_only,
+            on_command,
+        )
+    });
     rsx! { {children} }
 }
 
@@ -2542,6 +2561,7 @@ pub fn LocalPlayerProvider(
     let mut state = use_signal(move || initial_state.clone().unwrap_or_default());
     let mut position_secs = use_signal(|| 0.0f64);
     let mut duration_secs = use_signal(move || initial_dur);
+    let offline_only = use_offline_only_memo(state);
 
     let dispatcher = use_callback(move |cmd: PlayerCommand| {
         let mut pos = *position_secs.peek();
@@ -2556,7 +2576,15 @@ pub fn LocalPlayerProvider(
         }
     });
 
-    use_context_provider(|| PlayerContext::new(state, position_secs, duration_secs, dispatcher));
+    use_context_provider(|| {
+        PlayerContext::new(
+            state,
+            position_secs,
+            duration_secs,
+            offline_only,
+            dispatcher,
+        )
+    });
     rsx! { {children} }
 }
 
@@ -2587,6 +2615,7 @@ mod tests {
                 }),
                 Signal::new(0.0),
                 Signal::new(180.0),
+                Memo::new(|| false),
                 Callback::new(|_| ()),
             );
             if let Some(track) = player.current_track() {
@@ -4574,5 +4603,113 @@ mod tests {
         let mut sorted = state.shuffle_order_snapshot();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..state.queue.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn offline_only_memo_ignores_unrelated_player_state_writes() {
+        use futures::FutureExt;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        fn flush_dom(dom: &mut VirtualDom) {
+            for _ in 0..8 {
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                if dom.wait_for_work().now_or_never().is_none() {
+                    break;
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct Probe {
+            renders: Rc<Cell<usize>>,
+            effect_values: Rc<RefCell<Vec<bool>>>,
+            player_slot: Rc<RefCell<Option<PlayerContext>>>,
+        }
+
+        #[component]
+        fn OfflineSubscriber() -> Element {
+            let probe = use_context::<Probe>();
+            let player = use_player();
+            if probe.player_slot.borrow().is_none() {
+                *probe.player_slot.borrow_mut() = Some(player);
+            }
+            let offline = player.offline_only();
+            probe.renders.set(probe.renders.get() + 1);
+            let effect_values = probe.effect_values.clone();
+            use_effect(move || {
+                effect_values.borrow_mut().push(player.offline_only());
+            });
+            rsx! { span { "{offline}" } }
+        }
+
+        let probe = Probe {
+            renders: Rc::new(Cell::new(0)),
+            effect_values: Rc::new(RefCell::new(Vec::new())),
+            player_slot: Rc::new(RefCell::new(None)),
+        };
+
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                LocalPlayerProvider {
+                    OfflineSubscriber {}
+                }
+            }
+        });
+        dom.provide_root_context(probe.clone());
+        dom.rebuild_in_place();
+        flush_dom(&mut dom);
+
+        assert_eq!(probe.renders.get(), 1);
+        assert_eq!(*probe.effect_values.borrow(), vec![false]);
+
+        let player = probe
+            .player_slot
+            .borrow()
+            .expect("mounted child should capture PlayerContext");
+
+        // Mutate PlayerState fields (track, status, volume, codec_badge); offline_only subscribers must stay idle.
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut st = player.state_signal();
+            let mut w = st.write();
+            w.current_track = Some(track("t1", 210));
+            w.status = PlaybackStatus::Playing;
+            w.volume = 0.65;
+            if let Some(ref mut cur) = w.current_track {
+                cur.codec_badge = Some("FLAC · 24/96".to_string());
+            }
+        });
+        flush_dom(&mut dom);
+
+        assert_eq!(
+            probe.renders.get(),
+            1,
+            "PlayerState mutations must not re-render offline_only() readers"
+        );
+        assert_eq!(
+            *probe.effect_values.borrow(),
+            vec![false],
+            "PlayerState mutations must not re-run effects reading offline_only()"
+        );
+
+        // Toggling offline_only through PlayerContext commands must wake both component and effect.
+        dom.in_scope(ScopeId::ROOT, || player.set_offline_only(true));
+        flush_dom(&mut dom);
+        assert_eq!(probe.renders.get(), 2);
+        assert_eq!(*probe.effect_values.borrow(), vec![false, true]);
+        assert!(dom.in_scope(ScopeId::ROOT, || player.state_signal().peek().offline_only));
+
+        // Setting the same offline_only value again must be a no-op for offline_only subscribers.
+        dom.in_scope(ScopeId::ROOT, || player.set_offline_only(true));
+        flush_dom(&mut dom);
+        assert_eq!(probe.renders.get(), 2);
+        assert_eq!(*probe.effect_values.borrow(), vec![false, true]);
+
+        // Toggling back off flips PlayerState, and the derived memo wakes subscribers again.
+        dom.in_scope(ScopeId::ROOT, || player.toggle_offline_only());
+        flush_dom(&mut dom);
+        assert_eq!(probe.renders.get(), 3);
+        assert_eq!(*probe.effect_values.borrow(), vec![false, true, false]);
+        assert!(!dom.in_scope(ScopeId::ROOT, || player.state_signal().peek().offline_only));
     }
 }

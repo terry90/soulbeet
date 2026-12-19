@@ -1399,7 +1399,9 @@ pub(super) fn dispatch_remote_player_command(
             }
         }
         PlayerCommand::SetOfflineOnly(enabled) => {
-            player_state.write().offline_only = enabled;
+            if player_state.peek().offline_only != enabled {
+                player_state.write().offline_only = enabled;
+            }
         }
         PlayerCommand::SetReplayGainMode(mode) => {
             player_state.write().replay_gain_mode = mode;

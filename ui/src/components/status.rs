@@ -331,8 +331,9 @@ pub fn SystemStatus(
     #[props(into, default)] loaded: Option<bool>,
 ) -> Element {
     let t = use_i18n();
+    let health_ctx = try_use_context::<crate::Health>();
     let loaded = loaded.unwrap_or_else(|| {
-        try_use_context::<crate::Health>()
+        health_ctx
             .map(|h| h.is_loaded())
             .unwrap_or(true)
     });
