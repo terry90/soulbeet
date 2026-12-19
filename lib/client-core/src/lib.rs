@@ -857,6 +857,7 @@ impl SoulbeetCore {
                 next_retry_at: None,
             });
         }
+        self.ensure_navidrome_credentials().await;
         self.outbox.drain().await
     }
 
@@ -872,7 +873,20 @@ impl SoulbeetCore {
                 next_retry_at: None,
             });
         }
+        self.ensure_navidrome_credentials().await;
         self.outbox.drain_cancellable(cancelled).await
+    }
+
+    /// Loads the Navidrome credentials from the server bootstrap when the core has none yet.
+    /// A drain can run before the first sync of a session (for example at app start), and each
+    /// scrobble sent without credentials uses one of its retry attempts.
+    async fn ensure_navidrome_credentials(&self) {
+        if self.navidrome.read().await.is_some() {
+            return;
+        }
+        if let Err(err) = self.sync.fetch_bootstrap().await {
+            tracing::debug!("bootstrap before outbox drain failed: {err}");
+        }
     }
 
     // --- Unified Search & Android Auto ---

@@ -2889,9 +2889,15 @@ fn truncate_error_text(text: &str, max_chars: usize) -> String {
 /// `already_running` so callers can attach cleanly to an in-flight discovery run.
 fn parse_server_error_message(body: &str, status: u16) -> (String, bool) {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        let code = val.pointer("/data/code").and_then(|v| v.as_str());
+        // A server function failure carries its clean text and code in `data.ServerError`;
+        // the top-level `message` is the debug form of the full error.
+        let code = val
+            .pointer("/data/ServerError/details/code")
+            .or_else(|| val.pointer("/data/code"))
+            .and_then(|v| v.as_str());
         let msg = val
-            .get("message")
+            .pointer("/data/ServerError/message")
+            .or_else(|| val.get("message"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -11646,6 +11652,33 @@ mod tests {
             format_core_share_error(&CoreError::InvalidInput("Select a recipient".into())),
             "Select a recipient"
         );
+    }
+
+    #[test]
+    fn parse_server_error_message_reads_the_clean_text_of_a_server_function_failure() {
+        let body = serde_json::json!({
+            "message": "error running server function: Discovery is not enabled (details: Some(\n    Object {\n        \"code\": String(\"invalid_input\"),\n    },\n))",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": "Discovery is not enabled",
+                "code": 409,
+                "details": { "code": "invalid_input", "message": "Discovery is not enabled" }
+            }}
+        })
+        .to_string();
+        let (msg, already) = parse_server_error_message(&body, 409);
+        assert_eq!(msg, "Discovery is not enabled");
+        assert!(!already);
+
+        let running = serde_json::json!({
+            "message": "error running server function: busy",
+            "data": { "ServerError": {
+                "message": "busy",
+                "details": { "code": "already_running" }
+            }}
+        })
+        .to_string();
+        assert!(parse_server_error_message(&running, 409).1);
     }
 
     #[test]

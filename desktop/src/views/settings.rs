@@ -174,6 +174,8 @@ pub fn ActivityView() -> Element {
     let pending_rows = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
+        // Reload the list after each drain: a drain changes the count, not the library.
+        let _pending = studio.sync_status.read().pending_outbox_count;
         async move {
             match core {
                 Some(c) => c.outbox().pending().await.unwrap_or_default(),

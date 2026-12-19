@@ -1767,6 +1767,37 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
 }
 
 #[tokio::test]
+async fn outbox_drain_loads_navidrome_credentials_when_the_session_has_none() {
+    let state = Arc::new(StubState::default());
+    let base_url = start_stub_server(state.clone()).await;
+    *state.base_url.lock().await = base_url.clone();
+    let dir = TempDir::new().unwrap();
+    // A restored desktop session: the server address and the session are known, but the
+    // Navidrome credentials come only from the bootstrap.
+    let mut cfg = test_config(&dir, Some(base_url), 10_000_000);
+    cfg.navidrome = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+    core.enqueue_mutation(OutboxMutation::Scrobble {
+        song_id: "s1".into(),
+        submission: true,
+        played_at_unix: now_unix(),
+    })
+    .await
+    .unwrap();
+
+    let report = core.drain_outbox().await.unwrap();
+
+    assert_eq!(report.replayed, 1);
+    assert_eq!(report.remaining, 0);
+    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1"]);
+    let attempts: Vec<i64> = sqlx::query_scalar("SELECT attempts FROM mutation_outbox")
+        .fetch_all(core.pool())
+        .await
+        .unwrap();
+    assert!(attempts.is_empty());
+}
+
+#[tokio::test]
 async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succeeds() {
     let state = Arc::new(StubState::default());
     state.fail_rate_once.store(true, Ordering::SeqCst);
