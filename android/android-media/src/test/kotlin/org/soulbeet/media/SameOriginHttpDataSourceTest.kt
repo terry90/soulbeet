@@ -5,6 +5,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -294,6 +296,270 @@ class SameOriginHttpDataSourceTest {
             "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef"
         }
         response.toByteArray()
+    }
+
+    private fun chunkedServer() = TinyHttpServer {
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+            "2\r\nab\r\n4\r\ncdef\r\n0\r\n\r\n").toByteArray()
+    }
+
+    private fun TinyHttpServer.streamCore() = FakeCoreClient().apply {
+        val url = "http://127.0.0.1:$port/api/navidrome-proxy/rest/stream?id=song-1&format=opus"
+        val headers = listOf(FfiHttpHeader("authorization", "Bearer test"))
+        playbackSourceHandler = { _, _ -> FfiPlaybackSource.StreamUrl(url, "opus", 160u, headers) }
+        playbackSessionHeadersHandler = { headers }
+    }
+
+    private fun DataSource.assertRead(spec: DataSpec, expected: String, length: Long = expected.length.toLong()) {
+        try {
+            assertEquals(length, open(spec))
+            assertArrayEquals(expected.toByteArray(), DataSourceUtil.readToEnd(this))
+        } finally {
+            close()
+        }
+    }
+
+    @Test
+    fun sixSeeksReusingCurrentAndPreloadedAudioMakeNoMoreRequests() {
+        rangeServer().use { server ->
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { id, _ ->
+                    val url = "http://127.0.0.1:${server.port}/rest/stream?id=$id&format=opus"
+                    FfiPlaybackSource.StreamUrl(url, "opus", 160u, emptyList())
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val current = DataSpec(SoulbeetDataSourceFactory.trackUri("current"))
+            val next = DataSpec(SoulbeetDataSourceFactory.trackUri("next"))
+            factory.setTimeOffsetOverride("current", 31)
+            val active = factory.createDataSource()
+            active.assertRead(current, "abcdef")
+            factory.createDataSource().assertRead(next, "abcdef")
+            assertEquals(2, server.requests.size)
+            repeat(6) { index ->
+                active.assertRead(current.subrange(index.toLong()), "abcdef".drop(index))
+                // Media3 discards the next period on seek and reopens its header and end probe.
+                val preload = factory.createDataSource()
+                preload.assertRead(next, "abcdef")
+                preload.assertRead(next.subrange(4L), "ef")
+            }
+            assertEquals(2, server.requests.size)
+        }
+    }
+
+    @Test
+    fun unauthenticatedPlaybackCannotReuseAuthenticatedAudio() {
+        rangeServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.createDataSource().assertRead(spec, "abcdef")
+            core.playbackSourceHandler = { _, _ ->
+                val url = "http://127.0.0.1:${server.port}/api/navidrome-proxy/rest/stream?id=song-1&format=opus"
+                FfiPlaybackSource.StreamUrl(url, "opus", 160u, emptyList())
+            }
+            factory.createDataSource().assertRead(spec, "abcdef")
+            assertEquals(2, server.requests.size)
+            assertNull(server.requests.last().headers["authorization"])
+        }
+    }
+
+    @Test
+    fun completeStreamServesReplayAndRangesOnlyWhileTheSessionIsValid() {
+        rangeServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.createDataSource().assertRead(spec, "abcdef")
+            val replay = factory.createDataSource()
+            replay.assertRead(spec, "abcdef")
+            replay.assertRead(spec.subrange(1L, 3L), "bcd")
+            factory.createDataSource().assertRead(spec.subrange(4L), "ef")
+            val currentSession = core.playbackSessionHeadersHandler
+            core.playbackSessionHeadersHandler = { emptyList() }
+            assertNoRecovery(assertThrows(StreamPolicyException::class.java) {
+                replay.assertRead(spec.subrange(4L), "ef")
+            })
+            assertEquals(1, server.requests.size)
+            assertEquals("Bearer test", server.requests.single().headers["authorization"])
+
+            core.playbackSessionHeadersHandler = currentSession
+            factory.clearAllPinnedSources()
+            replay.assertRead(spec, "abcdef")
+            assertEquals(2, server.requests.size)
+        }
+    }
+
+    @Test
+    fun resumingAfterABufferedPrefixRechecksOfflineModeAndAuthenticationBeforeRequestingMoreBytes() {
+        rangeServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            fun readPrefix(then: (DataSource) -> Unit) {
+                val ds = factory.createDataSource()
+                try {
+                    assertEquals(6L, ds.open(spec))
+                    assertArrayEquals("abcd".toByteArray(), DataSourceUtil.readExactly(ds, 4))
+                    assertEquals(1, server.requests.size)
+                    then(ds)
+                } finally {
+                    ds.close()
+                }
+            }
+
+            readPrefix {}
+            assertNull(server.requests.single().headers["range"])
+            assertEquals("Bearer test", server.requests.single().headers["authorization"])
+            readPrefix { replay ->
+                core.setOfflineOnly(true)
+                assertThrows(OfflineTrackUnavailableException::class.java) { replay.read(ByteArray(2), 0, 2) }
+            }
+            assertEquals(1, server.requests.size)
+
+            core.setOfflineOnly(false)
+            readPrefix { replay ->
+                core.playbackSessionHeadersHandler = { listOf(FfiHttpHeader("cookie", "auth_token=renewed")) }
+                assertArrayEquals("ef".toByteArray(), DataSourceUtil.readToEnd(replay))
+            }
+            assertEquals(2, server.requests.size)
+            val resumed = server.requests.last().headers
+            assertEquals("bytes=4-", resumed["range"])
+            assertNull(resumed["authorization"])
+            assertEquals("auth_token=renewed", resumed["cookie"])
+        }
+    }
+
+    @Test
+    fun aSeekFillsOnlyTheHoleBeforeAnAlreadyReadEndProbe() {
+        val total = 160_000
+        val bytes = ByteArray(total) { (it % 239).toByte() }
+        TinyHttpServer { request ->
+            val range = request.headers["range"]?.removePrefix("bytes=")
+            val start = range?.substringBefore('-')?.toInt() ?: 0
+            val end = range?.substringAfter('-')?.toIntOrNull() ?: total - 1
+            val status = if (range == null) "200 OK" else "206 Partial Content"
+            val contentRange = if (range == null) "" else "Content-Range: bytes $start-$end/$total\r\n"
+            ("HTTP/1.1 $status\r\n$contentRange" +
+                "Content-Length: ${end - start + 1}\r\nConnection: close\r\n\r\n").toByteArray() +
+                bytes.copyOfRange(start, end + 1)
+        }.use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            val stream = factory.createDataSource()
+            try {
+                assertEquals(total.toLong(), stream.open(spec))
+                assertArrayEquals(bytes.copyOfRange(0, 2048), DataSourceUtil.readExactly(stream, 2048))
+                stream.close()
+                stream.open(spec.subrange(140_000L))
+                assertArrayEquals(bytes.copyOfRange(140_000, total), DataSourceUtil.readToEnd(stream))
+                stream.close()
+                assertEquals(total.toLong(), stream.open(spec))
+                assertArrayEquals(bytes, DataSourceUtil.readToEnd(stream))
+            } finally {
+                stream.close()
+            }
+            assertEquals(listOf(null, "bytes=140000-", "bytes=2048-139999"), server.requests.map { it.headers["range"] })
+        }
+    }
+
+    @Test
+    fun timeOffsetTranscodeNeverReusesBytesFromTheFullSong() {
+        TinyHttpServer { request ->
+            val body = if (request.path.endsWith("&timeOffset=114")) "offset" else "abcdef"
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n$body".toByteArray()
+        }.use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.createDataSource().assertRead(spec, "abcdef")
+            factory.setTimeOffsetOverride("song-1", 114)
+            factory.createDataSource().assertRead(spec, "offset")
+            factory.createDataSource().assertRead(spec, "abcdef")
+            assertEquals(2, server.requests.size)
+            assertEquals(server.requests.first().path + "&timeOffset=114", server.requests[1].path)
+        }
+    }
+
+    @Test
+    fun chunkedStreamHasKnownLengthAndLocalRangesAfterEndOfInput() {
+        chunkedServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.createDataSource().assertRead(spec, "abcdef", C.LENGTH_UNSET.toLong())
+            val replay = factory.createDataSource()
+            replay.assertRead(spec, "abcdef")
+            replay.assertRead(spec.subrange(2L), "cdef")
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun anInProgressOffsetTranscodeCanOnlySeekWithinRetainedSamples() {
+        chunkedServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.setTimeOffsetOverride("song-1", 31)
+            val ds = factory.createDataSource()
+            try {
+                ds.open(spec)
+                assertNull(factory.enableBufferedSeeks("different", 180_000L))
+                assertNull(factory.enableBufferedSeeks("song-1", 0L))
+                assertEquals(149_000L, factory.enableBufferedSeeks("song-1", 180_000L))
+                assertTrue(factory.isSequential("song-1"))
+                fun allowed(target: Long, current: Long) =
+                    factory.canSeekInPlace("song-1", target, current, 52_080L, 30_000)
+                assertTrue(allowed(9_000L, 1_000L))
+                assertTrue(allowed(19_000L, 40_000L))
+                assertFalse(allowed(9_000L, 19_000L))
+                assertFalse(allowed(52_080L, 19_000L))
+                assertFalse(allowed(136_000L, 19_000L))
+            } finally {
+                ds.close()
+            }
+            factory.setTimeOffsetOverride("song-1", 136)
+            assertFalse(factory.isSequential("song-1"))
+        }
+    }
+
+    @Test
+    fun reextractingACompletedOffsetStreamUsesTheOriginalBytesAndQuality() {
+        chunkedServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.setTimeOffsetOverride("song-1", 31)
+            factory.createDataSource().assertRead(spec, "abcdef", C.LENGTH_UNSET.toLong())
+            assertFalse(factory.reopenCompletedStream("song-1", 0L))
+            assertTrue(factory.reopenCompletedStream("song-1", 31_000L))
+            core.playbackSourceHandler = { _, _ -> error("The active source must stay pinned") }
+            val replay = factory.createDataSource()
+            replay.assertRead(spec, "abcdef")
+            replay.assertRead(spec.subrange(4L), "ef")
+            assertTrue(server.requests.single().path.endsWith("&timeOffset=31"))
+        }
+    }
+
+    @Test
+    fun closingChunkedStreamBeforeEndOfInputRequiresANewRequest() {
+        chunkedServer().use { server ->
+            val core = server.streamCore()
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            val partial = factory.createDataSource()
+            try {
+                assertEquals(C.LENGTH_UNSET.toLong(), partial.open(spec))
+                assertEquals(1, partial.read(ByteArray(1), 0, 1))
+            } finally {
+                partial.close()
+            }
+            assertFalse(factory.reopenCompletedStream("song-1", 0L))
+            factory.createDataSource().assertRead(spec, "abcdef", C.LENGTH_UNSET.toLong())
+            assertEquals(2, server.requests.size)
+        }
     }
 
     @Test

@@ -172,7 +172,9 @@ The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-modu
 
 Tap the progress bar in the mini-player or Now Playing to jump to a point in the song. Drag to preview a time and lift your finger to seek. Swipe across the mini-player's song title to change tracks, or tap the title to open Now Playing.
 
-On the first play of a song that Navidrome is converting, the server may send audio without a byte length. Android then asks Navidrome to start a new stream at the selected second (`timeOffset`). The progress bar keeps the full song length. If the server has already saved that part of the song, subsequent byte requests must use the same offset URL. A complete copy on the phone uses normal local seeking.
+Downloaded songs seek on the phone. For streamed songs, Android reuses buffered audio and can request missing ranges from a completed Navidrome conversion. The player shares 12 MiB of memory across recent streams, up to 6 MiB each, so seeking can also reuse the start of upcoming songs. This temporary buffer does not save songs for offline listening.
+
+On first play, Navidrome can send audio before it knows the byte length. Android can seek within retained Opus audio when it knows the song length. It can also seek locally after receiving a complete response that fits in memory. For positions it cannot reach locally, the player may ask Navidrome to start at the selected second (`timeOffset`). The progress bar keeps the full song length. A seekable response that starts partway through the song can handle later positions directly. Moving earlier than its start requires another source.
 
 ### Architecture
 

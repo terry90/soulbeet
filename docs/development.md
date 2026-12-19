@@ -138,6 +138,22 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
    ./gradlew testDebugUnitTest :app:assembleDebug
    ```
 
+### Verifying Android seeks
+
+The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline Only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.
+
+For a device check, use a test account with queue prefetch downloads disabled and a server that logs the track ID, offset, status, range and bytes sent. Keep tokens and full URLs out of logs. Use a short song that fits in the player buffer followed by a longer one. Record initial requests separately and check both songs after each drag.
+
+| Setup | Action | Expected result |
+|---|---|---|
+| Downloaded song, last in queue | Seek forward and back while playing and paused | No audio request. Playback stays paused when appropriate. |
+| Completed server conversion with the next song already preloaded | Make six seeks inside the buffered part | Reopening the same buffered ranges of either song adds no requests. New audio may load as the buffer advances. |
+| Long seekable stream | Jump beyond buffered audio | The player requests missing byte ranges on the same stream. Check the position after playback continues. |
+| First conversion with no byte length | Seek before the response finishes, then seek within a short, fully received response | A fresh offset can be needed before completion. A retained complete response supports local seeks. |
+| Seekable stream starting partway through a song | Seek within the retained part, then earlier than its start | The first seek uses the relative position. The second can open an earlier stream. Both keep the full duration. |
+
+Change tracks twice and return twice, then restart the app. Check the queue, playback position and duration after each step. Test the mini-player and Now Playing. Compare request counts after playback has settled as well as immediately after release.
+
 ## Refreshing the screenshots
 
 The pictures in [screenshots](../screenshots) (`home.png`, `onboarding.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.

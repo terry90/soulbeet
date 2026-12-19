@@ -1461,7 +1461,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var resumptionRequested = false
     private var installingPhoneQueue = false
     private var untouchedPhoneQueue: SessionSnapshot? = null
-    private var restoredStreamPositionMs: Long? = null
+    @Volatile private var restoredStreamPositionMs: Long? = null
     private var consecutiveEndlessFailures: Int = 0
     private var lastEndlessFailureMs: Long = 0L
     private var lastActiveTrackId: String? = null
@@ -1528,8 +1528,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
         dataSourceFactory = dsFactory
 
-        val extractorsFactory = DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
+        val extractorsFactory = BufferedOggExtractors(
+            DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true),
+        ) { trackId ->
+            val state = repository.playbackState.value
+            // A cold resume needs the server offset before the first samples are available.
+            if (state.currentTrackId != trackId || restoredStreamPositionMs != null) null
+            else dsFactory.enableBufferedSeeks(trackId, state.durationMs)
+        }
 
         val loadControl = DefaultLoadControl.Builder()
             .setBackBuffer(BACK_BUFFER_DURATION_MS, /* retainBackBufferFromKeyframe = */ true)
@@ -1828,6 +1834,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             currentPlayer.release()
         }
         player = null
+        repository.sequentialTrackId = null
         clearStreamBaseOffset()
         dataSourceFactory?.clearAllPinnedSources()
         dataSourceFactory = null
@@ -2179,7 +2186,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     EXTRA_SEEK_TARGET_MS,
                     customCommand.customExtras.getLong(EXTRA_SEEK_TARGET_MS, 0L),
                 )
-                return@future reloadStreamAt(target, args.getString(AutoBrowseTree.EXTRA_TRACK_ID))
+                val active = player ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
+                return@future seekStreamAt(active, target, args.getString(AutoBrowseTree.EXTRA_TRACK_ID))
             }
             if (action == AutoCustomActions.ACTION_PREPARE_PINNED_SHUFFLE) {
                 return@future handlePreparePinnedShuffle(args, customCommand.customExtras)
@@ -2357,6 +2365,16 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             val currentPlayer = this@SoulbeetMediaLibraryService.player ?: return
             if (player !== currentPlayer) return
+            if (events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                )
+            ) {
+                repository.sequentialTrackId = currentPlayer.currentMediaItem
+                    ?.let { AutoBrowseTree.resolveTrackId(it) }
+                    ?.takeIf { dataSourceFactory?.isSequential(it) == true }
+            }
             // Process the final window after any track transition or newer seek in this event batch.
             if (restoredStreamPositionMs != null && events.contains(Player.EVENT_TIMELINE_CHANGED)) {
                 val timeline = currentPlayer.currentTimeline
@@ -2366,7 +2384,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     val trackId = AutoBrowseTree.resolveTrackId(window.mediaItem)
                     val streaming = dataSourceFactory?.isPinnedLocalFile(trackId) == false
                     takeStreamResumePosition(window, streaming)?.let { target ->
-                        reloadStreamAt(target, trackId, fromRestore = true)
+                        seekStreamAt(currentPlayer, target, trackId, fromRestore = true)
                     }
                 }
             }
@@ -2986,12 +3004,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         return target?.takeIf { streaming && !window.isSeekable }
     }
 
-    private fun reloadStreamAt(
+    internal fun seekStreamAt(
+        currentPlayer: Player,
         rawTargetMs: Long,
         requestedTrack: String?,
         fromRestore: Boolean = false,
     ): SessionResult {
-        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val curIdx = currentPlayer.currentMediaItemIndex
         val currentItem = currentPlayer.currentMediaItem
         if (curIdx == C.INDEX_UNSET || curIdx !in 0 until currentPlayer.mediaItemCount || currentItem == null) {
@@ -3013,35 +3031,49 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         } else {
             rawTargetMs.coerceAtLeast(0L)
         }
+        val relativeMs = clampedMs - streamBaseOffsetMs
+        if (relativeMs >= 0L && currentPlayer.isCurrentMediaItemSeekable &&
+            currentPlayer.playbackState == Player.STATE_READY &&
+            dataSourceFactory?.canSeekInPlace(
+                trackId, relativeMs, currentPlayer.currentPosition, currentPlayer.bufferedPosition, BACK_BUFFER_DURATION_MS,
+            ) != false
+        ) {
+            // A timeOffset response starts partway through the song. Keep Media3's
+            // decoder and buffered samples, expressing the target relative to that start.
+            currentPlayer.seekTo(curIdx, relativeMs)
+            return SessionResult(SessionResult.RESULT_SUCCESS)
+        }
+
+        val reuse = relativeMs >= 0L &&
+            dataSourceFactory?.reopenCompletedStream(trackId, streamBaseOffsetMs) == true
         val targetSecs = (clampedMs / 1_000L).toInt()
-        val alignedOffsetMs = targetSecs * 1_000L
+        val newBaseMs = if (reuse) streamBaseOffsetMs else targetSecs * 1_000L
+        val startMs = if (reuse) relativeMs else 0L
 
         val wasPlayWhenReady = currentPlayer.playWhenReady
         isReloadingForTimeOffset = true
         try {
-            setStreamBaseOffset(alignedOffsetMs)
-            if (targetSecs > 0) {
+            if (!reuse) {
+                setStreamBaseOffset(newBaseMs)
                 dataSourceFactory?.setTimeOffsetOverride(trackId, targetSecs)
-            } else {
-                dataSourceFactory?.clearTimeOffsetOverride(trackId)
             }
-            // Stop first so ExoPlayer tears down the non-seekable MediaPeriod and back-buffer
-            // and re-opens SoulbeetDataSource at position 0 with the requested timeOffset.
+            // The old extractor has no seek map. Recreate it over the completed bytes if
+            // available, or request the missing part of the song at the selected second.
             currentPlayer.stop()
-            currentPlayer.seekTo(curIdx, 0L)
+            currentPlayer.seekTo(curIdx, startMs)
             currentPlayer.prepare()
             currentPlayer.playWhenReady = wasPlayWhenReady
         } finally {
             isReloadingForTimeOffset = false
         }
 
-        lastActivePositionMs = alignedOffsetMs
+        lastActivePositionMs = newBaseMs + startMs
         repository.updatePlaybackStatus(
             isPlaying = currentPlayer.isPlaying,
             isBuffering = true,
-            positionMs = alignedOffsetMs,
+            positionMs = lastActivePositionMs,
             durationMs = durMs,
-            bufferedPositionMs = alignedOffsetMs,
+            bufferedPositionMs = lastActivePositionMs,
             isSeekPending = !fromRestore,
             isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
             playWhenReady = wasPlayWhenReady,

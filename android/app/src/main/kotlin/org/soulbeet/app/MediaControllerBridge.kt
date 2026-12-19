@@ -188,12 +188,13 @@ class MediaControllerBridge(
         }
     }
 
-    private fun requiresStreamReload(active: MediaController): Boolean =
+    private fun requiresServiceSeek(active: MediaController): Boolean =
         active.currentMediaItem != null &&
             (SoulbeetMediaRepository.shared.streamBaseOffsetMs.value > 0L ||
+                SoulbeetMediaRepository.shared.sequentialTrackId?.let { it == currentTrackIdOf(active) } == true ||
                 (active.playbackState == Player.STATE_READY && !active.isCurrentMediaItemSeekable))
 
-    private fun seekStreamAtOffset(active: MediaController, targetMs: Long) {
+    private fun sendStreamSeek(active: MediaController, targetMs: Long) {
         val args = Bundle().apply {
             putString(AutoBrowseTree.EXTRA_TRACK_ID, currentTrackIdOf(active))
             putLong(SoulbeetMediaLibraryService.EXTRA_SEEK_TARGET_MS, targetMs)
@@ -249,12 +250,12 @@ class MediaControllerBridge(
             clearPendingSeek(updateRepo = true)
             return
         }
-        if (requiresStreamReload(active)) {
+        if (requiresServiceSeek(active)) {
             deferredSeekOnSeekable = false
             pendingSeekDispatchedAtMs = SystemClock.elapsedRealtime()
             pendingSeekReadyAtMs = 0L
             schedulePendingSeekTimeout()
-            seekStreamAtOffset(active, target)
+            sendStreamSeek(active, target)
             return
         }
         if (active.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
@@ -759,8 +760,8 @@ class MediaControllerBridge(
         if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
             active.prepare()
         } else if (active.playbackState == Player.STATE_ENDED && active.mediaItemCount > 0) {
-            if (requiresStreamReload(active)) {
-                seekStreamAtOffset(active, 0L)
+            if (requiresServiceSeek(active)) {
+                sendStreamSeek(active, 0L)
             } else {
                 val curIdx = active.currentMediaItemIndex
                 if (curIdx != C.INDEX_UNSET) {
@@ -858,8 +859,8 @@ class MediaControllerBridge(
     }
 
     private fun restartCurrentItemAtZero(active: MediaController) {
-        if (requiresStreamReload(active)) {
-            seekStreamAtOffset(active, 0L)
+        if (requiresServiceSeek(active)) {
+            sendStreamSeek(active, 0L)
         } else {
             val curIdx = active.currentMediaItemIndex
             if (curIdx != C.INDEX_UNSET) {
@@ -919,11 +920,11 @@ class MediaControllerBridge(
                 playWhenReady = active.playWhenReady,
             )
 
-            if (requiresStreamReload(active)) {
+            if (requiresServiceSeek(active)) {
                 deferredSeekOnSeekable = false
                 pendingSeekReadyAtMs = 0L
                 schedulePendingSeekTimeout()
-                seekStreamAtOffset(active, clamped)
+                sendStreamSeek(active, clamped)
             } else {
                 deferredSeekOnSeekable =
                     !active.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
@@ -945,7 +946,7 @@ class MediaControllerBridge(
         withControllerOrQueue { active ->
             if (index in 0 until active.mediaItemCount) {
                 clearPendingSeek(updateRepo = false)
-                if (index == active.currentMediaItemIndex && requiresStreamReload(active)) {
+                if (index == active.currentMediaItemIndex && requiresServiceSeek(active)) {
                     restartCurrentItemAtZero(active)
                     active.play()
                     return@withControllerOrQueue

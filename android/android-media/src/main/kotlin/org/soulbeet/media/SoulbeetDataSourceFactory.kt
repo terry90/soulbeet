@@ -2,6 +2,7 @@ package org.soulbeet.media
 
 import android.content.Context
 import android.net.Uri
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -46,6 +47,8 @@ internal class PinnedSource(resolved: FfiPlaybackSource) {
 // A slow loader can finish after a later seek has already started a new period.
 internal class PlaybackPeriod(val trackId: String, val generation: Long, val offsetSecs: Int) {
     @Volatile var pin: PinnedSource? = null
+    var sequential = false
+    var furthestPositionMs = 0L
 }
 
 /**
@@ -96,11 +99,41 @@ class SoulbeetDataSourceFactory(
         ): Boolean = size > MAX_PINNED_SOURCES
     }
 
-    private val timeOffsetOverrides = mutableMapOf<String, Int>()
+    private val pendingPeriods = mutableMapOf<String, PlaybackPeriod>()
+    private data class BufferKey(val url: String, val requiresSession: Boolean)
+    private val buffers = LruCache<BufferKey, StreamBuffer>(MAX_PINNED_SOURCES)
+    private var bufferPool = StreamBuffer.Pool()
     private var generation = 0L
 
     @Synchronized
     internal fun getPinnedSource(trackId: String): PinnedSource? = periods[trackId]?.pin
+
+    @Synchronized
+    internal fun enableBufferedSeeks(trackId: String, durationMs: Long): Long? {
+        val period = periods[trackId] ?: return null
+        if (period.pin?.source !is FfiPlaybackSource.StreamUrl) return null
+        val remaining = durationMs - period.offsetSecs * 1_000L
+        if (remaining <= 0L) return null
+        period.sequential = true
+        return remaining
+    }
+
+    @Synchronized
+    internal fun isSequential(trackId: String) = periods[trackId]?.sequential == true
+
+    @Synchronized
+    internal fun canSeekInPlace(
+        trackId: String,
+        targetMs: Long,
+        currentMs: Long,
+        bufferedMs: Long,
+        backBufferMs: Int,
+    ): Boolean {
+        val period = periods[trackId]?.takeIf { it.sequential } ?: return true
+        // Moving back doesn't restore samples Media3 already discarded.
+        period.furthestPositionMs = maxOf(period.furthestPositionMs, currentMs)
+        return targetMs >= period.furthestPositionMs - backBufferMs && targetMs < bufferedMs
+    }
 
     @Synchronized
     private fun periodFor(trackId: String, previous: PlaybackPeriod?, position: Long): PlaybackPeriod {
@@ -108,9 +141,32 @@ class SoulbeetDataSourceFactory(
             return previous
         }
         if (position > 0L) periods[trackId]?.let { return it }
-        return PlaybackPeriod(trackId, generation, timeOffsetOverrides.remove(trackId) ?: 0).also {
-            periods[trackId] = it
-        }
+        val next = pendingPeriods.remove(trackId) ?: PlaybackPeriod(trackId, generation, 0)
+        periods[trackId] = next
+        return next
+    }
+
+    @Synchronized
+    private fun bufferFor(period: PlaybackPeriod, url: String, requiresSession: Boolean): StreamBuffer? {
+        if (period.generation != generation || periods[period.trackId] !== period) return null
+        val key = BufferKey(url, requiresSession)
+        val existing = buffers.get(key)
+        if (existing != null && existing.size > 0L) return existing
+        // A partial unknown-length response has no safe byte ranges to resume from.
+        return StreamBuffer(bufferPool).also { buffers.put(key, it) }
+    }
+
+    // Let Media3 re-extract a completed chunked response with its real length. Keep the
+    // original URL (including its offset and quality) even if preferences changed meanwhile.
+    @Synchronized
+    internal fun reopenCompletedStream(trackId: String, baseMs: Long): Boolean {
+        val period = periods[trackId] ?: return false
+        if (period.offsetSecs * 1_000L != baseMs) return false
+        val pin = period.pin ?: return false
+        val source = pin.source as? FfiPlaybackSource.StreamUrl ?: return false
+        if (buffers.get(BufferKey(source.url, pin.requiresSession))?.hasCompleteStream() != true) return false
+        pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, period.offsetSecs).also { it.pin = pin }
+        return true
     }
 
     @Synchronized
@@ -121,7 +177,9 @@ class SoulbeetDataSourceFactory(
     fun clearAllPinnedSources() {
         generation++
         periods.clear()
-        timeOffsetOverrides.clear()
+        pendingPeriods.clear()
+        buffers.evictAll()
+        bufferPool = StreamBuffer.Pool()
     }
 
     @Synchronized
@@ -133,20 +191,20 @@ class SoulbeetDataSourceFactory(
         if (trackId.isBlank()) return
         periods.remove(trackId)
         if (offsetSecs > 0) {
-            timeOffsetOverrides[trackId] = offsetSecs
+            pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, offsetSecs)
         } else {
-            timeOffsetOverrides.remove(trackId)
+            pendingPeriods.remove(trackId)
         }
     }
 
     @Synchronized
     fun clearTimeOffsetOverride(trackId: String) {
-        timeOffsetOverrides.remove(trackId)
+        pendingPeriods.remove(trackId)
     }
 
     @Synchronized
     fun clearAllTimeOffsetOverrides() {
-        timeOffsetOverrides.clear()
+        pendingPeriods.clear()
     }
 
     override fun createDataSource(): DataSource =
@@ -157,6 +215,7 @@ class SoulbeetDataSourceFactory(
             httpDataSourceFactory = httpDataSourceFactory,
             authenticatedHttpDataSourceFactory = authenticatedHttpDataSourceFactory,
             periodFor = ::periodFor,
+            bufferFor = ::bufferFor,
             isCurrentPeriod = ::isCurrentPeriod,
             onResolvedOfflineState = onResolvedOfflineState,
         )
@@ -203,6 +262,7 @@ internal class SoulbeetDataSource(
     private val httpDataSourceFactory: HttpDataSource.Factory,
     private val authenticatedHttpDataSourceFactory: HttpDataSource.Factory,
     private val periodFor: (String, PlaybackPeriod?, Long) -> PlaybackPeriod = { id, _, _ -> PlaybackPeriod(id, 0L, 0) },
+    private val bufferFor: (PlaybackPeriod, String, Boolean) -> StreamBuffer? = { _, _, _ -> null },
     private val isCurrentPeriod: (String, PlaybackPeriod) -> Boolean = { _, _ -> true },
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
 ) : DataSource {
@@ -406,7 +466,22 @@ internal class SoulbeetDataSource(
                 val spec = dataSpec.buildUpon()
                     .setUri(Uri.parse(source.url))
                     .build()
-                httpSource to spec
+                val requiresSession = headers.isNotEmpty()
+                val buffer = bufferFor(period, source.url, requiresSession)
+                val delegate = if (buffer == null) httpSource else BufferedStreamDataSource(httpSource, buffer) {
+                    // The prefix may have played for minutes before a missing range needs HTTP.
+                    if (coreProvider() !== core || !isCurrentPeriod(trackId, period)) {
+                        throw StreamPolicyException("Playback source changed", dataSpec)
+                    }
+                    if (core.isOfflineOnly()) throw OfflineTrackUnavailableException("Offline mode enabled during playback")
+                    if (requiresSession) {
+                        httpSource.clearAllRequestProperties()
+                        for (header in currentSessionHeaders(core, source.url, dataSpec)) {
+                            httpSource.setRequestProperty(header.name, header.value)
+                        }
+                    }
+                }
+                delegate to spec
             }
         }
     }

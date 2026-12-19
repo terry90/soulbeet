@@ -123,6 +123,8 @@ class SoulbeetMediaRepository {
 
     private val _streamBaseOffsetMs = MutableStateFlow(0L)
     val streamBaseOffsetMs: StateFlow<Long> = _streamBaseOffsetMs.asStateFlow()
+    @Volatile var sequentialTrackId: String? = null
+        internal set
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
         _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
@@ -364,6 +366,7 @@ class SoulbeetMediaRepository {
      * while preserving user preferences (`offlineOnly`, `librarySecondaryAction`, `audioQualityProfile`).
      */
     fun clearActiveTrack() {
+        sequentialTrackId = null
         _streamBaseOffsetMs.value = 0L
         _playbackState.update { prev ->
             prev.copy(
@@ -396,6 +399,7 @@ class SoulbeetMediaRepository {
     }
 
     fun reset() {
+        sequentialTrackId = null
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()

@@ -3,6 +3,7 @@ package org.soulbeet.media
 import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -101,6 +102,49 @@ class PhoneQueueRestoreTest {
         }
         assertFalse(prefetch.isCompleted)
         assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun repeatedSeeksWithinACachedOffsetDoNotRestartPlayback() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            val seeks = mutableListOf<Long>()
+            var stops = 0
+            var prepares = 0
+            val active = object : ForwardingPlayer(player) {
+                var seekable = false
+                override fun isCurrentMediaItemSeekable() = seekable
+                override fun getPlaybackState() = Player.STATE_READY
+                override fun stop() { stops++ }
+                override fun prepare() { prepares++ }
+                override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                    assertEquals(2, mediaItemIndex)
+                    seeks.add(positionMs)
+                }
+            }
+            fun seek(targetMs: Long) {
+                assertEquals(SessionResult.RESULT_SUCCESS, service.seekStreamAt(active, targetMs, "a").resultCode)
+            }
+            seek(136_000L)
+            active.seekable = true
+            seek(136_000L)
+            seek(143_774L)
+            seek(146_271L)
+            seek(138_781L)
+            assertEquals(listOf(0L, 0L, 7_774L, 10_271L, 2_781L), seeks)
+            assertEquals(1, stops)
+            assertEquals(1, prepares)
+            assertEquals(136_000L, SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+
+            seek(14_000L)
+            assertEquals(2, stops)
+            assertEquals(2, prepares)
+            assertEquals(14_000L, SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
+            assertFalse(active.playWhenReady)
+        }
     }
 
     @Test
