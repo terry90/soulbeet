@@ -1633,11 +1633,11 @@ private fun NotificationInboxCard(
 
     Surface(
         onClick = onOpen,
-        color = if (isUnread) colors.leafSurface.copy(alpha = 0.55f) else colors.surface,
+        color = colors.surface,
         shape = SoulbeetShapes.md,
         border = BorderStroke(
             1.dp,
-            if (isUnread) colors.leafText.copy(alpha = 0.35f) else colors.borderSubtle,
+            if (isUnread) colors.leafText.copy(alpha = 0.5f) else colors.borderSubtle,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
