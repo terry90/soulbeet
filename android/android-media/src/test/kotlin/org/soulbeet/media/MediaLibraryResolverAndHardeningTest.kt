@@ -378,6 +378,27 @@ class MediaLibraryResolverAndHardeningTest {
     }
 
     @Test
+    fun offsetStreamDurationStaysOnTheFullSongAfterReadingTheLastPacket() {
+        val repo = SoulbeetMediaRepository()
+        repo.updatePlaybackStatus(true, false, 10_000L, 180_000L)
+        repo.setStreamBaseOffsetMs(114_000L)
+        assertEquals(180_000L, repo.effectiveDurationMs(C.TIME_UNSET))
+        assertEquals(180_000L, repo.effectiveDurationMs(66_008L))
+        repo.setStreamBaseOffsetMs(31_000L)
+        assertEquals(180_000L, repo.effectiveDurationMs(149_008L))
+        repo.setStreamBaseOffsetMs(0L)
+        assertEquals(181_000L, repo.effectiveDurationMs(181_000L))
+    }
+
+    @Test
+    fun anOffsetStreamWithNoKnownSongLengthIncludesTheSkippedPart() {
+        val repo = SoulbeetMediaRepository()
+        repo.setStreamBaseOffsetMs(114_000L)
+        assertEquals(0L, repo.effectiveDurationMs(C.TIME_UNSET))
+        assertEquals(180_000L, repo.effectiveDurationMs(66_000L))
+    }
+
+    @Test
     fun repositoryClearActiveTrackPreservesUserPreferences() {
         val repo = SoulbeetMediaRepository()
         repo.setLibrarySecondaryAction(LibrarySecondaryAction.START_RADIO)

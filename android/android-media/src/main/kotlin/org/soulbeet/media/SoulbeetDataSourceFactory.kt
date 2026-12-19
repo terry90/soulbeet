@@ -23,7 +23,6 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Thrown by [SoulbeetDataSource] when offline mode is active and the requested track is not
@@ -42,6 +41,11 @@ internal class PinnedSource(resolved: FfiPlaybackSource) {
         is FfiPlaybackSource.StreamUrl -> resolved.copy(headers = emptyList())
         is FfiPlaybackSource.LocalFile -> resolved
     }
+}
+
+// A slow loader can finish after a later seek has already started a new period.
+internal class PlaybackPeriod(val trackId: String, val generation: Long, val offsetSecs: Int) {
+    @Volatile var pin: PinnedSource? = null
 }
 
 /**
@@ -82,42 +86,52 @@ class SoulbeetDataSourceFactory(
 
     private val appContext = context.applicationContext
 
-    private val pinnedSources = object : LinkedHashMap<String, PinnedSource>(
+    private val periods = object : LinkedHashMap<String, PlaybackPeriod>(
         MAX_PINNED_SOURCES,
         0.75f,
         true,
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, PinnedSource>?,
+            eldest: MutableMap.MutableEntry<String, PlaybackPeriod>?,
         ): Boolean = size > MAX_PINNED_SOURCES
     }
 
-    private val timeOffsetOverrides = ConcurrentHashMap<String, Int>()
+    private val timeOffsetOverrides = mutableMapOf<String, Int>()
+    private var generation = 0L
 
     @Synchronized
-    internal fun getPinnedSource(trackId: String): PinnedSource? = pinnedSources[trackId]
+    internal fun getPinnedSource(trackId: String): PinnedSource? = periods[trackId]?.pin
 
     @Synchronized
-    internal fun putPinnedSource(trackId: String, source: FfiPlaybackSource) {
-        pinnedSources[trackId] = PinnedSource(source)
+    private fun periodFor(trackId: String, previous: PlaybackPeriod?, position: Long): PlaybackPeriod {
+        if (previous != null && previous.trackId == trackId && previous.generation == generation) {
+            return previous
+        }
+        if (position > 0L) periods[trackId]?.let { return it }
+        return PlaybackPeriod(trackId, generation, timeOffsetOverrides.remove(trackId) ?: 0).also {
+            periods[trackId] = it
+        }
     }
 
     @Synchronized
-    fun clearPinnedSource(trackId: String) {
-        pinnedSources.remove(trackId)
-    }
+    private fun isCurrentPeriod(trackId: String, period: PlaybackPeriod): Boolean =
+        periods[trackId] === period
 
     @Synchronized
     fun clearAllPinnedSources() {
-        pinnedSources.clear()
+        generation++
+        periods.clear()
+        timeOffsetOverrides.clear()
     }
 
     @Synchronized
     fun isPinnedLocalFile(trackId: String): Boolean? =
-        pinnedSources[trackId]?.let { it.source is FfiPlaybackSource.LocalFile }
+        periods[trackId]?.pin?.let { it.source is FfiPlaybackSource.LocalFile }
 
+    @Synchronized
     fun setTimeOffsetOverride(trackId: String, offsetSecs: Int) {
         if (trackId.isBlank()) return
+        periods.remove(trackId)
         if (offsetSecs > 0) {
             timeOffsetOverrides[trackId] = offsetSecs
         } else {
@@ -125,21 +139,14 @@ class SoulbeetDataSourceFactory(
         }
     }
 
+    @Synchronized
     fun clearTimeOffsetOverride(trackId: String) {
-        if (trackId.isBlank()) return
         timeOffsetOverrides.remove(trackId)
     }
 
+    @Synchronized
     fun clearAllTimeOffsetOverrides() {
         timeOffsetOverrides.clear()
-    }
-
-    internal fun getTimeOffsetOverride(trackId: String): Int =
-        timeOffsetOverrides[trackId] ?: 0
-
-    internal fun consumeTimeOffsetOverride(trackId: String): Int {
-        if (trackId.isBlank()) return 0
-        return timeOffsetOverrides.remove(trackId) ?: 0
     }
 
     override fun createDataSource(): DataSource =
@@ -149,11 +156,8 @@ class SoulbeetDataSourceFactory(
             qualityProfileProvider = qualityProfileProvider,
             httpDataSourceFactory = httpDataSourceFactory,
             authenticatedHttpDataSourceFactory = authenticatedHttpDataSourceFactory,
-            getPinnedSource = ::getPinnedSource,
-            putPinnedSource = ::putPinnedSource,
-            clearPinnedSource = ::clearPinnedSource,
-            consumeTimeOffsetOverride = ::consumeTimeOffsetOverride,
-            clearTimeOffsetOverride = ::clearTimeOffsetOverride,
+            periodFor = ::periodFor,
+            isCurrentPeriod = ::isCurrentPeriod,
             onResolvedOfflineState = onResolvedOfflineState,
         )
 
@@ -180,15 +184,13 @@ class SoulbeetDataSourceFactory(
         internal fun applyTimeOffsetQueryParam(rawUrl: String, offsetSecs: Int): Uri {
             val parsed = Uri.parse(rawUrl)
             if (offsetSecs <= 0) return parsed
-            val builder = parsed.buildUpon().clearQuery()
-            for (name in parsed.queryParameterNames) {
-                if (name == "timeOffset") continue
-                for (value in parsed.getQueryParameters(name)) {
-                    builder.appendQueryParameter(name, value)
-                }
-            }
-            builder.appendQueryParameter("timeOffset", offsetSecs.toString())
-            return builder.build()
+            val query = parsed.encodedQuery?.split('&')
+                ?.filterNot { Uri.decode(it.substringBefore('=')) == "timeOffset" }
+                ?.joinToString("&")
+            return parsed.buildUpon()
+                .encodedQuery(query)
+                .appendQueryParameter("timeOffset", offsetSecs.toString())
+                .build()
         }
     }
 }
@@ -200,16 +202,15 @@ internal class SoulbeetDataSource(
     private val qualityProfileProvider: () -> FfiAudioQualityProfile,
     private val httpDataSourceFactory: HttpDataSource.Factory,
     private val authenticatedHttpDataSourceFactory: HttpDataSource.Factory,
-    private val getPinnedSource: (String) -> PinnedSource? = { null },
-    private val putPinnedSource: (String, FfiPlaybackSource) -> Unit = { _, _ -> },
-    private val clearPinnedSource: (String) -> Unit = {},
-    private val consumeTimeOffsetOverride: (String) -> Int = { 0 },
-    private val clearTimeOffsetOverride: (String) -> Unit = {},
+    private val periodFor: (String, PlaybackPeriod?, Long) -> PlaybackPeriod = { id, _, _ -> PlaybackPeriod(id, 0L, 0) },
+    private val isCurrentPeriod: (String, PlaybackPeriod) -> Boolean = { _, _ -> true },
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
 ) : DataSource {
 
     private val transferListeners = mutableListOf<TransferListener>()
     private var activeDelegate: DataSource? = null
+    // Media3 reuses this data source for byte-zero retries within one progressive period.
+    private var activePeriod: PlaybackPeriod? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         transferListeners.add(transferListener)
@@ -246,7 +247,8 @@ internal class SoulbeetDataSource(
             }
             throw e
         }
-        if (trackId != null) {
+        val period = activePeriod
+        if (trackId != null && period != null && isCurrentPeriod(trackId, period)) {
             val local = delegate is FileDataSource || delegate is ContentDataSource
             runCatching { onResolvedOfflineState?.invoke(trackId, local) }
         }
@@ -270,7 +272,9 @@ internal class SoulbeetDataSource(
     }
 
     private fun invalidateLocalSource(trackId: String) {
-        clearPinnedSource(trackId)
+        val period = activePeriod ?: return
+        period.pin = null
+        if (!isCurrentPeriod(trackId, period)) return
         runCatching { onResolvedOfflineState?.invoke(trackId, false) }
     }
 
@@ -309,6 +313,9 @@ internal class SoulbeetDataSource(
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
 
+        // Claim the offset before waiting for the core, so a newer seek cannot be consumed here.
+        val period = periodFor(trackId, activePeriod, dataSpec.position)
+        activePeriod = period
         val core = coreProvider() ?: try {
             runBlocking {
                 withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
@@ -326,17 +333,13 @@ internal class SoulbeetDataSource(
         // Check the current preference before reusing a pinned HTTP source.
         val offlineOnly = core.isOfflineOnly() ||
             dataSpec.uri.getBooleanQueryParameter(SoulbeetDataSourceFactory.PARAM_OFFLINE, false)
-        val pinned = if (dataSpec.position > 0L) {
-            getPinnedSource(trackId)?.takeIf { pin ->
-                when (val candidate = pin.source) {
-                    is FfiPlaybackSource.LocalFile -> canReopen(candidate.path).also { readable ->
-                        if (!readable) invalidateLocalSource(trackId)
-                    }
-                    is FfiPlaybackSource.StreamUrl -> !offlineOnly
+        val pinned = period.pin?.takeIf { pin ->
+            when (val candidate = pin.source) {
+                is FfiPlaybackSource.LocalFile -> canReopen(candidate.path).also { readable ->
+                    if (!readable) invalidateLocalSource(trackId)
                 }
+                is FfiPlaybackSource.StreamUrl -> !offlineOnly
             }
-        } else {
-            null
         }
 
         val source = pinned?.source ?: run {
@@ -364,13 +367,19 @@ internal class SoulbeetDataSource(
             if (resolved is FfiPlaybackSource.StreamUrl && (offlineOnly || core.isOfflineOnly())) {
                 throw OfflineTrackUnavailableException("Download no longer available for '$trackId'")
             }
-            putPinnedSource(trackId, resolved)
-            resolved
+            // An offset transcode has its own byte layout, including the Ogg end-of-stream probe.
+            val effective = if (resolved is FfiPlaybackSource.StreamUrl && period.offsetSecs > 0) {
+                val uri = SoulbeetDataSourceFactory.applyTimeOffsetQueryParam(resolved.url, period.offsetSecs)
+                resolved.copy(url = uri.toString())
+            } else {
+                resolved
+            }
+            period.pin = PinnedSource(effective)
+            effective
         }
 
         return when (source) {
             is FfiPlaybackSource.LocalFile -> {
-                clearTimeOffsetOverride(trackId)
                 val document = source.path.offlineDocumentUri()
                 val spec = dataSpec.buildUpon()
                     .setUri(document ?: Uri.fromFile(File(source.path)))
@@ -394,18 +403,8 @@ internal class SoulbeetDataSource(
                 for (header in headers) {
                     httpSource.setRequestProperty(header.name, header.value)
                 }
-                val offsetSecs = if (dataSpec.position == 0L) {
-                    consumeTimeOffsetOverride(trackId)
-                } else {
-                    0
-                }
-                val resolvedUri = if (offsetSecs > 0) {
-                    SoulbeetDataSourceFactory.applyTimeOffsetQueryParam(source.url, offsetSecs)
-                } else {
-                    Uri.parse(source.url)
-                }
                 val spec = dataSpec.buildUpon()
-                    .setUri(resolvedUri)
+                    .setUri(Uri.parse(source.url))
                     .build()
                 httpSource to spec
             }

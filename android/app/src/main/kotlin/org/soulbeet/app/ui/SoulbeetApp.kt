@@ -58,12 +58,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -95,6 +93,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
+import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -371,6 +370,7 @@ private fun MainStudioShell(
                         onExpand = { viewModel.setShowNowPlayingSheet(true) },
                         onOpenConnect = { viewModel.setShowConnectSheet(true) },
                         onTogglePlayPause = viewModel::togglePlayPause,
+                        onSeekTo = viewModel::seekTo,
                         onSkipNext = viewModel::skipNext,
                         onSkipPrevious = viewModel::skipPrevious,
                         onContextAction = {
@@ -1401,13 +1401,14 @@ private fun SoulbeetTopAppBar(
 }
 
 @Composable
-private fun FloatingMiniPlayer(
+internal fun FloatingMiniPlayer(
     state: AppUiState,
     playbackPositionMs: StateFlow<Long>,
     artAuthority: String,
     onExpand: () -> Unit,
     onOpenConnect: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onContextAction: () -> Unit,
@@ -1422,35 +1423,10 @@ private fun FloatingMiniPlayer(
     val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
     val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
-    var dragAccumX by remember { mutableFloatStateOf(0f) }
-    var dragAccumY by remember { mutableFloatStateOf(0f) }
-
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(SoulbeetShapes.md)
-            .pointerInput(pb.currentTrackId, state.controlledDeviceId) {
-                detectDragGestures(
-                    onDragEnd = {
-                        when {
-                            dragAccumY < -80f && abs(dragAccumY) > abs(dragAccumX) -> onExpand()
-                            dragAccumX < -100f && abs(dragAccumX) > abs(dragAccumY) -> onSkipNext()
-                            dragAccumX > 100f && abs(dragAccumX) > abs(dragAccumY) -> onSkipPrevious()
-                        }
-                        dragAccumX = 0f
-                        dragAccumY = 0f
-                    },
-                    onDragCancel = {
-                        dragAccumX = 0f
-                        dragAccumY = 0f
-                    },
-                    onDrag = { _, dragAmount ->
-                        dragAccumX += dragAmount.x
-                        dragAccumY += dragAmount.y
-                    },
-                )
-            }
-            .clickable(onClick = onExpand),
+            .clip(SoulbeetShapes.md),
         color = colors.surface,
         shape = SoulbeetShapes.md,
         border = BorderStroke(
@@ -1508,19 +1484,38 @@ private fun FloatingMiniPlayer(
                 HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
             }
 
-            if (pb.isBuffering || state.activeAcquisitionsCount > 0) {
-                SeamLightBar(active = true)
-            } else {
-                MiniPlayerProgressBar(
+            Box {
+                PlaybackSeekBar(
+                    trackId = pb.currentTrackId,
+                    deviceId = controlledDevice?.deviceId,
                     playbackPositionMs = playbackPositionMs,
                     durationMs = pb.durationMs,
+                    bufferedPositionMs = pb.bufferedPositionMs,
+                    onSeekTo = onSeekTo,
+                    compact = true,
                 )
+                SeamLightBar(active = pb.isBuffering || state.activeAcquisitionsCount > 0)
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .heightIn(min = 56.dp)
+                    .pointerInput(pb.currentTrackId, controlledDevice?.deviceId) {
+                        var drag = Offset.Zero
+                        detectDragGestures(
+                            onDragStart = { drag = Offset.Zero },
+                            onDragEnd = {
+                                when {
+                                    drag.y < -80f && abs(drag.y) > abs(drag.x) -> onExpand()
+                                    drag.x < -100f && abs(drag.x) > abs(drag.y) -> onSkipNext()
+                                    drag.x > 100f && abs(drag.x) > abs(drag.y) -> onSkipPrevious()
+                                }
+                            },
+                            onDrag = { _, amount -> drag += amount },
+                        )
+                    }
+                    .clickable(onClick = onExpand)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1664,32 +1659,5 @@ private fun FloatingMiniPlayer(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MiniPlayerProgressBar(
-    playbackPositionMs: StateFlow<Long>,
-    durationMs: Long,
-) {
-    val colors = LocalSoulbeetColors.current
-    val positionMs by playbackPositionMs.collectAsStateWithLifecycle()
-    val progress = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(2.dp)
-            .background(colors.surfaceHigh),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(progress)
-                .height(2.dp)
-                .background(colors.leafSolid),
-        )
     }
 }

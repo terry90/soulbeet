@@ -1,7 +1,6 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -100,7 +99,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -113,7 +111,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -129,7 +126,10 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.SoulbeetSliderThumb
+import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
@@ -749,6 +749,7 @@ fun NowPlayingSheet(
                     // Scrubber + Commit Mono timestamps + Tappable Codec Pill
                     NowPlayingScrubberSection(
                         trackId = pb.currentTrackId,
+                        deviceId = controlledDevice?.deviceId,
                         playbackPositionMs = playbackPositionMs,
                         durationMs = pb.durationMs,
                         bufferedPositionMs = if (isRemote) 0L else pb.bufferedPositionMs,
@@ -1141,69 +1142,6 @@ internal fun NowPlayingUtilityStrip(
     }
 }
 
-@Composable
-private fun SoulbeetSliderThumb(color: Color) {
-    Box(
-        modifier = Modifier
-            .size(14.dp)
-            .clip(CircleShape)
-            .background(color),
-    )
-}
-
-@Composable
-private fun SoulbeetSliderTrack(
-    fraction: Float,
-    activeColor: Color,
-    inactiveColor: Color,
-    bufferedFraction: Float = 0f,
-    bufferedColor: Color = Color.Unspecified,
-) {
-    val clamped = fraction.coerceIn(0f, 1f)
-    val clampedBuffered = bufferedFraction.coerceIn(0f, 1f)
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(4.dp),
-    ) {
-        val isRtl = layoutDirection == LayoutDirection.Rtl
-        val y = size.height / 2f
-        val stroke = size.height
-        val leftX = stroke / 2f
-        val rightX = (size.width - leftX).coerceAtLeast(leftX)
-        val startX = if (isRtl) rightX else leftX
-        val endX = if (isRtl) leftX else rightX
-        val span = endX - startX
-        drawLine(
-            color = inactiveColor,
-            start = Offset(startX, y),
-            end = Offset(endX, y),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        if (clampedBuffered > clamped && bufferedColor != Color.Unspecified) {
-            val bufferedEnd = startX + (span * clampedBuffered)
-            drawLine(
-                color = bufferedColor,
-                start = Offset(startX, y),
-                end = Offset(bufferedEnd, y),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
-            )
-        }
-        if (clamped > 0f) {
-            val activeEnd = startX + (span * clamped)
-            drawLine(
-                color = activeColor,
-                start = Offset(startX, y),
-                end = Offset(activeEnd, y),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RemoteVolumeControlRow(
@@ -1308,10 +1246,10 @@ private fun RemoteVolumeControlRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingScrubberSection(
     trackId: String?,
+    deviceId: String?,
     playbackPositionMs: StateFlow<Long>,
     durationMs: Long,
     bufferedPositionMs: Long,
@@ -1322,56 +1260,14 @@ private fun NowPlayingScrubberSection(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val livePositionMs by playbackPositionMs.collectAsStateWithLifecycle()
-    var isScrubbing by remember(trackId) { mutableStateOf(false) }
-    var scrubPositionMs by remember(trackId) { mutableFloatStateOf(0f) }
-
-    val safeDurationMs = durationMs.coerceAtLeast(1L)
-    val displayPosMs = if (isScrubbing) {
-        scrubPositionMs.toLong()
-    } else {
-        livePositionMs.coerceIn(0L, safeDurationMs)
-    }
-    val bufferedFraction = if (durationMs > 0L) {
-        (bufferedPositionMs.coerceAtLeast(0L).toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Slider(
-            value = displayPosMs.toFloat(),
-            onValueChange = {
-                isScrubbing = true
-                scrubPositionMs = it
-            },
-            onValueChangeFinished = {
-                isScrubbing = false
-                onSeekTo(scrubPositionMs.toLong())
-            },
-            valueRange = 0f..safeDurationMs.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = colors.leafGlow,
-                activeTrackColor = colors.leafSolid,
-                inactiveTrackColor = colors.surfaceHighest,
-            ),
-            thumb = { SoulbeetSliderThumb(colors.leafGlow) },
-            track = { sliderState ->
-                val span = (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
-                    .takeIf { it > 0f } ?: 1f
-                val frac = (sliderState.value - sliderState.valueRange.start) / span
-                SoulbeetSliderTrack(
-                    fraction = frac,
-                    activeColor = colors.leafSolid,
-                    inactiveColor = colors.surfaceHighest,
-                    bufferedFraction = bufferedFraction,
-                    bufferedColor = colors.leafSolid.copy(alpha = 0.38f),
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp),
-        )
+    PlaybackSeekBar(
+        trackId = trackId,
+        deviceId = deviceId,
+        playbackPositionMs = playbackPositionMs,
+        durationMs = durationMs,
+        bufferedPositionMs = bufferedPositionMs,
+        onSeekTo = onSeekTo,
+    ) { displayPosMs ->
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

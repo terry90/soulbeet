@@ -286,17 +286,19 @@ class SameOriginHttpDataSourceTest {
         assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
     }
 
+    private fun rangeServer() = TinyHttpServer { req ->
+        val response = if (req.headers["range"] == "bytes=4-") {
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
+                "Content-Length: 2\r\nConnection: close\r\n\r\nef"
+        } else {
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef"
+        }
+        response.toByteArray()
+    }
+
     @Test
     fun rangeSeekKeepsTheOriginalStreamButUsesTheRenewedSession() {
-        TinyHttpServer { req ->
-            val response = if (req.headers["range"] == "bytes=4-") {
-                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
-                    "Content-Length: 2\r\nConnection: close\r\n\r\nef"
-            } else {
-                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef"
-            }
-            response.toByteArray()
-        }.use { server ->
+        rangeServer().use { server ->
             val path = "/api/navidrome-proxy/rest/stream?u=alice&t=&s=&v=1.16.1&c=Soulbeet&f=json&id=song-1&format=raw"
             val url = "http://127.0.0.1:${server.port}$path"
             val core = FakeCoreClient().apply {
@@ -337,6 +339,76 @@ class SameOriginHttpDataSourceTest {
             assertEquals("auth_token=renewed", server.requests.last().headers["cookie"])
             assertEquals("bytes=4-", server.requests.last().headers["range"])
         }
+    }
+
+    @Test
+    fun offsetTranscodeKeepsItsByteRangesAndRefreshesTheSessionUntilTheNextPlayback() {
+        rangeServer().use { server ->
+            val path = "/api/navidrome-proxy/rest/stream?u=alice+smith&id=song-1&format=opus&maxBitRate=160"
+            val url = "http://127.0.0.1:${server.port}$path"
+            val offsetPath = "$path&timeOffset=114"
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { _, _ ->
+                    FfiPlaybackSource.StreamUrl(url, "opus", 160u, listOf(FfiHttpHeader("authorization", "Bearer first")))
+                }
+                playbackSessionHeadersHandler = { target ->
+                    assertEquals("$url&timeOffset=114", target)
+                    listOf(FfiHttpHeader("cookie", "auth_token=renewed"))
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            factory.setTimeOffsetOverride("song-1", 114)
+            val period = factory.createDataSource()
+            try {
+                assertEquals(6L, period.open(initial))
+                period.close()
+                assertEquals(2L, period.open(initial.subrange(4L)))
+                period.close()
+                assertEquals(6L, period.open(initial))
+            } finally {
+                period.close()
+            }
+            assertEquals(1, core.playbackSourceCalls.size)
+            assertEquals(listOf(offsetPath, offsetPath, offsetPath), server.requests.map { it.path })
+            assertEquals("bytes=4-", server.requests[1].headers["range"])
+            for (request in server.requests.drop(1)) {
+                assertNull(request.headers["authorization"])
+                assertEquals("auth_token=renewed", request.headers["cookie"])
+            }
+
+            val replay = factory.createDataSource()
+            try {
+                assertEquals(6L, replay.open(initial))
+            } finally {
+                replay.close()
+            }
+            assertEquals(2, core.playbackSourceCalls.size)
+            assertEquals(path, server.requests.last().path)
+        }
+    }
+
+    @Test
+    fun lateResolutionCannotConsumeOrReplaceANewerOffset() {
+        val core = FakeCoreClient()
+        val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+        val original = factory.createDataSource() as SoulbeetDataSource
+        val initial = DataSpec(SoulbeetDataSourceFactory.trackUri("song"))
+        val url = "https://music.example.com/rest/stream?id=song&format=opus"
+        val source = FfiPlaybackSource.StreamUrl(url, "opus", 160u, emptyList())
+        factory.setTimeOffsetOverride("song", 114)
+        core.playbackSourceHandler = { _, _ ->
+            factory.setTimeOffsetOverride("song", 31)
+            core.playbackSourceHandler = { _, _ -> source }
+            val newer = factory.createDataSource() as SoulbeetDataSource
+            assertEquals("$url&timeOffset=31", newer.resolveSoulbeetSource(initial).second.uri.toString())
+            source
+        }
+        assertEquals("$url&timeOffset=114", original.resolveSoulbeetSource(initial).second.uri.toString())
+        val lateProbe = original.resolveSoulbeetSource(initial.subrange(663L))
+        assertEquals("$url&timeOffset=114", lateProbe.second.uri.toString())
+        val latest = requireNotNull(factory.getPinnedSource("song")).source as FfiPlaybackSource.StreamUrl
+        assertEquals("$url&timeOffset=31", latest.url)
     }
 
     @Test

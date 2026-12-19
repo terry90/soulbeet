@@ -785,7 +785,8 @@ data class AppUiState(
                 isPlaying = snap?.isPlaying ?: false,
                 isBuffering = false,
                 positionMs = snap?.positionMs?.toLong() ?: 0L,
-                durationMs = snap?.durationMs?.toLong() ?: ((details?.durationSecs ?: 0L) * 1_000L),
+                durationMs = snap?.durationMs?.toLong()?.takeIf { it > 0L }
+                    ?: ((details?.durationSecs ?: 0L) * 1_000L),
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),

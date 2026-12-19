@@ -128,6 +128,15 @@ class SoulbeetMediaRepository {
         _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
     }
 
+    // After a timeOffset request Media3 measures only the remaining audio.
+    fun effectiveDurationMs(playerDurationMs: Long?): Long {
+        val known = playbackState.value.durationMs
+        val offset = streamBaseOffsetMs.value
+        if (offset > 0L && known > 0L) return known
+        val measured = playerDurationMs?.takeIf { it > 0L } ?: return known
+        return offset + measured
+    }
+
     fun notifyMixesSynced() {
         _mixesSyncVersion.update { it + 1L }
     }

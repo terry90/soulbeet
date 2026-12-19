@@ -170,6 +170,10 @@ Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak 
 
 The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-module Gradle project wrapping the same Rust `client-core` engine.
 
+Tap the progress bar in the mini-player or Now Playing to jump to a point in the song. Drag to preview a time and lift your finger to seek. Swipe across the mini-player's song title to change tracks, or tap the title to open Now Playing.
+
+On the first play of a song that Navidrome is converting, the server may send audio without a byte length. Android then asks Navidrome to start a new stream at the selected second (`timeOffset`). The progress bar keeps the full song length. If the server has already saved that part of the song, subsequent byte requests must use the same offset URL. A complete copy on the phone uses normal local seeking.
+
 ### Architecture
 
 - **`:core-bindings`:** Cross-compiled `libclient_core.so` JNI libraries (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and generated UniFFI Kotlin bindings (`org.soulbeet.core`).
