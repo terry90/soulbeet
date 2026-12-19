@@ -2181,7 +2181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshRemoteDiscoveryData(cfg)
     }
 
-    fun toggleOfflineOnly() {
+    fun toggleOfflineOnly(): Job {
         val next = !_uiState.value.config.offlineOnly
         val previousJob = offlineToggleJob
         previousJob?.cancel()
@@ -2275,7 +2275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
         }
-        offlineToggleJob = viewModelScope.launch {
+        return viewModelScope.launch {
             previousJob?.join()
             ensureActive()
             setOfflineOnlyPrefAction(next)
@@ -2321,7 +2321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!next || !warnIfDownloadFolderUnavailable()) {
                 showNotice(if (next) "Offline Only mode active" else "Back online")
             }
-        }
+        }.also { offlineToggleJob = it }
     }
 
     fun toggleOledMode(enabled: Boolean) {
@@ -3077,7 +3077,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAcceptShares(enabled: Boolean) = shareController.setAcceptShares(enabled)
 
-    fun setShareNotificationsEnabled(enabled: Boolean) {
+    fun setShareNotificationsEnabled(enabled: Boolean): Job {
         _uiState.update {
             it.copy(
                 shareNotificationsEnabled = enabled,
@@ -3088,7 +3088,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             foregroundBannerJob?.cancel()
             foregroundBannerJob = null
         }
-        viewModelScope.launch(ioDispatcher) {
+        return viewModelScope.launch(ioDispatcher) {
             runCatching { shareNotificationStateStore.setNotificationsEnabled(enabled) }
             if (!enabled) {
                 runCatching { cancelShareNotificationWorkAction() }
