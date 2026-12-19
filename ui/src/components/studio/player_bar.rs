@@ -9,12 +9,12 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    format_duration, use_player, IconCar, IconCheck, IconChevronDown, IconHeart, IconInfo,
-    IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
+    format_duration, use_player, IconCar, IconCheck, IconChevronDown, IconDiscover, IconHeart,
+    IconInfo, IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
     IconPencil, IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2,
-    IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar,
-    IconThumbsDown, IconTrash2, IconVolume1, IconVolume2, IconVolumeX, IconX, PlayerTrack,
-    RepeatMode, StarStrip, StarStripSize,
+    IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconThumbsDown,
+    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, IconX, PlayerTrack, RepeatMode, StarStrip,
+    StarStripSize,
 };
 
 use super::DrawerTab;
@@ -1096,7 +1096,7 @@ pub fn StudioPlayerBar(
                                         class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                                         title: "{t.player_preview_tooltip()}",
                                         aria_label: "{t.player_preview_tooltip()}",
-                                        IconSparkles { size: 10 }
+                                        IconDiscover { size: 10 }
                                         "{t.player_preview_badge()}"
                                     }
                                 }
@@ -1427,7 +1427,7 @@ pub fn StudioPlayerBar(
                                                     title: "{t.player_preview_tooltip()}",
                                                     aria_label: "{t.player_preview_tooltip()}",
                                                     class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
-                                                    IconSparkles { size: 10 }
+                                                    IconDiscover { size: 10 }
                                                     span { class: "min-w-0 truncate", "{disc_label}" }
                                                 }
                                             }
@@ -1819,7 +1819,7 @@ pub fn StudioPlayerBar(
                                                 title: "{t.player_preview_tooltip()}",
                                                 aria_label: "{t.player_preview_tooltip()}",
                                                 class: "mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                                IconSparkles { size: 10 }
+                                                IconDiscover { size: 10 }
                                                 "{disc_label}"
                                             }
                                         }

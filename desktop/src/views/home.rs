@@ -3,8 +3,8 @@
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconCloudCheck, IconCompass, IconDownload, IconListPlus, IconPlay,
-    IconRefreshCw, IconSparkles, StudioNavSection, TrackRow, TrackRowState,
+    use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconListPlus,
+    IconPlay, IconRefreshCw, StudioNavSection, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{load_home_snapshot, use_desktop_studio, HomeSnapshot};
@@ -54,7 +54,7 @@ pub fn HomeView() -> Element {
                             r#type: "button",
                             class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text hover:brightness-110 text-[13px] font-semibold cursor-pointer transition-[filter]",
                             onclick: move |_| studio.active_section.set(StudioNavSection::Discover),
-                            IconSparkles { size: 14 }
+                            IconDiscover { size: 14 }
                             span { "{t.home_desktop_pending_triage_cta(data.pending_discovery_count)}" }
                         }
                     }
@@ -72,7 +72,7 @@ pub fn HomeView() -> Element {
             // Empty Library Prompt
             if data.total_track_count == 0 {
                 div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
-                    IconCompass { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
+                    IconLibrary { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
                     h3 { class: "text-[17px] font-semibold text-beet-text-primary",
                         "{t.home_desktop_empty_title()}"
                     }

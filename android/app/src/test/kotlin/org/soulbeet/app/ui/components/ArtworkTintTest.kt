@@ -24,9 +24,9 @@ class ArtworkTintTest {
     fun artistTextRemainsReadableAcrossBrightAndDarkCovers() {
         val text = Color(0xFFEDE6F5)
         for (oled in listOf(false, true)) {
-            val surface = soulbeetPaletteFor(oled).surface
+            val palette = soulbeetPaletteFor(oled)
             for (cover in listOf(Color.Black, Color.White, Color.Yellow, Color.Green, Color.Cyan)) {
-                for (stop in miniPlayerGradient(cover, surface)) {
+                for (stop in miniPlayerGradient(cover, palette.surface, palette.canvas)) {
                     assertTrue((text.luminance() + 0.05f) / (stop.luminance() + 0.05f) >= 4.5f)
                 }
             }

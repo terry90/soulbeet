@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -24,6 +27,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -45,6 +50,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -131,7 +137,7 @@ class PlaybackSeekBarTest {
         val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Test song", durationMs = 180_000L)
         compose.setContent {
             SoulbeetTheme {
-                FloatingMiniPlayer(
+                MiniPlayer(
                     state = AppUiState(playback = playback),
                     playbackPositionMs = position,
                     artAuthority = "test",
@@ -151,7 +157,7 @@ class PlaybackSeekBarTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun miniPlayerCentersTheRailBetweenArtworkAndCardEdge() {
+    fun miniPlayerCentersTheRailAboveTheExtraDragSpace() {
         showMiniPlayer()
         fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val card = bounds("MiniPlayerCard")
@@ -160,16 +166,18 @@ class PlaybackSeekBarTest {
         val thumb = bounds("MiniPlayerThumb")
         with(compose.density) {
             assertEquals(rail.center.y, thumb.center.y, 1f)
-            assertEquals(80.dp.toPx(), card.height, 1f)
+            assertEquals(94.dp.toPx(), card.height, 1f)
             assertEquals(15.dp.toPx(), rail.center.y - art.bottom, 1f)
-            assertEquals(15.dp.toPx(), card.bottom - rail.center.y, 1f)
+            assertEquals(29.dp.toPx(), card.bottom - rail.center.y, 1f)
             assertTrue(slider.fetchSemanticsNode().boundsInRoot.height >= 44.dp.roundToPx())
         }
     }
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun floatingCardBlocksTouchesOnItsEdgeButLeavesTheListGutterInteractive() {
+    fun bottomPanelBlocksListTapsAndShrinksToSelectableTabsWhenPlaybackEnds() {
+        val selected = mutableStateOf(AppTab.HOME)
+        val showPlayer = mutableStateOf(true)
         var taps = 0
         var inset = 0.dp
         val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Test song", durationMs = 180_000L)
@@ -177,16 +185,25 @@ class PlaybackSeekBarTest {
             SoulbeetTheme {
                 StudioScaffold(
                     topBar = {},
-                    floatingBar = {
-                        FloatingMiniPlayer(
-                            state = AppUiState(playback = playback),
-                            playbackPositionMs = position,
+                    bottomBar = {
+                        StudioBottomPanel(
+                            selectedTab = selected.value,
+                            onSelectTab = { selected.value = it },
                             artAuthority = "test",
-                            onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
-                            onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
-                        )
+                            coverArtId = null,
+                            showPlayer = showPlayer.value,
+                        ) { onArtworkTint ->
+                            MiniPlayer(
+                                state = AppUiState(playback = playback),
+                                playbackPositionMs = position,
+                                artAuthority = "test",
+                                onArtworkTint = onArtworkTint,
+                                onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                                onSeekTo = { seeks.add(it) },
+                                onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
+                            )
+                        }
                     },
-                    bottomBar = { Spacer(Modifier.fillMaxWidth().height(64.dp).testTag("navigation")) },
                 ) { padding ->
                     inset = padding.calculateBottomPadding()
                     LazyColumn(Modifier.fillMaxSize().testTag("songs"), contentPadding = padding) {
@@ -196,16 +213,38 @@ class PlaybackSeekBarTest {
             }
         }
         fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val card = bounds("MiniPlayerCard")
+        val panel = bounds("StudioBottomPanel")
         val songs = bounds("songs")
-        assertEquals(94.dp, inset)
-        assertEquals(bounds("navigation").top, songs.bottom, 1f)
-        assertTrue(songs.top < card.top && songs.bottom > card.bottom)
-        val y = card.top + with(compose.density) { 65.dp.toPx() }
-        compose.onRoot().performTouchInput { click(Offset(card.left + 6.dp.toPx(), y)) }
+        assertEquals(panel.bottom, songs.bottom, 1f)
+        assertEquals(panel.height, with(compose.density) { inset.toPx() }, 1f)
+        val rail = bounds("MiniPlayerRail")
+        compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), rail.center.y)) }
         compose.runOnIdle { assertEquals(0, taps) }
-        compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), y)) }
+        compose.onRoot().performTouchInput { click(Offset(6.dp.toPx(), panel.top - 16.dp.toPx())) }
         compose.runOnIdle { assertEquals(1, taps) }
+
+        compose.onRoot().performTouchInput { down(rail.center) }
+        compose.runOnIdle { showPlayer.value = false }
+        compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).assertDoesNotExist()
+        compose.onRoot().performTouchInput { up() }
+        val idle = bounds("StudioBottomPanel")
+        with(compose.density) {
+            assertEquals(99.dp.toPx(), panel.height - idle.height, 1f)
+            assertEquals(idle.height, inset.toPx(), 1f)
+        }
+        compose.onNodeWithText("Home").assertIsSelected()
+        val library = compose.onNodeWithText("Library")
+        library.performTouchInput {
+            down(center)
+            cancel()
+        }
+        library.assertIsNotSelected().performTouchInput { click(center) }
+        library.assertIsSelected()
+        compose.onNodeWithText("Home").assertIsNotSelected()
+        compose.runOnIdle {
+            assertTrue(seeks.isEmpty())
+            assertEquals(1, taps)
+        }
     }
 
     @Test
@@ -231,8 +270,21 @@ class PlaybackSeekBarTest {
     }
 
     @Test
-    fun narrowMiniPlayerControlsDoNotSeekOrExpand() {
+    fun narrowPlayerReservesSpaceForSongInfoAndPlayback() {
         val actions = showMiniPlayer(width = 320.dp)
+        compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
+        for (description in listOf("Favorite", "Play")) {
+            compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf("favorite", "play"), actions)
+            assertTrue(seeks.isEmpty())
+        }
+    }
+
+    @Test
+    fun miniPlayerControlsDoNotSeekOrExpand() {
+        val actions = showMiniPlayer(width = 360.dp)
         for (description in listOf("Connect devices", "Favorite", "Play")) {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
@@ -259,6 +311,38 @@ class PlaybackSeekBarTest {
         compose.runOnIdle {
             assertEquals(listOf("previous", "expand"), actions)
             assertEquals(2, seeks.size)
+        }
+    }
+
+    @Test
+    fun verticalDragOnSeekBarScrollsShortPlayerDetailsWithoutSeeking() {
+        compose.setContent {
+            SoulbeetTheme {
+                Column(Modifier.height(64.dp).verticalScroll(rememberScrollState())) {
+                    PlaybackSeekBar("first", null, position, duration.value, { seeks.add(it) })
+                    Spacer(Modifier.height(120.dp))
+                    Box(Modifier.fillMaxWidth().height(8.dp).testTag("lastItem"))
+                }
+            }
+        }
+        val before = compose.onNodeWithTag("lastItem").fetchSemanticsNode().positionInRoot.y
+        slider.performTouchInput { swipe(center, center - Offset(0f, 70.dp.toPx())) }
+        val after = compose.onNodeWithTag("lastItem").fetchSemanticsNode().positionInRoot.y
+        assertTrue(after < before)
+        compose.runOnIdle { assertTrue(seeks.isEmpty()) }
+    }
+
+    @Test
+    fun rotationThroughZeroWidthRestoresAllTabs() {
+        val width = mutableStateOf(0.dp)
+        compose.setContent {
+            SoulbeetTheme {
+                SoulbeetBottomNavigationBar(AppTab.HOME, {}, Modifier.width(width.value))
+            }
+        }
+        compose.runOnIdle { width.value = 320.dp }
+        listOf("Home", "Discover", "Search", "Library").forEach {
+            compose.onNodeWithText(it).assertIsDisplayed()
         }
     }
 

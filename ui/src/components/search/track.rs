@@ -3,7 +3,10 @@ use shared::metadata::Track;
 use soulbeet_i18n::use_i18n;
 
 use super::download_icon::{DownloadIcon, DownloadRowState};
-use crate::{AcquireStageBadge, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSlidersHorizontal};
+use crate::{
+    AcquireStageBadge, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
+    IconSlidersHorizontal,
+};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct Props {
@@ -207,18 +210,7 @@ pub fn TrackResult(props: Props) -> Element {
               evt.stop_propagation();
               props.on_search_sources.call(());
             },
-            svg {
-              class: "w-4 h-4 text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors",
-              fill: "none",
-              stroke: "currentColor",
-              stroke_width: "1.75",
-              view_box: "0 0 24 24",
-              path {
-                stroke_linecap: "round",
-                stroke_linejoin: "round",
-                d: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z",
-              }
-            }
+            IconSearch { size: 16, class: "w-4 h-4 text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string() }
           }
 
           // Auto-download button

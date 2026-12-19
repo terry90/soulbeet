@@ -5,8 +5,8 @@ use soulbeet_i18n::format::{format_duration as format_localized_duration, format
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconLibrary, IconLoader, IconMusic,
-    IconPlay, IconRefreshCw, IconSparkles, IconStar, TasteDnaBar,
+    friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconDiscover, IconLibrary,
+    IconLoader, IconMusic, IconPlay, IconRefreshCw, IconStar, TasteDnaBar,
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -112,7 +112,7 @@ pub fn DashboardTabs(active: DashboardTab, on_change: EventHandler<DashboardTab>
                 match tab {
                     DashboardTab::Overview => rsx! { IconActivity { size: 15 } },
                     DashboardTab::History => rsx! { IconClock { size: 15 } },
-                    DashboardTab::Discovery => rsx! { IconSparkles { size: 15 } },
+                    DashboardTab::Discovery => rsx! { IconDiscover { size: 15, active: is_active } },
                 }
                 span { "{label}" }
             }
@@ -351,7 +351,7 @@ pub fn StatsOverview(
                             span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                 "{t.dashboard_curation()}"
                             }
-                            IconSparkles { size: 15, class: "text-beet-accent-text".to_string() }
+                            IconDiscover { size: 15, class: "text-beet-accent-text".to_string() }
                         }
                         div { class: "space-y-1",
                             p {

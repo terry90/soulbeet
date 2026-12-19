@@ -18,8 +18,8 @@ use ui::i18n::{
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    normalize_mix_slug, use_i18n, use_player, CoverArtMode, DiscoverSubPanel, IconListMusic,
-    IconLoader, IconPlay, IconRefreshCw, IconSettings, IconSparkles, LivingMixesStudio, Locale,
+    normalize_mix_slug, use_i18n, use_player, CoverArtMode, DiscoverSubPanel, IconDiscover,
+    IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, LivingMixesStudio, Locale,
     MixSleeveCard, MixSleeveLayout, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
     StudioNavSection, TasteDnaBar, TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
 };
@@ -584,7 +584,7 @@ pub fn DiscoverView() -> Element {
                 div { class: "flex items-center justify-between gap-3",
                     div {
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary flex items-center gap-2",
-                            IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
+                            IconDiscover { size: 16, class: "text-beet-accent-text".to_string() }
                             span { "{t.discover_new_picks_heading()}" }
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",

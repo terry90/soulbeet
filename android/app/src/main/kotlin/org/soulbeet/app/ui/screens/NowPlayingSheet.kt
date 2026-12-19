@@ -1286,6 +1286,8 @@ private fun NowPlayingScrubberSection(
             ) {
                 Surface(
                     onClick = onToggleCodecInfo,
+                    // Give the seek row its full touch target without taking height from the cover.
+                    modifier = Modifier.heightIn(max = 36.dp),
                     color = colors.surfaceHigh,
                     shape = SoulbeetShapes.full,
                     border = BorderStroke(1.dp, colors.borderDefault),

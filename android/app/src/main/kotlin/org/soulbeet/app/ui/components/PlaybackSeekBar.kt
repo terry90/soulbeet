@@ -32,6 +32,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -129,11 +133,14 @@ internal fun PlaybackSeekBar(
             )
             // Leave accessibility to Slider and reserve only this row for touch seeking.
             if (enabled) {
+                val scroll = remember { NestedScrollDispatcher() }
+                val connection = remember { object : NestedScrollConnection {} }
                 Box(
                     Modifier.matchParentSize()
+                        .nestedScroll(connection, scroll)
                         .systemGestureExclusion()
                         .pointerInput(trackId, deviceId, rtl, thumbSize) {
-                            detectSeekGestures(rtl, thumbSize, onPreview = { preview = it }) { fraction ->
+                            detectSeekGestures(rtl, thumbSize, if (compact) null else scroll, onPreview = { preview = it }) { fraction ->
                                 seek((fraction * latestDuration.toDouble()).roundToLong())
                             }
                         },
@@ -165,6 +172,7 @@ internal fun PlaybackSeekBar(
 private suspend fun PointerInputScope.detectSeekGestures(
     rtl: Boolean,
     thumbSize: Dp,
+    scroll: NestedScrollDispatcher?,
     onPreview: (Float?) -> Unit,
     onCommit: (Float) -> Unit,
 ) {
@@ -179,15 +187,29 @@ private suspend fun PointerInputScope.detectSeekGestures(
         val down = awaitFirstDown()
         down.consume()
         onPreview(fraction(down.position.x))
+        var scrolling = false
+        var seeking = false
         try {
             while (true) {
                 val change = awaitPointerEvent().changes.singleOrNull() ?: break
                 if (change.id != down.id || change.isConsumed) break
                 change.consume()
+                val delta = change.position - down.position
+                // Allow some drift before a horizontal seek. A sustained vertical drag scrolls short sheets.
+                if (scroll != null && !seeking) {
+                    if (scrolling || (abs(delta.y) > 24.dp.toPx() && abs(delta.y) > 2 * abs(delta.x))) {
+                        scrolling = true
+                        onPreview(null)
+                        val dy = change.position.y - change.previousPosition.y
+                        // Scroll the details without starting a drag on the surrounding modal sheet.
+                        scroll.dispatchPostScroll(Offset.Zero, Offset(0f, dy), NestedScrollSource.SideEffect)
+                        if (!change.pressed) break
+                        continue
+                    }
+                    seeking = abs(delta.x) > viewConfiguration.touchSlop
+                }
                 val value = fraction(change.position.x)
                 if (!change.pressed) {
-                    // Judge the whole gesture so a little vertical movement at the start is harmless.
-                    val delta = change.position - down.position
                     if (delta.getDistance() <= viewConfiguration.touchSlop || abs(delta.x) >= abs(delta.y)) {
                         onCommit(value)
                     }
